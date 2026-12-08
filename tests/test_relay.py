@@ -440,3 +440,457 @@ def test_the_relay_runs_on_the_python_macos_ships():
 
     tree = ast.parse((ROOT / "relay" / "mac_relay.py").read_text(), feature_version=(3, 9))
     assert tree is not None
+
+
+def test_mac_relay_pt_and_en_catalogs_match(relay):
+    import re
+
+    fields = lambda s: set(re.findall(r"\{(\w+)", s))  # noqa: E731
+    pt, en = relay.MESSAGES["pt"], relay.MESSAGES["en"]
+    assert set(pt) == set(en)
+    for key in pt:
+        assert fields(pt[key]) == fields(en[key]), key
+
+
+def _make_security_stub(tmp_path: Path) -> tuple[Path, Path]:
+    """Fake macOS `security` binary backed by a JSON file in tmp_path."""
+    store = tmp_path / "keychain.json"
+    store.write_text("{}")
+    script = tmp_path / "fake-security"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"store = pathlib.Path({str(store)!r})\n"
+        "data = json.loads(store.read_text())\n"
+        "args = sys.argv[1:]\n"
+        "cmd = args[0]\n"
+        "def opt(flag):\n"
+        "    return args[args.index(flag) + 1] if flag in args else ''\n"
+        "key = opt('-s') + ':' + opt('-a')\n"
+        "if cmd == 'add-generic-password':\n"
+        "    if key in data and '-U' not in args:\n"
+        "        sys.exit(45)\n"
+        "    data[key] = opt('-w')\n"
+        "    store.write_text(json.dumps(data))\n"
+        "elif cmd == 'find-generic-password':\n"
+        "    if key not in data:\n"
+        "        sys.exit(44)\n"
+        "    print(data[key])\n"
+        "elif cmd == 'delete-generic-password':\n"
+        "    if key not in data:\n"
+        "        sys.exit(44)\n"
+        "    del data[key]\n"
+        "    store.write_text(json.dumps(data))\n"
+        "else:\n"
+        "    sys.exit(2)\n"
+    )
+    script.chmod(0o755)
+    return script, store
+
+
+class _FakeGoogleServer:
+    """In-process HTTP server faking Google OAuth token endpoint and Gmail v1 REST API."""
+
+    def __init__(self):
+        import base64
+        import hashlib
+        import threading
+        import urllib.parse
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        self.codes: dict[str, dict] = {}       # auth code -> {challenge, email, refresh}
+        self.refreshes: dict[str, str] = {}    # refresh_token -> access_token
+        self.accounts: dict[str, dict] = {}    # access_token -> account data
+        self.requests: list[tuple[str, str]] = []
+        self.transient_errors: dict[str, list[int]] = {}  # path prefix -> list of HTTP codes to pop
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _json(self, code: int, payload: dict, extra_headers: dict | None = None):
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _check_transient(self) -> bool:
+                for prefix, codes in outer.transient_errors.items():
+                    if self.path.startswith(prefix) and codes:
+                        code = codes.pop(0)
+                        self._json(code, {"error": "transient"}, {"Retry-After": "1"} if code == 429 else None)
+                        return True
+                return False
+
+            def do_POST(self):
+                outer.requests.append(("POST", self.path))
+                if self._check_transient():
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(length).decode()).items()}
+                if self.path == "/token":
+                    if form.get("grant_type") == "authorization_code":
+                        info = outer.codes.get(form.get("code", ""))
+                        if not info:
+                            self._json(400, {"error": "invalid_grant"})
+                            return
+                        verifier = form.get("code_verifier", "")
+                        got_challenge = base64.urlsafe_b64encode(
+                            hashlib.sha256(verifier.encode("ascii")).digest()
+                        ).rstrip(b"=").decode("ascii")
+                        if got_challenge != info["challenge"]:
+                            self._json(400, {"error": "pkce_mismatch"})
+                            return
+                        access = "acc-" + info["email"]
+                        outer.refreshes[info["refresh"]] = access
+                        self._json(200, {"access_token": access, "refresh_token": info["refresh"], "expires_in": 3600})
+                        return
+                    if form.get("grant_type") == "refresh_token":
+                        access = outer.refreshes.get(form.get("refresh_token", ""))
+                        if not access:
+                            self._json(401, {"error": "invalid_token"})
+                            return
+                        self._json(200, {"access_token": access, "expires_in": 3600})
+                        return
+                self._json(404, {"error": "not_found"})
+
+            def do_GET(self):
+                outer.requests.append(("GET", self.path))
+                if self._check_transient():
+                    return
+                auth = self.headers.get("Authorization") or ""
+                token = auth.removeprefix("Bearer ").strip()
+                acct = outer.accounts.get(token)
+                if not acct:
+                    self._json(401, {"error": "unauthorized"})
+                    return
+                split = urllib.parse.urlsplit(self.path)
+                qs = {k: v[0] for k, v in urllib.parse.parse_qs(split.query).items()}
+                if split.path == "/gmail/v1/users/me/profile":
+                    self._json(200, {"emailAddress": acct["email"], "historyId": acct["historyId"]})
+                elif split.path == "/gmail/v1/users/me/labels":
+                    self._json(200, {"labels": acct.get("labels", [])})
+                elif split.path == "/gmail/v1/users/me/messages":
+                    acct.setdefault("queries", []).append(qs.get("q"))
+                    pages = acct.get("message_pages", [[]])
+                    idx = int(qs.get("pageToken", "0"))
+                    body = {"messages": [{"id": m} for m in pages[idx]]}
+                    if idx + 1 < len(pages):
+                        body["nextPageToken"] = str(idx + 1)
+                    self._json(200, body)
+                elif split.path == "/gmail/v1/users/me/history":
+                    if acct.get("history_404"):
+                        self._json(404, {"error": "history_expired"})
+                        return
+                    assert qs.get("historyTypes") == "messageAdded"
+                    pages = acct.get("history_pages", [[]])
+                    idx = int(qs.get("pageToken", "0"))
+                    body = {
+                        "history": [{"messagesAdded": [{"message": {"id": m}} for m in pages[idx]]}],
+                        "historyId": acct["historyId"],
+                    }
+                    if idx + 1 < len(pages):
+                        body["nextPageToken"] = str(idx + 1)
+                    self._json(200, body)
+                elif split.path.startswith("/gmail/v1/users/me/messages/"):
+                    mid = urllib.parse.unquote(split.path.rsplit("/", 1)[1])
+                    assert qs.get("format") == "raw"
+                    msg = acct.get("messages", {}).get(mid)
+                    if msg is None:
+                        self._json(404, {"error": "deleted"})
+                    else:
+                        self._json(200, msg)
+                else:
+                    self._json(404, {"error": "unknown_route"})
+
+        self._srv = HTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self._srv.server_address[1]}"
+        self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._srv.shutdown()
+        self._srv.server_close()
+
+
+def _patch_relay_home(relay, monkeypatch, tmp_path: Path, google_base: str):
+    conf_dir = tmp_path / "conf"
+    sec_bin, sec_store = _make_security_stub(tmp_path)
+    monkeypatch.setattr(relay, "CONF_DIR", conf_dir)
+    monkeypatch.setattr(relay, "CONF", conf_dir / "config.json")
+    monkeypatch.setattr(relay, "GOOGLE_CLIENT", conf_dir / "google-client.json")
+    monkeypatch.setattr(relay, "GMAIL_STATE", conf_dir / "gmail.json")
+    monkeypatch.setattr(relay, "OUT", tmp_path / "out")
+    monkeypatch.setattr(relay, "LOG", tmp_path / "relay.log")
+    monkeypatch.setattr(relay, "SECURITY", str(sec_bin))
+    monkeypatch.setattr(relay, "GMAIL_API", f"{google_base}/gmail/v1/users/me")
+    monkeypatch.setattr(relay, "GMAIL_PAUSE", 0)
+    monkeypatch.setattr(relay, "GMAIL_BACKOFF", 0)
+    return conf_dir, sec_store
+
+
+def test_gmail_oauth_loopback_pkce_keychain_and_logout(relay, tmp_path, monkeypatch, capsys):
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    fake = _FakeGoogleServer()
+    try:
+        conf_dir, sec_store = _patch_relay_home(relay, monkeypatch, tmp_path, fake.base)
+        client_src = tmp_path / "client_secret.json"
+        client_src.write_text(json.dumps({
+            "installed": {
+                "client_id": "client-123.apps.googleusercontent.example",
+                "client_secret": "secret-xyz",
+                "auth_uri": f"{fake.base}/auth",
+                "token_uri": f"{fake.base}/token",
+            }
+        }))
+
+        def login_one(email_addr: str, refresh_tok: str, since: str | None, pass_client: bool = True):
+            fake.accounts["acc-" + email_addr] = {"email": email_addr, "historyId": "500"}
+
+            def fake_browser(auth_url: str):
+                parsed = urllib.parse.urlsplit(auth_url)
+                qs = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+                assert qs["scope"] == "https://www.googleapis.com/auth/gmail.readonly"
+                assert qs["code_challenge_method"] == "S256"
+                assert qs["access_type"] == "offline" and qs["prompt"] == "consent"
+                assert qs["redirect_uri"].startswith("http://127.0.0.1:")
+                code = "code-" + email_addr
+                fake.codes[code] = {"challenge": qs["code_challenge"], "email": email_addr, "refresh": refresh_tok}
+                # Browser opens asynchronously and requests /favicon.ico before the OAuth redirect.
+                def browser_flow():
+                    try:
+                        urllib.request.urlopen(qs["redirect_uri"] + "/favicon.ico", timeout=5)
+                    except urllib.error.HTTPError as exc:
+                        assert exc.code == 404
+                    resp = urllib.request.urlopen(
+                        f"{qs['redirect_uri']}/?state={urllib.parse.quote(qs['state'])}&code={urllib.parse.quote(code)}",
+                        timeout=5,
+                    )
+                    assert resp.status == 200
+
+                __import__("threading").Thread(target=browser_flow, daemon=True).start()
+
+            return relay.gmail_login(client_src if pass_client else None, since=since,
+                                     config={"lang": "en"}, open_browser=fake_browser)
+
+        assert login_one("Owner@Mail.Example", "rtok-secret-one", "2026-10-01", pass_client=True) == "owner@mail.example"
+        assert login_one("work@corp.example", "rtok-secret-two", None, pass_client=False) == "work@corp.example"
+
+        # Client JSON and state file are both written mode 0600; tokens live only in Keychain.
+        assert (conf_dir / "google-client.json").stat().st_mode & 0o777 == 0o600
+        assert (conf_dir / "gmail.json").stat().st_mode & 0o777 == 0o600
+        state_text = (conf_dir / "gmail.json").read_text()
+        assert "rtok-secret" not in state_text
+        kc = json.loads(sec_store.read_text())
+        assert kc == {
+            "org.saudade.relay.gmail:owner@mail.example": "rtok-secret-one",
+            "org.saudade.relay.gmail:work@corp.example": "rtok-secret-two",
+        }
+
+        relay.gmail_logout("Work@Corp.Example", config={"lang": "en"})
+        kc_after = json.loads(sec_store.read_text())
+        assert kc_after == {"org.saudade.relay.gmail:owner@mail.example": "rtok-secret-one"}
+        assert list(json.loads((conf_dir / "gmail.json").read_text())["accounts"]) == ["owner@mail.example"]
+        assert relay.main(["gmail-logout", "nobody@mail.example", "--lang", "en"]) == 1
+        assert relay.main(["gmail-login", "--since", "not-a-date", "--lang", "en"]) == 1
+        web_client = tmp_path / "web_client.json"
+        web_client.write_text(json.dumps({"web": {"client_id": "x"}}))
+        assert relay.main(["gmail-login", "--client", str(web_client), "--lang", "en"]) == 1
+
+        # Never print tokens or addresses to stdout or the relay log.
+        printed = capsys.readouterr().out + (tmp_path / "relay.log").read_text()
+        for forbidden in ("rtok-secret", "acc-owner", "code-Owner", "owner@mail.example", "work@corp.example",
+                          "nobody@mail.example"):
+            assert forbidden not in printed
+    finally:
+        fake.close()
+
+
+def _raw_mime(subject: str, sender: str, to: str, msgid: str, body: str = "Hello there!",
+              attachments: list[tuple[str, str, bytes]] = ()) -> str:
+    import base64
+    from email.mime.application import MIMEApplication
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+
+    if not attachments:
+        raw = (
+            f"Date: Mon, 02 Dec 2026 15:01:35 +0000\r\n"
+            f"From: {sender}\r\n"
+            f"To: {to}\r\n"
+            f"Message-ID: <{msgid}>\r\n"
+            f"Subject: {subject}\r\n\r\n"
+            f"{body}\r\n"
+        ).encode("utf-8")
+    else:
+        msg = MIMEMultipart("mixed")
+        msg["Date"] = "Mon, 02 Dec 2026 15:01:35 +0000"
+        msg["From"] = sender
+        msg["To"] = to
+        msg["Message-ID"] = f"<{msgid}>"
+        msg["Subject"] = subject
+        msg.attach(MIMEText(body, "plain", "utf-8"))
+        for fname, subtype, payload in attachments:
+            part = MIMEApplication(payload, _subtype=subtype)
+            part.add_header("Content-Disposition", "attachment", filename=fname)
+            msg.attach(part)
+        raw = msg.as_bytes()
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def test_gmail_mbox_format_labels_and_1mb_attachment_trimming(relay):
+    from contacts import mbox
+
+    small_pdf = b"%PDF-small-" + b"a" * 400
+    huge_pdf = b"%PDF-huge-" + b"B" * (relay.ATTACHMENT_MAX + 150_000)
+    raw_b64 = _raw_mime(
+        "Quarterly report",
+        "Ana Souza <ana@mail.example>",
+        "owner@mail.example",
+        "q4-2026@mail.example",
+        body="See attached files.\nFrom 99999@xxx fake separator in body",
+        attachments=[("note.pdf", "pdf", small_pdf), ("giant.pdf", "pdf", huge_pdf)],
+    )
+    user_labels = {"INBOX": "INBOX", "SENT": "SENT", "Label_9": "Família", "Label_10": "Projects/2026"}
+    item = {
+        "id": "18c2b3a4f5e6d701",
+        "threadId": "18c2b3a4f0000000",
+        "internalDate": "1733151695000",
+        "labelIds": ["INBOX", "SENT", "IMPORTANT", "CATEGORY_PERSONAL", "Label_9", "Label_10"],
+        "raw": raw_b64,
+    }
+    padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+    entry, internal_ts = relay.format_mbox_entry(item, __import__("base64").urlsafe_b64decode(padded), user_labels)
+    assert internal_ts == 1733151695
+    assert len(entry) < 50_000  # the 1.15 MB attachment payload was stripped
+
+    offsets, _ = mbox.scan_boundaries(entry)
+    assert offsets == [0]  # the fake 'From 99999@xxx ' inside the body did not split the message
+    parsed = mbox.parse_message(entry)
+    assert parsed["gm_msgid"] == str(int("18c2b3a4f5e6d701", 16))
+    assert parsed["gm_thrid"] == str(int("18c2b3a4f0000000", 16))
+    assert parsed["message_id"] == "q4-2026@mail.example"
+    assert parsed["labels"] == ["Inbox", "Sent", "Important", "Category Personal", "Família", "Projects/2026"]
+    assert "See attached files." in parsed["body"]
+    # Both attachments remain counted with their filenames and types; the >1 MB one has an empty body.
+    assert [(n, ct) for n, ct, _ in parsed["attachments"]] == [
+        ("note.pdf", "application/pdf"),
+        ("giant.pdf", "application/pdf"),
+    ]
+    assert parsed["attachments"][0][2] > 0 and parsed["attachments"][1][2] == 0
+
+
+def test_gmail_sync_paging_cap_retries_history_404_fallback_and_checkpoint_after_send(relay, tmp_path, monkeypatch):
+    from contacts import mbox
+
+    fake = _FakeGoogleServer()
+    try:
+        conf_dir, _ = _patch_relay_home(relay, monkeypatch, tmp_path, fake.base)
+        monkeypatch.setattr(relay, "GMAIL_CAP", 2)
+        client_json = json.dumps({"installed": {"client_id": "cid", "token_uri": f"{fake.base}/token"}})
+        relay.write_private(conf_dir / "google-client.json", client_json)
+        relay.keychain_set_gmail("owner@mail.example", "rtok-1")
+        relay.write_private(conf_dir / "gmail.json", json.dumps({
+            "accounts": {"owner@mail.example": {"since": "2026-11-01", "history_id": None, "last_date": None}}
+        }))
+        relay.write_private(conf_dir / "config.json", json.dumps({
+            "host": "user@server.example", "dest": "/srv/relay", "sources": ["gmail"], "lang": "en"
+        }))
+        fake.refreshes["rtok-1"] = "acc-1"
+        fake.accounts["acc-1"] = {
+            "email": "owner@mail.example",
+            "historyId": "100",
+            "labels": [{"id": "INBOX", "name": "INBOX"}, {"id": "Label_1", "name": "Work"}],
+            # Gmail lists newest first across pages: 103, 102 on page 0; 101 on page 1.
+            "message_pages": [["103", "102"], ["101"]],
+            "messages": {
+                "101": {"id": "101", "threadId": "100", "internalDate": "1762041600000",  # 2025-11-02
+                        "historyId": "90", "labelIds": ["INBOX"],
+                        "raw": _raw_mime("First", "ana@mail.example", "owner@mail.example", "m1@mail.example")},
+                "102": {"id": "102", "threadId": "100", "internalDate": "1762128000000",  # 2025-11-03
+                        "historyId": "95", "labelIds": ["SENT"],
+                        "raw": _raw_mime("Second", "owner@mail.example", "ana@mail.example", "m2@mail.example")},
+                "103": {"id": "103", "threadId": "103", "internalDate": "1762214400000",  # 2025-11-04
+                        "historyId": "100", "labelIds": ["INBOX", "Label_1"],
+                        "raw": _raw_mime("Third", "beto@mail.example", "owner@mail.example", "m3@mail.example")},
+            },
+        }
+
+        # 1) `check` reads a capped batch in a temp dir without touching the saved checkpoint.
+        assert relay.check({"sources": ["gmail"], "lang": "en"}) == 0
+        assert relay.load_gmail_state()["accounts"]["owner@mail.example"]["history_id"] is None
+        assert relay.load_gmail_state()["accounts"]["owner@mail.example"].get("pending_ids") is None
+
+        # 2) A failed `send` neither advances the checkpoint nor leaves unsent mboxes in OUT.
+        def fail_send(cfg, out, manifest):
+            raise relay.Problem("ssh down")
+
+        monkeypatch.setattr(relay, "send", fail_send)
+        assert relay.run(relay.load_config()) == 1
+        assert relay.load_gmail_state()["accounts"]["owner@mail.example"]["history_id"] is None
+        assert not list((tmp_path / "out").rglob("*.mbox"))
+
+        # 3) Run 1 (cap=2) with transient 429 and 503 retries: delivers oldest 2 messages (101, 102).
+        sent_manifests = []
+        monkeypatch.setattr(relay, "send", lambda cfg, out, mf: sent_manifests.append(json.loads(json.dumps(mf))))
+        fake.transient_errors["/gmail/v1/users/me/messages/101"] = [429, 503]
+        assert relay.run(relay.load_config()) == 0
+        assert fake.accounts["acc-1"]["queries"][-1] == "after:2026/11/01"
+        assert sent_manifests[-1]["sources"]["gmail"] == {"ok": True, "accounts": 1, "messages": 2}
+        st1 = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert st1["pending_ids"] == ["103"] and st1["history_id"] is None
+
+        # 4) Run 2 drains the remaining message (103) and stores history_id="100".
+        assert relay.run(relay.load_config()) == 0
+        assert sent_manifests[-1]["sources"]["gmail"] == {"ok": True, "accounts": 1, "messages": 1}
+        st2 = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert st2["history_id"] == "100" and "pending_ids" not in st2 and st2["last_date"] == "2025-11-04"
+
+        # 5) Run 3 uses users.history.list (paged; skips deleted message 104 returning 404).
+        fake.accounts["acc-1"]["historyId"] = "120"
+        fake.accounts["acc-1"]["history_pages"] = [["104"], ["105"]]
+        fake.accounts["acc-1"]["messages"]["105"] = {
+            "id": "105", "threadId": "105", "internalDate": "1762300800000",  # 2025-11-05
+            "historyId": "120", "labelIds": ["INBOX"],
+            "raw": _raw_mime("Fifth", "carla@mail.example", "owner@mail.example", "m5@mail.example"),
+        }
+        assert relay.run(relay.load_config()) == 0
+        assert sent_manifests[-1]["sources"]["gmail"] == {"ok": True, "accounts": 1, "messages": 1}
+        st3 = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert st3["history_id"] == "120" and st3["last_date"] == "2025-11-05"
+
+        # 6) Run 4: Google says historyId is too old (HTTP 404) -> falls back to after:(last_date - 1 day).
+        fake.accounts["acc-1"]["history_404"] = True
+        fake.accounts["acc-1"]["historyId"] = "200"
+        fake.accounts["acc-1"]["message_pages"] = [["106"]]
+        fake.accounts["acc-1"]["messages"]["106"] = {
+            "id": "106", "threadId": "106", "internalDate": "1762387200000",  # 2025-11-06
+            "historyId": "200", "labelIds": ["INBOX"],
+            "raw": _raw_mime("Sixth", "dani@mail.example", "owner@mail.example", "m6@mail.example"),
+        }
+        assert relay.run(relay.load_config()) == 0
+        assert fake.accounts["acc-1"]["queries"][-1] == "after:2025/11/04"  # 2025-11-05 minus 1 day
+        st4 = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert st4["history_id"] == "200" and st4["last_date"] == "2025-11-06"
+
+        # Verify every written mbox file under OUT/gmail/<slug>/ parses cleanly.
+        mbox_files = sorted((tmp_path / "out" / "gmail" / "owner_mail_example").glob("*.mbox"))
+        assert len(mbox_files) == 4
+        subjects = []
+        for path in mbox_files:
+            raw = path.read_bytes()
+            offs, _ = mbox.scan_boundaries(raw)
+            for i, off in enumerate(offs):
+                end = offs[i + 1] if i + 1 < len(offs) else len(raw)
+                subjects.append(mbox.parse_message(raw[off:end])["subject"])
+        assert subjects == ["First", "Second", "Third", "Fifth", "Sixth"]
+    finally:
+        fake.close()

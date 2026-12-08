@@ -12,8 +12,12 @@ password, session or key of your accounts.
   Signal Desktop     the database is encrypted; its key is in your Keychain. The relay opens it
                      here (sqlcipher) and sends only contacts, groups and messages in a small
                      format of its own: no keys, no sessions, no attachments.
+  Gmail              optional OAuth 2.0 read-only login (gmail.readonly); refresh tokens stay in
+                     your Keychain and new messages are sent as Takeout-style incremental mboxes.
 
   python3 mac_relay.py install --host USER@HOST --dest /path/to/sources/relay
+  python3 mac_relay.py gmail-login --client /path/to/client.json [--since YYYY-MM-DD]
+  python3 mac_relay.py gmail-logout ADDRESS
   python3 mac_relay.py check       what it can read (counts only)
   python3 mac_relay.py run         read and send now
   python3 mac_relay.py uninstall
@@ -25,11 +29,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email
 import fcntl
 import hashlib
 import json
 import os
 import plistlib
+import re
+import secrets
 import shlex
 import shutil
 import sqlite3
@@ -37,6 +44,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from email.header import Header
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 VERSION = 1
@@ -44,6 +57,8 @@ SIGNAL_FORMAT = "1"
 HOME = Path.home()
 CONF_DIR = HOME / ".config" / "contacts-relay"
 CONF = CONF_DIR / "config.json"
+GOOGLE_CLIENT = CONF_DIR / "google-client.json"
+GMAIL_STATE = CONF_DIR / "gmail.json"
 KEY = CONF_DIR / "id_ed25519"
 SCRIPT = CONF_DIR / "mac_relay.py"
 OUT = HOME / "Library" / "Caches" / "contacts-relay" / "out"
@@ -52,8 +67,41 @@ LABEL = "org.saudade.relay"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 WHATSAPP = HOME / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
 SIGNAL = HOME / "Library" / "Application Support" / "Signal"
-SOURCES = ("whatsapp", "signal")
+SOURCES = ("whatsapp", "signal", "gmail")
+OK_KEYS = {"whatsapp": "wa_ok", "signal": "signal_ok", "gmail": "gmail_ok"}
 CALL_ANSWERED = {"Accepted", "Joined", "JoinedAdhoc"}
+SECURITY = "/usr/bin/security" if os.access("/usr/bin/security", os.X_OK) else "security"
+
+KEYCHAIN_GMAIL = "org.saudade.relay.gmail"
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
+GMAIL_TOKEN_URI = "https://oauth2.googleapis.com/token"
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
+GMAIL_CAP = 2000
+GMAIL_PAUSE = 0.05
+GMAIL_RETRIES = 4
+GMAIL_BACKOFF = 1.0
+GMAIL_LOGIN_TIMEOUT = 300
+ATTACHMENT_MAX = 1_000_000
+
+TAKEOUT_LABELS = {
+    "INBOX": "Inbox",
+    "SENT": "Sent",
+    "DRAFT": "Drafts",
+    "SPAM": "Spam",
+    "TRASH": "Trash",
+    "CHAT": "Chat",
+    "STARRED": "Starred",
+    "IMPORTANT": "Important",
+    "UNREAD": "Unread",
+    "CATEGORY_PERSONAL": "Category Personal",
+    "CATEGORY_SOCIAL": "Category Social",
+    "CATEGORY_PROMOTIONS": "Category Promotions",
+    "CATEGORY_UPDATES": "Category Updates",
+    "CATEGORY_FORUMS": "Category Forums",
+}
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 MESSAGES = {
     "pt": {
@@ -68,6 +116,22 @@ MESSAGES = {
         "bad_key": "Signal: a chave não abriu o banco ({reason}).",
         "wa_ok": "WhatsApp: {chats:,} conversas, {messages:,} mensagens, {photos:,} fotos de perfil.",
         "signal_ok": "Signal: {contacts:,} contatos, {groups:,} grupos, {messages:,} mensagens.",
+        "gmail_ok": "Gmail: {accounts:,} conta(s), {messages:,} mensagens novas.",
+        "gmail_waiting": "Gmail: conclua o login no navegador para autorizar a leitura.",
+        "gmail_browser_ok": "Login concluído. Pode fechar esta aba.",
+        "gmail_browser_err": "Login não concluído. Pode fechar esta aba e tentar de novo no terminal.",
+        "gmail_logged_in": "Gmail conectado ({accounts} conta(s) ativa(s); início em {since}).",
+        "gmail_logged_out": "Conta do Gmail desconectada ({accounts} conta(s) restante(s)).",
+        "gmail_not_found": "Gmail: essa conta não estava conectada.",
+        "gmail_no_client": "Gmail: falta o arquivo OAuth do Google Cloud (passe --client /caminho/client_secret.json).",
+        "gmail_bad_client": "Gmail: o arquivo OAuth não é um cliente do tipo 'App para computador' ({reason}).",
+        "gmail_bad_date": "Gmail: data inválida ({date}); use AAAA-MM-DD.",
+        "gmail_timeout": "Gmail: tempo esgotado esperando a resposta do navegador.",
+        "gmail_denied": "Gmail: autorização recusada ou inválida ({reason}).",
+        "gmail_no_token": "Gmail: o Google não devolveu um refresh token. Tente gmail-login de novo.",
+        "gmail_no_profile": "Gmail: não foi possível ler o perfil da conta.",
+        "gmail_keychain": "Gmail: falha ao acessar o Chaves do macOS ({reason}).",
+        "gmail_api": "Gmail: falha na comunicação com a API ({reason}).",
         "sent": "Enviado para {host}: {parts}.",
         "send_failed": "Falhou o envio para {host} ({reason}).",
         "nothing": "Nada para enviar.",
@@ -88,6 +152,22 @@ MESSAGES = {
         "bad_key": "Signal: the key did not open the database ({reason}).",
         "wa_ok": "WhatsApp: {chats:,} chats, {messages:,} messages, {photos:,} profile pictures.",
         "signal_ok": "Signal: {contacts:,} contacts, {groups:,} groups, {messages:,} messages.",
+        "gmail_ok": "Gmail: {accounts:,} account(s), {messages:,} new messages.",
+        "gmail_waiting": "Gmail: finish signing in in your browser to authorize read-only access.",
+        "gmail_browser_ok": "Sign-in complete. You can close this tab.",
+        "gmail_browser_err": "Sign-in failed. You can close this tab and try again in the terminal.",
+        "gmail_logged_in": "Gmail signed in ({accounts} active account(s); starting from {since}).",
+        "gmail_logged_out": "Gmail account signed out ({accounts} account(s) remaining).",
+        "gmail_not_found": "Gmail: that account was not signed in.",
+        "gmail_no_client": "Gmail: missing Google Cloud OAuth file (pass --client /path/to/client_secret.json).",
+        "gmail_bad_client": "Gmail: the OAuth file is not a 'Desktop app' client ({reason}).",
+        "gmail_bad_date": "Gmail: invalid date ({date}); use YYYY-MM-DD.",
+        "gmail_timeout": "Gmail: timed out waiting for the browser redirect.",
+        "gmail_denied": "Gmail: authorization denied or invalid ({reason}).",
+        "gmail_no_token": "Gmail: Google did not return a refresh token. Try gmail-login again.",
+        "gmail_no_profile": "Gmail: could not read the account profile.",
+        "gmail_keychain": "Gmail: could not access the macOS Keychain ({reason}).",
+        "gmail_api": "Gmail: API request failed ({reason}).",
         "sent": "Sent to {host}: {parts}.",
         "send_failed": "Sending to {host} failed ({reason}).",
         "nothing": "Nothing to send.",
@@ -123,6 +203,27 @@ def load_config() -> dict:
         return json.loads(CONF.read_text())
     except (OSError, ValueError):
         return {}
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write a config or state file atomically with mode 0600."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    f = os.fdopen(fd, "w", encoding="utf-8")
+    try:
+        with f:
+            os.chmod(tmp, 0o600)
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
 
 
 # --- WhatsApp Desktop -----------------------------------------------------------------------
@@ -227,7 +328,7 @@ def signal_key(folder: Path = SIGNAL, config: dict | None = None) -> str:
     if not conf.get("encryptedKey"):
         raise Problem(say("keychain", config, reason="config.json sem chave"))
     try:
-        done = subprocess.run(["/usr/bin/security", "find-generic-password", "-w", "-s", "Signal Safe Storage"],
+        done = subprocess.run([SECURITY, "find-generic-password", "-w", "-s", "Signal Safe Storage"],
                               capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         raise Problem(say("keychain", config, reason="sem resposta")) from None
@@ -420,6 +521,608 @@ def signal(out: Path, folder: Path = SIGNAL, config: dict | None = None) -> dict
     return {"ok": True, **counts}
 
 
+# --- Gmail (OAuth 2.0 loopback + PKCE, incremental mbox) ------------------------------------
+
+
+def account_slug(address: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "_", address.strip().lower()).strip("_") or "account"
+
+
+def load_gmail_state() -> dict:
+    try:
+        data = json.loads(GMAIL_STATE.read_text())
+    except (OSError, ValueError):
+        return {"accounts": {}}
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    return {"accounts": dict(accounts)} if isinstance(accounts, dict) else {"accounts": {}}
+
+
+def save_gmail_checkpoints(checkpoints: dict) -> None:
+    if not checkpoints:
+        return
+    state = load_gmail_state()
+    for address, acct in checkpoints.items():
+        if address in state["accounts"]:
+            state["accounts"][address] = acct
+    write_private(GMAIL_STATE, json.dumps(state, indent=2))
+
+
+def _parse_google_client(raw_text: str, config: dict | None = None) -> dict:
+    try:
+        data = json.loads(raw_text)
+    except ValueError:
+        raise Problem(say("gmail_bad_client", config, reason="JSON")) from None
+    if not isinstance(data, dict):
+        raise Problem(say("gmail_bad_client", config, reason="JSON"))
+    if "web" in data and "installed" not in data:
+        raise Problem(say("gmail_bad_client", config, reason="web"))
+    node = data.get("installed") if isinstance(data.get("installed"), dict) else data
+    client_id = (node.get("client_id") or "").strip() if isinstance(node, dict) else ""
+    if not client_id:
+        raise Problem(say("gmail_bad_client", config, reason="client_id"))
+    secret = (node.get("client_secret") or "").strip()
+    return {
+        "client_id": client_id,
+        "client_secret": secret or None,
+        "auth_uri": (node.get("auth_uri") or GMAIL_AUTH_URI).strip(),
+        "token_uri": (node.get("token_uri") or GMAIL_TOKEN_URI).strip(),
+    }
+
+
+def load_google_client(client_path: Path | None = None, config: dict | None = None) -> dict:
+    if client_path is not None:
+        src = Path(client_path).expanduser()
+        try:
+            raw_text = src.read_text(encoding="utf-8")
+        except OSError:
+            raise Problem(say("gmail_no_client", config)) from None
+        parsed = _parse_google_client(raw_text, config)
+        write_private(GOOGLE_CLIENT, raw_text)
+        return parsed
+    try:
+        raw_text = GOOGLE_CLIENT.read_text(encoding="utf-8")
+    except OSError:
+        raise Problem(say("gmail_no_client", config)) from None
+    return _parse_google_client(raw_text, config)
+
+
+def _validate_since(since: str | None, config: dict | None = None) -> str:
+    if since is None:
+        return (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+    value = since.strip()
+    try:
+        if len(value) != 10:
+            raise ValueError(value)
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise Problem(say("gmail_bad_date", config, date=value[:40])) from None
+    return value
+
+
+def pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _open_browser(url: str) -> None:
+    subprocess.run(["open", url], check=False)
+
+
+def keychain_set_gmail(address: str, refresh_token: str, config: dict | None = None) -> None:
+    try:
+        done = subprocess.run(
+            [SECURITY, "add-generic-password", "-U", "-s", KEYCHAIN_GMAIL, "-a", address, "-w", refresh_token],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Problem(say("gmail_keychain", config, reason=type(exc).__name__)) from None
+    if done.returncode != 0:
+        raise Problem(say("gmail_keychain", config, reason=f"security {done.returncode}"))
+
+
+def keychain_get_gmail(address: str, config: dict | None = None) -> str:
+    try:
+        done = subprocess.run(
+            [SECURITY, "find-generic-password", "-w", "-s", KEYCHAIN_GMAIL, "-a", address],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Problem(say("gmail_keychain", config, reason=type(exc).__name__)) from None
+    token = (done.stdout or "").strip()
+    if done.returncode != 0 or not token:
+        raise Problem(say("gmail_keychain", config, reason=f"security {done.returncode}"))
+    return token
+
+
+def keychain_delete_gmail(address: str, config: dict | None = None) -> bool:
+    try:
+        done = subprocess.run(
+            [SECURITY, "delete-generic-password", "-s", KEYCHAIN_GMAIL, "-a", address],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Problem(say("gmail_keychain", config, reason=type(exc).__name__)) from None
+    return done.returncode == 0
+
+
+def _http_json(url: str, *, headers: dict | None = None, form: dict | None = None,
+               config: dict | None = None, allow_404: bool = False) -> dict | None:
+    req_headers = dict(headers or {})
+    data = None
+    method = "GET"
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode("utf-8")
+        req_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        method = "POST"
+    for attempt in range(GMAIL_RETRIES + 1):
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read()
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and allow_404:
+                return None
+            if exc.code in (429, 500, 502, 503, 504) and attempt < GMAIL_RETRIES:
+                delay = GMAIL_BACKOFF * (2 ** attempt)
+                if delay > 0 and exc.headers:
+                    ra = exc.headers.get("Retry-After")
+                    if ra and ra.strip().isdigit():
+                        delay = max(delay, min(float(ra.strip()), 60.0))
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            raise Problem(say("gmail_api", config, reason=f"HTTP {exc.code}")) from None
+        except urllib.error.URLError as exc:
+            if attempt < GMAIL_RETRIES:
+                delay = GMAIL_BACKOFF * (2 ** attempt)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            raise Problem(say("gmail_api", config, reason=type(exc.reason).__name__)) from None
+        except (OSError, ValueError) as exc:
+            raise Problem(say("gmail_api", config, reason=type(exc).__name__)) from None
+    raise Problem(say("gmail_api", config, reason="retries"))
+
+
+def _exchange_oauth_code(client: dict, code: str, redirect_uri: str, verifier: str,
+                         config: dict | None = None) -> dict:
+    form = {
+        "code": code,
+        "client_id": client["client_id"],
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code",
+        "code_verifier": verifier,
+    }
+    if client.get("client_secret"):
+        form["client_secret"] = client["client_secret"]
+    tokens = _http_json(client["token_uri"], form=form, config=config) or {}
+    if not tokens.get("refresh_token") or not tokens.get("access_token"):
+        raise Problem(say("gmail_no_token", config))
+    return tokens
+
+
+def _refresh_access_token(client: dict, refresh_token: str, config: dict | None = None) -> str:
+    form = {
+        "refresh_token": refresh_token,
+        "client_id": client["client_id"],
+        "grant_type": "refresh_token",
+    }
+    if client.get("client_secret"):
+        form["client_secret"] = client["client_secret"]
+    tokens = _http_json(client["token_uri"], form=form, config=config) or {}
+    access = (tokens.get("access_token") or "").strip()
+    if not access:
+        raise Problem(say("gmail_api", config, reason="access_token"))
+    return access
+
+
+def gmail_login(client_path: Path | None, since: str | None = None, config: dict | None = None,
+                open_browser=None) -> str:
+    chosen_since = _validate_since(since, config)
+    client = load_google_client(client_path, config)
+    verifier, challenge = pkce_pair()
+    expected_state = secrets.token_urlsafe(24)
+    received: dict = {}
+
+    class CallbackHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # never print ?code=... to stderr or log
+            pass
+
+        def do_GET(self):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if "code" not in qs and "error" not in qs:
+                self.send_response(404)
+                self.end_headers()
+                return
+            received["qs"] = qs
+            ok = "code" in qs and qs.get("state", [None])[0] == expected_state
+            body = say("gmail_browser_ok" if ok else "gmail_browser_err", config).encode("utf-8")
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), CallbackHandler)
+    try:
+        port = srv.server_address[1]
+        redirect_uri = f"http://127.0.0.1:{port}"
+        params = {
+            "client_id": client["client_id"],
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": GMAIL_SCOPE,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": expected_state,
+        }
+        sep = "&" if "?" in client["auth_uri"] else "?"
+        auth_url = client["auth_uri"] + sep + urllib.parse.urlencode(params)
+        print(say("gmail_waiting", config))
+        (open_browser or _open_browser)(auth_url)
+        deadline = time.monotonic() + GMAIL_LOGIN_TIMEOUT
+        while "qs" not in received:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Problem(say("gmail_timeout", config))
+            srv.timeout = min(remaining, 5.0)
+            srv.handle_request()
+    finally:
+        srv.server_close()
+
+    qs = received["qs"]
+    if "error" in qs:
+        raise Problem(say("gmail_denied", config, reason=str(qs["error"][0])[:60]))
+    if qs.get("state", [None])[0] != expected_state or not qs.get("code"):
+        raise Problem(say("gmail_denied", config, reason="state"))
+
+    tokens = _exchange_oauth_code(client, qs["code"][0], redirect_uri, verifier, config)
+    auth_header = {"Authorization": "Bearer " + tokens["access_token"]}
+    profile = _http_json(f"{GMAIL_API}/profile", headers=auth_header, config=config) or {}
+    address = (profile.get("emailAddress") or "").strip().lower()
+    if not address or "@" not in address:
+        raise Problem(say("gmail_no_profile", config))
+
+    keychain_set_gmail(address, tokens["refresh_token"], config)
+    state = load_gmail_state()
+    prev = state["accounts"].get(address)
+    if since is not None or not isinstance(prev, dict):
+        state["accounts"][address] = {"since": chosen_since, "history_id": None, "last_date": None}
+    else:
+        prev.setdefault("since", chosen_since)
+        state["accounts"][address] = prev
+    write_private(GMAIL_STATE, json.dumps(state, indent=2))
+
+    if CONF.is_file():
+        cfg = load_config()
+        if isinstance(cfg.get("sources"), list) and "gmail" not in cfg["sources"]:
+            cfg["sources"].append("gmail")
+            write_private(CONF, json.dumps(cfg, indent=2))
+
+    effective_since = state["accounts"][address]["since"]
+    print(say("gmail_logged_in", config, accounts=len(state["accounts"]), since=effective_since))
+    log(f"gmail login: {len(state['accounts'])} conta(s)")
+    return address
+
+
+def gmail_logout(address: str, config: dict | None = None) -> None:
+    norm = address.strip().lower()
+    deleted_key = keychain_delete_gmail(norm, config)
+    state = load_gmail_state()
+    existed = norm in state["accounts"]
+    if existed:
+        del state["accounts"][norm]
+        write_private(GMAIL_STATE, json.dumps(state, indent=2))
+    if not existed and not deleted_key:
+        raise Problem(say("gmail_not_found", config))
+    print(say("gmail_logged_out", config, accounts=len(state["accounts"])))
+    log(f"gmail logout: {len(state['accounts'])} conta(s)")
+
+
+def trim_attachments(raw: bytes, limit: int = ATTACHMENT_MAX) -> bytes:
+    """Replace attachment payloads larger than `limit` bytes with an empty body, keeping MIME headers."""
+    if len(raw) <= limit:
+        return raw
+    try:
+        msg = email.message_from_bytes(raw)
+    except Exception:
+        return raw
+    changed = False
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        ctype = part.get_content_type()
+        try:
+            filename = part.get_filename()
+        except Exception:
+            filename = None
+        disposition = str(part.get("Content-Disposition") or "").lower()
+        if not (filename or "attachment" in disposition or not ctype.startswith("text/")):
+            continue
+        try:
+            decoded = part.get_payload(decode=True)
+        except Exception:
+            decoded = None
+        if decoded is not None:
+            size = len(decoded)
+        else:
+            payload = part.get_payload()
+            size = len(payload) if isinstance(payload, (bytes, str)) else 0
+        if size > limit:
+            part.set_payload("")
+            changed = True
+    if not changed:
+        return raw
+    try:
+        return msg.as_bytes()
+    except Exception:
+        return raw
+
+
+def _decimal_id(value: str | None) -> str:
+    s = (value or "").strip()
+    if not s:
+        return "0"
+    try:
+        return str(int(s, 16))
+    except ValueError:
+        digits = "".join(c for c in s if c.isdigit())
+        return digits or "0"
+
+
+def _encode_takeout_labels(label_ids: list, user_labels: dict) -> str:
+    out = []
+    seen = set()
+    for lid in label_ids:
+        if not isinstance(lid, str) or not lid:
+            continue
+        name = TAKEOUT_LABELS.get(lid) or user_labels.get(lid) or TAKEOUT_LABELS.get(lid.upper()) or lid
+        clean = name.replace("\r", " ").replace("\n", " ").replace(",", ";").strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        try:
+            clean.encode("ascii")
+            out.append(clean)
+        except UnicodeEncodeError:
+            out.append(Header(clean, "utf-8").encode())
+    return ",".join(out)
+
+
+def format_mbox_entry(item: dict, raw_bytes: bytes, user_labels: dict,
+                      attachment_limit: int = ATTACHMENT_MAX) -> tuple[bytes, int]:
+    """Wrap one Gmail raw message as a Takeout mbox entry -> (entry_bytes, internal_ts)."""
+    gm_msgid = _decimal_id(str(item.get("id") or ""))
+    gm_thrid = _decimal_id(str(item.get("threadId") or item.get("id") or ""))
+    try:
+        internal_ms = int(item.get("internalDate") or 0)
+    except (TypeError, ValueError):
+        internal_ms = 0
+    internal_ts = internal_ms // 1000 if internal_ms > 0 else int(time.time())
+    dt = datetime.fromtimestamp(internal_ts, tz=timezone.utc)
+    from_line = (
+        f"From {gm_msgid}@xxx {_DAYS[dt.weekday()]} {_MONTHS[dt.month - 1]} {dt.day:02d} "
+        f"{dt.hour:02d}:{dt.minute:02d}:{dt.second:02d} +0000 {dt.year:04d}\n"
+    ).encode("ascii")
+
+    trimmed = trim_attachments(raw_bytes, attachment_limit)
+    body_safe = re.sub(rb"(?m)^From (\d+@xxx )", rb">From \1", trimmed)
+    if not body_safe.endswith(b"\n"):
+        body_safe += b"\n"
+
+    headers = [f"X-GM-THRID: {gm_thrid}\n".encode("ascii")]
+    labels_header = _encode_takeout_labels(item.get("labelIds") or [], user_labels)
+    if labels_header:
+        headers.append(f"X-Gmail-Labels: {labels_header}\n".encode("ascii"))
+    return from_line + b"".join(headers) + body_safe + b"\n", internal_ts
+
+
+def _list_messages_after(auth_header: dict, since_date: str, config: dict | None = None) -> tuple[list[str], str | None]:
+    """List message ids matching `after:YYYY/MM/DD` (oldest first) and the profile's historyId."""
+    profile = _http_json(f"{GMAIL_API}/profile", headers=auth_header, config=config) or {}
+    history_id = str(profile["historyId"]) if profile.get("historyId") is not None else None
+    query = "after:" + since_date.replace("-", "/")
+    ids: list[str] = []
+    seen = set()
+    page_token = None
+    while True:
+        params = {"q": query, "maxResults": "500"}
+        if page_token:
+            params["pageToken"] = page_token
+        page = _http_json(f"{GMAIL_API}/messages?" + urllib.parse.urlencode(params),
+                          headers=auth_header, config=config) or {}
+        for m in page.get("messages") or []:
+            mid = m.get("id") if isinstance(m, dict) else None
+            if mid and mid not in seen:
+                seen.add(mid)
+                ids.append(str(mid))
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            break
+    ids.reverse()  # fetch oldest first so multi-run backfills advance chronologically
+    return ids, history_id
+
+
+def _list_history_added(auth_header: dict, start_history_id: str,
+                        config: dict | None = None) -> tuple[list[str], str] | None:
+    """List messageIds added since `start_history_id` -> (ids, latest_history_id), or None on HTTP 404."""
+    ids: list[str] = []
+    seen = set()
+    latest = str(start_history_id)
+    page_token = None
+    while True:
+        params = {"startHistoryId": start_history_id, "historyTypes": "messageAdded", "maxResults": "500"}
+        if page_token:
+            params["pageToken"] = page_token
+        page = _http_json(f"{GMAIL_API}/history?" + urllib.parse.urlencode(params),
+                          headers=auth_header, config=config, allow_404=True)
+        if page is None:
+            return None
+        if page.get("historyId") is not None:
+            latest = str(page["historyId"])
+        for record in page.get("history") or []:
+            for added in (record.get("messagesAdded") or []) if isinstance(record, dict) else []:
+                msg = added.get("message") if isinstance(added, dict) else None
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    ids.append(str(mid))
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            break
+    return ids, latest
+
+
+def _fallback_since(acct_state: dict) -> str:
+    base = acct_state.get("last_date") or acct_state.get("since")
+    if isinstance(base, str):
+        try:
+            d = date.fromisoformat(base) - timedelta(days=1)
+            return d.strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+
+
+def _max_history_id(*values: str | None) -> str | None:
+    best_str = None
+    best_int = -1
+    for v in values:
+        if not v:
+            continue
+        s = str(v).strip()
+        if not s:
+            continue
+        if s.isdigit():
+            n = int(s)
+            if n > best_int:
+                best_int = n
+                best_str = s
+        elif best_str is None:
+            best_str = s
+    return best_str
+
+
+def _unique_mbox_path(folder: Path, stamp: str) -> Path:
+    candidate = folder / f"{stamp}.mbox"
+    n = 2
+    while candidate.exists():
+        candidate = folder / f"{stamp}_{n:03d}.mbox"
+        n += 1
+    return candidate
+
+
+def gmail(out: Path, config: dict | None = None, *, checkpoints: dict | None = None,
+          created_files: list | None = None) -> dict | None:
+    state = load_gmail_state()
+    accounts = state["accounts"]
+    if not accounts:
+        return None
+    client = load_google_client(None, config)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    total_messages = 0
+    local_files: list[Path] = []
+    local_checkpoints: dict[str, dict] = {}
+    try:
+        for address in sorted(accounts):
+            acct = accounts[address] if isinstance(accounts[address], dict) else {}
+            refresh = keychain_get_gmail(address, config)
+            access = _refresh_access_token(client, refresh, config)
+            auth_header = {"Authorization": "Bearer " + access}
+
+            labels_resp = _http_json(f"{GMAIL_API}/labels", headers=auth_header, config=config) or {}
+            user_labels = {
+                str(lbl["id"]): str(lbl["name"])
+                for lbl in (labels_resp.get("labels") or [])
+                if isinstance(lbl, dict) and lbl.get("id") and lbl.get("name")
+            }
+
+            pending = acct.get("pending_ids")
+            if isinstance(pending, list) and pending:
+                all_ids = [str(x) for x in pending if x]
+                target_history_id = acct.get("target_history_id") or acct.get("history_id")
+            elif acct.get("history_id"):
+                hist = _list_history_added(auth_header, str(acct["history_id"]), config)
+                if hist is None:  # HTTP 404: historyId expired -> fall back to last_date - 1 day
+                    all_ids, target_history_id = _list_messages_after(auth_header, _fallback_since(acct), config)
+                else:
+                    all_ids, target_history_id = hist
+            else:
+                since_date = acct.get("since") or _validate_since(None, config)
+                all_ids, target_history_id = _list_messages_after(auth_header, since_date, config)
+
+            batch_ids = all_ids[:GMAIL_CAP]
+            remaining_ids = all_ids[GMAIL_CAP:]
+
+            chunks: list[bytes] = []
+            max_ts = 0
+            max_msg_hist: str | None = None
+            for idx, mid in enumerate(batch_ids):
+                if idx > 0 and GMAIL_PAUSE > 0:
+                    time.sleep(GMAIL_PAUSE)
+                encoded_mid = urllib.parse.quote(mid, safe="")
+                item = _http_json(f"{GMAIL_API}/messages/{encoded_mid}?format=raw",
+                                  headers=auth_header, config=config, allow_404=True)
+                if item is None:  # deleted between list and get
+                    continue
+                raw_b64 = item.get("raw")
+                if not isinstance(raw_b64, str) or not raw_b64:
+                    continue
+                padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+                raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+                entry, internal_ts = format_mbox_entry(item, raw_bytes, user_labels)
+                chunks.append(entry)
+                if internal_ts > max_ts:
+                    max_ts = internal_ts
+                if item.get("historyId") is not None:
+                    max_msg_hist = _max_history_id(max_msg_hist, str(item["historyId"]))
+
+            if chunks:
+                folder = out / "gmail" / account_slug(address)
+                folder.mkdir(parents=True, exist_ok=True)
+                target = _unique_mbox_path(folder, stamp)
+                tmp = target.with_name(target.name + ".tmp")
+                tmp.write_bytes(b"".join(chunks))
+                os.replace(tmp, target)
+                local_files.append(target)
+                total_messages += len(chunks)
+
+            prev_date = acct.get("last_date") if isinstance(acct.get("last_date"), str) else None
+            if max_ts > 0:
+                batch_date = datetime.fromtimestamp(max_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+                last_date = max(prev_date, batch_date) if prev_date else batch_date
+            else:
+                last_date = prev_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+            next_acct = {"since": acct.get("since") or _validate_since(None, config), "last_date": last_date}
+            if remaining_ids:
+                next_acct["history_id"] = acct.get("history_id")
+                next_acct["pending_ids"] = remaining_ids
+                next_acct["target_history_id"] = _max_history_id(target_history_id, max_msg_hist)
+            else:
+                next_acct["history_id"] = _max_history_id(acct.get("history_id"), target_history_id, max_msg_hist)
+            local_checkpoints[address] = next_acct
+    except BaseException:
+        for path in local_files:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+
+    if created_files is not None:
+        created_files.extend(local_files)
+    if checkpoints is not None:
+        checkpoints.update(local_checkpoints)
+    return {"ok": True, "accounts": len(accounts), "messages": total_messages}
+
+
 # --- sending --------------------------------------------------------------------------------
 
 
@@ -451,13 +1154,26 @@ def send(config: dict, out: Path, manifest: dict) -> None:
         raise Problem(say("send_failed", config, host=host, reason=(done.stderr or "").strip()[-120:]))
 
 
-def collect(config: dict, out: Path = OUT) -> dict:
+def collect(config: dict, out: Path = OUT, *, checkpoints: dict | None = None,
+            created_files: list | None = None) -> dict:
     """Read every source turned on; one that fails does not stop the others."""
     manifest = {"version": VERSION, "sent_at": int(time.time()), "sources": {}, "errors": {}}
-    readers = {"whatsapp": whatsapp, "signal": signal}
-    for name in config.get("sources") or SOURCES:
+    readers = {
+        "whatsapp": whatsapp,
+        "signal": signal,
+        "gmail": lambda dst, config=None: gmail(dst, config=config, checkpoints=checkpoints,
+                                                created_files=created_files),
+    }
+    chosen = list(config.get("sources") or SOURCES)
+    if "gmail" not in chosen and load_gmail_state()["accounts"]:
+        chosen.append("gmail")
+    for name in chosen:
+        if name not in readers:
+            continue
         try:
-            manifest["sources"][name] = readers[name](out, config=config)
+            result = readers[name](out, config=config)
+            if result is not None:
+                manifest["sources"][name] = result
         except Problem as exc:
             manifest["errors"][name] = str(exc)[:200]
             print(exc)
@@ -475,17 +1191,28 @@ def run(config: dict) -> int:
     except BlockingIOError:
         print(say("busy", config))
         return 0
+    created_files: list[Path] = []
     try:
-        manifest = collect(config)
+        checkpoints: dict[str, dict] = {}
+        manifest = collect(config, OUT, checkpoints=checkpoints, created_files=created_files)
         for name, info in manifest["sources"].items():
-            print(say("wa_ok" if name == "whatsapp" else "signal_ok", config,
-                      **{k: v for k, v in info.items() if k != "ok"}))
+            print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
         parts = sorted(manifest["sources"])
         if not parts:
             print(say("nothing", config))
             log("nada para enviar; erros: " + ", ".join(sorted(manifest["errors"])))
             return 1
-        send(config, OUT, manifest)
+        try:
+            send(config, OUT, manifest)
+        except BaseException:
+            for path in created_files:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            raise
+        if checkpoints:
+            save_gmail_checkpoints(checkpoints)
         print(say("sent", config, host=config["host"], parts=", ".join(parts)))
         log("enviado: " + ", ".join(f"{n} {manifest['sources'][n].get('messages', 0)} msgs" for n in parts)
             + ("; erros: " + ", ".join(sorted(manifest["errors"])) if manifest["errors"] else ""))
@@ -554,7 +1281,7 @@ def check(config: dict) -> int:
     with tempfile.TemporaryDirectory(prefix="contacts-relay-check-") as tmp:
         manifest = collect(config or {"sources": list(SOURCES)}, Path(tmp))
     for name, info in manifest["sources"].items():
-        print(say("wa_ok" if name == "whatsapp" else "signal_ok", config, **{k: v for k, v in info.items() if k != "ok"}))
+        print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
     problems += len(manifest["errors"])
     return 1 if problems else 0
 
@@ -567,8 +1294,15 @@ def main(argv=None) -> int:
     i.add_argument("--dest", required=True, help="absolute path of its sources/relay folder")
     i.add_argument("--rrsync", default="/usr/bin/rrsync", help="rrsync's path on that machine")
     i.add_argument("--every-hours", type=float, default=4)
-    i.add_argument("--sources", default=",".join(SOURCES), help="whatsapp,signal")
+    i.add_argument("--sources", default=",".join(SOURCES), help="whatsapp,signal,gmail")
     i.add_argument("--lang", choices=("pt", "en"), default=None)
+    gl = sub.add_parser("gmail-login")
+    gl.add_argument("--client", type=Path, default=None, help="path to Google OAuth Desktop client JSON")
+    gl.add_argument("--since", default=None, help="first sync start date (YYYY-MM-DD; default: 30 days back)")
+    gl.add_argument("--lang", choices=("pt", "en"), default=None)
+    go = sub.add_parser("gmail-logout")
+    go.add_argument("address", help="Gmail address to remove from Keychain and relay")
+    go.add_argument("--lang", choices=("pt", "en"), default=None)
     sub.add_parser("run")
     sub.add_parser("check")
     sub.add_parser("uninstall")
@@ -578,6 +1312,24 @@ def main(argv=None) -> int:
         install(args.host, args.dest, args.rrsync, args.every_hours, sources, args.lang)
         return 0
     config = load_config()
+    if getattr(args, "lang", None):
+        config = {**config, "lang": args.lang}
+    if args.cmd == "gmail-login":
+        try:
+            gmail_login(args.client, args.since, config)
+            return 0
+        except Problem as exc:
+            print(exc)
+            log(str(exc)[:200])
+            return 1
+    if args.cmd == "gmail-logout":
+        try:
+            gmail_logout(args.address, config)
+            return 0
+        except Problem as exc:
+            print(exc)
+            log(str(exc)[:200])
+            return 1
     if args.cmd == "check":
         return check(config)
     if not config.get("host"):
