@@ -4,7 +4,7 @@
 // (5) how two people close to the owner relate to each other, where the system is in doubt.
 import {
   $, ago, api, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, empty, hashQuery, html, icon, monthYear, mount, N_, num, pct,
-  renderMsg, ROLE_LABEL, ROLES, score, setBadge, SOURCE_LABEL, t, tHtml, tn, toast, tx, unavailable, vocab,
+  renderMsg, ROLE_LABEL, ROLES, score, setBadge, SOURCE_LABEL, t, tempChip, tHtml, tn, toast, tx, unavailable, vocab,
 } from "../lib.js";
 import { personAvatar, profileLinks, reviewGlance, workLines } from "../context.js";
 import { avatar } from "./people.js";
@@ -644,7 +644,7 @@ function mergedCard(it) {
     : t("juntadas porque: {why}", { why: whyText });
   return html`<section class="card merged-card ${doubt ? "merged-doubt" : ""}" data-key="${it.key}">
     <div class="spread"><span>${avatar(it.name, null, "", it)} <a href="#/p/${it.uid}"><strong>${it.name || t("(sem nome)")}</strong></a>
-      ${it.circle ? html` <span class="chip" data-circle="${it.circle}" title="${CIRCLE_HINT[it.circle] || ""}"><i class="dot r-none"></i>${CIRCLE_LABEL[it.circle] || it.circle}</span>` : ""}
+      ${it.circle ? html` ${tempChip(it.circle, { dataAttr: true })}` : ""}
       ${doubt ? html` <span class="flag warn" data-calib-doubt title="${calReason || t("a calibração nas suas decisões acha provável serem pessoas diferentes")}">${icon("alert")}${t("calibração duvida · provav. diferentes")}</span>` : ""}
       <span class="tag-note">${whyLine}</span></span>
       <a class="small" href="#/p/${it.uid}">${t("abrir dossiê")} ${icon("arrowRight")}</a></div>

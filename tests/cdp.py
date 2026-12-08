@@ -158,7 +158,7 @@ class Browser:
     def screenshot(self, path: Path, full: bool = True) -> None:
         params = {"format": "png", "captureBeyondViewport": full}
         if full:
-            size = self.run("({w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight})")
+            size = self.run("({w: Math.max(window.innerWidth, document.documentElement.scrollWidth), h: document.documentElement.scrollHeight})")
             params["clip"] = {"x": 0, "y": 0, "width": size["w"], "height": size["h"], "scale": 1}
         Path(path).write_bytes(base64.b64decode(self.call("Page.captureScreenshot", **params)["data"]))
 

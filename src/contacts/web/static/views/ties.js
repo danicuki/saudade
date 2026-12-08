@@ -348,7 +348,8 @@ export async function render(el, _params, ctx) {
 
     function readColors() {
       colors = { surface: cssVar("--surface"), text: cssVar("--text"), text2: cssVar("--text-2"), muted: cssVar("--muted"),
-        accent: cssVar("--accent"), rest: cssVar("--r-conhecido"), edge: cssVar("--text-2") };
+        accent: cssVar("--accent"), rest: cssVar("--r-conhecido"), edge: cssVar("--text-2"),
+        font: cssVar("--font-sans") || "sans-serif" };
       for (let i = 1; i <= PALETTE; i++) colors[i] = cssVar(`--k-${i}`);
     }
 
@@ -457,7 +458,7 @@ export async function render(el, _params, ctx) {
       if (focus && focus.size <= 40) [...focus].sort((a, b) => (byUid.get(b)?.today || 0) - (byUid.get(a)?.today || 0)).forEach((u) => named.add(u));
       labelled.forEach((u) => named.add(u));
       const taken = [];
-      g.font = "500 11.5px system-ui, sans-serif";
+      g.font = `500 11.5px ${colors.font}`;
       g.textAlign = "center";
       g.textBaseline = "top";
       g.lineJoin = "round";

@@ -3,7 +3,7 @@
 // answer one at a time (S yes, N no, → skip), the people already in it, and someone added by
 // name. What is decided leaves the screen at once, with "Desfazer".
 import {
-  $, ApiError, ago, api, CHANNEL_LABEL, debounce, empty, html, icon, mount, num, score, t, timestamp, tn, toast,
+  $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, mount, num, pageTitle, score, t, timestamp, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 import { avatar } from "./people.js";
@@ -135,7 +135,7 @@ async function one(el, id, ctx) {
   let found = [];   // people found by name, to add
 
   function draw() {
-    document.title = `${d.name} · ${t("Contatos")}`;
+    document.title = pageTitle(d.name);
     mount(el, html`<div class="page">
       <a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
       <div class="page-head"><div><h1>${d.name}</h1>
@@ -364,6 +364,6 @@ async function one(el, id, ctx) {
   return () => {
     unbindDrawer();
     document.removeEventListener("keydown", keys);
-    document.title = t("Contatos");
+    document.title = BRAND;
   };
 }

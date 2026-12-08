@@ -3,7 +3,7 @@
 // organisations that hold the same people (circles.py). A big one is split into sub-circles (its
 // groups, its teams). The owner renames or hides each one; that is kept.
 import { attachCircleYearsChart, circleYearsChart } from "../charts.js";
-import { $, $$, ago, api, ApiError, bar, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, runningJob, score, t, tHtml, tn, toast } from "../lib.js";
+import { $, $$, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 import { avatar, batchBarHtml, batchToastLabel, closeRoleMenu, handleQuickDnc, openRoleMenu, rowActionsHtml } from "./people.js";
 import { copyEmails, downloadCsv } from "./ask.js";
@@ -45,8 +45,8 @@ function sourceChip(s) {
 function meta(c) {
   return html`<span>${tn(c.size, "{n} pessoa", "{n} pessoas")}</span><span>${period(c)}</span>${c.n_sub
     ? html`<span>${tn(c.n_sub, "{n} subcírculo", "{n} subcírculos")}</span>` : ""}${c.n_close
-    ? html`<span class="close-n">${tn(c.n_close, "{n} próxima hoje", "{n} próximas hoje")}</span>`
-    : c.n_present ? html`<span>${tn(c.n_present, "{n} presente hoje", "{n} presentes hoje")}</span>` : html`<span class="muted">${t("ninguém próximo hoje")}</span>`}`;
+    ? html`<span class="close-n temp-inline temp-proximos"><i class="dot temp-dot temp-proximos"></i>${tn(c.n_close, "{n} próxima hoje", "{n} próximas hoje")}</span>`
+    : c.n_present ? html`<span class="present-n temp-inline temp-presentes"><i class="dot temp-dot temp-presentes"></i>${tn(c.n_present, "{n} presente hoje", "{n} presentes hoje")}</span>` : html`<span class="muted">${t("ninguém próximo hoje")}</span>`}`;
 }
 
 function nameForm(c) {
@@ -199,7 +199,7 @@ function memberRow(p, isSelected = false) {
   return html`<tr data-uid="${p.uid}" class="${isSelected ? "row-selected" : ""}">
     <td class="col-check"><input type="checkbox" class="row-check" data-check="${p.uid}" ${isSelected ? "checked" : ""} aria-label="${t("Selecionar {name}", { name: p.name || t("pessoa") })}"></td>
     <td><div class="person-cell">${avatar(p.name, p.main_role, "", p)}<div><div class="name"><a href="#/p/${p.uid}">${p.name || html`<span class="muted">${t("(sem nome)")}</span>`}</a>${p.dnc ? html` <span class="flag bad" title="${p.shut_reason || t("marcado por você como não contatar")}">${icon("ban")}${t("não contatar")}</span>` : ""}</div></div></div></td>
-    <td><span class="score">${bar(p.today ?? 0, 100)}<b>${score(p.today)}</b></span></td>
+    <td><span class="score">${tempBar(p.today, p.peak, p.circle)}<b>${score(p.today)}</b></span></td>
     <td class="num">${p.peak != null ? html`<b>${score(p.peak)}</b> <span class="muted">${p.peak_year || ""}</span>` : html`<span class="muted">–</span>`}</td>
     <td class="col-act-cell" title="${date(p.last)}">${p.last ? ago(p.last) : html`<span class="muted">–</span>`}${rowActionsHtml(p, { circle: true })}</td>
   </tr>`;
@@ -269,7 +269,7 @@ async function renderOne(el, key, ctx) {
   let chartCleanup = null;
   const selected = new Set();
   let lastCheckedIdx = null;
-  document.title = `${nameOf(c)} · ${t("Contatos")}`;
+  document.title = pageTitle(nameOf(c));
 
   function memberSets() {
     const filtered = selectedYear != null
@@ -426,7 +426,7 @@ async function renderOne(el, key, ctx) {
           </div>
           <div class="figures">
             <span class="k">${t("pessoas")}</span><span class="k">${t("período")}</span><span class="k">${t("próximas hoje")}</span><span class="k">${t("presentes hoje")}</span>
-            <span class="v">${num(c.size)}</span><span class="v">${period(c)}</span><span class="v">${num(c.n_close)}</span><span class="v">${num(c.n_present)}</span>
+            <span class="v">${num(c.size)}</span><span class="v">${period(c)}</span><span class="v ${c.n_close ? "temp-inline temp-proximos" : ""}">${num(c.n_close)}</span><span class="v ${c.n_present ? "temp-inline temp-presentes" : ""}">${num(c.n_present)}</span>
           </div>
         </div>
         ${chart ? html`<div class="chart-wrap circle-years-chart" id="circle-years">${chart.svg}</div>` : ""}
@@ -647,7 +647,7 @@ async function renderOne(el, key, ctx) {
     try {
       Object.assign(c, await save(c.key, { name: form.elements.name.value }));
       editing = false;
-      document.title = `${nameOf(c)} · ${t("Contatos")}`;
+      document.title = pageTitle(nameOf(c));
       draw();
     } catch (err) { toast(err.message, "bad"); }
   });
@@ -657,7 +657,7 @@ async function renderOne(el, key, ctx) {
     unbindDrawer();
     document.removeEventListener("keydown", onDocKey);
     window.removeEventListener("person-changed", onPersonChanged);
-    document.title = t("Contatos");
+    document.title = BRAND;
   };
 }
 

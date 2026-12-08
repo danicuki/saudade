@@ -3,9 +3,9 @@
 import { attachYearsTooltip, yearsChart } from "../charts.js";
 import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../context.js";
 import {
-  $, ago, api, ApiError, bar, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
-  icon, join, languageName, mount, N_, num, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
-  statusBadge, t, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
+  $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
+  icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
+  statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
 
@@ -87,7 +87,7 @@ function header(d, isDrawer = false) {
   return html`<section class="card">
     ${isDrawer ? "" : html`<a class="back" href="${back.hash}">${icon("arrowLeft")}${back.label}</a>`}
     <div class="dossier-head" ${isDrawer ? "" : html`style="margin-top:10px"`}>
-      ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo }, d.name, main, isDrawer ? "lg" : "xl")}
+      ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo, circle, today: c?.today, peak: c?.peak }, d.name, main, isDrawer ? "lg" : "xl")}
       <div class="who">
         <h1>${d.name || t("(sem nome)")}</h1>
         ${d.aliases?.length ? html`<p class="aliases">${t("também: {aliases}", { aliases: d.aliases.join(" · ") })}</p>` : ""}
@@ -95,7 +95,7 @@ function header(d, isDrawer = false) {
         ${whatItems.length ? html`<p class="what">${whatItems}</p>` : ""}
         ${profLinks}
         <div class="chips">
-          ${circle ? html`<span class="chip" title="${CIRCLE_HINT[circle]}"><i class="dot r-none"></i>${CIRCLE_LABEL[circle]}</span>` : ""}
+          ${circle ? tempChip(circle) : ""}
           ${(d.roles || []).map((r) => roleChip(r))}
           ${relationChips(d)}
           ${flags}
@@ -458,7 +458,7 @@ function relChip(r) {
 
 /** The chips of one pair. `key` names the pair for the click handler; the owner's word is "on".
  *  Shared with Review > Relations. */
-export function relPicker(rel, groups, key, open = false) {
+export function relPicker(rel, groups, key, open = false, { quiet = false } = {}) {
   const mine = rel?.band === "dono" ? rel.relation : null;
   const shown = rel?.suggest?.length
     ? [...rel.suggest]
@@ -468,8 +468,12 @@ export function relPicker(rel, groups, key, open = false) {
     data-key="${key}" aria-pressed="${c.relation === mine}" title="${c.relation === mine
       ? t("sua resposta: clique para desfazer")
       : c.hint ? t("{hint} · clique para marcar", { hint: renderMsg(c.hint) }) : t("clique para marcar")}">${c.relation === mine ? icon("check") : ""}${c.label}</button>`;
-  return html`<span class="rel-picker" data-key="${key}">${shown.map(chip)}<button type="button" class="rel-opt more" data-more="${key}"
-      aria-expanded="${open}">${open ? t("menos") : t("mais…")}</button>
+  const inline = quiet ? shown.filter((c) => c.relation === mine) : shown;
+  const closedLabel = quiet ? (mine ? t("trocar…") : t("relação…")) : t("mais…");
+  const openLabel = t("menos");
+  return html`<span class="rel-picker${quiet ? " rel-picker-quiet" : ""}" data-key="${key}">${inline.map(chip)}<button type="button"
+      class="rel-opt more${quiet ? " rel-quiet" : ""}" data-more="${key}" data-open-label="${openLabel}" data-closed-label="${closedLabel}"
+      aria-expanded="${open}">${open ? openLabel : closedLabel}</button>
     <span class="rel-palette" ${open ? "" : "hidden"}>${(groups || []).map((g) => html`<span class="rel-group">${g.group
       ? html`<span class="k">${g.group}</span>` : ""}${(g.items || []).map(chip)}</span>`)}</span></span>`;
 }
@@ -480,10 +484,22 @@ export function relPickerClick(e, current) {
   if (!e.target.closest(".rel-picker")) return null;
   const more = e.target.closest("[data-more]");
   if (more) {
-    const palette = more.parentElement.querySelector(".rel-palette");
+    const picker = more.parentElement;
+    const palette = picker.querySelector(".rel-palette");
     const open = palette.hidden;
+    if (open) {
+      picker.closest(".list-plain")?.querySelectorAll(".rel-picker-quiet .rel-palette:not([hidden])").forEach((other) => {
+        if (other === palette) return;
+        other.hidden = true;
+        const btn = other.parentElement.querySelector("[data-more]");
+        if (btn) {
+          btn.textContent = btn.dataset.closedLabel || t("mais…");
+          btn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
     palette.hidden = !open;
-    more.textContent = open ? t("menos") : t("mais…");
+    more.textContent = open ? (more.dataset.openLabel || t("menos")) : (more.dataset.closedLabel || t("mais…"));
     more.setAttribute("aria-expanded", String(open));
     return { toggled: true };
   }
@@ -496,10 +512,10 @@ export function relPickerClick(e, current) {
 function mutualRow(m, close, rels) {
   const on = rels?.available;
   return html`<li class="${on ? "mutual" : ""}" data-mutual="${m.uid}">
-    <span class="who"><a href="#/p/${m.uid}">${m.name || t("(sem nome)")}</a>${m.today != null && m.today >= close ? html` <span class="flag">${t("próximo hoje")}</span>` : ""}
+    <span class="who"><a href="#/p/${m.uid}">${m.name || t("(sem nome)")}</a>${m.today != null && m.today >= close ? html` <span class="flag temp-chip temp-proximos">${t("próximo hoje")}</span>` : ""}
       ${on ? relChip(m.relation) : ""}${on && m.relation?.conflict ? html`<span class="rel-conflict" title="${t("as duas fichas desta pessoa foram juntadas; vale a mais recente")}">${renderMsg(m.relation.conflict)}</span>` : ""}</span>
     <span class="meta">${t("{n} em comum", { n: num(m.n_shared) })}</span>
-    ${on ? relPicker(m.relation, rels.choices, m.uid) : ""}</li>`;
+    ${on ? relPicker(m.relation, rels.choices, m.uid, false, { quiet: true }) : ""}</li>`;
 }
 
 /** Under the name: how this person relates to others, by the owner's word or likely ("cônjuge de …"). */
@@ -551,16 +567,18 @@ function askBox() {
   return html`<section class="card"><div class="card-head"><h2>${t("Pergunte sobre esta pessoa")}</h2><span class="hint">${t("no seu arquivo")}</span></div>
     <form id="ask-person-form" class="row" style="flex-wrap:nowrap"><input type="text" id="ask-person-q" maxlength="500" style="flex:1;min-width:0"
       placeholder="${t("Ex.: o que conversamos sobre a viagem?")}" aria-label="${t("Pergunta sobre esta pessoa")}">
-      <button class="btn sm primary" type="submit">${icon("search")}${t("Perguntar")}</button></form></section>`;
+      <button class="btn sm" type="submit">${icon("search")}${t("Perguntar")}</button></form></section>`;
 }
 
 function reach(d) {
   const list = (d.reach || []).filter((r) => r.link);
   if (!list.length && !d.web.shut && !d.web.dnc) return "";
-  return html`<section class="card">
-    <div class="card-head"><h2>${t("Como chegar")}</h2>${outOfContact(d) ? html`<span class="flag bad">${icon("ban")}${outOfContact(d)}</span>` : ""}</div>
-    ${list.length ? html`<div class="reach">${list.slice(0, 8).map((r) => html`<div class="row" style="flex-wrap:nowrap">
-      <a class="btn" style="flex:1;min-width:0" href="${r.link}" target="_blank" rel="noreferrer noopener" title="${renderMsg(r.why) || ""}">
+  const hasPending = Boolean(d.web.pending_apart || (d.web.pending_join || []).length);
+  const blocked = Boolean(outOfContact(d));
+  return html`<section class="card" id="reach-card">
+    <div class="card-head"><h2>${t("Como chegar")}</h2>${blocked ? html`<span class="flag bad">${icon("ban")}${outOfContact(d)}</span>` : ""}</div>
+    ${list.length ? html`<div class="reach">${list.slice(0, 8).map((r, idx) => html`<div class="row" style="flex-wrap:nowrap">
+      <a class="btn${idx === 0 && !blocked && !hasPending ? " primary" : ""}" style="flex:1;min-width:0" href="${r.link}" target="_blank" rel="noreferrer noopener" title="${renderMsg(r.why) || ""}">
         ${icon(r.channel)}<span class="what"><span>${CHANNEL_LABEL[r.channel] || r.channel}</span><small>${r.value}</small></span></a>
       <button class="btn ghost sm" data-copy="${r.value}" title="${t("copiar")}">${icon("copy")}</button></div>`)}</div>
       ${list[0]?.why ? html`<p class="tag-note" style="margin-top:8px">${t("Melhor canal: {why}", { why: renderMsg(list[0].why) })}</p>` : ""}`
@@ -656,7 +674,7 @@ function saidCard(d, draft, extraRoles = new Set(), pickerOpen = false) {
     ${kinBlock(d, draft)}
     <div class="row" style="margin-top:8px;justify-content:space-between">
       ${named(d) ? html`<button class="btn ghost sm" id="reset-roles" title="${t("apaga o que você disse sobre os papéis")}">${t("voltar ao palpite do modelo")}</button>` : html`<span></span>`}
-      <button class="btn ${shown.length ? "primary" : "ghost"} sm" id="save-roles" ${canSave(d, draft) ? "" : "disabled"}>${!Object.keys(draft).length
+      <button class="btn ${!shown.length ? "ghost" : sorted(draft) !== sorted(startingRoles(d)) ? "primary" : ""} sm" id="save-roles" ${canSave(d, draft) ? "" : "disabled"}>${!Object.keys(draft).length
         ? (shown.length ? t("Salvar: nenhum destes") : t("Salvar: nenhum papel"))
         : guessed && sorted(draft) === sorted(startingRoles(d)) ? t("Confirmar papéis") : t("Salvar papéis")}</button>
     </div>
@@ -733,6 +751,7 @@ function topicsAndFacts(d) {
       <ul class="list-plain">${wrong.map((f) => html`<li><span>${FIELD_LABEL[f.field] || f.field}: ${f.value} <span class="src">${SOURCE_LABEL[f.source] || f.source}</span></span>
         <button class="btn ghost sm" data-unwrong="${f.ref}">${t("não está errado")}</button></li>`)}</ul></details>` : ""}
   </section>` : "";
+  if (tCard && fCard) return html`<div class="grid cols-2">${tCard}${fCard}</div>`;
   return html`${tCard}${fCard}`;
 }
 
@@ -774,7 +793,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       history.replaceState(null, "", `#/p/${uid}`);
       window.dispatchEvent(new Event("rehash"));
     }
-    document.title = t("{name} · Contatos", { name: d.name || t("Pessoa") });
+    document.title = pageTitle(d.name || t("Pessoa"));
   }
   // Unsaved roles and note survive a re-render (another save, a toggle) until saved.
   let draft = { ...(unsaved.get(uid)?.roles || startingRoles(d)) };
@@ -800,18 +819,26 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     curve: d.rhythm?.curve,
   });
 
+  const reachCard = reach(d);
+  const askCard = d.is_me ? "" : askBox();
   mount(el, html`<div class="page${isDrawer ? " drawer-page" : ""}">
     ${header(d, isDrawer)}
     ${d.web.partial ? html`<p class="tag-note">${t("Dossiê básico: o módulo do dossiê completo não está disponível agora.")}</p>` : ""}
-    <div class="stack person-edit">
+    <div class="person-reach-grid">
+      ${reachCard}
+      <div class="stack reach-conv"><div id="recent-wrap"></div>${askCard}</div>
+    </div>
+    ${story(d)}
+    ${timeline(d, chart)}
+    ${topicsAndFacts(d)}
+    <div class="person-who-grid">
       <div id="said-wrap">${saidCard(d, draft, extraRoles, pickerOpen)}</div>
-      <div id="lists-wrap">${listsCard(d)}</div>
-      <div id="ident-wrap">${identities(d)}</div>
+      ${actionsCard(d)}
     </div>
-    <div class="grid cols-main">
-      <div class="stack">${story(d)}${timeline(d, chart)}<div id="recent-wrap"></div>${groupsAndMutual(d, close)}${socialAndMerge(d)}</div>
-      <div class="stack" id="side">${reach(d)}${d.is_me ? "" : askBox()}${actionsCard(d)}${topicsAndFacts(d)}</div>
-    </div>
+    <div id="ident-wrap">${identities(d)}</div>
+    <div id="lists-wrap">${listsCard(d)}</div>
+    ${groupsAndMutual(d, close)}
+    ${socialAndMerge(d)}
   </div>`);
   const typed = unsaved.get(uid)?.note;
   const noteEl = $("#note", el);
@@ -1231,5 +1258,5 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       toast(err.message, "bad");
     }
   });
-  return () => { alive = false; cleanups.forEach((f) => f()); if (!isDrawer) document.title = t("Contatos"); };
+  return () => { alive = false; cleanups.forEach((f) => f()); if (!isDrawer) document.title = BRAND; };
 }

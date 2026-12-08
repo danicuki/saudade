@@ -106,6 +106,13 @@ export function yearsChart(timeline, { peakFrom, peakTo, curve } = {}) {
     }
   }
   const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
+  const cx = (i) => L + i * band + band / 2;
+  const ticks = new Set([0, rows.length - 1]);
+  rows.forEach((r, i) => {
+    if (r.year % every !== 0) return;
+    if ([...ticks].some((j) => Math.abs(cx(i) - cx(j)) < 38)) return;
+    ticks.add(i);
+  });
   rows.forEach((r, i) => {
     const x = L + i * band + (band - bw) / 2;
     let base = H - B;
@@ -120,10 +127,8 @@ export function yearsChart(timeline, { peakFrom, peakTo, curve } = {}) {
         : `<rect class="${cls}" x="${x}" y="${yTop + gap}" width="${bw}" height="${Math.max(0, h - gap)}"/>`;
       base = yTop;
     });
-    // First and last year always; the round years in between unless they would touch those two.
-    const gap = every > 2 ? 2 : 1;
-    if (i === 0 || i === rows.length - 1 || (r.year % every === 0 && i >= gap && rows.length - 1 - i >= gap)) {
-      out += `<text x="${L + i * band + band / 2}" y="${H - 6}" text-anchor="middle">${r.year}</text>`;
+    if (ticks.has(i)) {
+      out += `<text x="${cx(i)}" y="${H - 6}" text-anchor="middle">${r.year}</text>`;
     }
   });
   if (hasCurve) {

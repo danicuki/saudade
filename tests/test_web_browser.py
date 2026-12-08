@@ -48,6 +48,9 @@ def app(tmp_path_factory):
     browser = cdp.Browser(1280, 900)
     browser.go(f"{base}/?t={srv.key}")   # the address the terminal shows: the key becomes a cookie
     browser.wait("document.querySelector('#view .page')")
+    # Home's "who to reconnect with" arrives after the page; its first run fills the dossier's
+    # interaction cache, so let it land before a test writes to the database directly.
+    browser.wait("!document.querySelector('#home-reconnect-slot')")
     try:
         yield browser, base, srv.key
     finally:
@@ -294,7 +297,8 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     foot = browser.run("document.querySelector('#side-foot').textContent")
     assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
     assert browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').getAttribute('aria-pressed')") == "true"
-    assert browser.run("document.title") == "Contacts" and browser.run("location.hash") == "#/pessoas"
+    assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
+    assert browser.run("document.title") == "People · Saudade" and browser.run("location.hash") == "#/pessoas"
     browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")   # the preference was saved
 
     browser.run("window.__beforeReload = true; location.reload()")
@@ -310,7 +314,8 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
 
     click(browser, '.lang-switch [data-lang="pt"]')
     browser.wait("document.documentElement.lang === 'pt-BR'")
-    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"] and browser.run("document.title") == "Contatos"
+    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"] and browser.run("document.title") == "Saudade"
+    assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
     assert "Comentar" in browser.run("document.querySelector('#side-foot').textContent")
     browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
     assert browser.run("window.__errors") == []
@@ -1841,7 +1846,7 @@ def test_people_dossier_and_review_render_in_english(app):
         browser.wait(f"location.hash === '#/p/{uid}' && document.querySelector('#view a.back')")
         assert browser.run("JSON.parse(sessionStorage.getItem('voltar') || '{}').label") == "Pessoas"
         assert browser.run("document.querySelector('#view a.back').textContent.trim()") == "People"
-        assert browser.run("document.title").endswith("· Contacts")
+        assert browser.run("document.title").endswith("· Saudade")
         dossier_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Over the years", "Identities", "Who they are to you", "Do not contact", "What it is", "Ask about this person"):
             assert expected in dossier_text, expected
@@ -2002,7 +2007,7 @@ def test_home_and_visualizations_render_in_english(app):
         circle_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("What defines this circle", "View as graph", "Last contact"):
             assert expected in circle_text, expected
-        assert browser.run("document.title").endswith("· Contacts")
+        assert browser.run("document.title").endswith("· Saudade")
 
         # Companies (list and detail)
         show(browser, "#/empresas", "document.querySelector('table.orgs tbody tr')")
@@ -2584,4 +2589,286 @@ def test_person_photos_appear_with_ring_and_fall_back_to_initials_without_layout
         con.commit()
         con.close()
         api(browser, "/api/preferencias", {"values": {"show_photos": True}})
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_mobile_390_no_horizontal_scroll_and_sources_ticks(app):
+    """At 390 px, Home, People, Person, Circles, and Review fit without horizontal scroll,
+    and the Sources coverage axis year ticks never overlap."""
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+    rows = api(browser, "/api/people?size=40&circle=ranking")["rows"]
+    uid = rows[0]["uid"]
+    browser.run("window.__errors = []")
+    try:
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=900, deviceScaleFactor=1, mobile=False)
+        targets = [
+            ("#/", "document.querySelector('#view .page')"),
+            ("#/pessoas", "document.querySelector('table.data tbody tr')"),
+            (f"#/p/{uid}", "document.querySelector('.dossier-head h1')"),
+            ("#/circulos", "document.querySelector('.circle-card')"),
+            ("#/revisar/duplicatas", "document.querySelector('[data-same], #body .empty')"),
+            ("#/revisar/papeis", "document.querySelector('.role-card, #body .empty')"),
+            ("#/revisar/juncoes", "document.querySelector('.merged-card, #body .empty')"),
+            ("#/revisar/relacoes", "document.querySelector('#deduce, #body .empty')"),
+        ]
+        for hash_, ready in targets:
+            show(browser, hash_, ready)
+            dims = browser.run("({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
+            assert dims["sw"] <= dims["iw"], f"{hash_}: scrollWidth {dims['sw']} > innerWidth {dims['iw']}"
+
+        # On Home at 390 px, visible axis ticks in the Sources chart must have positive horizontal separation.
+        show(browser, "#/", "document.querySelector('.coverage .axis')")
+        ticks = browser.run("""(() => {
+            const els = [...document.querySelectorAll('.coverage .axis > span')].filter(s => s.offsetParent !== null);
+            return els.map(s => { const r = s.getBoundingClientRect(); return {t: s.textContent, l: r.left, r: r.right}; });
+        })()""")
+        assert len(ticks) >= 2
+        for a, b in zip(ticks, ticks[1:]):
+            assert b["l"] > a["r"] + 4, f"overlapping ticks: {a} vs {b}"
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_brand_people_filters_mutual_quiet_picker_and_touch_targets(app):
+    """Brand is Saudade everywhere; People labels its two filter groups and keeps Last contact on one line;
+    Person hides repeated mutual relation button rows behind one quiet control and gives Facts buttons >=24x24px."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    show(browser, "#/", "document.querySelector('#view .page')")
+    assert browser.run("document.title") == "Saudade"
+    assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
+
+    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    assert browser.run("document.title") == "Pessoas · Saudade"
+    filter_info = browser.run("""(() => {
+        const vLabel = document.querySelector('#saved-views .filter-group-label')?.textContent.trim();
+        const cLabel = document.querySelector('#circle-chips .filter-group-label')?.textContent.trim();
+        const cells = [...document.querySelectorAll('table.data td.col-last')];
+        const allNowrap = cells.length > 0 && cells.every(td => getComputedStyle(td).whiteSpace === 'nowrap');
+        return {vLabel, cLabel, allNowrap};
+    })()""")
+    assert filter_info["vLabel"] and filter_info["cLabel"] and filter_info["vLabel"] != filter_info["cLabel"]
+    assert filter_info["allNowrap"] is True
+
+    # Find a person with mutual contacts and facts to verify quiet picker and >=24x24px touch targets.
+    rows = api(browser, "/api/people?size=80&circle=ranking")["rows"]
+    rich_uid = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        if len(d.get("mutual") or []) >= 2 and any(f.get("source") != "owner" for f in (d.get("facts") or [])):
+            rich_uid = r["uid"]
+            break
+    assert rich_uid
+    show(browser, f"#/p/{rich_uid}", "document.querySelector('li[data-mutual]')")
+    assert browser.run("document.title").endswith("· Saudade")
+
+    mutual_info = browser.run("""(() => {
+        const items = [...document.querySelectorAll('li[data-mutual]')];
+        const visiblePicks = items.flatMap(li => [...li.querySelectorAll('[data-pick]')].filter(b => b.offsetParent !== null && !b.classList.contains('on')));
+        const triggers = items.map(li => li.querySelector('[data-more]')).filter(Boolean);
+        return {rows: items.length, visibleUnpicked: visiblePicks.length, triggers: triggers.length};
+    })()""")
+    assert mutual_info["rows"] >= 2
+    assert mutual_info["visibleUnpicked"] == 0
+    assert mutual_info["triggers"] == mutual_info["rows"]
+
+    # Clicking a quiet trigger opens choices only for that person; clicking the next closes the first.
+    browser.run("document.querySelectorAll('li[data-mutual] [data-more]')[0].click()")
+    assert browser.run("document.querySelectorAll('li[data-mutual] .rel-palette:not([hidden])').length") == 1
+    browser.run("document.querySelectorAll('li[data-mutual] [data-more]')[1].click()")
+    assert browser.run("document.querySelectorAll('li[data-mutual] .rel-palette:not([hidden])').length") == 1
+
+    # Facts right/wrong icon buttons meet >=24x24px hit area with spacing (WCAG 2.5.8).
+    fb_boxes = browser.run("""(() => {
+        const groups = [...document.querySelectorAll('dl.facts .fb')];
+        return groups.map(g => [...g.querySelectorAll('button')].map(b => {
+            const r = b.getBoundingClientRect();
+            return {w: r.width, h: r.height, l: r.left, r: r.right};
+        }));
+    })()""")
+    assert len(fb_boxes) >= 1
+    for btns in fb_boxes:
+        assert len(btns) == 2
+        for b in btns:
+            assert b["w"] >= 24 and b["h"] >= 24, b
+        assert btns[1]["l"] >= btns[0]["r"] + 2
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_design_system_bundled_fonts_tabular_nums_and_temperature_scale(app):
+    """Bundled SIL OFL woff2 fonts load from 'self' with tabular numerals, the Saudade mark renders,
+    and the 5-step relationship temperature scale appears consistently on avatars, People, Person, Map, and Circles."""
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+    browser.run("window.__errors = []")
+
+    # Verify woff2 endpoints serve font/woff2 locally and @font-face loads both families with working tnum.
+    font_check = browser.run("""(async () => {
+        const r1 = await fetch('/static/fonts/PlusJakartaSans-Variable.woff2');
+        const r2 = await fetch('/static/fonts/Lora-Variable.woff2');
+        const iconRes = await fetch('/static/icon.svg');
+        await document.fonts.ready;
+        const probe = (txt) => {
+            const s = document.createElement('span');
+            s.className = 'num';
+            s.style.cssText = 'position:fixed;left:-9999px;font-family:var(--font-sans);font-size:16px';
+            s.textContent = txt;
+            document.body.append(s);
+            const w = s.getBoundingClientRect().width;
+            s.remove();
+            return w;
+        };
+        const w1 = probe('1111');
+        const w8 = probe('8888');
+        const accentProbe = probe('São Paulo · Nápoles · Coração');
+        return {
+            ct1: r1.headers.get('content-type'),
+            ct2: r2.headers.get('content-type'),
+            iconOk: iconRes.ok,
+            hasMarkCore: !!document.querySelector('.brand-mark .mark-core'),
+            sansLoaded: document.fonts.check('14px "Plus Jakarta Sans"'),
+            serifLoaded: document.fonts.check('600 24px "Lora"'),
+            tnumDiff: Math.abs(w8 - w1),
+            accentWidth: accentProbe,
+            railBg: getComputedStyle(document.querySelector('.side')).backgroundColor,
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+        };
+    })()""")
+    assert font_check["ct1"] == "font/woff2" and font_check["ct2"] == "font/woff2"
+    assert font_check["iconOk"] is True and font_check["hasMarkCore"] is True
+    assert font_check["sansLoaded"] is True and font_check["serifLoaded"] is True
+    assert font_check["tnumDiff"] < 0.5
+    assert font_check["accentWidth"] > 50
+    assert font_check["railBg"] != font_check["bodyBg"]
+
+    # People: closeness pills, avatar rings, and Today meters all use the temperature scale.
+    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    people_temp = browser.run("""(() => {
+        const pills = [...document.querySelectorAll('#circle-chips .temp-pill')].map(b => b.dataset.circle);
+        const rings = [...document.querySelectorAll('table.data .avatar[data-temp]')].map(a => a.dataset.temp);
+        const meters = document.querySelectorAll('table.data .meter.temp-meter').length;
+        return {pills, rings: [...new Set(rings)], meters};
+    })()""")
+    assert people_temp["pills"] == ["proximos", "presentes", "passado", "distantes", "fora"]
+    assert "proximos" in people_temp["rings"] and people_temp["meters"] > 0
+
+    # Person header: avatar ring and closeness chip share the person's circle temperature.
+    top_uid = api(browser, "/api/people?size=1&circle=proximos")["rows"][0]["uid"]
+    show(browser, f"#/p/{top_uid}", "document.querySelector('.dossier-head h1')")
+    person_temp = browser.run("""(() => ({
+        avTemp: document.querySelector('.dossier-head .avatar')?.dataset.temp,
+        hasChip: !!document.querySelector('.dossier-head .temp-chip.temp-proximos'),
+    }))()""")
+    assert person_temp == {"avTemp": "proximos", "hasChip": True}
+
+    # Map and Circles carry the same temperature classes.
+    show(browser, "#/mapa", "document.querySelector('.ring-key')")
+    assert browser.run("document.querySelectorAll('.ring-key .temp-dot').length") == 4
+    show(browser, "#/circulos", "document.querySelector('.circle-card')")
+    assert browser.run("document.querySelectorAll('.circle-card .temp-dot').length") >= 1
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_home_reconnect_block_shows_people_respects_dnc_and_opens_person_page(app):
+    """Stage 3 Home leads with 'Quem vale reencontrar', renders compact temperature & layer
+    bars with one primary action, opens the person's page on click, and excludes anyone marked DNC."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+    browser.run("window.__errors = []")
+
+    state = browser.run("""(() => {
+        const ids = [...document.querySelectorAll('#view .page > section.card, #view .page > .home-quiet')]
+            .map(el => el.id || el.className);
+        const rows = [...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => ({
+            uid: r.dataset.reconnect,
+            name: r.querySelector('.reconnect-name')?.textContent.trim(),
+            why: r.querySelector('.reconnect-why')?.textContent.trim(),
+            reachHref: r.querySelector('[data-reconnect-reach]')?.getAttribute('href'),
+            hasAvatar: !!r.querySelector('.avatar'),
+        }));
+        return {
+            ids,
+            rows,
+            primaries: document.querySelectorAll('#view .btn.primary').length,
+            tempStats: document.querySelectorAll('#home-temperature .temp-stat').length,
+            tempSegs: document.querySelectorAll('#home-temperature .temp-bar-strip .temp-seg').length,
+            layerSegs: document.querySelectorAll('#home-layers .layers-bar .layers-seg').length,
+            howCollapsed: document.querySelector('#home-layers details.layers-how')?.open === false,
+        };
+    })()""")
+    assert state["ids"][:4] == ["home-reconnect", "home-todo", "home-temperature", "home-layers"]
+    assert state["primaries"] == 1
+    assert len(state["rows"]) >= 3
+    first = state["rows"][0]
+    assert first["uid"] and first["name"] and first["why"] and first["hasAvatar"] is True
+    assert first["reachHref"] and first["reachHref"].startswith(("mailto:", "https://wa.me/", "https://signal.me/", "https://t.me/"))
+    assert state["tempStats"] == 5 and state["tempSegs"] >= 2
+    assert state["layerSegs"] >= 2 and state["howCollapsed"] is True
+
+    target_uid = first["uid"]
+    try:
+        # One-click action opens the person's page.
+        click(browser, f'#home-reconnect .reconnect-row[data-reconnect="{target_uid}"] [data-reconnect-open]')
+        browser.wait(f"location.hash === '#/p/{target_uid}' && document.querySelector('.dossier-head h1')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == first["name"]
+
+        # Marking "do not contact" immediately excludes them from Home's reconnect suggestions.
+        api(browser, f"/api/person/{target_uid}/dnc", {"value": True})
+        show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+        uids_after_dnc = browser.run("[...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => r.dataset.reconnect)")
+        assert target_uid not in uids_after_dnc
+    finally:
+        api(browser, f"/api/person/{target_uid}/dnc", {"value": False})
+
+    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+    uids_restored = browser.run("[...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => r.dataset.reconnect)")
+    assert target_uid in uids_restored
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_person_page_action_first_order_and_single_primary_action(app):
+    """Stage 3 Person page follows: header -> How to reach + recent conversations -> Story &
+    Over the years -> Who they are to you -> Identities -> Lists -> Groups/People in common ->
+    How this person was assembled, with one primary action on load."""
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=80&circle=ranking")["rows"]
+    chosen = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        if (d.get("reach") and d.get("timeline") and d.get("identities")
+                and not d["web"].get("pending_apart") and not d["web"].get("pending_join")
+                and (d.get("groups") or d.get("mutual")) and (d.get("merge") or {}).get("n_identities", 0) > 1):
+            chosen = r["uid"]
+            break
+    assert chosen
+    show(browser, f"#/p/{chosen}", "document.querySelector('.dossier-head h1') && document.querySelector('#recent-wrap .card')")
+    browser.run("window.__errors = []")
+
+    info = browser.run("""(() => {
+        const headings = [...document.querySelectorAll('#view .card-head h2')].map(h => h.textContent.trim());
+        const primaries = [...document.querySelectorAll('#view .btn.primary')].map(b => b.id || b.closest('.card')?.id || b.textContent.trim());
+        const headTop = document.querySelector('#view .dossier-head').getBoundingClientRect().top;
+        const reachTop = document.querySelector('#view #reach-card').getBoundingClientRect().top;
+        return {headings, primaries, headBeforeReach: headTop < reachTop};
+    })()""")
+    assert info["headBeforeReach"] is True
+    assert info["primaries"] == ["reach-card"]
+
+    headings = info["headings"]
+    idx = lambda title: headings.index(title)
+    assert idx("Como chegar") < idx("Nossa história") < idx("Ao longo dos anos")
+    assert idx("Ao longo dos anos") < idx("Quem é para você") < idx("Identidades") < idx("Suas listas")
+    mutual_or_group = min(headings.index(h) for h in ("Grupos em comum", "Pessoas em comum") if h in headings)
+    assert idx("Suas listas") < mutual_or_group < idx("Como esta pessoa foi montada")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

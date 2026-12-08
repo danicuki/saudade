@@ -1,6 +1,6 @@
 """Screenshots of every screen of the web interface, on the invented demo database.
 
-    uv run --no-sync python tools/screens.py OUT_DIR [WIDTH] [screen,screen...] [--lang en]
+    uv run --no-sync python tools/screens.py OUT_DIR [WIDTH] [screen,screen...] [--lang en] [--theme light|dark]
 
 Builds a fresh demo (160 invented people, circles computed) in OUT_DIR, with its own
 preferences and search index there too, so the real data/ is never read or written. One PNG
@@ -33,6 +33,8 @@ def main() -> None:
     parser.add_argument("screens", nargs="?", default=",".join(SCREENS))
     parser.add_argument("--lang", choices=("pt", "en", "it", "es"), default=None,
                         help="a língua da interface (padrão: a da preferência, português)")
+    parser.add_argument("--theme", choices=("light", "dark"), default=None,
+                        help="esquema de cores forçado (light ou dark)")
     args = parser.parse_args()
     out = args.out.resolve()
     width = args.width
@@ -67,6 +69,9 @@ def main() -> None:
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     browser = cdp.Browser(width, 900)
     try:
+        if args.theme:
+            browser.call("Emulation.setEmulatedMedia",
+                         features=[{"name": "prefers-color-scheme", "value": args.theme}])
         browser.go(f"{base}/?t={srv.key}")
         browser.wait("document.querySelector('#view .page')")
         uid = browser.run("fetch('/api/people?size=1&circle=ranking').then(r => r.json()).then(j => j.rows[0].uid)")

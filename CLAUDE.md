@@ -63,9 +63,9 @@ social network archives. Everything runs locally on the user's machine. Architec
   agent is working on. Remove completed items from `docs/BACKLOG.md` on the same branch. Do
   not start items listed under "Waiting on product decision" or "Parked ideas". Add newly
   discovered work to the appropriate stream in `docs/BACKLOG.md`.
-- **Changed a screen?** Capture before/after screenshots with `tools/screens.py` (uses an
-  isolated synthetic demo database at 1280 and 390 px) and follow the "Screen principles" in
-  `docs/BACKLOG.md`.
+- **Changed a screen?** Read `docs/DESIGN.md`, capture before/after screenshots with
+  `tools/screens.py` (uses an isolated synthetic demo database at 1280 and 390 px), and follow
+  the "Screen principles" in `docs/BACKLOG.md`.
 - **After merge:** merge into `main` with `git merge --no-ff`, run the test suite on `main`,
   verify the worktree has no uncommitted changes, and remove both the worktree
   (`git worktree remove`) and the branch (`git branch -d`).

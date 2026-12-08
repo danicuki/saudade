@@ -1341,6 +1341,29 @@ def _best_channel(options, tier: str) -> tuple:
     return max(options, key=weight)
 
 
+def _dossier_reach(d: dict | None, tier: str, reach: _Reach | None = None) -> dict | None:
+    """Best allowed reach entry from an already-built dossier (`{channel, value, score, why, link}`),
+    using the same rules as `_Reach`: no dead address, no app the person left, WhatsApp only with
+    a phone number to open it on, and for a weak tie no e-mail without proof of life."""
+    if not d:
+        return None
+    status = {i.get("value"): i.get("status") for i in d.get("identities") or []}
+    left = reach.unregistered_values if reach is not None else set()
+    allowed = allowed_channels()
+    valid = [r for r in d.get("reach") or [] if r.get("channel") in allowed and r.get("channel") != "sms"
+             and status.get(r.get("value")) != "dead" and (r.get("channel"), r.get("value")) not in left
+             and (r.get("channel") != "whatsapp" or _e164(r.get("value")))
+             and not (tier == "relevantes" and r.get("channel") == "email"
+                      and status.get(r.get("value"), "unknown") not in PROVEN)]
+    if not valid:
+        return None
+    options = [(r["channel"], r.get("value"), float(r.get("score") or 0), r.get("why") or "") for r in valid]
+    channel, address, score, why = _best_channel(options, tier)
+    matched = next((r for r in valid if r.get("channel") == channel and r.get("value") == address), None)
+    link = (matched.get("link") if matched else None) or compose_link(channel, address)
+    return {"channel": channel, "value": address, "score": score, "why": why, "link": link}
+
+
 def _dossier_channel(dossier, con, pid: int, tier: str, reach: _Reach | None = None):
     """The dossier's best allowed channel, or None when it has nothing to say. The same
     rules as `_Reach`: no dead address, no app the person left, WhatsApp only with a phone
@@ -1350,17 +1373,8 @@ def _dossier_channel(dossier, con, pid: int, tier: str, reach: _Reach | None = N
         d = dossier.build(con, pid)
     except Exception:
         return None
-    if not d:
-        return None
-    status = {i.get("value"): i.get("status") for i in d.get("identities") or []}
-    left = reach.unregistered_values if reach is not None else set()
-    options = [(r["channel"], r.get("value"), float(r.get("score") or 0), r.get("why") or "")
-               for r in d.get("reach") or [] if r.get("channel") in allowed_channels() and r.get("channel") != "sms"
-               and status.get(r.get("value")) != "dead" and (r.get("channel"), r.get("value")) not in left
-               and (r.get("channel") != "whatsapp" or _e164(r.get("value")))
-               and not (tier == "relevantes" and r.get("channel") == "email"
-                        and status.get(r.get("value"), "unknown") not in PROVEN)]
-    return _best_channel(options, tier) if options else None
+    picked = _dossier_reach(d, tier, reach)
+    return (picked["channel"], picked["value"], picked["score"], picked["why"]) if picked else None
 
 
 # --- how close the content is to what each person talks about ---------------------
@@ -1621,6 +1635,138 @@ def _unanswered(con, campaign_id: int) -> Counter:
     return Counter(uid for uid, sent in sends if (last_in.get(uid) or 0) <= sent)
 
 
+def _evaluate_candidate(
+    kind: str, pid: int, person: dict, *, rel: float, identities: dict[int, list], known_roles: _Roles,
+    excluded_codes: dict, recently: set[str], consented: set[str], unanswered: Counter, reach: _Reach,
+    allowed: set[str], romance_out: bool, never_replied_out: bool,
+):
+    """Apply the single set of outreach/reconnect eligibility, preference, fatigue, and channel
+    rules to one person. Returns None (outside tiers), ('skip', uid, tier, reason), or
+    ('pick', tier, score, pid, channel, address, rel, notes)."""
+    mine = known_roles.of.get(pid, {})
+    family = "familia" in mine
+    service = "prestador" in mine and mine["prestador"] == "hoje" and not ({"amigo", "familia"} & set(mine))
+    known = person["tied"] or person["in_agenda"] or any(
+        k in ("linkedin", "signal", "telegram") for _, k, _ in identities.get(pid, []))
+    said = known_roles.closeness.get(pid)
+    tier = _tier(kind, person, rel, family, said, service, known)
+    if tier is None:
+        return None
+    uid, options, reason = person["uid"], [], None
+    if person["never_replied"] and said is None and pid not in known_roles.told and never_replied_out:
+        reason = NEVER_REPLIED
+    elif pid in excluded_codes:
+        reason = _exclusion_canonical(*excluded_codes[pid])
+    elif tier == "reconectar" and pid not in known_roles.assessed and romance_out:
+        reason = UNVERIFIED          # a past romance among them must be ruled out first
+    elif pid in known_roles.maybe_ex and romance_out:
+        reason = MAYBE_ROMANCE
+    elif uid in consented:
+        reason = CONSENTED
+    elif tier != "proximos" and unanswered[uid] >= max_unanswered():
+        reason = _canonical_unanswered()
+    elif uid in recently and not (family or person["today"] >= FATIGUE_EXEMPT_TODAY):
+        reason = _canonical_resting()
+    else:
+        options = reach.options(pid)
+        if tier == "relevantes":    # a weak tie gets e-mail only at an address with proof of life
+            proven = [o for o in options if o[0] != "email" or reach.email_status(o[1]) in PROVEN]
+            if options and not proven:
+                reason = NO_PROOF
+            options = proven
+        elif not options and "sms" in allowed and (sms := reach.sms(pid)):
+            options = [sms]
+        if not options and reason is None:
+            reason = NO_CHANNEL
+    if reason:
+        return ("skip", uid, tier, reason)
+    channel, address, chance, _why = _best_channel(options, tier)
+    score = _score(kind, tier, person, rel, chance, family, said)
+    notes = []
+    if tier == "relevantes" and pid not in known_roles.assessed:
+        notes.append(UNVERIFIED_NOTE)
+    if tier != "proximos" and unanswered[uid] == 1:
+        notes.append(ONE_UNANSWERED)
+    return ("pick", tier, score, pid, channel, address, rel, notes)
+
+
+def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
+    """Top people to reconnect with on Home, using the exact same rules and preferences as a
+    `reconectar` campaign without writing to campaign tables."""
+    ensure_schema(con)
+    people = _people(con)
+    if not people or limit <= 0:
+        return []
+    now = int(time.time())
+    identities: dict[int, list] = defaultdict(list)
+    for pid, iid, ident_kind, value in con.execute(
+        "SELECT pi.person_id, i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+    ):
+        identities[pid].append((iid, ident_kind, value))
+    known_roles = _Roles(con)
+    excluded_codes = excluded_people_codes(con, roles=known_roles)
+    recently = {uid for (uid,) in con.execute("SELECT DISTINCT uid FROM contact_log WHERE ts >= ?",
+                                              (now - fatigue_days() * 86400,))}
+    unanswered = _unanswered(con, 0)
+    reach = _Reach(con, identities, now)
+    allowed = allowed_channels()
+    romance_out, never_replied_out = settings.get("exclude_past_romance"), settings.get("exclude_never_replied")
+    ranked = []
+    for pid, person in people.items():
+        if person["is_me"]:
+            continue
+        outcome = _evaluate_candidate(
+            "reconectar", pid, person, rel=0.0, identities=identities, known_roles=known_roles,
+            excluded_codes=excluded_codes, recently=recently, consented=set(), unanswered=unanswered,
+            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out,
+        )
+        if outcome and outcome[0] == "pick":
+            ranked.append(outcome[1:])
+    ranked.sort(key=lambda c: -c[1])
+    if not ranked:
+        return []
+    pool = ranked[: max(limit * 2, limit + 4)]
+    pool_pids = [c[2] for c in pool]
+    names = dict(con.execute(f"SELECT id, name FROM people WHERE id IN ({','.join('?' * len(pool_pids))})", pool_pids))
+    dossier = _optional("dossier")
+    if dossier is not None and not hasattr(dossier, "build"):
+        dossier = None
+    out = []
+    for tier, _score_val, pid, channel, address, _rel, notes in pool:
+        if len(out) >= limit:
+            break
+        reach_why = ""
+        link = None
+        if dossier is not None:
+            try:
+                d = dossier.build(con, pid, now=now)
+            except Exception:
+                d = None
+            if picked := _dossier_reach(d, tier, reach):
+                channel, address, reach_why, link = picked["channel"], picked["value"], picked["why"], picked["link"]
+        if not link:
+            link = compose_link(channel, address)
+        if not link:
+            continue
+        person = people[pid]
+        raw_reasons = _reasons("reconectar", tier, person, 0.0, None, None, known_roles.of.get(pid, {}),
+                               known_roles.closeness.get(pid), known_roles.guessed.get(pid, set()))
+        raw_reasons = raw_reasons[: 4 - len(notes)] + notes
+        out.append({
+            "pid": pid,
+            "uid": person["uid"],
+            "name": names.get(pid) or "",
+            "today": round(person["today"], 1),
+            "peak": round(person["peak"], 1),
+            "peak_from": person["peak_from"],
+            "peak_to": person["peak_to"],
+            "last_day": person["last_day"],
+            "reasons": [localize_reason(r) for r in raw_reasons],
+            "reach": {"channel": channel, "value": address, "link": link, "why": reach_why},
+        })
+    return out
+
+
 def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None = None) -> dict:
     """Fill campaign_people with who should get this, why, and how. Rows the owner already
     acted on (approved, sent, skipped, edited) are kept as they are, except that one still
@@ -1690,53 +1836,19 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
     for pid, person in people.items():
         if person["is_me"] or person["uid"] in kept:
             continue
-        rel = relevance.get(pid, 0.0)
-        mine = roles.get(pid, {})
-        family = "familia" in mine
-        service = "prestador" in mine and mine["prestador"] == "hoje" and not ({"amigo", "familia"} & set(mine))
-        known = person["tied"] or person["in_agenda"] or any(
-            k in ("linkedin", "signal", "telegram") for _, k, _ in identities.get(pid, []))
-        said = said_closeness.get(pid)
-        tier = _tier(kind, person, rel, family, said, service, known)
-        if tier is None:
+        outcome = _evaluate_candidate(
+            kind, pid, person, rel=relevance.get(pid, 0.0), identities=identities, known_roles=known_roles,
+            excluded_codes=excluded_codes, recently=recently, consented=consented, unanswered=unanswered,
+            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out,
+        )
+        if outcome is None:
             continue
-        uid, options, reason = person["uid"], [], None
-        if person["never_replied"] and said is None and pid not in known_roles.told and never_replied_out:
-            reason = NEVER_REPLIED
-        elif pid in excluded_codes:
-            reason = _exclusion_canonical(*excluded_codes[pid])
-        elif tier == "reconectar" and pid not in known_roles.assessed and romance_out:
-            reason = UNVERIFIED          # a past romance among them must be ruled out first
-        elif pid in known_roles.maybe_ex and romance_out:
-            reason = MAYBE_ROMANCE
-        elif uid in consented:
-            reason = CONSENTED
-        elif tier != "proximos" and unanswered[uid] >= max_unanswered():
-            reason = _canonical_unanswered()
-        elif uid in recently and not (family or person["today"] >= FATIGUE_EXEMPT_TODAY):
-            reason = _canonical_resting()
-        else:
-            options = reach.options(pid)
-            if tier == "relevantes":    # a weak tie gets e-mail only at an address with proof of life
-                proven = [o for o in options if o[0] != "email" or reach.email_status(o[1]) in PROVEN]
-                if options and not proven:
-                    reason = NO_PROOF
-                options = proven
-            elif not options and "sms" in allowed and (sms := reach.sms(pid)):
-                options = [sms]
-            if not options and reason is None:
-                reason = NO_CHANNEL
-        if reason:
+        if outcome[0] == "skip":
+            _, uid, tier, reason = outcome
             left_out[reason] += 1
             left.append((uid, tier, reason))
             continue
-        channel, address, chance, _why = _best_channel(options, tier)
-        score = _score(kind, tier, person, rel, chance, family, said)
-        notes = []
-        if tier == "relevantes" and pid not in known_roles.assessed:
-            notes.append(UNVERIFIED_NOTE)
-        if tier != "proximos" and unanswered[uid] == 1:
-            notes.append(ONE_UNANSWERED)
+        _, tier, score, _, channel, address, rel, notes = outcome
         candidates[tier].append((score, pid, channel, address, rel, notes))
 
     cap = _caps(kind, limit, caps)

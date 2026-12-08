@@ -11,6 +11,9 @@ export {
   score, setLocale, storedLang, t, tHtml, tn, tx,
 } from "./i18n.js";
 
+export const BRAND = "Saudade";
+export const pageTitle = (name = "") => (name ? `${name} · ${BRAND}` : BRAND);
+
 // ---------------------------------------------------------------- HTML
 
 function render(v) {
@@ -349,6 +352,50 @@ export function statusBadge(status, reason) {
 export function bar(value, max = 100, cls = "") {
   const w = Math.max(0, Math.min(100, (100 * (value || 0)) / max));
   return html`<span class="meter ${cls}"><span style="width:${w.toFixed(1)}%"></span></span>`;
+}
+
+// ---------------------------------------------------------------- relationship temperature
+
+const TEMP_KEYS = new Set(["proximos", "presentes", "passado", "distantes", "fora"]);
+let circleThresholds = { close: 20, present: 8, past_peak: 12 };
+
+export function setCircleThresholds(circles) {
+  if (circles && Number.isFinite(circles.close) && Number.isFinite(circles.present) && Number.isFinite(circles.past_peak)) {
+    circleThresholds = { close: circles.close, present: circles.present, past_peak: circles.past_peak };
+  }
+}
+
+/** 5-step relationship temperature ('proximos' | 'presentes' | 'passado' | 'distantes' | 'fora'),
+ *  following closeness.CIRCLES from /api/meta thresholds. */
+export function tempKey(personOrCircle) {
+  if (!personOrCircle) return "fora";
+  if (typeof personOrCircle === "string") return TEMP_KEYS.has(personOrCircle) ? personOrCircle : "fora";
+  if (personOrCircle.circle && TEMP_KEYS.has(personOrCircle.circle)) return personOrCircle.circle;
+  const today = personOrCircle.today;
+  const peak = personOrCircle.peak;
+  if (today != null && Number.isFinite(Number(today))) {
+    const tVal = Number(today);
+    const pVal = Number(peak || 0);
+    if (tVal >= circleThresholds.close) return "proximos";
+    if (tVal >= circleThresholds.present) return "presentes";
+    return pVal >= circleThresholds.past_peak ? "passado" : "distantes";
+  }
+  if (peak != null && Number(peak) >= circleThresholds.past_peak) return "passado";
+  if (personOrCircle.tier === "proximos") return "proximos";
+  if (personOrCircle.tier === "reconectar") return "passado";
+  if (personOrCircle.tier === "relevantes") return "distantes";
+  return "fora";
+}
+
+export function tempChip(circle, { dataAttr = false } = {}) {
+  const k = tempKey(circle);
+  if (!CIRCLE_LABEL[k]) return "";
+  return html`<span class="chip temp-chip temp-${k}"${dataAttr ? html` data-circle="${k}"` : ""} title="${CIRCLE_HINT[k] || ""}"><i class="dot temp-dot temp-${k}"></i>${CIRCLE_LABEL[k]}</span>`;
+}
+
+export function tempBar(today, peak = 0, circle = null) {
+  const k = circle ? tempKey(circle) : tempKey({ today, peak });
+  return bar(today ?? 0, 100, `temp-meter temp-${k}`);
 }
 
 export function empty(text, sub = "") {

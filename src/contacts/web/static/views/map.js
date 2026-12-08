@@ -97,7 +97,7 @@ export async function render(el, _params, ctx) {
             <select id="topic"><option value="">${t("Todos os temas")}</option>${topics.map((topic) => html`<option value="${topic.id}">${topic.label}</option>`)}</select></label></div>` : ""}
         </section>
         <section class="card"><div class="card-head"><h2>${t("Círculos")}</h2></div>
-          <div class="ring-key">${RINGS.map((r) => html`<b>${CIRCLE_LABEL[r]}</b><span class="muted">${CIRCLE_HINT[r]}</span><a href="#/pessoas?circle=${r}">${num(ringCounts[r])}</a>`)}</div>
+          <div class="ring-key">${RINGS.map((r) => html`<span class="ring-label"><i class="dot temp-dot temp-${r}"></i><b>${CIRCLE_LABEL[r]}</b></span><span class="muted">${CIRCLE_HINT[r]}</span><a class="num temp-link temp-${r}" href="#/pessoas?circle=${r}">${num(ringCounts[r])}</a>`)}</div>
         </section>
       </aside>
     </div>
@@ -153,8 +153,13 @@ export async function render(el, _params, ctx) {
 
   function readColors() {
     colors = Object.fromEntries(ORDER.map((r) => [r, cssVar(`--r-${r}`)]));
-    Object.assign(colors, { surface: cssVar("--surface"), band: cssVar("--surface-2"), border: cssVar("--border"),
-      muted: cssVar("--muted"), text: cssVar("--text"), accent: cssVar("--accent"), text2: cssVar("--text-2") });
+    Object.assign(colors, {
+      surface: cssVar("--surface"), band: cssVar("--surface-2"), border: cssVar("--border"),
+      muted: cssVar("--muted"), text: cssVar("--text"), accent: cssVar("--accent"), text2: cssVar("--text-2"),
+      band_proximos: cssVar("--map-proximos"), band_presentes: cssVar("--map-presentes"),
+      band_passado: cssVar("--map-passado"), band_distantes: cssVar("--map-distantes"),
+      font: cssVar("--font-sans") || "sans-serif",
+    });
   }
 
   function project() {
@@ -194,7 +199,7 @@ export async function render(el, _params, ctx) {
     for (const ring of [...RINGS].reverse()) {  // bands, outermost first
       g.beginPath();
       g.arc(cx, cy, EDGES[ring][1] * R, 0, 2 * Math.PI);
-      g.fillStyle = ring === "passado" || ring === "proximos" ? colors.band : colors.surface;
+      g.fillStyle = colors["band_" + ring] || colors.surface;
       g.fill();
       g.strokeStyle = colors.border;
       g.lineWidth = 1;
@@ -203,7 +208,7 @@ export async function render(el, _params, ctx) {
     g.save();  // sector guides and labels
     g.strokeStyle = colors.border;
     g.fillStyle = colors.muted;
-    g.font = "11px system-ui, sans-serif";
+    g.font = `11px ${colors.font}`;
     g.textAlign = "center";
     g.textBaseline = "middle";
     for (const r of ORDER) {
@@ -230,21 +235,21 @@ export async function render(el, _params, ctx) {
     for (const p of lit) dot(g, p, p.size);
     g.globalAlpha = 1;
     for (const p of lit) if (found(p)) ring(g, p, colors.text);
-    // Ring names on top of the dots, with a halo in the surface color so they stay legible.
-    g.font = "600 10.5px system-ui, sans-serif";
+    // Ring names on top of the dots, with a halo in the band color so they stay legible.
+    g.font = `600 10.5px ${colors.font}`;
     g.textAlign = "center";
     g.lineJoin = "round";
     for (const r of RINGS) {
       const y = cy - EDGES[r][1] * R + 13;
       g.lineWidth = 4;
-      g.strokeStyle = r === "passado" || r === "proximos" ? colors.band : colors.surface;
+      g.strokeStyle = colors["band_" + r] || colors.surface;
       g.strokeText(CIRCLE_LABEL[r].toUpperCase(), cx, y);
       g.fillStyle = colors.text2;
       g.fillText(CIRCLE_LABEL[r].toUpperCase(), cx, y);
     }
     if (!lit.length && !dim.length) {
       g.fillStyle = colors.muted;
-      g.font = "12.5px system-ui, sans-serif";
+      g.font = `12.5px ${colors.font}`;
       g.fillText(t("Nenhuma pessoa com papel definido"), cx, cy);
     }
     if (state.hover && included(state.hover)) ring(g, state.hover, colors.text);

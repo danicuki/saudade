@@ -61,7 +61,8 @@ MAX_BODY = 1 << 20
 KEY_HEADER = "X-Contatos-Key"
 LANG_HEADER = "X-Contatos-Lang"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json"}
+         ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json",
+         ".woff2": "font/woff2"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -172,6 +173,13 @@ def get_home(con, query, body):
     out["matches"] = _optional_count(lambda: actions.match_count(con))
     out["campaigns"] = _optional(lambda: campaigns_list(con))
     return out
+
+
+@route("GET", "/api/home/reconnect")
+def get_home_reconnect(con, query, body):
+    """Home's "who to reconnect with". It weighs every person with the campaign rules, so the
+    screen asks for it after the rest of Home has drawn instead of waiting for it."""
+    return _optional(lambda: reconnect_home(con))
 
 
 def _optional_count(fn) -> dict:
@@ -644,6 +652,17 @@ def campaigns_list(con) -> dict:
     from . import campaigns_api
 
     return campaigns_api.list_campaigns(con)
+
+
+def reconnect_home(con, limit: int = 5) -> dict:
+    campaigns = actions.need("campaigns", "reconnect_suggestions")
+    items = campaigns.reconnect_suggestions(con, limit=limit)
+    pids = [p["pid"] for p in items]
+    roles_map = data.roles_by_person(con, pids) if pids else {}
+    for p in items:
+        p["roles"] = roles_map.get(p["pid"], [])
+    _with_roles(con, items)
+    return {"available": True, "items": items}
 
 
 def _mark_uid_photos(con, path: str, result) -> None:
