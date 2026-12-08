@@ -14,7 +14,7 @@ import json
 import time
 import uuid
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 
 from . import db, markers
 from .paths import SOURCES
@@ -307,8 +307,14 @@ def _signal_desktop_on_top(con, path) -> bool:
     have = Counter(_signal_mark(r) for r in con.execute(
         "SELECT m.thread_id, m.ts, m.sender_id, m.from_me FROM chat_messages m"
         " JOIN chat_threads t ON t.id = m.thread_id WHERE t.source = 'signal'"))
+    # A backup imported before groups were named by reference left the chat's number on them.
+    legacy: dict[int, Counter] = defaultdict(Counter)
+    for thread, ts, from_me, text in con.execute(
+            "SELECT m.thread_id, m.ts, m.from_me, m.text FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+            " WHERE t.source = 'signal' AND t.is_group = 1 AND (t.ext_id IS NULL OR t.ext_id NOT LIKE 'group:%')"):
+        legacy[thread][(ts, int(bool(from_me)), text or "")] += 1
     counts: Counter[str] = Counter()
-    rows = _signal_desktop(con, path, private, by_ref, by_aci, have, counts)
+    rows = _signal_desktop(con, path, private, by_ref, by_aci, have, counts, legacy)
     rows.sort(key=lambda r: r[1])
     con.executemany(
         "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
@@ -316,17 +322,39 @@ def _signal_desktop_on_top(con, path) -> bool:
         rows,
     )
     _done(con, "signal")
+    known = f"; {counts['grupos reconhecidos']:,} grupos de antes reconhecidos" if counts["grupos reconhecidos"] else ""
     print(f"Signal: do Signal Desktop, {counts['desktop']:,} mensagens novas e {counts['contatos']:,} contatos novos "
-          f"({counts['repetidas']:,} mensagens já estavam aqui).")
+          f"({counts['repetidas']:,} mensagens já estavam aqui{known}).")
     return True
 
 
-def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: Counter, counts: Counter) -> list:
+def _legacy_group(src, conv_id: str, legacy: dict) -> int | None:
+    """The group thread of an older import that is this Signal Desktop group, or None. It is the
+    same group when most of what Desktop holds for the period that thread covers is already in it,
+    to the second, the direction and the text (at least 3 such messages, and half of that period)."""
+    mine = Counter((int(sent) // 1000, int(bool(from_me)), text or "") for sent, from_me, text in src.execute(
+        "SELECT sent_at, from_me, text FROM messages WHERE conv_id = ? AND sent_at", (conv_id,)))
+    best, shared = None, 0
+    for thread, theirs in legacy.items():
+        n = sum(min(c, theirs[k]) for k, c in mine.items() if k in theirs)
+        if n > shared:
+            best, shared = thread, n
+    if best is None:
+        return None
+    last = max(k[0] for k in legacy[best])
+    covered = sum(c for k, c in mine.items() if k[0] <= last)
+    return best if shared >= 3 and shared >= covered / 2 else None
+
+
+def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: Counter, counts: Counter,
+                    legacy: dict | None = None) -> list:
     """What Signal Desktop holds beyond what is already here: its contacts, chats and groups (the
     same thread when there is one) and the messages not yet here, returned as rows to insert. A
     message counts as one already here when `have` holds its mark (thread, second, direction,
-    sender) as many times as it came. The file is the relay's own small format
-    (relay/mac_relay.py), never the app's database: no keys, no sessions."""
+    sender) as many times as it came. `legacy` holds group threads an older import left without a
+    reference (thread -> its messages); a group found among them takes over that thread and its
+    reference. The file is the relay's own small format (relay/mac_relay.py), never the app's
+    database: no keys, no sessions."""
     import sqlite3
 
     # The backup keys its ACIs as bytes; here they are text, as Signal Desktop writes them.
@@ -368,6 +396,11 @@ def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: 
                                " (SELECT id FROM chat_threads WHERE source = 'signal')"))
         for conv_id, ref, title, members in src.execute("SELECT conv_id, ref, title, members FROM groups"):
             thread = by_ref.get(ref) if ref else None
+            if thread is None and ref and legacy and (thread := _legacy_group(src, conv_id, legacy)) is not None:
+                del legacy[thread]
+                con.execute("UPDATE chat_threads SET ext_id = ? WHERE id = ?", (ref, thread))
+                by_ref[ref] = thread
+                counts["grupos reconhecidos"] += 1
             if thread is None:
                 thread = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', ?, ?, 1)",
                                      (ref or conv_id, title)).lastrowid
