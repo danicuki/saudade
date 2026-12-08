@@ -1,0 +1,369 @@
+// Your lists (#/listas, #/listas/<id>): groups the owner gathers himself ("fizeram Vipassana"),
+// kept as his word. The index makes a list; one list shows who may belong, closest first, to
+// answer one at a time (S yes, N no, → skip), the people already in it, and someone added by
+// name. What is decided leaves the screen at once, with "Desfazer".
+import {
+  $, ApiError, ago, api, CHANNEL_LABEL, debounce, empty, html, icon, mount, num, score, t, timestamp, tn, toast,
+} from "../lib.js";
+import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
+import { avatar } from "./people.js";
+
+const REFILL = 8;   // fewer suggestions than this on screen: ask for more
+
+export async function render(el, [id], ctx) {
+  if (id) return one(el, Number(id), ctx);
+  return index(el);
+}
+
+// ---------------------------------------------------------------- every list
+
+function newListForm(lists) {
+  return html`<section class="card">
+    <div class="card-head"><h2>${t("Nova lista")}</h2></div>
+    <form id="new-list" class="list-form">
+      <label class="field">${t("Nome")}<input type="text" name="name" maxlength="60" required autocomplete="off"
+        placeholder="${t("Ex.: Fizeram Vipassana")}"></label>
+      <label class="field">${t("Palavras que ajudam a achar (opcional)")}<input type="text" name="words" maxlength="400" autocomplete="off"
+        placeholder="${t("Ex.: vipassana, dhamma, goenka")}"></label>
+      <button class="btn ${lists.length ? "" : "primary"}" type="submit">${icon("plus")}${t("Criar lista")}</button>
+    </form>
+    <p class="tag-note">${t("O sistema sugere quem disse uma dessas palavras nas conversas com você ou está num círculo com ela no nome, os mais próximos primeiro. Sem palavras, vale o nome da lista.")}</p>
+  </section>`;
+}
+
+async function index(el) {
+  const d = await api.get("/api/lists");
+  mount(el, html`<div class="page">
+    <div class="page-head"><div><h1>${t("Suas listas")}</h1>
+      <p class="sub">${d.lists.length ? tn(d.lists.length, "{n} lista feita por você", "{n} listas feitas por você")
+        : t("Grupos que você mesmo junta, com sugestões de quem pode entrar.")}</p></div></div>
+    ${d.lists.length ? html`<section class="card flush"><div class="table-wrap"><table class="data lists-table">
+      <thead><tr><th>${t("Lista")}</th><th class="num">${t("Pessoas")}</th><th>${t("Palavras")}</th></tr></thead>
+      <tbody>${d.lists.map((l) => html`<tr data-list="${l.id}">
+        <td><a href="#/listas/${l.id}"><b>${l.name}</b></a></td><td class="num">${num(l.n)}</td>
+        <td class="muted small">${(l.words.length ? l.words : [l.name]).join(", ")}</td></tr>`)}</tbody>
+    </table></div></section>` : ""}
+    ${newListForm(d.lists)}
+  </div>`);
+  el.addEventListener("submit", async (e) => {
+    const form = e.target.closest("#new-list");
+    if (!form) return;
+    e.preventDefault();
+    try {
+      const made = await api.post("/api/lists", { name: form.elements.name.value, words: form.elements.words.value });
+      location.hash = `#/listas/${made.id}`;
+    } catch (err) { toast(err.message, "bad"); }
+  });
+  el.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-list]");
+    if (tr && !e.target.closest("a")) location.hash = `#/listas/${tr.dataset.list}`;
+  });
+}
+
+// ---------------------------------------------------------------- one list
+
+function why(s, opened) {
+  const parts = [];
+  const near = Math.max(s.today ?? 0, s.peak ?? 0);
+  if (near > 0) {
+    parts.push((s.peak ?? 0) > (s.today ?? 0) + 1
+      ? t("proximidade {today} (auge {peak})", { today: score(s.today), peak: score(s.peak) })
+      : t("proximidade {today}", { today: score(s.today) }));
+  }
+  if (s.mentions) {
+    const said = tn(s.mentions, "citou {words} {n} vez", "citou {words} {n} vezes",
+      { words: s.words.map((w) => `“${w}”`).join(", ") });
+    parts.push(html`<button type="button" class="link-btn" data-evidence="${s.uid}" aria-expanded="${opened ? "true" : "false"}"
+      title="${t("Ver as mensagens (V)")}">${said} ${icon(opened ? "minus" : "plus")}</button>`);
+  }
+  for (const c of s.circles || []) parts.push(t("no círculo “{circle}”", { circle: c }));
+  return parts.map((p, i) => html`${i ? " · " : ""}${p}`);
+}
+
+/** The messages behind a suggestion: the words around the list's word, newest first. */
+function evidenceBox(ev, name) {
+  if (!ev || ev.loading) return html`<div class="evidence muted small">${t("procurando…")}</div>`;
+  if (!ev.items.length) return html`<div class="evidence muted small">${t("Nenhuma mensagem com essas palavras.")}</div>`;
+  return html`<div class="evidence"><ul>${ev.items.map((m) => html`<li>
+      <span class="ev-meta">${timestamp(m.ts)} · ${CHANNEL_LABEL[m.channel] || m.channel} · ${m.group
+        ? t("{name} no grupo “{group}”", { name: name || t("Pessoa"), group: m.group })
+        : m.mine ? t("você escreveu") : t("{name} escreveu", { name: name || t("Pessoa") })}
+        ${m.url ? html` · <a href="${m.url}" target="_blank" rel="noopener noreferrer">${t("abrir no Gmail")}</a>` : ""}</span>
+      <span class="ev-text">${m.snippet.before}<mark>${m.snippet.word}</mark>${m.snippet.after}</span></li>`)}</ul>
+    ${ev.total > ev.items.length ? html`<p class="muted small">${tn(ev.total - ev.items.length, "e mais {n} mensagem, mais antiga", "e mais {n} mensagens, mais antigas")}</p>` : ""}
+  </div>`;
+}
+
+function suggestionRow(s, current, ev) {
+  return html`<li class="suggest-row ${current ? "current" : ""}" data-uid="${s.uid}">
+    <span class="person-cell">${avatar(s.name, s.main_role, "", s)}<span class="who">
+      <a class="name" href="#/p/${s.uid}">${s.name || html`<span class="muted">${t("(sem nome)")}</span>`}</a>
+      ${s.dnc ? html`<span class="flag bad">${icon("ban")}${t("não contatar")}</span>` : ""}
+      <span class="why">${why(s, Boolean(ev))}</span></span></span>
+    <span class="acts"><button class="btn sm ${current ? "primary" : ""}" type="button" data-yes="${s.uid}" title="${t("Está na lista (S)")}">${icon("check")}${t("Sim")}</button>
+      <button class="btn sm" type="button" data-no="${s.uid}" title="${t("Não está, e não sugerir de novo (N)")}">${icon("x")}${t("Não")}</button></span>
+    ${ev ? evidenceBox(ev, s.name) : ""}
+  </li>`;
+}
+
+function memberRow(p) {
+  return html`<li data-uid="${p.uid}">
+    <span class="person-cell">${avatar(p.name, p.main_role, "", p)}<span class="who">
+      <a class="name" href="#/p/${p.uid}">${p.name || p.hint || html`<span class="muted">${t("(sem nome)")}</span>`}</a>
+      <span class="why">${p.today != null ? t("hoje {score}", { score: score(p.today) }) : ""}${p.last ? ` · ${ago(p.last)}` : ""}</span></span></span>
+    <button class="btn ghost sm" type="button" data-out="${p.uid}" title="${t("Tirar da lista")}">${icon("x")}</button>
+  </li>`;
+}
+
+async function one(el, id, ctx) {
+  let d;
+  let s = { total: 0, words: [], items: [] };
+  try {
+    d = await api.get(`/api/lists/${id}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      mount(el, html`<div class="page"><a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
+        ${empty(t("Lista não encontrada."), t("Ela pode ter sido apagada."))}</div>`);
+      return;
+    }
+    throw err;
+  }
+  let editing = false;
+  let loadingSuggestions = true;
+  const inFlight = new Set();   // answered, not yet saved: a refill must not bring them back
+  const opened = new Map();     // uid -> the messages behind that suggestion, shown under it
+  let found = [];   // people found by name, to add
+
+  function draw() {
+    document.title = `${d.name} · ${t("Contatos")}`;
+    mount(el, html`<div class="page">
+      <a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
+      <div class="page-head"><div><h1>${d.name}</h1>
+        <p class="sub" id="list-count">${tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista")}</p></div>
+        <div class="actions"><button class="btn ghost sm" type="button" id="list-edit">${icon("edit")}${t("Editar")}</button>
+          <button class="btn ghost sm" type="button" id="list-delete">${icon("x")}${t("Apagar")}</button></div></div>
+      ${editing ? html`<section class="card"><form id="list-form" class="list-form">
+        <label class="field">${t("Nome")}<input type="text" name="name" maxlength="60" required value="${d.name}" autocomplete="off"></label>
+        <label class="field">${t("Palavras que ajudam a achar")}<input type="text" name="words" maxlength="400" value="${d.words.join(", ")}"
+          placeholder="${t("Ex.: vipassana, dhamma, goenka")}" autocomplete="off"></label>
+        <span class="row"><button class="btn primary sm" type="submit">${t("Salvar")}</button>
+          <button class="btn sm" type="button" id="list-edit-cancel">${t("Cancelar")}</button></span></form></section>` : ""}
+      <div class="grid cols-main">
+        <section class="card" id="suggest-card"></section>
+        <section class="card" id="members-card"></section>
+      </div>
+    </div>`);
+    drawSuggestions();
+    drawMembers();
+  }
+
+  function drawSuggestions() {
+    const box = $("#suggest-card", el);
+    if (!box) return;
+    const words = (s.words.length ? s.words : d.words.length ? d.words : [d.name]).map((w) => `“${w}”`).join(", ");
+    mount(box, html`<div class="card-head"><h2>${t("Quem pode entrar")}</h2>
+        <span class="hint">${loadingSuggestions ? t("procurando…") : tn(s.total, "{n} sugestão", "{n} sugestões")}</span></div>
+      <p class="tag-note">${t("Quem citou {words} nas conversas com você ou está num círculo com esse nome, os mais próximos primeiro.", { words })}
+        <span class="keys"><span class="kbd">S</span> ${t("sim")} · <span class="kbd">N</span> ${t("não")} · <span class="kbd">V</span> ${t("ver as mensagens")} · <span class="kbd">→</span> ${t("pular")}</span></p>
+      ${s.items.length ? html`<ul class="list-plain suggest">${s.items.map((x, i) => suggestionRow(x, i === 0, opened.get(x.uid)))}</ul>`
+        : loadingSuggestions ? "" : html`<p class="muted small">${t("Nenhuma sugestão agora. Acrescente palavras em Editar, ou adicione pelo nome.")}</p>`}`);
+    refreshDrawerNav();
+  }
+
+  function drawMembers() {
+    const box = $("#members-card", el);
+    if (!box) return;
+    mount(box, html`<div class="card-head"><h2>${t("Na lista")}</h2><span class="hint">${num(d.n)}</span></div>
+      <label class="search">${icon("search")}<input type="search" id="add-q" placeholder="${t("Adicionar pelo nome, e-mail ou telefone")}"
+        autocomplete="off" aria-label="${t("Adicionar pelo nome")}"></label>
+      <div id="add-results">${found.length ? html`<ul class="list-plain">${found.map((r) => html`<li>
+        <span class="person-cell">${avatar(r.name || r.hint, r.main_role, "", r)}<span class="who"><span class="name">${r.name || r.hint}</span>
+          <span class="why">${r.today != null ? t("hoje {score}", { score: score(r.today) }) : ""}</span></span></span>
+        <button class="btn sm" type="button" data-add="${r.uid}">${icon("plus")}${t("Adicionar")}</button></li>`)}</ul>` : ""}</div>
+      ${d.rows.length ? html`<ul class="list-plain members">${d.rows.map(memberRow)}</ul>`
+        : html`<p class="muted small">${t("Ninguém ainda: responda as sugestões ou adicione pelo nome.")}</p>`}`);
+    const count = $("#list-count", el);
+    if (count) count.textContent = tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista");
+  }
+
+  async function loadSuggestions() {
+    loadingSuggestions = true;
+    drawSuggestions();
+    try {
+      const got = await api.get(`/api/lists/${id}/suggestions`);
+      got.items = got.items.filter((x) => !inFlight.has(x.uid));
+      s = got;
+    } catch (err) { toast(err.message, "bad"); }
+    loadingSuggestions = false;
+    if (el.isConnected) drawSuggestions();
+  }
+
+  async function reloadList() {
+    d = await api.get(`/api/lists/${id}`);
+    if (el.isConnected) drawMembers();
+  }
+
+  async function say(uid, member, name) {
+    const r = await api.post(`/api/lists/${id}/member`, { uid, member });
+    const label = member === true ? t("{name} está na lista.", { name: name || t("Pessoa") })
+      : member === false ? t("{name} não está na lista e não será sugerida de novo.", { name: name || t("Pessoa") })
+        : t("Desfeito.");
+    toast(label, "", member === null ? null : {
+      label: t("Desfazer"),
+      run: async () => {
+        try {
+          await api.post(`/api/lists/${id}/member`, { uid: r.uid, member: r.before });
+          await Promise.all([reloadList(), loadSuggestions()]);
+          toast(t("Desfeito."));
+        } catch (err) { toast(err.message, "bad"); }
+      },
+    });
+    return r;
+  }
+
+  // A suggestion answered: it leaves at once (answers never wait for each other); a yes joins
+  // the people of the list.
+  async function decide(uid, member) {
+    const i = s.items.findIndex((x) => x.uid === uid);
+    if (i < 0) return;
+    inFlight.add(uid);
+    const [item] = s.items.splice(i, 1);
+    s.total = Math.max(0, s.total - 1);
+    if (member) {
+      d.rows = [{ ...item, last: null }, ...d.rows];
+      d.n += 1;
+    }
+    drawSuggestions();
+    drawMembers();
+    try {
+      await say(uid, member, item.name);
+      if (member) reloadList();
+    } catch (err) {
+      toast(err.message, "bad");
+      inFlight.delete(uid);
+      await Promise.all([reloadList(), loadSuggestions()]);
+    } finally {
+      inFlight.delete(uid);
+    }
+    if (s.items.length < REFILL && s.total > s.items.length) loadSuggestions();
+  }
+
+  async function toggleEvidence(uid) {
+    if (opened.has(uid)) { opened.delete(uid); drawSuggestions(); return; }
+    opened.set(uid, { loading: true });
+    drawSuggestions();
+    try {
+      const ev = await api.get(`/api/lists/${id}/evidence`, { uid });
+      if (opened.has(uid)) opened.set(uid, ev);
+    } catch (err) { opened.delete(uid); toast(err.message, "bad"); }
+    if (el.isConnected) drawSuggestions();
+  }
+
+  function skip() {
+    if (s.items.length < 2) return;
+    s.items.push(s.items.shift());
+    drawSuggestions();
+  }
+
+  const search = debounce(async (q) => {
+    if (!q.trim()) { found = []; drawAddResults(); return; }
+    const r = await api.get("/api/people", { q, size: 8 });
+    const inside = new Set(d.rows.map((x) => x.uid));
+    found = r.rows.filter((x) => !inside.has(x.uid));
+    drawAddResults();
+  }, 220);
+
+  function drawAddResults() {
+    const typed = $("#add-q", el)?.value || "";
+    drawMembers();
+    const input = $("#add-q", el);
+    if (input) { input.value = typed; input.focus(); }
+  }
+
+  draw();
+  loadSuggestions();
+
+  const unbindDrawer = bindDrawer({
+    path: `/listas/${id}`,
+    param: "p",
+    ctx,
+    label: d.name,
+    getList: () => [...s.items.map((x) => x.uid), ...d.rows.map((x) => x.uid)],
+  });
+
+  el.addEventListener("input", (e) => {
+    if (e.target.id === "add-q") search(e.target.value);
+  });
+  el.addEventListener("click", async (e) => {
+    const evBtn = e.target.closest("[data-evidence]");
+    if (evBtn) return toggleEvidence(evBtn.dataset.evidence);
+    const yes = e.target.closest("[data-yes]");
+    if (yes) return decide(yes.dataset.yes, true);
+    const no = e.target.closest("[data-no]");
+    if (no) return decide(no.dataset.no, false);
+    const add = e.target.closest("[data-add]");
+    if (add) {
+      const r = found.find((x) => x.uid === add.dataset.add);
+      found = [];
+      try {
+        await say(add.dataset.add, true, r?.name || r?.hint);
+        s.items = s.items.filter((x) => x.uid !== add.dataset.add);
+        drawSuggestions();
+        await reloadList();
+      } catch (err) { toast(err.message, "bad"); }
+      return;
+    }
+    const out = e.target.closest("[data-out]");
+    if (out) {
+      const r = d.rows.find((x) => x.uid === out.dataset.out);
+      d.rows = d.rows.filter((x) => x.uid !== out.dataset.out);
+      d.n = Math.max(0, d.n - 1);
+      drawMembers();
+      try { await say(out.dataset.out, false, r?.name); } catch (err) { toast(err.message, "bad"); await reloadList(); }
+      return;
+    }
+    if (e.target.closest("#list-edit")) { editing = !editing; draw(); $("#list-form input", el)?.focus(); return; }
+    if (e.target.closest("#list-edit-cancel")) { editing = false; draw(); return; }
+    if (e.target.closest("#list-delete")) {
+      if (!window.confirm(t("Apagar a lista “{name}”? As pessoas continuam no sistema; só a lista some.", { name: d.name }))) return;
+      try {
+        await api.post(`/api/lists/${id}/delete`, {});
+        toast(t("Lista apagada."));
+        location.hash = "#/listas";
+      } catch (err) { toast(err.message, "bad"); }
+      return;
+    }
+    const personLink = e.target.closest('a[href^="#/p/"]');
+    if (personLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+      const m = personLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
+      if (m) { e.preventDefault(); openDrawer(m[1]); }
+    }
+  });
+  el.addEventListener("submit", async (e) => {
+    const form = e.target.closest("#list-form");
+    if (!form) return;
+    e.preventDefault();
+    try {
+      const changed = await api.post(`/api/lists/${id}`, { name: form.elements.name.value, words: form.elements.words.value });
+      Object.assign(d, changed);
+      editing = false;
+      draw();
+      loadSuggestions();
+    } catch (err) { toast(err.message, "bad"); }
+  });
+  const keys = (e) => {
+    if ((e.target instanceof Element && e.target.closest("input, textarea, select")) || activeDrawerUid()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || !s.items.length) return;
+    const key = e.key.toLowerCase();   // with Shift or Caps Lock too
+    if (key === "s") { e.preventDefault(); decide(s.items[0].uid, true); }
+    else if (key === "n") { e.preventDefault(); decide(s.items[0].uid, false); }
+    else if (key === "v") { e.preventDefault(); toggleEvidence(s.items[0].uid); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); skip(); }
+  };
+  document.addEventListener("keydown", keys);
+  return () => {
+    unbindDrawer();
+    document.removeEventListener("keydown", keys);
+    document.title = t("Contatos");
+  };
+}

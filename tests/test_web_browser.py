@@ -1,0 +1,2587 @@
+"""The web interface in a real (headless) Chromium, on an invented database: what only the
+page itself can get wrong. Skipped where there is no Chromium.
+
+- the owner's unsaved note survives role clicks, saving roles and the toggles;
+- a match decision is one decision: a second key press while saving does nothing, and the
+  next pair is not skipped; "S" and "D" work with Shift or Caps Lock;
+- each side of a pair shows its groups and latest messages once loaded, takes no focus,
+  and the next pair's are asked ahead, once;
+- confirming a role card with a model role left at "não" removes that role;
+- a weak merge can be split from the dossier;
+- without the key the page says how to get in; every screen renders without errors;
+- the language switch in the footer changes the navigation and the footer at once, with no
+  reload, and the choice holds after a reload and on the page without its key; the screen drawn
+  again keeps the answer on Ask and whatever the owner typed and has not saved;
+- on a campaign, a draft typed and then a filter pressed at once keeps the typed text (on
+  screen, in the send link and on the server); someone who may no longer be contacted has
+  nothing to send;
+- Circles and Ties still empty: "Calcular agora" picks up a rebuild already running (coming
+  back to the screen, or started elsewhere), waits for another job, redraws when it ends and
+  says when the circles were not computed; a module that does not load asks for a restart;
+- Ties: the graph draws, a person found by name opens their ties with the owner placed among
+  them, a second person shows how the two are tied, and another address reloads the screen.
+- Ask: a list question shows the table; "who is the most..." shows the person, bold and
+  linked, with no table; what nobody could use ("Não usei") is said apart, as a warning.
+"""
+
+import json
+import threading
+
+import pytest
+
+cdp = pytest.importorskip("cdp")
+if not cdp.chromium():
+    pytest.skip("sem Chromium nesta máquina", allow_module_level=True)
+
+
+@pytest.fixture(scope="module")
+def app(tmp_path_factory):
+    import demo
+    from contacts import db, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    demo.generate(tmp_path_factory.mktemp("browser") / "demo.db", n_people=160, quiet=True)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    browser = cdp.Browser(1280, 900)
+    browser.go(f"{base}/?t={srv.key}")   # the address the terminal shows: the key becomes a cookie
+    browser.wait("document.querySelector('#view .page')")
+    try:
+        yield browser, base, srv.key
+    finally:
+        browser.close()
+        srv.shutdown()
+        srv.server_close()
+        db.DB, paths.DB = keep
+
+
+def api(browser, path, body=None):
+    """A request from inside the page (with its cookie), as the views make them."""
+    init = "{}" if body is None else json.dumps({"method": "POST", "headers": {"Content-Type": "application/json"},
+                                                 "body": json.dumps(body)})
+    return browser.run(f"fetch({json.dumps(path)}, {init}).then(r => r.json())")
+
+
+def show(browser, hash_, ready):
+    browser.run(f"location.hash = {json.dumps(hash_)}")
+    browser.wait(f"!document.querySelector('#view .loading') && ({ready})")
+
+
+def click(browser, selector):
+    browser.run(f"document.querySelector({json.dumps(selector)}).click()")
+
+
+def test_every_screen_renders(app):
+    browser, _, _ = app
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    for hash_ in ("#/", "#/pessoas", f"#/p/{uid}", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
+                  "#/revisar/juncoes", "#/divulgar", "#/fontes", "#/preferencias", "#/pessoas?q=%2B55", "#/lacos", "#/listas"):
+        show(browser, hash_, "document.querySelector('#view .page, #view .empty')")
+        assert not browser.run("!!document.querySelector('.error-box')"), hash_
+    assert browser.run("window.__errors") == []
+
+
+def test_unsaved_note_survives_role_clicks_saves_and_toggles(app):
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=60&circle=ranking")["rows"]
+    uid = next(r["uid"] for r in rows if not r["not_person"] and all(x["source"] == "model" for x in r["roles"]))
+    saved = (api(browser, f"/api/person/{uid}")["web"]["owner_said"] or {}).get("note") or ""
+    show(browser, f"#/p/{uid}", "document.querySelector('#note')")
+    typed = "NOTA AINDA NÃO SALVA"
+    browser.run(f"(() => {{ const n = document.querySelector('#note'); n.value = {json.dumps(typed)};"
+                " n.dispatchEvent(new Event('input', { bubbles: true })); })()")
+
+    if not browser.run('!!document.querySelector(\'.seg[data-role="amigo"]\')'):
+        click(browser, "#other-role-toggle")
+        browser.wait('!document.querySelector("#other-role-palette").hidden')
+        click(browser, '[data-add-role="amigo"]')
+    else:
+        click(browser, '.seg[data-role="amigo"] button[data-v="atual"]')   # redraws the card
+    assert browser.run("document.querySelector('#note').value") == typed
+    click(browser, '.seg[data-role="amigo"] button[data-v="passado"]')   # toggle also keeps unsaved note
+    assert browser.run("document.querySelector('#note').value") == typed
+    click(browser, '.seg[data-role="amigo"] button[data-v="atual"]')
+    assert browser.run("document.querySelector('#note').value") == typed
+    assert browser.run("!document.querySelector('#save-roles').disabled")
+
+    click(browser, "#save-roles")   # saves the roles and re-renders the whole page
+    browser.wait("document.querySelector('#reset-roles')")
+    assert browser.run("document.querySelector('#note').value") == typed
+    assert any(r["tag"] == "amigo" and r["source"] == "owner" for r in api(browser, f"/api/person/{uid}")["roles"])
+
+    dnc = api(browser, f"/api/person/{uid}")["web"]["dnc"]
+    click(browser, "#dnc")
+    browser.wait(f"document.querySelector('#dnc') && document.querySelector('#dnc').classList.contains('on') === {json.dumps(not dnc)}")
+    assert browser.run("document.querySelector('#note').value") == typed
+    click(browser, "#dnc")   # back as it was
+    browser.wait(f"document.querySelector('#dnc') && document.querySelector('#dnc').classList.contains('on') === {json.dumps(dnc)}")
+
+    other, person = ".owner-actions [data-kind='outro']", ".owner-actions [data-kind='pessoa']"
+    click(browser, other)
+    browser.wait(f"document.querySelector(\"{other}\") && document.querySelector(\"{other}\").classList.contains('on')")
+    assert browser.run("document.querySelector('#note').value") == typed
+    click(browser, person)
+    browser.wait(f"document.querySelector(\"{person}\") && document.querySelector(\"{person}\").classList.contains('on')")
+
+    assert (api(browser, f"/api/person/{uid}")["web"]["owner_said"] or {}).get("note", "") == saved  # nothing saved by itself
+    click(browser, "#save-note")
+    browser.wait(f"fetch('/api/person/{uid}').then(r => r.json()).then(d => d.web.owner_said.note === {json.dumps(typed)})")
+    show(browser, "#/pessoas", "document.querySelector('#q')")
+    show(browser, f"#/p/{uid}", "document.querySelector('#note')")
+    assert browser.run("document.querySelector('#note').value") == typed
+
+
+def test_match_review_takes_one_decision_at_a_time(app):
+    from contacts import db
+
+    browser, _, _ = app
+    queue = api(browser, "/api/review/matches?limit=40")["items"]
+    assert len(queue) >= 3
+    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+    assert browser.run("document.querySelector('#body p.muted').textContent").startswith("Par 1 ")
+    # Two keys before the first decision is saved: only the first counts, and pair 2 is shown, not skipped.
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 's'}));"
+                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'd'}));")
+    browser.wait("document.querySelector('#body p.muted') && document.querySelector('#body p.muted').textContent.startsWith('Par 2 ')")
+    con = db.connect()
+    status = lambda cid: con.execute("SELECT status FROM match_candidates WHERE id = ?", (cid,)).fetchone()[0]  # noqa: E731
+    assert status(queue[0]["id"]) == "confirmed" and status(queue[1]["id"]) == "pending"
+    # Shift or Caps Lock: "D" works as "d".
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'D', shiftKey: true}))")
+    browser.wait("document.querySelector('#body p.muted') && document.querySelector('#body p.muted').textContent.startsWith('Par 3 ')")
+    assert status(queue[1]["id"]) == "rejected" and status(queue[2]["id"]) == "pending"
+    con.close()
+
+
+def test_each_side_of_a_pair_shows_its_groups_and_messages_once_loaded(app):
+    browser, _, _ = app
+    queue = api(browser, "/api/review/matches?limit=40")["items"]
+    show(browser, "#/", "document.querySelector('#view .page')")   # the screen afresh, from pair 1
+    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+    sides = "document.querySelectorAll('.side-card .glance')"
+    browser.wait(f"{sides}.length === 2 && [...{sides}].every((g) => !g.textContent.includes('carregando'))")
+    for n in range(2):
+        assert browser.run(f"{sides}[{n}].querySelectorAll('.glance-groups li').length") <= 8
+        assert browser.run(f"{sides}[{n}].querySelectorAll('.msgs li').length") <= 5
+    # Context shows email subjects / Gmail links where emails exist, and never steals keyboard focus.
+    assert browser.run("document.querySelector('.session-progress').textContent.includes('decididos hoje')")
+    assert browser.run("document.querySelector('.shortcut-legend').textContent.includes('Atalhos:')")
+    assert browser.run(f"[...{sides}].every((g) => !g.querySelector('button, input, a:not(.gmail-link)'))")
+    assert browser.run(f"[...document.querySelectorAll('.side-card .glance a.gmail-link')].every((a) => a.tabIndex === -1 && a.href.startsWith('https://mail.google.com/mail/'))")
+    assert browser.run("document.querySelector('#apply-decisions').textContent").startswith("Aplicar minhas decisões agora")
+    # The next pair is asked ahead, and once only: skipping shows it without asking again.
+    nxt = queue[1]
+    asked = ("performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/person/{uid}/preview')).length")
+    browser.wait(" && ".join(asked.format(uid=u) + " === 1" for u in {nxt["a"]["uid"], nxt["b"]["uid"]}))
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight'}))")
+    browser.wait(f"document.querySelector('#body p.muted').textContent.startsWith('Par 2 ') && {sides}.length === 2"
+                 f" && [...{sides}].every((g) => !g.textContent.includes('carregando'))")
+    assert all(browser.run(asked.format(uid=u)) == 1 for u in (nxt["a"]["uid"], nxt["b"]["uid"]))
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_homonym_piles_mode_sorts_and_saves_with_undo(app):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-mode=\"homonimos\"]')")
+    click(browser, '[data-mode="homonimos"]')
+    browser.wait("document.querySelectorAll('.hom-card').length >= 3")
+    before_text = browser.run("document.querySelector('#body h2').textContent")
+    assert "perfis chamados" in before_text
+    # Click "Todos são a mesma pessoa" and check button summary reflects "1 pessoa", then save & undo.
+    click(browser, "[data-hom-all]")
+    browser.wait("document.querySelector('[data-hom-save]').textContent.includes('1 pessoa')")
+    click(browser, "[data-hom-save]")
+    browser.wait(f"(document.querySelector('#body h2')?.textContent || '') !== {json.dumps(before_text)}"
+                 " && document.querySelector('#toast.show button') !== null")
+    click(browser, "#toast button")  # Undo brings the group right back
+    browser.wait(f"document.querySelector('#body h2') && document.querySelector('#body h2').textContent === {json.dumps(before_text)}")
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_confirming_a_role_card_drops_the_roles_left_at_no(app):
+    browser, _, _ = app
+    show(browser, "#/revisar/papeis", "document.querySelector('.role-card')")
+    card = browser.run("""(() => {
+        const t = document.querySelector('.role-card .rtoggle.st-atual, .role-card .rtoggle.st-passado');
+        return t && {uid: t.dataset.uid, role: t.dataset.role, v: t.className.includes('st-atual') ? 'atual' : 'passado'};
+    })()""")
+    assert card, "a card with a role the model was sure about"
+    uid, role = card["uid"], card["role"]
+    assert any(r["tag"] == role for r in api(browser, f"/api/person/{uid}")["roles"])
+    for _ in range(2 if card["v"] == "atual" else 1):   # now -> past -> no
+        click(browser, f'.rtoggle[data-uid="{uid}"][data-role="{role}"]')
+    assert browser.run(f"document.querySelector('.rtoggle[data-uid=\"{uid}\"][data-role=\"{role}\"]').classList.contains('st-')")
+    click(browser, f'[data-confirm="{uid}"]')
+    browser.wait(f"document.querySelector('[data-card=\"{uid}\"].done')")
+    d = api(browser, f"/api/person/{uid}")
+    assert all(r["tag"] != role for r in d["roles"]) and all(r["source"] == "owner" for r in d["roles"])
+    assert uid not in {p["uid"] for p in api(browser, f"/api/people?role={role}&size=500")["rows"]}
+
+
+def test_a_weak_merge_is_split_from_the_dossier(app, monkeypatch):
+    from contacts import db, resolve
+
+    browser, _, _ = app
+    con = db.connect()
+    uid, ids = None, {}
+    for pid, puid in con.execute("SELECT id, uid FROM people WHERE merged_by IN ('name', 'approx') AND is_me = 0"):
+        rows = con.execute("SELECT i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+                           " WHERE pi.person_id = ?", (pid,)).fetchall()
+        if len(rows) >= 2:
+            uid, ids = puid, {(k, v): i for i, k, v in rows}
+            break
+    con.close()
+    assert uid, "the demo has people joined by name"
+    calls = []
+    monkeypatch.setattr(resolve, "split", lambda con, person_uid, identity_ids: calls.append((person_uid, list(identity_ids))) or {},
+                        raising=False)
+    from contacts import cli, story, tags   # the split applies at once: no rebuild, no model here
+    rebuilt = []
+    monkeypatch.setattr(cli, "main", lambda argv=None: rebuilt.append(argv))
+    monkeypatch.setattr(story, "write_stories", lambda **kw: rebuilt.append(("story", kw.get("uids"))))
+    monkeypatch.setattr(tags, "tag_people", lambda **kw: rebuilt.append(("tags", kw.get("uids"))))
+    show(browser, f"#/p/{uid}", "document.querySelector('[data-split-open]')")
+    click(browser, "[data-split-open]")
+    browser.wait("document.querySelector('input.pick')")
+    assert browser.run("document.querySelector('#split-go').disabled")
+    picked = browser.run("""(() => {
+        const box = document.querySelector('input.pick');
+        box.checked = true;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+        return {kind: box.dataset.kind, value: box.dataset.value};
+    })()""")
+    browser.wait("!document.querySelector('#split-go').disabled")
+    click(browser, "#split-go")
+    browser.wait("document.querySelector('#split-open')")   # the page came back, out of the picking mode
+    assert calls == [(uid, [ids[(picked["kind"], picked["value"])]])]
+    browser.wait(f"window.__rebuilt = true")  # let the job finish
+    import time; time.sleep(1.0)
+    assert ["people"] in rebuilt and ("story", [uid]) in rebuilt
+
+
+def test_without_the_key_the_page_says_how_to_get_in(app):
+    browser, base, key = app
+    browser.call("Network.enable")
+    browser.call("Network.clearBrowserCookies")
+    browser.go(f"{base}/")
+    browser.wait("document.querySelector('#view') && document.querySelector('#view').textContent.includes('precisa da chave')")
+    assert key not in browser.run("document.documentElement.outerHTML")
+    browser.go(f"{base}/?t={key}")
+    browser.wait("document.querySelector('#view .page h1')")
+    assert browser.run("location.search") == ""   # the key left the address bar
+
+
+def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(app):
+    """English from the footer: the navigation and the footer change at once, with no reload,
+    <html lang> follows, the preference keeps it after a reload (the page without its key too);
+    then back to Portuguese."""
+    browser, base, key = app
+    labels = "[...document.querySelectorAll('#nav .label')].map(e => e.textContent)"
+    show(browser, "#/pessoas", "document.querySelector('#q')")
+    assert browser.run("document.documentElement.lang") == "pt-BR"
+    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"]
+    browser.run("window.__samePage = true")
+    click(browser, '.lang-switch [data-lang="en"]')
+    browser.wait("document.documentElement.lang === 'en'")
+    assert browser.run("window.__samePage") is True   # no reload
+    assert browser.run(labels) == ["Home", "People", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
+                                   "Sources", "Preferences"]
+    foot = browser.run("document.querySelector('#side-foot').textContent")
+    assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
+    assert browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').getAttribute('aria-pressed')") == "true"
+    assert browser.run("document.title") == "Contacts" and browser.run("location.hash") == "#/pessoas"
+    browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")   # the preference was saved
+
+    browser.run("window.__beforeReload = true; location.reload()")
+    browser.wait("!window.__beforeReload && document.querySelector('#view .page') && document.documentElement.lang === 'en'")
+    assert browser.run(labels)[0] == "Home"
+    # Without the key, the page still says how to get in, in the language chosen last.
+    browser.call("Network.enable")
+    browser.call("Network.clearBrowserCookies")
+    browser.go(f"{base}/")
+    browser.wait("document.querySelector('#view').textContent.includes('needs its key')")
+    browser.go(f"{base}/?t={key}")
+    browser.wait("document.querySelector('#view .page') && document.documentElement.lang === 'en'")
+
+    click(browser, '.lang-switch [data-lang="pt"]')
+    browser.wait("document.documentElement.lang === 'pt-BR'")
+    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"] and browser.run("document.title") == "Contatos"
+    assert "Comentar" in browser.run("document.querySelector('#side-foot').textContent")
+    browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert browser.run("window.__errors") == []
+
+
+def test_a_change_of_language_keeps_what_is_typed_and_the_answer_on_screen(app):
+    """The screen is drawn again in the new language, and nothing the owner had there is lost:
+    the answer on Ask (not asked again, its buttons still working), a question being
+    written, a box unticked, and preferences not yet saved (still counted as unsaved)."""
+    browser, _, _ = app
+    lang = lambda code, tag: (click(browser, f'.lang-switch [data-lang="{code}"]'),  # noqa: E731
+                              browser.wait(f"document.documentElement.lang === '{tag}'"))
+    q = "lista os emails das 100 pessoas que eu mandei e recebi mais de 1 mensagem. Um email por linha"
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+    browser.wait("document.querySelector('#ask-out .answer')", timeout=60)
+    rows = browser.run("document.querySelectorAll('#ask-people tbody tr').length")
+    typed = "UMA PERGUNTA AINDA NÃO FEITA"
+    browser.run(f"(() => {{ const q = document.querySelector('#ask-q'); q.value = {json.dumps(typed)};"
+                " q.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#ask-groups').click(); })()")
+    browser.run("""window.__asked = 0; window.__fetch = window.fetch;
+        window.fetch = (u, o) => { if (String(u).includes('/api/memoria/ask')) window.__asked++; return window.__fetch(u, o); }""")
+    try:
+        lang("en", "en")
+        browser.wait(f"document.querySelector('#ask-q') && document.querySelector('#ask-q').value === {json.dumps(typed)}")
+        assert browser.run("document.querySelectorAll('#ask-people tbody tr').length") == rows > 0
+        assert browser.run("document.querySelector('#ask-groups').checked") is False
+        browser.run("window.__csv = null; URL.createObjectURL = (b) => { b.text().then((t) => { window.__csv = t; }); return 'blob:x'; };"
+                    " document.querySelector('#ask-people [data-csv]').click()")
+        browser.wait("window.__csv !== null", timeout=5)
+        assert browser.run("window.__asked") == 0   # the answer came back; the question was not asked again
+    finally:
+        browser.run("window.fetch = window.__fetch")
+
+    show(browser, "#/preferencias", "document.querySelector('#set-default_region')")
+    box = browser.run("document.querySelector('.set-switch input[type=checkbox]').id")
+    was = browser.run(f"document.getElementById({json.dumps(box)}).checked")
+    browser.run("(() => { const i = document.querySelector('#set-default_region'); i.value = 'EDITADO';"
+                " i.dispatchEvent(new Event('input', { bubbles: true })); })()")
+    browser.run(f"document.getElementById({json.dumps(box)}).click()")
+    assert "(2)" in browser.run("document.querySelector('#set-save').textContent")
+    lang("pt", "pt-BR")
+    browser.wait("document.querySelector('#set-default_region') && document.querySelector('#set-default_region').value === 'EDITADO'")
+    assert browser.run(f"document.getElementById({json.dumps(box)}).checked") is (not was)
+    assert "(2)" in browser.run("document.querySelector('#set-save').textContent")   # still unsaved, still counted
+    saved = {s["key"]: s["value"] for s in api(browser, "/api/preferencias")["settings"]}
+    assert saved["default_region"] != "EDITADO"
+    show(browser, "#/", "document.querySelector('#view .page')")   # leaving drops the unsaved edits
+    assert browser.run("window.__errors") == []
+
+
+def test_formats_say_in_portuguese_what_they_always_said_and_follow_english(app):
+    """lib.js through i18n.js: the same Portuguese as before the catalogs (numbers, dates,
+    "há 3 sem.", plurals, labels), English after setLocale, and markup kept to the allowed tags."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    got = browser.run("""import('/static/lib.js').then(async (L) => {
+      const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+      const sample = () => [L.num(1234567), L.compact(15300), L.pct(0.426), L.score(4.56), L.score(42.4),
+        L.date('2015-03-03'), L.date('2015-03'), L.monthYear('2015-11'), L.ago(day(2)), L.ago(day(20)), L.ago(day(40)),
+        L.ago(day(800)), L.plural(1, 'pessoa', 'pessoas'), L.plural(0, 'pessoa', 'pessoas'),
+        L.tn(1, '{n} mensagem', '{n} mensagens'), L.tn(1234, '{n} mensagem', '{n} mensagens'), L.join(['a', 'b', 'c']),
+        L.ROLE_LABEL.familia, L.CIRCLE_LABEL.presentes, L.STATUS.stale.label, L.label('role', 'codigo_novo'),
+        String(L.tHtml('Tela: <b>{screen}</b>', { screen: '<i>x</i>' })), L.languageName('it')];
+      const pt = sample();
+      await L.setLocale('en', { remember: false });
+      const en = sample();
+      await L.setLocale('pt', { remember: false });
+      return { pt, en, back: L.num(1234) };
+    })""")
+    assert got["pt"] == ["1.234.567", "15,3\u00a0mil", "43%", "4,6", "42", "3 mar 2015", "mar 2015", "nov 2015", "esta semana",
+                         "há 2 sem.", "há 1 mês", "há 2 anos", "1 pessoa", "0 pessoas", "1 mensagem", "1.234 mensagens",
+                         "a, b e c", "família", "presentes", "velho", "codigo_novo", "Tela: <b>&lt;i&gt;x&lt;/i&gt;</b>",
+                         "italiano"]
+    assert got["en"] == ["1,234,567", "15.3K", "43%", "4.6", "42", "Mar 3, 2015", "Mar 2015", "Nov 2015", "this week",
+                         "2 weeks ago", "1 month ago", "2 years ago", "1 pessoa", "0 pessoas", "1 message", "1,234 messages",
+                         "a, b and c", "family", "present", "stale", "codigo_novo", "Screen: <b>&lt;i&gt;x&lt;/i&gt;</b>",
+                         "Italian"]
+    assert got["back"] == "1.234"
+
+
+def _campaign_row(browser, **want):
+    cid = next(c["id"] for c in api(browser, "/api/campaigns")["items"] if c["kind"] == "artigo")
+    people = api(browser, f"/api/campaigns/{cid}")["people"]
+    return cid, [e for e in people if all(e.get(k) == v for k, v in want.items())]
+
+
+def test_a_draft_typed_before_a_quick_redraw_is_the_one_sent(app):
+    """The draft is saved when the field loses focus. A filter pressed and released at once
+    (a trackpad tap) redraws before the save is back: the text on screen must stay the typed
+    one, and Gmail must open with it, not write the old text back as the owner's."""
+    browser, _, _ = app
+    cid, rows = _campaign_row(browser, channel="email", status="sugerido", excluded=None)
+    uid = next(e["uid"] for e in rows if e.get("gmail") and not e.get("recent"))
+    card = f'[data-uid="{uid}"]'
+    show(browser, f"#/divulgar/{cid}", f"document.querySelector({json.dumps(card + ' .draft')})")
+    browser.run("""(() => { const real = window.fetch;   // a slower server: the save takes 400 ms
+        window.__realFetch = real;
+        window.fetch = (...a) => (a[1] && a[1].method === 'POST') ? new Promise(r => setTimeout(() => r(real(...a)), 400)) : real(...a);
+        window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; })()""")
+    typed = "TEXTO NOVO, DIGITADO AGORA"
+    browser.run(f"(() => {{ const t = document.querySelector({json.dumps(card + ' .draft')}); t.focus(); t.select(); }})()")
+    browser.call("Input.insertText", text=typed)   # typed, as the owner would: leaving the field saves it
+    spot = browser.run("""(() => { const b = document.querySelector('[data-filter="todos"]'); b.scrollIntoView({block: 'center'});
+        const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()""")
+    for kind in ("mousePressed", "mouseReleased"):   # no gap between the two: the click lands before the save is back
+        browser.call("Input.dispatchMouseEvent", type=kind, x=spot["x"], y=spot["y"], button="left", clickCount=1)
+    browser.wait("document.querySelector('[data-filter=\"todos\"]').classList.contains('on')")
+    assert browser.run(f"document.querySelector({json.dumps(card + ' .draft')}).value") == typed
+    click(browser, card + ' [data-send="gmail"]')
+    browser.wait("window.__opened.length === 1")
+    assert "TEXTO%20NOVO" in browser.run("window.__opened[0]")
+    browser.wait(f"document.querySelector({json.dumps(card + ' [data-sent-yes]')})")   # "Enviou?" on that card
+    browser.run("window.fetch = window.__realFetch")
+    saved = next(e for e in api(browser, f"/api/campaigns/{cid}")["people"] if e["uid"] == uid)
+    assert saved["draft"] == typed and saved["edited"] == 1 and saved["status"] == "sugerido"
+    click(browser, card + " [data-sent-yes]")
+    browser.wait(f"fetch('/api/campaigns/{cid}').then(r => r.json()).then(d => d.people.find(e => e.uid === {json.dumps(uid)}).status === 'enviado')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_someone_marked_do_not_contact_has_nothing_to_send(app):
+    browser, _, _ = app
+    cid, rows = _campaign_row(browser, status="sugerido", excluded=None)
+    uid = rows[0]["uid"]
+    card = f'[data-uid="{uid}"]'
+    assert api(browser, f"/api/person/{uid}/dnc", {"value": True})["dnc"] is True
+    try:
+        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
+        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        click(browser, '[data-filter="todos"]')
+        browser.wait(f"document.querySelector({json.dumps(card + ' .flag.bad')})")
+        for control in ("[data-send]", '[data-status="sugerido"]', '[data-status="enviado"]', "[data-draft]", "[data-copy]"):
+            assert not browser.run(f"!!document.querySelector({json.dumps(card + ' ' + control)})"), control
+        entry = next(e for e in api(browser, f"/api/campaigns/{cid}")["people"] if e["uid"] == uid)
+        assert entry["excluded"] == "não contatar" and entry["status"] == "pulado"
+        r = api(browser, f"/api/campaigns/{cid}/people/{uid}", {"status": "sugerido"})
+        assert "não pode mais ser contatada" in r["error"]
+    finally:
+        api(browser, f"/api/person/{uid}/dnc", {"value": False})
+
+
+def test_a_group_marked_sent_covers_its_members_and_undo_brings_them_back(app):
+    """The "Grupos" section sits at the top of the campaign; a member's own card says they are
+    also in the group; "Já mandei" on the group skips their waiting cards ("recebeu pelo
+    grupo X") and "Desfazer" brings them back."""
+    browser, _, _ = app
+    cid, _ = _campaign_row(browser)
+    detail = api(browser, f"/api/campaigns/{cid}")
+    group = next(g for g in detail["groups"] if g["status"] == "sugerido" and not g["excluded"])
+    key = group["key"]
+    waiting = [e["uid"] for e in detail["people"] if e["status"] == "sugerido" and not e["edited"]
+               and any(g["key"] == key for g in e.get("groups", []))]
+    assert waiting
+    card = f"document.querySelector('[data-group=\"' + CSS.escape({json.dumps(key)}) + '\"]')"
+    show(browser, "#/divulgar", "document.querySelector('.camp-list')")   # a fresh render of the campaign
+    show(browser, f"#/divulgar/{cid}", card)
+    assert browser.run(f"!!({card}.compareDocumentPosition(document.querySelector('[data-filter]')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+    member = f'[data-uid="{waiting[0]}"]'
+    assert "também no grupo" in browser.run(f"document.querySelector({json.dumps(member)}).textContent")
+    assert browser.run(f"!!{card}.querySelector('[data-group-copy]')") and "cole" in browser.run(f"{card}.textContent")
+    browser.run(f"{card}.querySelector('[data-group-status=\"enviado\"]').click()")
+    done = f"fetch('/api/campaigns/{cid}').then(r => r.json())"
+    browser.wait(f"{done}.then(d => d.people.filter(e => {json.dumps(waiting)}.includes(e.uid)).every(e => e.status === 'pulado' && e.note.startsWith('recebeu pelo grupo')))")
+    browser.wait(f"{card} && {card}.querySelector('[data-group-status=\"sugerido\"]')")
+    browser.run(f"{card}.querySelector('[data-group-status=\"sugerido\"]').click()")
+    browser.wait(f"{done}.then(d => d.people.filter(e => {json.dumps(waiting)}.includes(e.uid)).every(e => e.status === 'sugerido'))")
+    assert api(browser, f"/api/campaigns/{cid}")["groups"][0]["status"] == "sugerido"
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_ties_screen_finds_a_person_and_measures_the_distance(app):
+    from contacts import db, ties
+
+    browser, _, _ = app
+    con = db.connect()
+    ties.build(con)
+    con.close()
+    graph = api(browser, "/api/lacos")
+    names = [n["name"] for n in graph["nodes"]]
+    a = next(n for n in graph["nodes"] if n["name"] and sum(n["name"].lower() in m.lower() for m in names) == 1
+             and api(browser, f"/api/lacos/pessoa/{n['uid']}")["ties"])
+    in_graph = {n["uid"] for n in graph["nodes"]}
+    b = next(t for t in api(browser, f"/api/lacos/pessoa/{a['uid']}")["ties"] if t["uid"] in in_graph)
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    show(browser, "#/lacos", "document.querySelector('#ties-canvas')")
+    assert browser.run("document.querySelector('#ties-canvas').width") > 0
+    # Canvas actually painted pixels (not blank) and "Como ler" starts collapsed.
+    browser.wait("""(() => {
+        const c = document.querySelector('#ties-canvas');
+        if (!c || !c.width || !c.height) return false;
+        const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
+        return false;
+    })()""")
+    assert browser.run("document.querySelector('#ties-how').open") is False
+    assert browser.run("document.querySelector('#ties-how > summary').textContent.trim()") == "Como ler"
+    click(browser, "#ties-how > summary")
+    assert browser.run("document.querySelector('#ties-how').open") is True
+    browser.run(f"(() => {{ const f = document.querySelector('#ties-find'); f.value = {json.dumps(a['name'])};"
+                " f.dispatchEvent(new Event('input')); })()")
+    browser.wait("!document.querySelector('#ties-found').hidden")
+    browser.run("document.querySelector('#ties-find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))")
+    browser.wait("document.querySelector('#ties-panel .ties-list')")
+    assert a["name"] in browser.run("document.querySelector('#ties-panel h2').textContent")
+    assert browser.run("!!document.querySelector('#ties-panel .ties-you')")   # the owner, placed among the ties
+    assert browser.run(f"document.querySelector('#ties-panel a[href=\"#/p/{a['uid']}\"]') !== null")
+
+    click(browser, "#ties-panel [data-measure]")
+    click(browser, f"#ties-panel [data-pick='{b['uid']}']")
+    browser.wait("document.querySelector('#ties-path-body').textContent.includes('Laço direto')")
+    assert b["name"] in browser.run("document.querySelector('#ties-path-body').textContent")
+
+    browser.run(f"location.hash = '#/lacos?p={b['uid']}'")   # another address: the screen reloads itself
+    browser.wait(f"document.querySelector('#ties-panel h2') && document.querySelector('#ties-panel h2').textContent.includes({json.dumps(b['name'])})"
+                 " && document.querySelector('#ties-panel .ties-list')")
+    assert browser.run("document.querySelector('#ties-what').value") == f"p:{b['uid']}"
+
+    show(browser, f"#/p/{a['uid']}", f"document.querySelector('a[href=\"#/lacos?p={a['uid']}\"]')")
+    assert browser.run("window.__errors") == []
+
+
+def test_a_people_question_shows_the_list(app):
+    """"Perguntar" with a list question: the people come as a table, e-mails included."""
+    browser, _, _ = app
+    q = "lista os emails das 100 pessoas que eu mandei e recebi mais de 1 mensagem. Um email por linha"
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+    browser.wait("document.querySelector('#ask-out .answer') || document.querySelector('#ask-out .flag-note')", timeout=60)
+    assert browser.run("document.querySelector('#ask-out .answer') !== null")
+    browser.wait("document.querySelectorAll('#ask-people tbody tr').length > 0", timeout=10)
+    assert browser.run("document.querySelector('#ask-people details.ask-emails').open")   # asked one per line
+    # "baixar CSV": name and e-mail of the same people the copy takes, read here from the Blob.
+    browser.run("window.__csv = null; URL.createObjectURL = (b) => { b.text().then((t) => { window.__csv = t; }); return 'blob:x'; };"
+                " document.querySelector('#ask-people [data-csv]').click()")
+    browser.wait("window.__csv !== null", timeout=5)
+    lines = browser.run("window.__csv").lstrip("﻿").strip().split("\r\n")
+    copied = browser.run("document.querySelector('#ask-people details.ask-emails pre').textContent").split("\n")
+    assert lines[0] == "nome,email" and len(lines) == len(copied) + 1
+    assert [line.rsplit(",", 1)[1] for line in lines[1:]] == copied
+
+
+def test_who_is_the_most_and_what_was_not_used_show_on_the_ask_page(app, monkeypatch):
+    """"Perguntar": "who is the most..." comes as the person (bold, linked to the dossier), why
+    and the next few, with no table; a part of the question nobody could use is said apart,
+    as a warning, and not repeated in the answer's text. The planner is made to fail here:
+    no model runs in the tests."""
+    from contacts import memoria
+
+    def down(*args, **kwargs):
+        raise OSError("modelo desligado")
+
+    monkeypatch.setattr(memoria, "_plan_chat", down)
+    browser, _, _ = app
+
+    def ask(q):
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+        browser.wait("document.querySelector('#ask-out .answer') || document.querySelector('#ask-out .flag-note')",
+                     timeout=60)
+
+    ask("qual a pessoa mais importante da minha vida hoje")
+    text = browser.run("document.querySelector('#ask-out .answer').textContent")
+    assert text.startswith("Entendi: a pessoa mais próxima de você hoje.") and "Depois vêm" in text
+    lead = browser.run("document.querySelector('#ask-list li:first-child a strong')?.textContent || ''")
+    assert lead and f"É {lead}" in text
+    assert browser.run("document.querySelector('#ask-list li:first-child a').getAttribute('href').startsWith('#/p/')")
+    assert browser.run("document.querySelector('#ask-people') === null")         # one person: no table
+    ask("e-mails dos amigos que gostam de jazz")
+    note = browser.run("document.querySelector('#ask-out [data-note=\"unused\"]')?.textContent || ''")
+    assert "Não usei: “gostam”, “jazz”" in note
+    assert "Não usei" not in browser.run("document.querySelector('#ask-out .answer').textContent")
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_side_panel_drawer_opens_navigates_with_jk_syncs_url_and_opens_fullscreen(app):
+    browser, _, _ = app
+    drawer_ready = lambda uid: (  # noqa: E731
+        f"document.querySelector('#drawer:not([hidden])')"
+        f" && document.querySelector('#drawer').dataset.loaded === {json.dumps(uid)}"
+        f" && !document.querySelector('#drawer .loading')"
+        f" && document.querySelector('#drawer .drawer-page h1')"
+        f" && document.querySelector('#drawer [data-drawer-full]').getAttribute('href') === '#/p/{uid}'"
+    )
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 3")
+    uids = browser.run("[...document.querySelectorAll('table.data tbody tr')].slice(0, 3).map(r => r.dataset.uid)")
+
+    # Click first row -> opens right-hand drawer without leaving People, syncing ?p=<uid>.
+    browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    assert browser.run("document.querySelectorAll('#view table.data tbody tr').length") >= 3
+
+    # J moves to next person, K moves back; wait for full load before sending next key.
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }))")
+    browser.wait(f"location.hash === '#/pessoas?p={uids[1]}' && {drawer_ready(uids[1])}")
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k' }))")
+    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+
+    # Esc inside a form field (#note) blurs the field WITHOUT closing the drawer; second Esc closes it.
+    browser.wait("document.querySelector('#drawer #note')")
+    browser.run("""(() => {
+        const n = document.querySelector('#drawer #note');
+        n.focus();
+        n.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    })()""")
+    assert browser.run("document.activeElement !== document.querySelector('#drawer #note')")
+    assert browser.run("!document.querySelector('#drawer').hidden")
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/pessoas'")
+
+    # Closing a pushed drawer leaves NO extra history entry: a single browser Back returns to #/.
+    browser.run("history.back()")
+    browser.wait("location.hash === '#/' && document.querySelector('#view .page')")
+
+    # Re-enter People, open drawer, reload -> reloads deterministically and reopens the exact drawer.
+    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 3")
+    browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.run("window.__beforeReload = true; location.reload()")
+    browser.wait(f"!window.__beforeReload && location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+
+    # Escape after a direct/reloaded open closes in place (replaceState) without kicking out of the app.
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/pessoas'")
+
+    # Reopen and click "Abrir em tela cheia" -> navigates to #/p/<uid>.
+    browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    click(browser, "#drawer [data-drawer-full]")
+    browser.wait(f"location.hash === '#/p/{uids[0]}' && document.querySelector('#view .dossier-head h1') && document.querySelector('#drawer').hidden")
+
+    # Map supports URL-synced drawer (?p=<uid>) and Ties uses ?d=<uid> without dropping graph focus.
+    show(browser, f"#/mapa?p={uids[0]}", f"document.querySelector('#canvas') && {drawer_ready(uids[0])}")
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/mapa'")
+
+    from contacts import db, ties
+    con = db.connect()
+    ties.build(con)
+    con.close()
+    graph = api(browser, "/api/lacos")
+    focus_uid = graph["nodes"][0]["uid"]
+    show(browser, f"#/lacos?p={focus_uid}", "document.querySelector('#ties-panel a[href^=\"#/p/\"]')")
+    click(browser, '#ties-panel a[href^="#/p/"]')
+    browser.wait(f"{drawer_ready(focus_uid)} && location.hash === '#/lacos?p={focus_uid}&d={focus_uid}'")
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait(f"document.querySelector('#drawer').hidden && location.hash === '#/lacos?p={focus_uid}'")
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_quick_row_actions_batch_shift_click_and_undo(app):
+    browser, _, _ = app
+    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 5")
+    uids = browser.run("[...document.querySelectorAll('table.data tbody tr')].slice(0, 4).map(r => r.dataset.uid)")
+    count_before = browser.run("document.querySelector('#count').textContent")
+
+    # Quick "Empresa" action removes the row immediately and shows Desfazer toast.
+    click(browser, f'tr[data-uid="{uids[3]}"] [data-quick-kind="organizacao"]')
+    browser.wait(f"!document.querySelector('tr[data-uid=\"{uids[3]}\"]') && document.querySelector('#toast button')")
+    assert browser.run("document.querySelector('#count').textContent") != count_before
+    click(browser, "#toast button")
+    browser.wait(f"document.querySelector('tr[data-uid=\"{uids[3]}\"]') && document.querySelector('#count').textContent === {json.dumps(count_before)}")
+
+    # Multi-select with Shift+click selects contiguous range and opens batch bar.
+    browser.run(f"document.querySelector('input.row-check[data-check=\"{uids[0]}\"]').click()")
+    browser.wait("document.querySelector('.batch-bar')")
+    browser.run(f"""(() => {{
+        const box = document.querySelector('input.row-check[data-check="{uids[2]}"]');
+        box.dispatchEvent(new MouseEvent('click', {{ bubbles: true, shiftKey: true }}));
+    }})()""")
+    browser.wait("document.querySelectorAll('input.row-check:checked').length === 3")
+    assert "3 selecionadas" in browser.run("document.querySelector('.batch-count').textContent")
+
+    # Batch DNC updates all 3 rows in place, clears selection, and Undo restores them.
+    click(browser, '[data-batch-dnc="1"]')
+    browser.wait(f"document.querySelector('tr[data-uid=\"{uids[0]}\"] .flag.bad') && document.querySelector('tr[data-uid=\"{uids[2]}\"] .flag.bad') && !document.querySelector('.batch-bar')")
+    click(browser, "#toast button")
+    browser.wait(f"!document.querySelector('tr[data-uid=\"{uids[0]}\"] .flag.bad') && !document.querySelector('tr[data-uid=\"{uids[2]}\"] .flag.bad')")
+
+    # Someone marked DNC solely because of an app block explains why clicking the row action does not turn it off.
+    from contacts import db
+
+    con = db.connect()
+    blocked_uid = uids[1]
+    blocked_ident = con.execute(
+        "SELECT pi.identity_id FROM people p JOIN person_identities pi ON pi.person_id = p.id WHERE p.uid = ? LIMIT 1",
+        (blocked_uid,),
+    ).fetchone()[0]
+    con.execute("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                " VALUES ('twitter', 'block', 1700000000, ?, 'out', 0)", (blocked_ident,))
+    con.commit()
+    try:
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/pessoas", f"document.querySelector('tr[data-uid=\"{blocked_uid}\"] [data-quick-dnc]')")
+        btn_title = browser.run(f"document.querySelector('tr[data-uid=\"{blocked_uid}\"] [data-quick-dnc]').title")
+        assert "bloqueado no Twitter" in btn_title and "Preferências" in btn_title
+        click(browser, f'tr[data-uid="{blocked_uid}"] [data-quick-dnc]')
+        browser.wait("document.querySelector('#toast.show') && document.querySelector('#toast').textContent.includes('Preferências')")
+        toast_text = browser.run("document.querySelector('#toast').textContent")
+        assert "Bloqueado no Twitter" in toast_text and "contacts " not in toast_text
+        assert browser.run(f"!!document.querySelector('tr[data-uid=\"{blocked_uid}\"] .flag.bad')")
+    finally:
+        con.execute("DELETE FROM social_events WHERE kind = 'block' AND identity_id = ? AND ts = 1700000000", (blocked_ident,))
+        con.commit()
+        con.close()
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_pessoas_chips_saved_views_and_remembers_state_and_scroll(app):
+    browser, _, _ = app
+    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length > 0")
+
+    # Saved views chips work and duplicates badge opens exact pair in Review.
+    for view in ("esfriaram", "sem_papel", "sem_email_ok", "duplicatas"):
+        click(browser, f'[data-view="{view}"]')
+        browser.wait(f"location.hash.includes('view={view}') && document.querySelector('[data-view=\"{view}\"].on')")
+    browser.wait("document.querySelector('.dup-badge')")
+    href = browser.run("document.querySelector('.dup-badge').getAttribute('href')")
+    assert href.startswith("#/revisar/duplicatas?par=")
+    click(browser, ".dup-badge")
+    browser.wait("document.querySelector('#body [data-same]')")
+    assert browser.run("location.hash") == href
+
+    # "Mais filtros" toggle opens secondary selects and active filter chips remove them cleanly.
+    show(browser, "#/pessoas", "document.querySelector('#more-filters') && document.querySelector('th button[data-sort=\"today\"]')")
+    assert browser.run("document.querySelector('#more-filters-panel').hidden")
+    click(browser, "#more-filters")
+    assert not browser.run("document.querySelector('#more-filters-panel').hidden")
+    browser.run("(() => { const s = document.querySelector('#email'); s.value = 'active'; s.dispatchEvent(new Event('change')); })()")
+    browser.wait("document.querySelector('[data-drop-filter=\"email\"]') && location.hash.includes('email=active')")
+    click(browser, '[data-drop-filter="email"]')
+    browser.wait("!document.querySelector('[data-drop-filter=\"email\"]') && !location.hash.includes('email=active') && document.querySelector('th button[data-sort=\"today\"]')")
+
+    # Filter, sort, and scroll position survive full-screen dossier + Voltar and reload.
+    click(browser, 'th button[data-sort="today"]')
+    browser.wait("location.hash.includes('sort=today') && document.querySelectorAll('table.data tbody tr').length > 0")
+    browser.run("window.scrollTo(0, 420); window.dispatchEvent(new Event('scroll'));")
+    import time; time.sleep(0.2)
+    uid = browser.run("document.querySelector('table.data tbody tr').dataset.uid")
+    browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+    browser.wait("document.querySelector('#drawer:not([hidden]) [data-drawer-full]')")
+    click(browser, "#drawer [data-drawer-full]")
+    browser.wait(f"location.hash === '#/p/{uid}' && document.querySelector('#view a.back')")
+    click(browser, "#view a.back")
+    browser.wait("location.hash.includes('sort=today') && document.querySelectorAll('table.data tbody tr').length > 0 && window.scrollY >= 350")
+
+    browser.run("window.__beforeReload = true; location.reload()")
+    browser.wait("!window.__beforeReload && location.hash.includes('sort=today') && document.querySelectorAll('table.data tbody tr').length > 0 && window.scrollY >= 350")
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_dossier_shows_recent_conversations_gmail_link_and_no_cli_commands(app):
+    browser, _, _ = app
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    show(browser, f"#/p/{uid}", "document.querySelector('.dossier-head h1')")
+    browser.wait("document.querySelector('.ctx-recent-card .ctx-msgs li')")
+    assert browser.run("document.querySelector('.ctx-recent-card a.gmail-link[target=\"_blank\"]') !== null")
+    assert browser.run("document.querySelector('.ctx-recent-card a.gmail-link').href.startsWith('https://mail.google.com/')")
+    text = browser.run("document.querySelector('#view').textContent")
+    for cmd in ("contacts story", "contacts people", "contacts atualizar"):
+        assert cmd not in text, cmd
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_circle_detail_collapses_quiet_members_and_filters_by_year_chart(app):
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+    listing = api(browser, "/api/circles")["circles"]
+    assert listing
+    # Pick a circle that has both active years and zero-conversation members if available.
+    chosen = next(
+        (c["key"] for c in listing
+         if any(m["today"] is None and m["peak"] is None and not m["last"] for m in api(browser, f"/api/circles/{c['key']}")["members"])),
+        listing[0]["key"],
+    )
+    detail = api(browser, f"/api/circles/{chosen}")
+    show(browser, f"#/circulos/{chosen}", "document.querySelector('#circle-years svg .year-hit')")
+
+    # Zero-conversation members start collapsed behind "mais N sem conversa".
+    n_quiet = sum(1 for m in detail["members"] if m["today"] is None and m["peak"] is None and not m["last"])
+    if n_quiet:
+        assert f"mais {n_quiet} sem conversa" in browser.run("document.querySelector('#circle-toggle-quiet').textContent")
+        rows_collapsed = browser.run("document.querySelectorAll('table.data tbody tr').length")
+        click(browser, "#circle-toggle-quiet")
+        browser.wait(f"document.querySelectorAll('table.data tbody tr').length === {rows_collapsed + n_quiet}")
+        click(browser, "#circle-toggle-quiet")
+        browser.wait(f"document.querySelectorAll('table.data tbody tr').length === {rows_collapsed}")
+
+    # Clicking a year bar filters the member list and shows the removable "Ano: YYYY" chip.
+    active_year = next((y for m in detail["members"] for y in (m.get("years") or [])), None)
+    assert active_year is not None
+    browser.run(f"document.querySelector('#circle-years .year-hit[data-year=\"{active_year}\"]').dispatchEvent(new MouseEvent('click', {{ bubbles: true }}))")
+    browser.wait(f"document.querySelector('#circle-clear-year') && document.querySelector('#circle-clear-year').textContent.includes('{active_year}')")
+    expected_active = sum(1 for m in detail["members"] if active_year in (m.get("years") or []) and (m["today"] is not None or m["peak"] is not None or m["last"]))
+    assert browser.run("document.querySelectorAll('table.data tbody tr').length") == expected_active
+    click(browser, "#circle-clear-year")
+    browser.wait("!document.querySelector('#circle-clear-year')")
+
+    # Clicking a member row opens the side-panel drawer without leaving the circle.
+    uid = browser.run("document.querySelector('table.data tbody tr').dataset.uid")
+    browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+    browser.wait(f"document.querySelector('#drawer:not([hidden]) .drawer-page h1') && location.hash === '#/circulos/{chosen}?p={uid}'")
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait("document.querySelector('#drawer').hidden")
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_sources_panel_runs_fast_steps_and_confirms_gpu_work(app, monkeypatch):
+    from contacts.web import updates_api
+
+    browser, _, _ = app
+    ran = []
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+    text = browser.run("document.querySelector('#view').textContent")
+    assert "Atualizar tudo" in text and "há " in text
+    assert "contacts " not in text and "uv run" not in text
+    assert browser.run("document.querySelectorAll('[data-gpu]').length") >= 2
+    assert browser.run("document.querySelector('[data-step=\"historias\"] .src-est').textContent").startswith("~")
+
+    # GPU step asks for confirmation before starting; cancel does not run it
+    click(browser, '[data-gpu="historias"]')
+    browser.wait("document.querySelector('#src-gpu-dialog').open")
+    dialog_text = browser.run("document.querySelector('#src-gpu-dialog').textContent")
+    assert "Tempo estimado" in dialog_text and "Modelo local" in dialog_text
+    assert ran == []
+    click(browser, '#src-gpu-dialog button[value="cancel"]')
+    browser.wait("!document.querySelector('#src-gpu-dialog').open")
+    assert ran == []
+
+    # Confirming runs the GPU step and shows completion
+    click(browser, '[data-gpu="historias"]')
+    browser.wait("document.querySelector('#src-gpu-dialog').open")
+    click(browser, "#src-gpu-go")
+    browser.wait("document.querySelector('#src-job .jobbar.good')")
+    assert ran == ["historias"]
+
+    # Primary "Atualizar tudo" asks for confirmation (listing fast steps + backup) before running
+    ran.clear()
+    click(browser, "[data-notice-off]")
+    browser.wait("!document.querySelector('#src-job .jobbar')")
+    click(browser, "#src-run-all")
+    browser.wait("document.querySelector('#src-gpu-dialog').open")
+    all_text = browser.run("document.querySelector('#src-gpu-dialog').textContent")
+    assert "cópia de segurança" in all_text.lower() and "Pessoas" in all_text
+    assert ran == []
+    click(browser, '#src-gpu-dialog button[value="cancel"]')
+    browser.wait("!document.querySelector('#src-gpu-dialog').open")
+    assert ran == []
+    click(browser, "#src-run-all")
+    browser.wait("document.querySelector('#src-gpu-dialog').open")
+    click(browser, "#src-all-go")
+    browser.wait("document.querySelector('#src-job .jobbar.good')")
+    assert ran == list(updates_api.FAST_CHAIN)
+
+    # With DNS on, the confirmation marks the E-mails step as consulting the internet, and only it
+    assert "consulta a internet" not in all_text
+    api(browser, "/api/preferencias", {"values": {"online.dns": True}})
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+    click(browser, "#src-run-all")
+    browser.wait("document.querySelector('#src-gpu-dialog').open")
+    marked = browser.run("[...document.querySelectorAll('#src-gpu-dialog li')]"
+                         ".filter(li => li.querySelector('[data-online-badge]')).map(li => li.textContent.trim())")
+    assert len(marked) == 1 and marked[0].startswith("E-mails")
+    assert "as outras rodam só aqui" in browser.run("document.querySelector('#src-gpu-dialog').textContent")
+    click(browser, '#src-gpu-dialog button[value="cancel"]')
+    browser.wait("!document.querySelector('#src-gpu-dialog').open")
+    assert ran == list(updates_api.FAST_CHAIN)
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_preferences_compact_search_changed_filter_and_apply_button(app, monkeypatch):
+    from contacts import settings
+    from contacts.web import updates_api
+
+    browser, _, _ = app
+    ran = []
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/preferencias", "document.querySelector('#set-search')")
+    text = browser.run("document.querySelector('#view').textContent")
+    assert "contacts " not in text and "uv run" not in text and "reinicie" not in text.lower()
+
+    # Compact by default: only the first section ("voce") is open when everything is at default
+    assert browser.run("[...document.querySelectorAll('details.set-group[open]')].map(d => d.dataset.group)") == ["voce"]
+    assert browser.run("document.querySelector('#set-empty').hidden") is True
+
+    # Sticky section index opens and jumps to a collapsed group
+    click(browser, '[data-jump="circulos"]')
+    assert browser.run("document.querySelector('#grupo-circulos').open") is True
+
+    # Live search filters across sections and hides non-matching groups
+    browser.run("""(() => { const s = document.querySelector('#set-search'); s.value = 'circulo';
+        s.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+    visible_groups = browser.run("[...document.querySelectorAll('details.set-group')].filter(d => !d.hidden).map(d => d.dataset.group)")
+    assert visible_groups == ["circulos"]
+    browser.run("""(() => { const s = document.querySelector('#set-search'); s.value = '';
+        s.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+    assert browser.run("[...document.querySelectorAll('details.set-group')].filter(d => !d.hidden).length") == len(settings.GROUPS)
+
+    # Immediate setting (closeness_close): shows "mudado" badge, saves live with no restart or apply step
+    browser.run("""(() => { const i = document.querySelector('[data-key="closeness_close"]'); i.value = '24';
+        i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+    assert browser.run("!document.querySelector('[data-changed-badge=\"closeness_close\"]').hidden") is True
+    assert "Salvar (1)" in browser.run("document.querySelector('#set-save').textContent")
+    click(browser, "#set-save")
+    browser.wait("document.querySelector('#set-status .jobbar.good')")
+    assert "já estão valendo" in browser.run("document.querySelector('#set-status').textContent")
+    assert api(browser, "/api/meta")["circles"]["close"] == 24
+
+    # "Só o que eu mudei" filter shows only changed items and groups
+    click(browser, "#set-changed-only")
+    assert browser.run("document.querySelector('#set-changed-only').classList.contains('on')") is True
+    shown_items = browser.run("[...document.querySelectorAll('.set-item')].filter(i => !i.hidden).map(i => i.dataset.item)")
+    assert shown_items == ["closeness_close"]
+    click(browser, "#set-changed-only")
+    assert browser.run("[...document.querySelectorAll('.set-item')].filter(i => !i.hidden).length") > 10
+
+    # Setting that needs recomputation shows "Aplicar as mudanças" button (no terminal commands) and runs only needed step
+    click(browser, '[data-jump="circulos"]')
+    browser.run("""(() => { const i = document.querySelector('[data-key="circle_min_members"]'); i.value = '12';
+        i.dispatchEvent(new Event('input', { bubbles: true })); })()""")
+    click(browser, "#set-save")
+    browser.wait("document.querySelector('#set-apply')")
+    apply_text = browser.run("document.querySelector('#set-status').textContent")
+    assert "Recalcular círculos" in apply_text and "contacts " not in apply_text
+    click(browser, "#set-apply")
+    browser.wait("document.querySelector('#set-status .jobbar.good')")
+    assert ran == ["circulos"]
+
+    # Online setting shows clear "consulta a internet" badge in "Aplicar as mudanças"
+    click(browser, '[data-jump="online"]')
+    browser.run("""(() => { const c = document.querySelector('[data-key="online.gravatar"]'); c.checked = true;
+        c.dispatchEvent(new Event('change', { bubbles: true })); })()""")
+    click(browser, "#set-save")
+    browser.wait("document.querySelector('#set-status [data-online-badge]')")
+    online_text = browser.run("document.querySelector('#set-status').textContent")
+    assert "consulta a internet" in online_text and "sai desta máquina" in online_text
+    assert "as outras rodam só aqui" not in online_text   # there are no others
+    click(browser, '[data-default="online.gravatar"]')
+    browser.wait("document.querySelector('[data-changed-badge=\"online.gravatar\"]').hidden")
+
+    # "voltar ao padrão" restores defaults cleanly
+    click(browser, '[data-default="closeness_close"]')
+    browser.wait("document.querySelector('[data-changed-badge=\"closeness_close\"]').hidden")
+    click(browser, '[data-default="circle_min_members"]')
+    browser.wait("document.querySelector('[data-changed-badge=\"circle_min_members\"]').hidden")
+    assert browser.run("document.querySelector('#set-changed-only .set-count').textContent") == "0"
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_lean_roles_hides_low_signal_and_adds_via_other_role(app):
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=80&circle=ranking")["rows"]
+    # Pick someone with a model run (high + low probabilities) and no owner word yet.
+    chosen = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        said = d["web"].get("owner_said")
+        if said and (said.get("roles") or said.get("none")):
+            continue
+        model = d["web"].get("model") or []
+        high = [m["tag"] for m in model if m["p"] > 0.05]
+        low = [m["tag"] for m in model if m["p"] <= 0.05]
+        if high and low:
+            chosen = (r["uid"], high, low)
+            break
+    assert chosen, "the demo has someone with both >5% and <=5% model role probabilities"
+    uid, high, low = chosen
+    show(browser, f"#/p/{uid}", "document.querySelector('#said')")
+    shown = browser.run("[...document.querySelectorAll('#said .seg')].map(s => s.dataset.role)")
+    for tag in high:
+        assert tag in shown
+    for tag in low:
+        assert tag not in shown
+    assert len(shown) < 11
+
+    # Opening "Outro papel…" lists hidden roles and adding one brings it into the editor as "hoje".
+    target = next((t for t in low if t not in ("familia", "nao_pessoa")), low[0])
+    assert browser.run("document.querySelector('#other-role-palette').hidden") is True
+    click(browser, "#other-role-toggle")
+    browser.wait("!document.querySelector('#other-role-palette').hidden")
+    assert browser.run(f"!!document.querySelector('[data-add-role=\"{target}\"]')")
+    click(browser, f'[data-add-role="{target}"]')
+    browser.wait(f"document.querySelector('.seg[data-role=\"{target}\"] button[data-v=\"atual\"].on')")
+    assert browser.run("document.querySelector('#other-role-palette').hidden") is True
+
+    # Can switch to "antes" right away and save; reset brings model guesses back cleanly.
+    click(browser, f'.seg[data-role="{target}"] button[data-v="passado"]')
+    browser.wait(f"document.querySelector('.seg[data-role=\"{target}\"] button[data-v=\"passado\"].on')")
+    click(browser, "#save-roles")
+    browser.wait("document.querySelector('#reset-roles')")
+    saved = api(browser, f"/api/person/{uid}")["roles"]
+    expected_when = "sempre" if target == "familia" else "passado"
+    assert any(r["tag"] == target and r["when"] == expected_when and r["source"] == "owner" for r in saved)
+    click(browser, "#reset-roles")
+    browser.wait("!document.querySelector('#reset-roles')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_save_without_any_role_on_screen_is_not_the_main_action(app):
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=160&circle=ranking")["rows"]
+    uid = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        if (not d["is_org"] and not d["roles"] and not d["web"].get("owner_said")
+                and all(m["p"] <= 0.05 for m in d["web"].get("model") or [])):
+            uid = r["uid"]
+            break
+    assert uid, "the demo has someone with no role signal"
+    show(browser, f"#/p/{uid}", "document.querySelector('#save-roles')")
+    assert not browser.run("!!document.querySelector('#said .seg')")
+    save = browser.run("(() => { const b = document.querySelector('#save-roles');"
+                       " return {text: b.textContent.trim(), cls: b.className}; })()")
+    assert save["text"] == "Salvar: nenhum papel"
+    assert "ghost" in save["cls"] and "primary" not in save["cls"]
+    # Picking a role brings it on screen and the save button back as the main action.
+    click(browser, "#other-role-toggle")
+    browser.wait("!document.querySelector('#other-role-palette').hidden")
+    click(browser, '[data-add-role="amigo"]')
+    browser.wait("document.querySelector('.seg[data-role=\"amigo\"]')")
+    save = browser.run("(() => { const b = document.querySelector('#save-roles');"
+                       " return {text: b.textContent.trim(), cls: b.className}; })()")
+    assert save["text"] == "Salvar papéis" and "primary" in save["cls"]
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_hides_empty_cards_and_headers_fit_without_overflow(app):
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=160&circle=ranking")["rows"]
+    sparse = rich = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        if not sparse and not d["groups"] and not d["mutual"] and not d["social"]:
+            sparse = r["uid"]
+        if not rich and d["groups"] and d["mutual"] and d["social"]:
+            rich = r["uid"]
+        if sparse and rich:
+            break
+    assert sparse and rich
+
+    # Empty sections disappear and single cards never sit inside a half-empty 2-column grid.
+    show(browser, f"#/p/{sparse}", "document.querySelector('.dossier-head h1')")
+    headings = browser.run("[...document.querySelectorAll('#view .card-head h2')].map(h => h.textContent.trim())")
+    for missing in ("Grupos em comum", "Pessoas em comum", "Sinais nas redes"):
+        assert missing not in headings
+    assert browser.run("[...document.querySelectorAll('#view .grid.cols-2')].every(g => g.children.length === 2)")
+
+    # "Como esta pessoa foi montada" only when identities were joined: one identity says nothing new.
+    merges = {r["uid"]: api(browser, f"/api/person/{r['uid']}")["merge"] for r in rows[:60]}
+    single = next(u for u, m in merges.items() if m["n_identities"] <= 1)
+    joined = next(u for u, m in merges.items() if m["n_identities"] > 1 and m["evidence"])
+    for uid, expected in ((single, False), (joined, True)):
+        show(browser, f"#/p/{uid}", "document.querySelector('.dossier-head h1')")
+        headings = browser.run("[...document.querySelectorAll('#view .card-head h2')].map(h => h.textContent.trim())")
+        assert ("Como esta pessoa foi montada" in headings) is expected
+
+    # Rich dossier (mutual + social + identities): headers wrap cleanly with zero overflow at 1280, drawer, and 390.
+    check_js = """((root) => {
+        const bad = [];
+        for (const c of root.querySelectorAll('.card')) {
+            const cr = c.getBoundingClientRect();
+            const h = c.querySelector('.card-head');
+            if (!h) continue;
+            for (const el of h.querySelectorAll('h2, .hint, button')) {
+                const r = el.getBoundingClientRect();
+                if (r.width === 0) continue;
+                if (r.right > cr.right + 1 || r.left < cr.left - 1) bad.push({text: el.textContent.trim(), over: Math.round(r.right - cr.right)});
+            }
+            const h2 = h.querySelector('h2');
+            if (h2 && h2.textContent.trim() === 'Sinais nas redes' && h2.getBoundingClientRect().height > 32) {
+                bad.push({text: 'Sinais nas redes squeezed', h: Math.round(h2.getBoundingClientRect().height)});
+            }
+        }
+        return {bad, overflow: document.documentElement.scrollWidth > window.innerWidth};
+    })"""
+    show(browser, f"#/p/{rich}", "document.querySelector('#deduce')")
+    res1280 = browser.run(f"{check_js}(document.querySelector('#view'))")
+    assert res1280 == {"bad": [], "overflow": False}
+
+    # Side-panel drawer (~560px)
+    show(browser, f"#/pessoas?p={rich}", "document.querySelector('#drawer:not([hidden]) #deduce')")
+    res_drawer = browser.run(f"{check_js}(document.querySelector('#drawer'))")
+    assert res_drawer["bad"] == []
+    browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    browser.wait("document.querySelector('#drawer').hidden")
+
+    # Mobile 390 px
+    try:
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=900, deviceScaleFactor=1, mobile=False)
+        show(browser, f"#/p/{rich}", "document.querySelector('#deduce')")
+        res390 = browser.run(f"{check_js}(document.querySelector('#view'))")
+        assert res390 == {"bad": [], "overflow": False}
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_rhythm_curve_tooltip_and_metrics(app):
+    browser, _, _ = app
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    d = api(browser, f"/api/person/{uid}")
+    assert d["rhythm"]["curve"] and d["rhythm"]["initiations"] and d["rhythm"]["reply_time"]
+
+    show(browser, f"#/p/{uid}", "document.querySelector('#years svg .curve-line')")
+    assert browser.run("document.querySelectorAll('#years svg .curve-dot').length") == len(d["rhythm"]["curve"])
+    legend = browser.run("document.querySelector('#years + .legend [data-legend=\"curve\"]')"
+                         " && document.querySelector('#years + .legend [data-legend=\"curve\"]').textContent")
+    assert legend == "Proximidade no fim de cada ano"
+    init_text = browser.run("document.querySelector('[data-rhythm=\"initiations\"]').textContent")
+    reply_text = browser.run("document.querySelector('[data-rhythm=\"reply\"]').textContent")
+    assert "Quem puxa conversa (2 anos)" in init_text and "%" in init_text and "conversa" in init_text
+    assert "Tempo típico de resposta (" in reply_text and "Você" in reply_text and "Pessoa" in reply_text
+
+    # Hovering a year bar shows the closeness score in the tooltip.
+    browser.run("""(() => {
+        const hit = document.querySelector('#years .hit');
+        const r = hit.getBoundingClientRect();
+        hit.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 20 }));
+    })()""")
+    browser.wait("document.querySelector('.tooltip') && document.querySelector('.tooltip').style.display === 'block'")
+    assert "Proximidade no fim do ano" in browser.run("document.querySelector('.tooltip').textContent")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_curve_reaches_today_and_reply_time_is_dated_for_an_old_relationship(app):
+    """A relationship that ended years ago: the chart runs on to this year and its last point is
+    the "hoje" of the header; the reply time from old years says which years."""
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=160&circle=ranking")["rows"]
+    old = over = plain = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        c, curve = d["closeness"], d["rhythm"]["curve"]
+        if not curve:
+            continue
+        rt = d["rhythm"]["reply_time"]
+        if not old and c["last_day"] < "2020" and rt and not rt["window_years"]:
+            old = d
+        if max(p["score"] for p in curve) > c["peak"] + 2:
+            over = over or d
+        else:
+            plain = plain or d
+        if old and over and plain:
+            break
+    assert old and over and plain
+
+    curve = old["rhythm"]["curve"]
+    assert curve[-1]["score"] == old["closeness"]["today"] and curve[-1]["year"] > int(old["closeness"]["last_day"][:4])
+    show(browser, f"#/p/{old['uid']}", "document.querySelector('#years svg .curve-line')")
+    years = browser.run("[...document.querySelectorAll('#years svg > text')].map(t => t.textContent)")
+    assert str(curve[-1]["year"]) in years
+    hits = browser.run("document.querySelectorAll('#years .hit').length")
+    assert hits == curve[-1]["year"] - min(t["year"] for t in old["timeline"]) + 1
+    browser.run("""(() => {
+        const all = document.querySelectorAll('#years .hit'), hit = all[all.length - 1];
+        const r = hit.getBoundingClientRect();
+        hit.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 20 }));
+    })()""")
+    browser.wait("document.querySelector('.tooltip') && document.querySelector('.tooltip').style.display === 'block'")
+    tip = browser.run("document.querySelector('.tooltip').textContent")
+    assert "nenhum contato" in tip and "Proximidade hoje" in tip
+    rt = old["rhythm"]["reply_time"]
+    when = str(rt["from_year"]) if rt["from_year"] == rt["to_year"] else f"{rt['from_year']}–{rt['to_year']}"
+    reply_text = browser.run("document.querySelector('[data-rhythm=\"reply\"]').textContent")
+    assert f"Tempo típico de resposta ({when})" in reply_text
+
+    # Where the line passes the auge, the card says the two count differently; elsewhere it says nothing.
+    show(browser, f"#/p/{over['uid']}", "document.querySelector('#years svg .curve-line')")
+    assert "2 anos com mais contato" in browser.run("document.querySelector('#curve-note').textContent")
+    show(browser, f"#/p/{plain['uid']}", "document.querySelector('#years svg .curve-line')")
+    assert not browser.run("!!document.querySelector('#curve-note')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_write_story_button_rebuilds_and_renders_story(app, monkeypatch):
+    from contacts import circles, cli, db, resolve, story, tags
+
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=40&circle=ranking")["rows"]
+    uid = next(r["uid"] for r in rows if not r["not_person"] and not api(browser, f"/api/person/{r['uid']}")["story"])
+
+    # Organisations never get the "Escrever história" card.
+    con = db.connect()
+    org_uid = con.execute("SELECT uid FROM people WHERE kind = 'organizacao' AND is_me = 0 LIMIT 1").fetchone()[0]
+    con.close()
+    show(browser, f"#/p/{org_uid}", "document.querySelector('.dossier-head h1')")
+    assert not browser.run("!!document.querySelector('#write-story')")
+
+    # A person without a story gets the button (and no terminal commands).
+    calls = []
+    monkeypatch.setattr(cli, "main", lambda argv=None: calls.append(("cli", argv)))
+    monkeypatch.setattr(resolve, "apply_calibration", lambda _con: None)
+    monkeypatch.setattr(circles, "build", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tags, "tag_people", lambda uids=None, **_kw: calls.append(("tags", uids)))
+
+    def fake_write_stories(uids=None, **_kw):
+        calls.append(("story", uids))
+        c = db.connect()
+        story.ensure_schema(c)
+        for u in uids or ():
+            c.execute(
+                "INSERT OR REPLACE INTO person_story(uid, text, model, input_hash, created_at, flags)"
+                " VALUES (?, ?, 'teste-local', 'h', 1795000000, '[]')",
+                (u, "Vocês trocaram mensagens ao longo dos anos sobre projetos em comum."),
+            )
+        c.commit()
+        c.close()
+        return {"written": len(uids or ()), "current": 0, "failed": 0}
+
+    monkeypatch.setattr(story, "write_stories", fake_write_stories)
+
+    show(browser, f"#/p/{uid}", "document.querySelector('#write-story')")
+    card_text = browser.run("document.querySelector('#story-card').textContent")
+    assert "Escrever história" in card_text and "contacts " not in card_text
+
+    click(browser, "#write-story")
+    browser.wait("document.querySelector('.story') && !document.querySelector('#write-story')")
+    assert "projetos em comum" in browser.run("document.querySelector('.story').textContent")
+    assert ("story", [uid]) in calls and ("tags", [uid]) in calls
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_dossier_write_story_says_so_when_the_local_model_does_not_answer(app, monkeypatch):
+    from contacts import circles, cli, resolve, story, tags
+
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=40&circle=ranking")["rows"]
+    uid = next(r["uid"] for r in rows if not r["not_person"] and not api(browser, f"/api/person/{r['uid']}")["story"])
+    monkeypatch.setattr(cli, "main", lambda argv=None: None)
+    monkeypatch.setattr(resolve, "apply_calibration", lambda _con: None)
+    monkeypatch.setattr(circles, "build", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tags, "tag_people", lambda uids=None, **_kw: None)
+
+    def model_off(*_a, **_kw):   # what the local model does when it is not running
+        raise ConnectionError("modelo local desligado (simulado)")
+
+    monkeypatch.setattr(story, "write", model_off)   # the real write_stories runs and skips the failure
+    show(browser, f"#/p/{uid}", "document.querySelector('#write-story')")
+    browser.run("document.querySelector('#toast') && document.querySelector('#toast').replaceChildren()")
+    click(browser, "#write-story")
+    browser.wait("document.querySelector('#story-status .jobbar.bad')", timeout=120)
+    status = browser.run("document.querySelector('#story-status').textContent")
+    assert "não foi escrita" in status and "modelo local" in status
+    assert "História escrita" not in browser.run("document.querySelector('#toast').textContent")
+    assert browser.run("!document.querySelector('#write-story').disabled")   # try again later
+    assert api(browser, f"/api/person/{uid}")["story"] is None
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_map_hides_untagged_redistributes_and_places_topic_in_roles_card(app):
+    browser, _, _ = app
+    map_data = api(browser, "/api/map")
+    total = len(map_data["points"])
+    untagged = sum(1 for p in map_data["points"] if not p[5])
+    tagged = total - untagged
+    assert untagged > 0 and tagged > 0
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    show(browser, "#/mapa", "document.querySelector('#canvas') && document.querySelector('#toggle-untagged')")
+
+    # Topic selector lives inside the Roles card (when topics exist) — no standalone Topic card.
+    assert browser.run("document.querySelectorAll('.map-layout aside.stack > section.card').length") == 2
+    if map_data.get("topics"):
+        assert browser.run("!!document.querySelector('#map-roles-card #topic')") is True
+    else:
+        assert browser.run("!!document.querySelector('#topic')") is False
+
+    assert browser.run("document.querySelector('#toggle-untagged').getAttribute('aria-pressed')") == "false"
+    assert "Esconder sem papel" in browser.run("document.querySelector('#toggle-untagged').textContent")
+    before_png = browser.run("document.querySelector('#canvas').toDataURL()")
+
+    # Toggle on: hides untagged dots, redistributes sectors, updates subtitle & dims "sem papel" in legend.
+    click(browser, "#toggle-untagged")
+    assert browser.run("document.querySelector('#toggle-untagged').getAttribute('aria-pressed')") == "true"
+    assert browser.run("document.querySelector('#toggle-untagged').classList.contains('on')") is True
+    assert "Mostrando só com papel" in browser.run("document.querySelector('#toggle-untagged').textContent")
+    sub = browser.run("document.querySelector('#map-sub').textContent")
+    assert f"{tagged} pessoa" in sub and f"({untagged} sem papel escondida" in sub
+    assert browser.run("document.querySelector('#legend [data-role=\"none\"]').classList.contains('is-hidden')") is True
+    assert browser.run("document.querySelector('#canvas').toDataURL()") != before_png
+
+    # Clicking "sem papel" in legend while hidden automatically unhides and highlights it.
+    click(browser, '#legend [data-role="none"]')
+    assert browser.run("document.querySelector('#toggle-untagged').getAttribute('aria-pressed')") == "false"
+    assert browser.run("document.querySelector('#legend [data-role=\"none\"]').classList.contains('on')") is True
+
+    # Toggling hide on while "sem papel" is highlighted clears the stale role selection.
+    click(browser, "#toggle-untagged")
+    assert browser.run("document.querySelector('#toggle-untagged').getAttribute('aria-pressed')") == "true"
+    assert browser.run("document.querySelector('#legend [data-role=\"none\"]').classList.contains('on')") is False
+    assert browser.run("document.querySelector('#legend [data-role=\"none\"]').classList.contains('is-hidden')") is True
+
+    assert browser.run("window.__errors") == []
+
+
+def test_circles_list_how_it_works_collapsed_and_no_cli_commands(app):
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    show(browser, "#/circulos", "document.querySelector('.circle-card')")
+
+    assert browser.run("document.querySelector('#circles-how').open") is False
+    assert browser.run("document.querySelector('#circles-how > summary').textContent.trim()") == "Como funciona"
+    click(browser, "#circles-how > summary")
+    assert browser.run("document.querySelector('#circles-how').open") is True
+    text = browser.run("document.querySelector('#view').textContent")
+    assert "contacts " not in text and "uv run" not in text
+    assert browser.run("window.__errors") == []
+
+
+def test_circles_and_ties_empty_states_calculate_now(app, monkeypatch):
+    from contacts import cli, db
+
+    browser, _, _ = app
+    # Skip full people rebuild so POST /api/people/rebuild runs real circles.build + ties.build quickly.
+    monkeypatch.setattr(cli, "main", lambda argv=None: None)
+
+    con = db.connect()
+    con.execute("DROP TABLE IF EXISTS circles")
+    con.execute("DROP TABLE IF EXISTS circle_members")
+    con.execute("DROP TABLE IF EXISTS ties")
+    con.commit()
+    con.close()
+
+    # Circles empty state: no CLI commands, "Calcular agora" posts to /api/people/rebuild and redraws list.
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    text = browser.run("document.querySelector('#view').textContent")
+    assert "Calcular agora" in text and "contacts " not in text and "uv run" not in text
+    assert browser.run("document.querySelectorAll('.circle-card').length") == 0
+    click(browser, "#calc-circles")
+    browser.wait("document.querySelectorAll('.circle-card').length > 0", timeout=20)
+    assert browser.run("!!document.querySelector('#calc-circles')") is False
+
+    # Ties empty state: drop ties table, click "Calcular agora", wait for rebuild job and painted graph.
+    con = db.connect()
+    con.execute("DROP TABLE IF EXISTS ties")
+    con.commit()
+    con.close()
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+    text = browser.run("document.querySelector('#view').textContent")
+    assert "Calcular agora" in text and "contacts " not in text and "uv run" not in text
+    assert browser.run("!!document.querySelector('#ties-canvas')") is False
+    click(browser, "#calc-ties")
+    browser.wait("document.querySelector('#ties-canvas') && document.querySelector('#ties-canvas').width > 0", timeout=20)
+    browser.wait("""(() => {
+        const c = document.querySelector('#ties-canvas');
+        if (!c || !c.width || !c.height) return false;
+        const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
+        return false;
+    })()""")
+    assert browser.run("window.__errors") == []
+
+
+# ---------------------------------------------------------------- "Calcular agora" (Circles, Ties)
+
+def _drop_circles_and_ties():
+    from contacts import db
+
+    con = db.connect()
+    for table in ("circles", "circle_members", "ties"):
+        con.execute(f"DROP TABLE IF EXISTS {table}")
+    con.commit()
+    con.close()
+
+
+def _build_circles():
+    from contacts import circles, db
+
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+
+
+def _held_rebuild(monkeypatch):
+    """The rebuild keeps running until the test opens the gate (and leaves the people as they are),
+    like a real base where it takes a minute or more."""
+    from contacts import cli
+
+    gate = threading.Event()
+
+    def held(argv=None):
+        gate.wait(20)
+
+    monkeypatch.setattr(cli, "main", held)
+    return gate
+
+
+def _no_job_left(browser):
+    browser.wait("fetch('/api/jobs/current').then(r => r.json()).then(j => !j.job)", timeout=20)
+
+
+def test_calculate_now_comes_back_to_a_rebuild_still_running_and_redraws_when_it_ends(app, monkeypatch):
+    browser, _, _ = app
+    _drop_circles_and_ties()
+    gate = _held_rebuild(monkeypatch)
+    try:
+        show(browser, "#/", "document.querySelector('#view .page')")
+        browser.run("window.__errors = []")
+        show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+        # The button's icon is a button icon (size and color of its text), not the empty state's big grey one.
+        assert browser.run("(() => { const s = getComputedStyle(document.querySelector('#calc-circles .icon'));"
+                           " return [s.width, s.color]; })()") == [
+            "15px", browser.run("getComputedStyle(document.querySelector('#calc-circles')).color")]
+        click(browser, "#calc-circles")
+        browser.wait("document.querySelector('#circles-job .jobbar:not(.bad)')")
+        assert browser.run("document.querySelector('#calc-circles').disabled") is True
+
+        # The owner leaves while it runs and comes back: the screen shows that job, and offers no second one.
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+        assert browser.run("document.querySelector('#calc-circles').disabled") is True
+        assert browser.run("!!document.querySelector('#circles-job .jobbar:not(.bad) .spin')") is True
+        assert "reconstruindo as pessoas" in browser.run("document.querySelector('#circles-job').textContent")
+
+        gate.set()   # the job ends: the list draws itself, nobody has to leave and come back
+        browser.wait("document.querySelectorAll('.circle-card').length > 0", timeout=20)
+        assert "laços e círculos" in browser.run("document.querySelector('#toast').textContent")
+        assert browser.run("window.__errors") == []
+    finally:
+        gate.set()
+        _no_job_left(browser)
+
+
+def test_calculate_now_waits_for_another_job_and_follows_a_rebuild_started_meanwhile(app, monkeypatch):
+    from contacts.web import server
+
+    browser, _, _ = app
+    _drop_circles_and_ties()
+    other = threading.Event()
+    gate = _held_rebuild(monkeypatch)
+    try:
+        # Another kind of job is running when Ties opens: the button waits for it, saying which.
+        server.JOBS.start("atualizar as fontes", lambda con, progress: other.wait(20), meta={"kind": "teste"})
+        show(browser, "#/", "document.querySelector('#view .page')")
+        browser.run("window.__errors = []")
+        show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+        assert browser.run("document.querySelector('#calc-ties').disabled") is True
+        assert ("Esperando outro trabalho terminar: atualizar as fontes"
+                in browser.run("document.querySelector('#ties-job').textContent"))
+        other.set()   # it ends: the screen looks again, and the button is free
+        browser.wait("document.querySelector('#calc-ties') && !document.querySelector('#calc-ties').disabled"
+                     " && !document.querySelector('#ties-job .jobbar')")
+
+        # A rebuild started elsewhere after the screen was drawn: the click is refused by the
+        # server, and the screen follows that rebuild instead of showing an error.
+        assert "job" in api(browser, "/api/people/rebuild", {})
+        click(browser, "#calc-ties")
+        browser.wait("document.querySelector('#ties-job .jobbar:not(.bad)')")
+        assert browser.run("document.querySelector('#calc-ties').disabled") is True
+        gate.set()
+        browser.wait("document.querySelector('#ties-canvas') && document.querySelector('#ties-canvas').width > 0",
+                     timeout=20)
+        assert browser.run("window.__errors") == []
+    finally:
+        other.set()
+        gate.set()
+        _no_job_left(browser)
+
+
+def test_calculate_now_says_when_the_circles_were_not_built_or_the_job_was_refused(app, monkeypatch):
+    from contacts import circles, cli
+    from contacts.web import actions, server
+
+    browser, _, _ = app
+    _drop_circles_and_ties()
+    monkeypatch.setattr(cli, "main", lambda argv=None: None)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("falha inventada")
+
+    monkeypatch.setattr(circles, "build", broken)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    for page, button, box, what in (("#/circulos", "#calc-circles", "#circles-job", "os círculos"),
+                                    ("#/lacos", "#calc-ties", "#ties-job", "os laços")):
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, page, f"document.querySelector('{button}')")
+        click(browser, button)
+        # The rebuild itself ends well, but without the circles: no "Pronto", the screen says so.
+        browser.wait(f"document.querySelector('{box} .jobbar.bad')", timeout=20)
+        said = browser.run(f"document.querySelector('{box}').textContent")
+        assert f"Não consegui calcular {what}" in said, said
+        assert "Pronto" not in browser.run("document.querySelector('#toast').textContent")
+        assert browser.run(f"document.querySelector('{button}').disabled") is False
+    _no_job_left(browser)
+
+    # The server refuses the job and none is running to follow: the reason shows, the button is free again.
+    def refuse(*args, **kwargs):
+        raise actions.BadRequest("já há um trabalho rodando: teste")
+
+    monkeypatch.setattr(server.JOBS, "start", refuse)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    click(browser, "#calc-circles")
+    browser.wait("document.querySelector('#circles-job .jobbar.bad')")
+    assert "já há um trabalho rodando" in browser.run("document.querySelector('#circles-job').textContent")
+    assert browser.run("document.querySelector('#calc-circles').disabled") is False
+    assert browser.run("window.__errors") == []
+
+
+def test_circles_all_hidden_and_circles_or_ties_built_but_empty(app):
+    from contacts import db, ties
+
+    browser, _, _ = app
+    _build_circles()
+    keys = [c["key"] for c in api(browser, "/api/circles")["circles"]]
+    assert keys
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    try:
+        for key in keys:
+            assert api(browser, f"/api/circles/{key}", {"hidden": True})["hidden"] is True
+        # Every circle hidden: the list says so and how to see them, not "nenhum círculo".
+        show(browser, "#/circulos", "document.querySelector('#circles-list .empty')")
+        said = browser.run("document.querySelector('#circles-list').textContent")
+        assert "Todos os círculos estão ocultos." in said and "Marque a opção acima" in said
+        assert browser.run("!!document.querySelector('#calc-circles')") is False
+        click(browser, "#circles-hidden")
+        browser.wait("document.querySelectorAll('.circle-card').length > 0")
+    finally:
+        for key in keys:
+            api(browser, f"/api/circles/{key}", {"hidden": False})
+
+    # Computed, but nothing came out: the empty state says why and offers to compute again.
+    con = db.connect()
+    ties.build(con)
+    con.execute("DELETE FROM circle_members")
+    con.execute("DELETE FROM circles")
+    con.execute("DELETE FROM ties")
+    con.commit()
+    con.close()
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    assert "Nenhum círculo encontrado." in browser.run("document.querySelector('#view').textContent")
+    show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+    assert "Nenhum laço encontrado nesta base." in browser.run("document.querySelector('#view').textContent")
+    assert browser.run("window.__errors") == []
+    _build_circles()
+
+
+def test_circles_and_ties_ask_for_a_restart_when_their_module_is_missing(app, monkeypatch):
+    from contacts.web import data
+
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    real = data.optional
+    monkeypatch.setattr(data, "optional", lambda name: None if name in ("circles", "ties") else real(name))
+    # A rebuild cannot bring a module that does not load: no "Calcular agora", a restart.
+    show(browser, "#/circulos", "document.querySelector('#view .empty')")
+    assert "Reinicie a interface" in browser.run("document.querySelector('#view').textContent")
+    assert browser.run("!!document.querySelector('#calc-circles')") is False
+    show(browser, "#/lacos", "document.querySelector('#view .empty')")
+    assert "Reinicie a interface" in browser.run("document.querySelector('#view').textContent")
+    assert browser.run("!!document.querySelector('#calc-ties')") is False
+    assert browser.run("window.__errors") == []
+
+
+def test_job_polling_does_not_accumulate_across_screen_switches(app):
+    import time
+
+    from contacts.web import server
+
+    browser, _, _ = app
+    fake_id = "f" * 12
+    fake = {"id": fake_id, "label": "trabalho longo teste", "detail": "Etapa 1/2…", "status": "running",
+            "done": 0, "total": 2, "started": time.time(), "finished": None, "error": None,
+            "result": None, "poll": None, "meta": {}}
+    server.JOBS.items[fake_id] = fake
+    try:
+        # Count every /api/jobs/<fake_id> fetch made by the page.
+        browser.run(f"""(() => {{
+            if (!window.__origFetch) window.__origFetch = window.fetch.bind(window);
+            window.__jobPolls = 0;
+            window.fetch = (input, init) => {{
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/api/jobs/{fake_id}')) window.__jobPolls += 1;
+                return window.__origFetch(input, init);
+            }};
+        }})()""")
+
+        # Bounce Sources -> People -> Sources -> People -> Sources -> Preferences -> People.
+        for _ in range(3):
+            show(browser, "#/fontes", "document.querySelector('#src-job .jobbar')")
+            show(browser, "#/pessoas", "document.querySelector('#q')")
+
+        # While away from Sources/Preferences, active polls must stop completely.
+        before_away = browser.run("window.__jobPolls")
+        time.sleep(0.9)
+        assert browser.run("window.__jobPolls") == before_away
+
+        # Returning to Sources runs at most ONE 600ms polling loop (never 4 stacked loops!).
+        show(browser, "#/fontes", "document.querySelector('#src-job .jobbar')")
+        browser.run("window.__jobPolls = 0")
+        time.sleep(1.3)
+        polls_on_fontes = browser.run("window.__jobPolls")
+        assert 1 <= polls_on_fontes <= 3, f"expected 1-3 polls in 1.3s (1 loop @ 600ms), got {polls_on_fontes}"
+
+        # Switching to Preferences cancels Sources's poll and keeps only 1 loop running.
+        show(browser, "#/preferencias", "document.querySelector('#set-status .jobbar')")
+        browser.run("window.__jobPolls = 0")
+        time.sleep(1.3)
+        polls_on_prefs = browser.run("window.__jobPolls")
+        assert 1 <= polls_on_prefs <= 3, f"expected 1-3 polls in 1.3s (1 loop @ 600ms), got {polls_on_prefs}"
+    finally:
+        fake["status"] = "done"
+        browser.run("if (window.__origFetch) { window.fetch = window.__origFetch; delete window.__origFetch; }")
+        show(browser, "#/", "document.querySelector('#view .page')")
+        server.JOBS.items.pop(fake_id, None)
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_stars_multi_select_and_calib_doubt_merged_review(app):
+    from contacts import db, resolve_calib
+
+    browser, _, _ = app
+    con = db.connect()
+    resolve_calib.ensure_schema(con)
+
+    # 1) Create a synthetic single-name star with 3 candidates, select 2 of them, confirm, and undo.
+    hub_id = db.identity_id(con, "phone", "+5511988887777")
+    c_ids = [db.identity_id(con, "email", f"clara{k}@estrela.example") for k in (1, 2, 3)]
+    max_pid = con.execute("SELECT MAX(id) FROM people").fetchone()[0]
+    p_hub = max_pid + 1
+    p_cands = [max_pid + 2, max_pid + 3, max_pid + 4]
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (?, 'pstarhub', 'Clara', 0, 'pessoa')", (p_hub,))
+    con.execute("INSERT INTO person_identities VALUES (?, ?)", (p_hub, hub_id))
+    con.execute("INSERT INTO closeness(person_id, today, peak) VALUES (?, 50.0, 50.0)", (p_hub,))
+    for pid, iid, suffix in zip(p_cands, c_ids, ("Carvalhal", "Carvalhal Trabalho", "Corvelo")):
+        con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (?, ?, ?, 0, 'pessoa')",
+                    (pid, f"pstar{pid}", f"Clara {suffix}"))
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (pid, iid))
+        con.execute("INSERT INTO closeness(person_id, today, peak) VALUES (?, 15.0, 15.0)", (pid,))
+    cand_rows = []
+    for iid, prior in zip(c_ids, (0.72, 0.65, 0.50)):
+        a, b = min(hub_id, iid), max(hub_id, iid)
+        cur = con.execute(
+            "INSERT INTO match_candidates(uid_a, uid_b, ident_a, ident_b, features, prior, status, created_at)"
+            " VALUES ('pstarhub', 'pstar', ?, ?, '{\"evidence\":\"first_only\",\"relation\":\"first_only\",\"names\":\"agree\"}', ?, 'pending', 0)",
+            (a, b, prior),
+        )
+        cand_rows.append(cur.lastrowid)
+
+    # 2) Flag the last weak merge in person_merges as calibration band='low' and tie its closeness with #1
+    # so calibration doubt breaks the closeness tie and rises to #1 in "O sistema juntou".
+    merged_before = api(browser, "/api/review/merged?limit=40")["items"]
+    assert len(merged_before) >= 2
+    top_pid = con.execute("SELECT id FROM people WHERE uid = ?", (merged_before[0]["uid"],)).fetchone()[0]
+    top_close = con.execute("SELECT today, peak FROM closeness WHERE person_id = ?", (top_pid,)).fetchone()
+    target_merge = merged_before[-1]
+    target_pid = con.execute("SELECT id FROM people WHERE uid = ?", (target_merge["uid"],)).fetchone()[0]
+    prev_target_close = con.execute("SELECT * FROM closeness WHERE person_id = ?", (target_pid,)).fetchone()
+    if top_close:
+        con.execute("UPDATE closeness SET today = ?, peak = ? WHERE person_id = ?",
+                    (top_close[0], top_close[1], target_pid))
+    t_a, t_b = min(target_merge["ident_a"], target_merge["ident_b"]), max(target_merge["ident_a"], target_merge["ident_b"])
+    existing_mc = con.execute(
+        "SELECT id FROM match_candidates WHERE ident_a = ? AND ident_b = ?", (t_a, t_b)
+    ).fetchone()
+    inserted_mc = None
+    if existing_mc:
+        target_cid = existing_mc[0]
+    else:
+        target_cid = con.execute(
+            "INSERT INTO match_candidates(uid_a, uid_b, ident_a, ident_b, features, prior, status, created_at)"
+            " VALUES (?, ?, ?, ?, '{\"evidence\":\"name\",\"relation\":\"same\"}', 0.80, 'auto', 0)",
+            (target_merge["uid"], target_merge["uid"], t_a, t_b),
+        ).lastrowid
+        inserted_mc = target_cid
+    prev_cal_state = con.execute("SELECT * FROM match_calibration_state").fetchall()
+    prev_cal_rows = con.execute("SELECT * FROM match_calibration").fetchall()
+    con.execute(
+        "INSERT OR REPLACE INTO match_calibration_state"
+        " (id, input_hash, active, n_pos, n_neg, auc, brier, low_cutoff, high_cutoff, metrics_json, updated_at)"
+        " VALUES (1, 'test', 1, 20, 20, 0.95, 0.05, 0.20, 0.90, '{}', 1)"
+    )
+    con.execute(
+        "INSERT OR REPLACE INTO match_calibration(candidate_id, p_cal, band, reason, updated_at)"
+        " VALUES (?, 0.07, 'low', 'calibrado como diferentes: nome comum', 1)",
+        (target_cid,),
+    )
+    con.commit()
+    try:
+        # Test E7 multi-select in "Quem é esta?"
+        show(browser, "#/revisar/duplicatas", "document.querySelector('[data-mode=\"estrelas\"]')")
+        click(browser, '[data-mode="estrelas"]')
+        browser.wait("document.querySelectorAll('[data-star-toggle]').length >= 3")
+        # Nothing marked: each card still resolves in one click, and there is no pick bar yet.
+        assert browser.run(f"!document.querySelector('[data-star-pick=\"{c_ids[0]}\"]').hidden") is True
+        assert browser.run("document.querySelector('[data-star-bar]').hidden") is True
+        click(browser, f'[data-star-toggle="{c_ids[0]}"]')
+        click(browser, f'[data-star-toggle="{c_ids[1]}"]')
+        browser.wait("document.querySelectorAll('.star-cand.selected').length === 2")
+        assert "Confirmar escolha (2)" in browser.run("document.querySelector('[data-star-confirm]').textContent")
+        assert browser.run("document.querySelector('[data-star-confirm]').disabled") is False
+        # With marks, the one-click buttons step aside (no click drops the marked ones).
+        assert browser.run("[...document.querySelectorAll('.star-cand [data-star-pick]')].every(b => b.hidden)") is True
+
+        # On a phone, the confirmation stays in view after marking the last card.
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        try:
+            click(browser, f'[data-star-toggle="{c_ids[2]}"]')
+            browser.run(f"document.querySelector('[data-star-card=\"{c_ids[2]}\"]').scrollIntoView({{block: 'end'}})")
+            in_view = ("(() => { const r = document.querySelector('[data-star-confirm]').getBoundingClientRect();"
+                       " return r.top >= 0 && r.bottom <= innerHeight && r.width > 0; })()")
+            browser.wait(in_view)
+            browser.run("scrollTo(0, 0)")
+            browser.wait(in_view)
+        finally:
+            browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        click(browser, f'[data-star-toggle="{c_ids[2]}"]')   # unmark the third again
+        browser.wait("document.querySelectorAll('.star-cand.selected').length === 2")
+        click(browser, "[data-star-confirm]")
+        browser.wait("document.querySelector('#toast.show button')")
+        # Chosen-chosen pair was confirmed in link_decisions!
+        pair_cc = (min(c_ids[0], c_ids[1]), max(c_ids[0], c_ids[1]))
+        assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", pair_cc).fetchone() == (1,)
+        # Clicking Desfazer reverts every pair cleanly, including chosen-chosen!
+        click(browser, "#toast button")
+        browser.wait("document.querySelectorAll('[data-star-toggle]').length >= 3")
+        assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", pair_cc).fetchone() is None
+
+        # The common case is still one click: "É esta pessoa" on the third card.
+        browser.wait("document.querySelector('[data-star-bar]').hidden")
+        click(browser, f'[data-star-pick="{c_ids[2]}"]')
+        pair_h3 = (min(hub_id, c_ids[2]), max(hub_id, c_ids[2]))
+        browser.wait(f"!document.querySelector('[data-star-card=\"{c_ids[2]}\"]') && document.querySelector('#toast.show button')")
+        assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", pair_h3).fetchone() == (1,)
+        click(browser, "#toast button")
+        browser.wait("document.querySelectorAll('[data-star-toggle]').length >= 3")
+        assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", pair_h3).fetchone() is None
+
+        # Test E8 calibration-doubted auto-merge breaking the closeness tie to #1 in "O sistema juntou"
+        show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card')")
+        first_key = browser.run("document.querySelector('.merged-card').dataset.key")
+        assert first_key == target_merge["key"]
+        assert browser.run("document.querySelector('.merged-card').classList.contains('merged-doubt')") is True
+        doubt_text = browser.run("document.querySelector('.merged-card [data-calib-doubt]').textContent")
+        assert "calibração duvida" in doubt_text
+        calib_li = browser.run("(() => { const el = document.querySelector('.merged-card ul.evidence li:last-child');"
+                               " return el && {text: el.textContent, title: el.getAttribute('title'), isCalib: el.hasAttribute('data-calib-fact')}; })()")
+        assert calib_li and calib_li["isCalib"] is True
+        assert "Em casos parecidos que você já decidiu, a chance era 7%" in calib_li["text"]
+        assert "calibrado como diferentes: nome comum" in calib_li["title"]
+    finally:
+        if prev_target_close:
+            con.execute("DELETE FROM closeness WHERE person_id = ?", (target_pid,))
+            con.execute("INSERT INTO closeness VALUES (?,?,?,?,?,?,?,?)", prev_target_close)
+        con.execute("DELETE FROM match_calibration")
+        con.execute("DELETE FROM match_calibration_state")
+        if prev_cal_state:
+            con.executemany("INSERT INTO match_calibration_state VALUES (?,?,?,?,?,?,?,?,?,?,?)", prev_cal_state)
+        if prev_cal_rows:
+            con.executemany("INSERT INTO match_calibration VALUES (?,?,?,?,?)", prev_cal_rows)
+        if inserted_mc:
+            con.execute("DELETE FROM match_candidates WHERE id = ?", (inserted_mc,))
+        all_synth_ids = [hub_id, *c_ids]
+        con.execute("DELETE FROM link_decisions WHERE a IN (SELECT value FROM json_each(?)) OR b IN (SELECT value FROM json_each(?))",
+                    (json.dumps(all_synth_ids), json.dumps(all_synth_ids)))
+        con.execute("DELETE FROM match_candidates WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(cand_rows),))
+        all_pids = [p_hub, *p_cands]
+        con.execute("DELETE FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))", (json.dumps(all_pids),))
+        con.execute("DELETE FROM person_identities WHERE person_id IN (SELECT value FROM json_each(?))", (json.dumps(all_pids),))
+        con.execute("DELETE FROM people WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(all_pids),))
+        con.execute("DELETE FROM identities WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(all_synth_ids),))
+        con.commit()
+        con.close()
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_people_dossier_and_review_render_in_english(app):
+    """People, Profile (including the back label saved in sessionStorage by the drawer) and every
+    tab of Review show English UI text when switched to English, with no errors."""
+    browser, _, _ = app
+    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length > 0")
+    browser.run("window.__errors = []")
+    try:
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'People'"
+                     " && document.querySelectorAll('table.data tbody tr').length > 0")
+        people_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("People", "Cooled off", "No role", "No working email", "Possible duplicates",
+                         "With closeness", "More filters", "Last contact", "Channels"):
+            assert expected in people_text, expected
+        for leftover in ("Esfriaram", "Sem papel", "Mais filtros", "Último contato", "Próxima"):
+            assert leftover not in people_text, leftover
+
+        # Open drawer -> Open full screen: sessionStorage stores msgid "Pessoas", Profile displays "People".
+        uid = browser.run("document.querySelector('table.data tbody tr').dataset.uid")
+        browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
+        browser.wait(f"document.querySelector('#drawer:not([hidden])')?.dataset.loaded === {json.dumps(uid)}")
+        click(browser, "#drawer [data-drawer-full]")
+        browser.wait(f"location.hash === '#/p/{uid}' && document.querySelector('#view a.back')")
+        assert browser.run("JSON.parse(sessionStorage.getItem('voltar') || '{}').label") == "Pessoas"
+        assert browser.run("document.querySelector('#view a.back').textContent.trim()") == "People"
+        assert browser.run("document.title").endswith("· Contacts")
+        dossier_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Over the years", "Identities", "Who they are to you", "Do not contact", "What it is", "Ask about this person"):
+            assert expected in dossier_text, expected
+        for leftover in ("Ao longo dos anos", "Quem é para você", "Não contatar", "Pergunte sobre esta pessoa"):
+            assert leftover not in dossier_text, leftover
+
+        # Review: pairs, uncertain roles, auto-merged, relations, and quality tabs in English.
+        show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+        rev_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Review", "Same person?", "Uncertain roles", "Auto-merged", "Relations", "Quality",
+                         "Apply my decisions now", "Same person", "Different people", "Skip"):
+            assert expected in rev_text, expected
+        for leftover in ("Mesma pessoa?", "Papéis incertos", "Aplicar minhas decisões agora", "Pessoas diferentes"):
+            assert leftover not in rev_text, leftover
+
+        show(browser, "#/revisar/papeis", "document.querySelector('.role-card, #body .empty')")
+        roles_text = browser.run("document.querySelector('#body').textContent")
+        assert ("Confirm" in roles_text and "Skip" in roles_text) or "No uncertain roles" in roles_text
+        assert "Confirmar" not in roles_text and "Pular" not in roles_text
+
+        show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card, #body .empty')")
+        merged_text = browser.run("document.querySelector('#body').textContent")
+        assert "merged because:" in merged_text or "No weak merges to review." in merged_text
+        assert "juntadas porque:" not in merged_text
+
+        show(browser, "#/revisar/relacoes", "document.querySelector('#deduce')")
+        rel_text = browser.run("document.querySelector('#body').textContent")
+        assert "Deduce kinship" in rel_text and "Deduzir parentescos" not in rel_text
+
+        show(browser, "#/revisar/qualidade", "document.querySelector('.card.quality')")
+        qual_text = browser.run("document.querySelector('#body').textContent")
+        for expected in ("Your marks", "Your decisions", "Your comments"):
+            assert expected in qual_text, expected
+        for leftover in ("Suas marcas", "Suas decisões", "Seus comentários"):
+            assert leftover not in qual_text, leftover
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+
+
+def test_outreach_preferences_sources_and_ask_render_in_english_and_switch_live_from_preferences(app):
+    """Saving `interface_language` in Preferences switches the page live to English, and Outreach
+    (list, new form, detail), Preferences, Sources and Ask render their translated UI texts."""
+    browser, _, _ = app
+    cid, _ = _campaign_row(browser)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    try:
+        # Switching interface_language in Preferences updates the whole page live without a reload.
+        show(browser, "#/preferencias", "document.querySelector('select[data-key=\"interface_language\"]')")
+        browser.run("window.__samePageI2 = true")
+        browser.run("""(() => {
+            const sel = document.querySelector('select[data-key="interface_language"]');
+            sel.value = 'en';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        click(browser, "#set-save")
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Preferences'")
+        assert browser.run("window.__samePageI2") is True
+        prefs_text = browser.run("document.querySelector('#view').textContent")
+        assert "Only what I changed" in prefs_text and "Expand all" in prefs_text
+        assert browser.run("document.querySelector('#set-search').placeholder") == "Search preferences…"
+
+        # Outreach: list, new-campaign form and campaign detail.
+        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
+        share_list = browser.run("document.querySelector('#view').textContent")
+        assert "Outreach" in share_list and "New campaign" in share_list and "Reconnect" in share_list
+        assert "people" in share_list and "drafts" in share_list
+
+        show(browser, "#/divulgar/nova", "document.querySelector('#new')")
+        share_new = browser.run("document.querySelector('#view').textContent")
+        assert "New campaign" in share_new and "Read from link" in share_new and "Create and choose people" in share_new
+
+        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        share_detail = browser.run("document.querySelector('#view').textContent")
+        assert "Choose people again" in share_detail and "Generate drafts" in share_detail
+        assert browser.run("document.querySelector('[data-filter=\"pendentes\"]').textContent") == "pending"
+        assert browser.run("document.querySelector('[data-filter=\"todos\"]').textContent") == "all"
+
+        # Sources.
+        show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+        sources_text = browser.run("document.querySelector('#view').textContent")
+        assert "Sources" in sources_text and "Update all" in sources_text and "Quick steps" in sources_text
+        assert "Contact methods" in sources_text and "Address book" in sources_text
+
+        # Ask.
+        show(browser, "#/perguntar", "document.querySelector('#ask-q')")
+        ask_text = browser.run("document.querySelector('#view').textContent")
+        assert "Ask" in ask_text and "Your question" in ask_text and "include groups" in ask_text
+        assert "Examples:" in ask_text
+
+        # Resetting interface_language to default ("auto" -> Portuguese) switches back live too.
+        show(browser, "#/preferencias", "document.querySelector('[data-default=\"interface_language\"]')")
+        click(browser, '[data-default="interface_language"]')
+        browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#view h1')?.textContent === 'Preferências'")
+        assert browser.run("window.__samePageI2") is True
+    finally:
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        api(browser, "/api/preferencias", {"values": {"interface_language": "auto"}})
+        show(browser, "#/", "document.querySelector('#view .page')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_home_and_visualizations_render_in_english(app):
+    """Home, Map, Ties, Circles (list and detail) and Companies (list and detail) render
+    their UI copy in English when the interface language is switched, with lazy source names."""
+    from contacts import circles, db, ties
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    ties.build(con)
+    con.close()
+    circle_key = api(browser, "/api/circles")["circles"][0]["key"]
+    org_uid = api(browser, "/api/empresas?size=1")["rows"][0]["uid"]
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    click(browser, '.lang-switch [data-lang="en"]')
+    browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Home'")
+    try:
+        # Home
+        home = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Home", "Share something", "What needs you", "Active campaigns", "Close today", "Sources"):
+            assert expected in home, expected
+        for leaked in ("O que precisa de você", "Campanhas em andamento", "Divulgar algo"):
+            assert leaked not in home, leaked
+        # SOURCE_NAME / sourceName translate lazily when switching language
+        assert browser.run("import('/static/views/home.js').then(m => [m.sourceName('agenda'), m.SOURCE_NAME.agenda, m.sourceName('email')])") == [
+            "Address book", "Address book", "Email",
+        ]
+
+        # Map
+        show(browser, "#/mapa", "document.querySelector('#canvas') && document.querySelector('#map-roles-card')")
+        map_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Map", "Closer to the center", "Roles", "Circles", "Hide without a role"):
+            assert expected in map_text, expected
+        assert "Esconder sem papel" not in map_text
+
+        # Ties
+        show(browser, "#/lacos", "document.querySelector('#ties-canvas')")
+        ties_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Ties", "One person", "Distance between two people", "How to read"):
+            assert expected in ties_text, expected
+        assert "Como ler" not in ties_text
+
+        # Circles (list and detail)
+        show(browser, "#/circulos", "document.querySelector('.circle-card')")
+        circles_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Circles", "Most present today", "How it works"):
+            assert expected in circles_text, expected
+        assert "Como funciona" not in circles_text
+
+        show(browser, f"#/circulos/{circle_key}", "document.querySelector('#circle-rename')")
+        circle_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("What defines this circle", "View as graph", "Last contact"):
+            assert expected in circle_text, expected
+        assert browser.run("document.title").endswith("· Contacts")
+
+        # Companies (list and detail)
+        show(browser, "#/empresas", "document.querySelector('table.orgs tbody tr')")
+        orgs_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("Companies", "Company or service", "Your people there", "Why", "received", "sent"):
+            assert expected in orgs_text, expected
+        assert "Suas pessoas lá" not in orgs_text
+
+        show(browser, f"#/empresas/{org_uid}", "document.querySelector('#is-person, #is-org')")
+        org_text = browser.run("document.querySelector('#view').textContent")
+        for expected in ("History", "They wrote", "You wrote", "Addresses"):
+            assert expected in org_text, expected
+        assert "Eles escreveram" not in org_text
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_divulgar_campaign_detail_groups_dnc_and_codes_in_english(app):
+    """In English, Outreach campaign detail renders localized tier_labels, person & group
+    reasons, left-out reasons, DNC badge via neutral `excluded_code === 'dnc'`, and group-covered
+    skip notes (`reached via group ...`) with zero leftover Portuguese campaign strings."""
+    browser, _, _ = app
+    cid, rows = _campaign_row(browser, status="sugerido", excluded=None)
+    detail_pt = api(browser, f"/api/campaigns/{cid}")
+    group = next(g for g in detail_pt["groups"] if g["status"] == "sugerido" and not g["excluded"])
+    gkey = group["key"]
+    waiting_in_group = [
+        e["uid"] for e in detail_pt["people"]
+        if e["status"] == "sugerido" and not e["edited"] and any(g["key"] == gkey for g in e.get("groups", []))
+    ]
+    assert waiting_in_group
+    # Pick a suggested person outside the group to test DNC badge rendering in English.
+    dnc_uid = next((r["uid"] for r in rows if r["uid"] not in waiting_in_group), rows[0]["uid"])
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    dnc_marked = False
+    group_sent = False
+    try:
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")
+
+        # Open campaign detail in English and verify server-driven campaign strings are English.
+        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
+        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        detail_en = api(browser, f"/api/campaigns/{cid}")
+        assert detail_en["tier_labels"] == {"proximos": "close today", "reconectar": "reconnect", "relevantes": "by topic"}
+        assert detail_en["skip_reasons"] == ["don't know anymore", "company", "ex", "wrong channel"]
+
+        page_text = browser.run("document.querySelector('#view').textContent")
+        assert "close today" in page_text
+        assert "active chat:" in page_text
+        for pt_leftover in ("perto hoje", "pelo tema", "você escreve aqui", "conversa viva:", "recebeu pelo grupo"):
+            assert pt_leftover not in page_text, pt_leftover
+
+        # Mark one person DNC -> neutral excluded_code === "dnc" renders "do not contact" (not doubled).
+        assert api(browser, f"/api/person/{dnc_uid}/dnc", {"value": True})["dnc"] is True
+        dnc_marked = True
+        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
+        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        click(browser, '[data-filter="todos"]')
+        dnc_card = f'[data-uid="{dnc_uid}"]'
+        browser.wait(f"document.querySelector({json.dumps(dnc_card + ' .flag.bad')})")
+        badge = browser.run(f"document.querySelector({json.dumps(dnc_card + ' .flag.bad')}).textContent.trim()")
+        assert badge == "do not contact", badge
+        assert "não contatar" not in browser.run(f"document.querySelector({json.dumps(dnc_card)}).textContent")
+
+        # Mark group sent -> waiting members get English skip note "reached via group ...", undo restores them.
+        gcard = f"document.querySelector('[data-group=\"' + CSS.escape({json.dumps(gkey)}) + '\"]')"
+        browser.run(f"{gcard}.querySelector('[data-group-status=\"enviado\"]').click()")
+        group_sent = True
+        done = f"fetch('/api/campaigns/{cid}').then(r => r.json())"
+        browser.wait(
+            f"{done}.then(d => d.people.filter(e => {json.dumps(waiting_in_group)}.includes(e.uid))"
+            ".every(e => e.status === 'pulado' && e.note.startsWith('reached via group')))"
+        )
+        click(browser, '[data-filter="pulados"]')
+        member_card = f'[data-uid="{waiting_in_group[0]}"]'
+        browser.wait(f"document.querySelector({json.dumps(member_card)})")
+        member_text = browser.run(f"document.querySelector({json.dumps(member_card)}).textContent")
+        assert "reached via group" in member_text and "recebeu pelo grupo" not in member_text
+
+        browser.run(f"{gcard}.querySelector('[data-group-status=\"sugerido\"]').click()")
+        browser.wait(
+            f"{done}.then(d => d.people.filter(e => {json.dumps(waiting_in_group)}.includes(e.uid))"
+            ".every(e => e.status === 'sugerido'))"
+        )
+        group_sent = False
+    finally:
+        if group_sent:
+            api(browser, f"/api/campaigns/{cid}/groups", {"key": gkey, "status": "sugerido"})
+        if dnc_marked:
+            api(browser, f"/api/person/{dnc_uid}/dnc", {"value": False})
+            api(browser, f"/api/campaigns/{cid}/people/{dnc_uid}", {"status": "sugerido"})
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_ask_answers_in_english_with_understood_notes_and_table(app, monkeypatch):
+    """Asking questions on #/perguntar in English renders English answers, 'I understood:',
+    notes ('Not used:'), and table headers/actions with zero leftover Portuguese."""
+    from contacts import memoria
+
+    def model_off(*args, **kwargs):
+        raise OSError("model off in browser test")
+
+    monkeypatch.setattr(memoria, "_plan_chat", model_off)
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("window.__errors = []")
+    click(browser, '.lang-switch [data-lang="en"]')
+    browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Home'")
+    try:
+        show(browser, "#/perguntar", "document.querySelector('#ask-q')")
+
+        def ask_and_wait(question: str, ready_js: str):
+            browser.run(f"""(() => {{
+                const box = document.querySelector('#ask-q');
+                box.value = {json.dumps(question)};
+                box.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                document.querySelector('#ask-go').click();
+            }})()""")
+            browser.wait(ready_js)
+
+        # 1) Singular closeness question in English
+        ask_and_wait(
+            "who is the most important person in my life today",
+            "document.querySelector('#ask-out .answer')?.textContent.includes('I understood:') && document.querySelector('#ask-list li')",
+        )
+        out = browser.run("document.querySelector('#ask-out').textContent")
+        assert "I understood: the person closest to you today." in out
+        assert "It is " in out and "exact database count" in out
+        assert "closeness " in out and "/100" in out
+        for leaked in ("Entendi:", "Depois vêm", "proximidade", "contagem exata"):
+            assert leaked not in out, leaked
+
+        # 2) List question with stream P multi-role & preserved comparator ("at least 2 messages")
+        ask_and_wait(
+            "emails of friends and family who sent me at least 2 messages",
+            "document.querySelector('#ask-out .answer')?.textContent.includes('at least 2 messages')",
+        )
+        out2 = browser.run("document.querySelector('#ask-out').textContent")
+        assert "I understood:" in out2 and "with the role “friend” or “family”" in out2
+        assert "at least 2 messages" in out2 and "more than 1" not in out2
+        if browser.run("!!document.querySelector('#ask-people table.data')"):
+            headers = browser.run("[...document.querySelectorAll('#ask-people th')].map(el => el.textContent.trim())")
+            assert headers == ["Name", "Email", "Sent", "Received", "Last contact"]
+            assert "copy emails (one per line)" in out2 and "download CSV" in out2
+        for leaked in ("Entendi:", "Enviadas", "Recebidas", "Último contato", "Não usei"):
+            assert leaked not in out2, leaked
+
+        # 3) Unused words note renders in English ("Not used:")
+        ask_and_wait(
+            "friends who like jazz",
+            "document.querySelector('[data-note=\"unused\"]')?.textContent.includes('Not used:')",
+        )
+        note = browser.run("document.querySelector('[data-note=\"unused\"]').textContent")
+        assert "Not used:" in note and "jazz" in note and "Não usei" not in note
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_merged_review_clues_circles_org_band_and_english_facts(app):
+    """#/revisar/juncoes orders by closeness with circle badges, leaves out company merges with a
+    discreet notice + 'com empresa' band, and shows profile names, periods, shared groups and
+    structured facts in both Portuguese and English."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card')")
+
+    # Portuguese checks: org notice + band, circle chip, judge merge clues (profile name, period, shared group, facts).
+    pt_notice = browser.run("document.querySelector('[data-orgs-left-out]')?.textContent || ''")
+    assert "junção com empresa ficou fora desta lista" in pt_notice
+    assert "com empresa ·" in browser.run("document.querySelector('[data-band=\"org\"]')?.textContent || ''")
+    assert browser.run("!!document.querySelector('.merged-card [data-circle]')") is True
+
+    # Filter to the 'judge' band to inspect the number-change WhatsApp profile merge directly.
+    click(browser, '[data-band="judge"]')
+    browser.wait("document.querySelector('.merged-card')?.textContent.includes('o modelo local comparou os dois')")
+    judge_pt = browser.run("document.querySelector('.merged-card').textContent")
+    assert "(sem nome)" not in judge_pt
+    assert 'se apresenta como "' in judge_pt and "no WhatsApp" in judge_pt
+    assert "conversas" in judge_pt and "mensagens" in judge_pt
+    assert "grupo em comum:" in judge_pt
+    assert "o que você salvou na agenda" in judge_pt
+    assert "parece troca de número" in judge_pt
+
+    # Clicking 'com empresa' shows the left-out desk-address merge and hides the main-list notice.
+    click(browser, '[data-band="org"]')
+    browser.wait("document.querySelector('[data-band=\"org\"]').classList.contains('on') && document.querySelector('.merged-card')")
+    assert browser.run("!document.querySelector('[data-orgs-left-out]')") is True
+    assert "clinica-modelo.example" in browser.run("document.querySelector('.merged-card').textContent")
+
+    # Switch to English: everything on #/revisar/juncoes (including facts and bands) renders in English.
+    try:
+        click(browser, '[data-band=""]')
+        browser.wait("document.querySelector('[data-orgs-left-out]')")
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('[data-orgs-left-out]')?.textContent.includes('left out of this list')")
+        en_body = browser.run("document.querySelector('#body').textContent")
+        assert "with company ·" in en_body
+        assert "left out of this list" in en_body
+        assert "ficou fora desta lista" not in en_body
+
+        click(browser, '[data-band="judge"]')
+        browser.wait("document.querySelector('.merged-card')?.textContent.includes('local model compared')")
+        judge_en = browser.run("document.querySelector('.merged-card').textContent")
+        assert "(unnamed)" not in judge_en and "(sem nome)" not in judge_en
+        assert 'goes by "' in judge_en and "on WhatsApp" in judge_en
+        assert "conversations" in judge_en and "messages" in judge_en
+        assert "shared group:" in judge_en
+        assert "saved in your contacts" in judge_en
+        assert "looks like a number change" in judge_en
+        for leaked in ("se apresenta como", "grupo em comum:", "parece troca de número", "salvou na agenda"):
+            assert leaked not in judge_en, leaked
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_community_context_pair_and_star_in_review_pt_and_en(app):
+    """#/revisar/duplicatas displays the completing-community context fact alongside profile links
+    (LinkedIn) in both Portuguese and English, and groups multi-candidate context matches in stars."""
+    from contacts import db
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    con = db.connect()
+    row = con.execute(
+        "SELECT mc.id FROM match_candidates mc"
+        " JOIN person_identities pi ON pi.identity_id IN (mc.ident_a, mc.ident_b)"
+        " JOIN people p ON p.id = pi.person_id"
+        " WHERE json_extract(mc.features, '$.context.unique') = 1 AND mc.status = 'pending'"
+        "   AND p.name = 'Lívia Exemplo Tavares' LIMIT 1"
+    ).fetchone()
+    row_full = con.execute(
+        "SELECT mc.id FROM match_candidates mc"
+        " JOIN person_identities pi ON pi.identity_id IN (mc.ident_a, mc.ident_b)"
+        " JOIN people p ON p.id = pi.person_id"
+        " WHERE json_extract(mc.features, '$.context.unique') = 1 AND mc.status = 'pending'"
+        "   AND json_extract(mc.features, '$.relation') = 'same' AND p.name = 'Ana Silva' LIMIT 1"
+    ).fetchone()
+    con.close()
+    assert row is not None, "demo must include the unique community-context Lívia pair"
+    assert row_full is not None, "demo must include the unique full-name community-context pair"
+    cid = row[0]
+    cid_full = row_full[0]
+
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, f"#/revisar/duplicatas?par={cid}", "document.querySelector('[data-same]')")
+    pt_body = browser.run("document.querySelector('#body').textContent")
+    assert "Lívia Exemplo Tavares" in pt_body and "Lívia" in pt_body
+    assert "evidência principal: só primeiro nome" in pt_body
+    assert "está num grupo de conversa e" in pt_body
+    assert "numa lista ou conversa de e-mail que têm" in pt_body
+    assert "ninguém mais tem esse primeiro nome." in pt_body
+    assert browser.run("!!document.querySelector('.side-card .ctx-profiles a.ctx-prof[href*=\"linkedin\"]')") is True
+
+    # Full-name community-context pair (from rewritten "X via Group" Reply-To list member):
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, f"#/revisar/duplicatas?par={cid_full}", "document.querySelector('[data-same]')")
+    pt_full = browser.run("document.querySelector('#body').textContent")
+    assert "Ana Silva" in pt_full
+    assert "ninguém mais tem esse nome." in pt_full
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, f"#/revisar/duplicatas?par={cid}", "document.querySelector('[data-same]')")
+
+    # Multi-candidate Bruno pair appears in "Quem é esta?" with the context clue and profile links.
+    click(browser, '[data-mode="estrelas"]')
+    browser.wait("document.querySelectorAll('[data-star-card]').length >= 2")
+    star_pt = browser.run("document.querySelector('#body').textContent")
+    for _ in range(5):
+        if "Bruno Exemplo Costa" in star_pt:
+            break
+        click(browser, "[data-star-skip]")
+        browser.wait("document.querySelectorAll('[data-star-card]').length >= 2")
+        star_pt = browser.run("document.querySelector('#body').textContent")
+    assert "Bruno Exemplo Costa" in star_pt and "Bruno Exemplo Nogueira" in star_pt
+    assert "outra pessoa tem esse primeiro nome." in star_pt
+    assert browser.run("!!document.querySelector('.star-cand .ctx-profiles a.ctx-prof[href*=\"linkedin\"]')") is True
+
+    try:
+        click(browser, '[data-mode="pares"]')
+        browser.wait("document.querySelector('[data-same]')")
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('#body')?.textContent.includes('nobody else has this first name.')")
+        en_body = browser.run("document.querySelector('#body').textContent")
+        assert "main evidence: first name only" in en_body
+        assert "is in a group chat and" in en_body
+        assert "on a mailing list or email thread that share" in en_body
+        assert "nobody else has this first name." in en_body
+        assert "first_only" not in en_body
+        assert "ninguém mais tem esse primeiro nome" not in en_body
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, f"#/revisar/duplicatas?par={cid_full}", "document.querySelector('[data-same]')")
+        en_full = browser.run("document.querySelector('#body').textContent")
+        assert "Ana Silva" in en_full
+        assert "nobody else has this name." in en_full
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+
+def test_circle_detail_copy_emails_and_download_csv_in_pt_and_en(app):
+    """On #/circulos/<key>, the owner can copy all members' live e-mails (one per line or
+    comma-separated) and download a clean CSV (name,email), in PT and EN; a circle with zero
+    contactable e-mails disables the buttons with a title explaining why."""
+    import re
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    # Create a temporary phone-only circle to exercise the zero-email disabled state.
+    phone_only_rows = con.execute(
+        "SELECT p.id, p.uid FROM people p WHERE p.is_me = 0 AND p.kind = 'pessoa'"
+        " AND NOT EXISTS (SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        "                 WHERE pi.person_id = p.id AND i.kind = 'email') LIMIT 3"
+    ).fetchall()
+    assert len(phone_only_rows) >= 2
+    next_cid = (con.execute("SELECT MAX(id) FROM circles").fetchone()[0] or 0) + 1
+    con.execute(
+        "INSERT INTO circles(id, key, name, auto_name, name_kind, size, n_close, n_present, presence, sources)"
+        " VALUES (?, 'csememail', 'Grupo Só Telefone', 'Grupo Só Telefone', 'whatsapp', ?, 0, 0, 0, '[]')",
+        (next_cid, len(phone_only_rows)),
+    )
+    con.executemany(
+        "INSERT INTO circle_members(circle_id, person_id, uid, weight, core) VALUES (?, ?, ?, 1.0, 1)",
+        [(next_cid, pid, uid) for pid, uid in phone_only_rows],
+    )
+    con.commit()
+    con.close()
+
+    listing = api(browser, "/api/circles")["circles"]
+    chosen = next(c["key"] for c in listing if c["key"] != "csememail" and api(browser, f"/api/circles/{c['key']}")["emails"])
+    orig_detail = api(browser, f"/api/circles/{chosen}")
+    orig_name = orig_detail["name"] if orig_detail["renamed"] else ""
+
+    try:
+        api(browser, f"/api/circles/{chosen}", {"name": "Círculo Café & Chá / 2026!"})
+        detail = api(browser, f"/api/circles/{chosen}")
+        expected_emails = [e["email"] for e in detail["emails"]]
+        assert len(expected_emails) > 0
+
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, f"#/circulos/{chosen}", "document.querySelector('#circle-emails')")
+        bar_text = browser.run("document.querySelector('#circle-emails').textContent")
+        assert "copiar e-mails (um por linha)" in bar_text
+        assert "copiar separados por vírgula" in bar_text
+        assert "baixar CSV" in bar_text
+        assert f"de {len(detail['members'])} pessoas" in bar_text
+
+        browser.run("""(() => {
+            window.__copied = null;
+            window.__origWriteText = navigator.clipboard?.writeText;
+            if (navigator.clipboard) navigator.clipboard.writeText = async (txt) => { window.__copied = txt; };
+            window.__csv = null;
+            window.__csvName = null;
+            window.__origCreateObjectURL = URL.createObjectURL;
+            URL.createObjectURL = (b) => { b.text().then((t) => { window.__csv = t; }); return 'blob:circle-test'; };
+            window.__origAnchorClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+                if (this.download) { window.__csvName = this.download; return; }
+                return window.__origAnchorClick.call(this);
+            };
+        })()""")
+
+        click(browser, '#circle-emails [data-copy="lines"]')
+        browser.wait("window.__copied !== null")
+        assert browser.run("window.__copied") == "\n".join(expected_emails)
+
+        browser.run("window.__copied = null")
+        click(browser, '#circle-emails [data-copy="comma"]')
+        browser.wait("window.__copied !== null")
+        assert browser.run("window.__copied") == ", ".join(expected_emails)
+
+        click(browser, "#circle-emails [data-csv]")
+        browser.wait("window.__csv !== null && window.__csvName !== null")
+        fname = browser.run("window.__csvName")
+        assert re.fullmatch(r"circulo-cafe-cha-2026-\d{4}-\d{2}-\d{2}\.csv", fname), fname
+        csv_lines = browser.run("window.__csv").lstrip("\ufeff").strip().split("\r\n")
+        assert csv_lines[0] == "nome,email"
+        assert len(csv_lines) == len(expected_emails) + 1
+        assert [row.rsplit(",", 1)[1] for row in csv_lines[1:]] == expected_emails
+
+        # English interface: buttons, count, and CSV header translate cleanly.
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('#circle-emails')?.textContent.includes('download CSV')")
+        en_bar = browser.run("document.querySelector('#circle-emails').textContent")
+        assert "copy emails (one per line)" in en_bar
+        assert "copy comma-separated" in en_bar
+        assert f"of {len(detail['members'])} people" in en_bar
+
+        browser.run("window.__csv = null; window.__csvName = null")
+        click(browser, "#circle-emails [data-csv]")
+        browser.wait("window.__csv !== null")
+        assert browser.run("window.__csv").lstrip("\ufeff").splitlines()[0] == "name,email"
+
+        # Zero-email circle in EN and PT: buttons disabled with explanatory title.
+        show(browser, "#/circulos/csememail", "document.querySelector('#circle-emails')")
+        assert f"0 of {len(phone_only_rows)} people have an email" in browser.run("document.querySelector('#circle-emails').textContent")
+        for sel in ('[data-copy="lines"]', '[data-copy="comma"]', "[data-csv]"):
+            assert browser.run(f"document.querySelector('#circle-emails {sel}').disabled") is True
+            assert "No one in this circle" in browser.run(f"document.querySelector('#circle-emails {sel}').title")
+
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#circle-emails')?.textContent.includes('pessoas têm e-mail')")
+        assert f"0 de {len(phone_only_rows)} pessoas têm e-mail" in browser.run("document.querySelector('#circle-emails').textContent")
+        for sel in ('[data-copy="lines"]', '[data-copy="comma"]', "[data-csv]"):
+            assert browser.run(f"document.querySelector('#circle-emails {sel}').disabled") is True
+            assert "Nenhuma pessoa deste círculo" in browser.run(f"document.querySelector('#circle-emails {sel}').title")
+    finally:
+        browser.run("""(() => {
+            if (window.__origCreateObjectURL) URL.createObjectURL = window.__origCreateObjectURL;
+            if (window.__origAnchorClick) HTMLAnchorElement.prototype.click = window.__origAnchorClick;
+            if (navigator.clipboard && window.__origWriteText) navigator.clipboard.writeText = window.__origWriteText;
+        })()""")
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+        api(browser, f"/api/circles/{chosen}", {"name": orig_name})
+        con = db.connect()
+        con.execute("DELETE FROM circle_members WHERE circle_id = ?", (next_cid,))
+        con.execute("DELETE FROM circles WHERE id = ?", (next_cid,))
+        con.commit()
+        con.close()
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+
+def test_your_lists_answer_suggestions_and_tag_from_the_person_page_and_in_batch(app):
+    """Your lists: S says yes to the suggestion on top (it joins the list at once), "Não"
+    takes one out for good; the person page's chip takes someone off; People puts the
+    selected on a list, filters by it, and "Desfazer" undoes it."""
+    browser, _, _ = app
+    made = api(browser, "/api/lists", {"name": "Vôlei de teste", "words": ["vôlei", "viagem"]})
+    lid = made["id"]
+    try:
+        show(browser, f"#/listas/{lid}", "document.querySelector('.suggest li')")
+        first = browser.run("document.querySelector('.suggest li').dataset.uid")
+        # "citou … vezes" opens the messages behind it, the word marked; a second click closes them.
+        click(browser, ".suggest [data-evidence]")
+        browser.wait("document.querySelector('.suggest .evidence mark')")
+        assert "viagem" in browser.run("document.querySelector('.suggest .evidence mark').textContent").lower()
+        click(browser, ".suggest [data-evidence][aria-expanded=true]")
+        browser.wait("!document.querySelector('.suggest .evidence')")
+        browser.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'S', bubbles: true}))")
+        browser.wait(f"document.querySelector('.members li[data-uid=\"{first}\"]')")
+        assert not browser.run(f"!!document.querySelector('.suggest li[data-uid=\"{first}\"]')")
+        second = browser.run("document.querySelector('.suggest li').dataset.uid")
+        click(browser, f'[data-no="{second}"]')
+        browser.wait(f"!document.querySelector('.suggest li[data-uid=\"{second}\"]')")
+        browser.wait(f"fetch('/api/lists/{lid}').then(r => r.json()).then(j => window.__n = j.n), window.__n === 1")
+        assert [r["uid"] for r in api(browser, f"/api/lists/{lid}")["rows"]] == [first]
+        assert second not in [i["uid"] for i in api(browser, f"/api/lists/{lid}/suggestions")["items"]]
+
+        show(browser, f"#/p/{first}", f"document.querySelector('[data-list-toggle=\"{lid}\"]')")
+        chip = f"document.querySelector('[data-list-toggle=\"{lid}\"]')"
+        assert browser.run(f"{chip}.getAttribute('aria-pressed')") == "true"
+        click(browser, f'[data-list-toggle="{lid}"]')
+        browser.wait(f"{chip}.getAttribute('aria-pressed') === 'false'")
+        assert api(browser, f"/api/lists/{lid}")["n"] == 0
+
+        r = api(browser, "/api/people/batch", {"uids": [second], "action": "list", "value": lid})
+        assert r["count"] == 1
+        assert api(browser, f"/api/people?list={lid}")["total"] == 1
+        api(browser, "/api/people/batch-undo", {"undo": r["undo"]})
+        assert api(browser, f"/api/people?list={lid}")["total"] == 0
+        assert second not in [i["uid"] for i in api(browser, f"/api/lists/{lid}/suggestions")["items"]]   # the "Não" holds
+        show(browser, "#/listas", "document.querySelector('.lists-table')")
+        assert "Vôlei de teste" in browser.run("document.querySelector('.lists-table').textContent")
+    finally:
+        api(browser, f"/api/lists/{lid}/delete", {})
+
+
+def test_person_photos_appear_with_ring_and_fall_back_to_initials_without_layout_shift(app):
+    """Avatars render lazy-decoded local photos with the role ring on top, larger on the dossier,
+    and fall back cleanly to initials without layout shift when an image fails to load."""
+    from contacts import db
+
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=25&circle=ranking")["rows"]
+    with_photo = [r for r in rows if r.get("has_photo")]
+    without_photo = [r for r in rows if not r.get("has_photo")]
+    assert with_photo and len(without_photo) >= 2
+
+    first_uid = with_photo[0]["uid"]
+    plain_uid = without_photo[0]["uid"]
+    broken_uid = without_photo[1]["uid"]
+
+    show(browser, "#/pessoas", f"document.querySelector('tr[data-uid=\"{first_uid}\"] .avatar-photo img')")
+    browser.wait(
+        f"(() => {{ const i = document.querySelector('tr[data-uid=\"{first_uid}\"] .avatar-photo img');"
+        " return i && i.complete && i.naturalWidth > 0; })()"
+    )
+    info = browser.run(f"""(() => {{
+        const aPhoto = document.querySelector('tr[data-uid="{first_uid}"] .avatar');
+        const aPlain = document.querySelector('tr[data-uid="{plain_uid}"] .avatar');
+        const img = aPhoto.querySelector('img');
+        const ring = aPhoto.querySelector('.ring');
+        const rp = aPhoto.getBoundingClientRect();
+        const rn = aPlain.getBoundingClientRect();
+        return {{
+            loaded: aPhoto.classList.contains('is-loaded'),
+            loading: img.getAttribute('loading'),
+            decoding: img.getAttribute('decoding'),
+            alt: img.getAttribute('alt'),
+            w: rp.width, h: rp.height,
+            plainW: rn.width, plainH: rn.height,
+            hasRing: !!ring && getComputedStyle(ring).zIndex === '2',
+        }};
+    }})()""")
+    assert info["loaded"] is True
+    assert info["loading"] == "lazy" and info["decoding"] == "async" and info["alt"] == ""
+    assert info["w"] == info["plainW"] == 30 and info["h"] == info["plainH"] == 30
+    assert info["hasRing"] is True
+
+    # Full dossier page uses the larger `.xl` avatar (84x84 at 1280px, vs 56x56 `.lg` in the drawer).
+    show(browser, f"#/p/{first_uid}", "document.querySelector('.dossier-head .avatar.xl img')")
+    browser.wait("(() => { const i = document.querySelector('.dossier-head .avatar.xl img');"
+                 " return i && i.complete && i.naturalWidth > 0; })()")
+    xl_box = browser.run("(() => { const r = document.querySelector('.dossier-head .avatar.xl').getBoundingClientRect();"
+                         " return {w: r.width, h: r.height}; })()")
+    assert xl_box == {"w": 84, "h": 84}
+
+    # Attach a missing photo path to `broken_uid` (never requested before -> never in browser HTTP cache)
+    # so GET /api/people/<broken_uid>/photo returns 404: the avatar must drop `<img>` and show initials
+    # at the exact same 84x84 box without shifting layout.
+    con = db.connect()
+    broken_iid = con.execute(
+        "SELECT pi.identity_id FROM person_identities pi JOIN people p ON p.id = pi.person_id"
+        " WHERE p.uid = ? LIMIT 1",
+        (broken_uid,),
+    ).fetchone()[0]
+    try:
+        con.execute(
+            "INSERT INTO photos(identity_id, source, file, sha256, bytes, updated_at)"
+            " VALUES (?, 'agenda', '00/missing-broken.png', 'deadbeef', 100, 1700000000)",
+            (broken_iid,),
+        )
+        con.commit()
+        show(browser, f"#/p/{broken_uid}", "document.querySelector('.dossier-head .avatar.xl')")
+        browser.wait("!document.querySelector('.dossier-head .avatar.xl img')")
+        fallback = browser.run("""(() => {
+            const av = document.querySelector('.dossier-head .avatar.xl');
+            const init = av.querySelector('.avatar-init');
+            const r = av.getBoundingClientRect();
+            return {
+                hasPhotoClass: av.classList.contains('avatar-photo'),
+                visible: getComputedStyle(init).visibility === 'visible',
+                text: init.textContent.trim(),
+                w: r.width, h: r.height,
+            };
+        })()""")
+        assert fallback["hasPhotoClass"] is False
+        assert fallback["visible"] is True and len(fallback["text"]) >= 1
+        assert fallback["w"] == 84 and fallback["h"] == 84
+
+        # Turning off `show_photos` in Preferences hides all photo avatars across screens.
+        api(browser, "/api/preferencias", {"values": {"show_photos": False}})
+        show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+        assert browser.run("document.querySelectorAll('.avatar-photo').length") == 0
+    finally:
+        con.execute("DELETE FROM photos WHERE identity_id = ? AND file = '00/missing-broken.png'", (broken_iid,))
+        con.commit()
+        con.close()
+        api(browser, "/api/preferencias", {"values": {"show_photos": True}})
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

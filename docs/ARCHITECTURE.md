@@ -1,0 +1,679 @@
+# Architecture
+
+Saudade turns decades of communication into **unique people**, builds a **profile**
+(dossier) for each one (who they are in the world and what their relationship with the user is),
+and uses that understanding for **actions**: bringing what the user creates to the right people,
+one personal message at a time.
+
+## Principles
+
+1. **Local and sovereign.** All processing runs on this machine (SQLite + Ollama on the local
+   GPU). Nothing leaves the machine without explicit permission *per provider*, and every
+   outbound request is logged beforehand (`outbound_log`). The system never sends a message on
+   its own: it prepares drafts, and the user approves and sends them.
+2. **The user is the authority.** Every user correction (same person / different people, role,
+   note, "do not contact") is stored separately, anchored to stable identities (email, phone,
+   social profile), and survives every rebuild.
+3. **Everything is recomputable except the user's word.** Sources → identities → people →
+   understanding → actions. Each layer can be rebuilt from scratch from the layer before it;
+   expensive local-model jobs store an input hash and only rerun when inputs change. User
+   decisions and recorded actions are never recomputed: see "What is not recomputed" below
+   (never delete `contacts.db`).
+4. **Every fact carries provenance.** Each piece of profile information records where it came
+   from (address book, LinkedIn, email signature, local model, user) and with what confidence.
+5. **Right model for each job, measured.** Deterministic rules and counts where they suffice; a
+   yes/no probability classifier for decisions; a generative model only for writing prose
+   (stories, outreach drafts, short labels). Model changes are evaluated against user labels.
+6. **Local privacy in tooling too.** CLI commands and logs print aggregate numbers by default;
+   names and message content appear only in the local web interface and in explicit
+   user-invoked `--show` commands.
+
+## Layers
+
+```
+ sources/  ──►  1. SOURCES        per-platform importers → common schema
+                 │                 identities · cards · chat_* · messages (email) · social_events
+                 ▼
+               2. IDENTITY        who is who
+                 │                 link_decisions (user) · match_candidates (suggestions) ·
+                 │                 people + person_identities + person_registry (stable uid)
+                 ▼
+               3. UNDERSTANDING   what we know about each person
+                 │                 interactions · closeness · person_tags · person_topics ·
+                 │                 person_story · email_status · person_org · circles → dossier (on demand)
+                 ▼
+               4. ACTION          outreach, reconnecting, invitations
+                 │                 campaigns · campaign_people · campaign_groups · contact_log · do_not_contact
+                 ▼
+               5. INTERFACE       local web UI (127.0.0.1) + command line
+```
+
+### 1. Sources
+
+One importer per platform (`sources.py` for address book / Signal / WhatsApp / LinkedIn /
+Telegram, `sources_facebook.py`, `sources_twitter.py`, and `ingest.py` for Gmail). Each
+importer **deletes and rewrites only its own rows** (idempotent) into the shared tables:
+
+LinkedIn reads the official export (`sources/linkedin/*.zip`) and, alongside it, optional
+incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`slug`, `name`,
+`position`, and `connected_on` formatted like the export) and `messages.jsonl` (latest message
+per recent thread: `conversation` matching the export's conversation ID, `members`, `from` slug
+or null for the user, `from_me`, `at` in ms, `text`). Data already present in the export keeps
+the export's version; messages appearing in both (same thread, direction, and timestamp ±1 s)
+are counted once. Any external collector producing those files lives outside this repository.
+
+WhatsApp and Signal each merge up to two local copies when present: a phone export
+(`sources/whatsapp/`, or Signal backup in `sources/signal/`) and what the relay on a second
+computer sends (`sources/relay/`, `relay/mac_relay.py`). Conversations merge into one (groups
+by WhatsApp JID or Signal group master-key hash; direct chats by person), and messages present
+in both copies count once (WhatsApp by `ZSTANZAID`; Signal by conversation, second, direction,
+and sender), deduplicating only across copies while preserving repeated identical messages
+within the same copy. If the Signal Android backup key is absent, previously imported rows stay
+and Signal Desktop adds newer history. Signal Desktop arrives in a minimal normalized SQLite
+format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw encrypted database or
+account keys. The relay's SSH key is restricted in `authorized_keys` to
+`rrsync -wo sources/relay` (write-only into that folder); it uploads `pronto.json` (counts
+only) last, and a systemd user unit (`contacts-relay.path`) triggers `contacts relay receive`
+(imports sources and runs the fast chain under a lock, logging counts to `data/relay.log`).
+
+| Table | Purpose |
+|---|---|
+| `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `twitter`. Never deleted: IDs stay stable. |
+| `cards` + `card_identities` | A contact card from a source: identities that the source itself groups as one person, with name, company, job title, city, birthday. `origin` = source name. |
+| `chat_threads`, `chat_members`, `chat_messages` | Messenger and social threads in one common schema. `source` = platform. |
+| `messages` & related tables | Email (Gmail), indexed from mbox files. `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end; until then readers see the previous mailbox (`meta.ingest_state` = `running`/`done`). |
+| `social_events` | Weak social signals: likes, comments, mentions, replies, follows, friendships, photo tags, event invites. |
+| `photos` | Local photos per identity (`photos.py`, run at the end of `contacts import`): base64 `PHOTO` fields in address-book `.vcf` files (`http` URIs ignored), `sources/fotos/<kind>/<name>.<ext>` (`linkedin`, `twitter`, `email`, `phone`, …), and `Profile/` folders next to `ChatStorage.sqlite` in `sources/whatsapp/` and `sources/relay/whatsapp/` (matched via `ZWAPROFILEPICTUREITEM.ZPATH` or `<digits>-<timestamp>.<ext>`, resolving `@lid` via `ContactsV2.sqlite` and skipping groups, newsletters, and bots). Validates JPEG/PNG/WEBP headers up to 2 MB, stores content-addressed blobs under `data/fotos/<sha256[:2]>/<sha256>.<ext>`, prunes orphans, and serves authenticated images at `GET /api/people/<uid>/photo`. |
+
+```sql
+CREATE TABLE IF NOT EXISTS social_events (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,        -- facebook | twitter | linkedin | signal | whatsapp ...
+    kind TEXT NOT NULL,          -- friend | follow | follower | like | comment | mention | reply |
+                                 -- retweet | tag | event | poke | endorsement |
+                                 -- block | mute (user → person) | not_registered (left Signal)
+    ts INTEGER,                  -- UTC epoch, NULL when the export has no date
+    identity_id INTEGER NOT NULL,-- the other person
+    direction TEXT NOT NULL,     -- out (user → them) | in (them → user) | mutual
+    automated INTEGER NOT NULL DEFAULT 0,  -- 1 = produced by a bot/app, not the user (Twitter)
+    ext_ref TEXT                 -- id in the source, for dedup
+);
+```
+
+Shared cleanup helper: `db.clear_social(con, source)`.
+
+### 2. Identity
+
+- `people` is rebuilt by `contacts people` (union-find over identities backed by evidence).
+- **`people.uid`** stays stable across rebuilds: `person_registry(identity_id, uid)` stores each
+  identity's last `uid`; a rebuilt person inherits the `uid` carrying user actions (campaigns,
+  contact log), or else the majority `uid` among its identities. A `uid` absorbed in a merge
+  moves to `uid_alias` (old links keep working) and comes back if the user later splits the
+  person. Web URLs and durable action tables reference `uid`. `person_merges` records why each
+  person was assembled (which identities and what evidence).
+- Evidence tiers, strongest to weakest: `owner` (user confirmed) · `card` (source grouped them)
+  · `written` (the person wrote their own email or phone in a chat or signature) · `name` (same
+  rare full name) · `approx` (similar rare name linking a phone-only cluster to an email
+  cluster) · `judge` (local model compared two mini-profiles). Exact `name` joins apply only to
+  rare full names with no conflict (two active chat phone numbers, or two address-book cards
+  with different phones) and distinct from the user's own name. `people.merged_by` records the
+  weakest evidence tier used.
+- `link_decisions(a, b, same)` stores the user's word by identity: `same=1` forces a merge,
+  `same=0` forbids any union that would put the two together. In the web UI, **Same person**,
+  **Different people**, **Split**, and **Merge** save immediately and take effect on the next
+  people rebuild (`contacts people`, `contacts update`, or **Apply my decisions now**); the last
+  decision can be undone.
+- The user record (`is_me`) comprises only the user's confirmed or Sent-derived email addresses
+  (`identity.MINE`; addresses matching by name alone wait for `contacts me --review`) and cards
+  listing them. No `matches` candidate or signature rule ever merges someone else into the user,
+  and the user's own phone or email listed on another person's card stays attached only to the
+  user.
+- Every `contacts ingest` renumbers messages and email addresses: `contacts people` and
+  `contacts matches` require `contacts identify` to have run since the last ingest
+  (`meta.identified_at == meta.ingested_at`), and the `signature_phones` cache is rebuilt once
+  per ingest.
+- `match_candidates` holds pairs of people who *might* be the same person, with evidence details
+  and the local judge's probability; **Review** shows uncertain pairs to the user (people only:
+  any pair with a company on either side is excluded from review and counts).
+
+#### Person or company (`kinds.py`)
+
+The system exists to reach people. Every row in `people` is classified as `pessoa` (person),
+`organizacao` (company, shop, bank, institution, service desk, or automated sender that is not
+a mailing list), or `outro` (bot/automated agent, user-set only); mailing lists never enter
+`people` at all (`email_lists`). One function decides (`kinds.decide`), in priority order:
+
+1. the user's word, stored by identity across rebuilds: an explicit **It's a person** /
+   **It's a company** / **Neither person nor company** choice (`owner_kind(identity_id, kind,
+   created_at)`, newest wins); otherwise user-assigned roles (`tags.is_not_a_person`:
+   `nao_pessoa` or `organizacao` → company; any personal role → person). A newer role that
+   contradicts an earlier `owner_kind` supersedes it;
+2. otherwise `person_org` with `p ≥ 0.6` (populated by the local model, business-name and
+   service-desk address rules, and the personal-name guard); a verdict on an exclusive identity
+   applies to that entity, whereas a verdict on a shared identity (such as a household landline)
+   applies only to entities lacking an exclusive verdict of their own;
+3. otherwise, person.
+
+`contacts people` runs the deterministic name rules on unjudged contacts, and `closeness.build`
+(at the end of `contacts people` and `contacts orgs`) — as well as immediate UI actions —
+persists the result in `people.kind` and `people.kind_by` (`dono`, `modelo`, `regra:nome`,
+`regra:e-mail`, or empty). Every people query filters with `kinds.PERSON_ONLY`
+(`p.kind = 'pessoa'`; `data.PERSON_ONLY` in the web layer): **People** search and tables,
+**Home** counts, **Map**, closeness rankings, **Circles**, relations, campaigns, role estimates
+and queues, **Review** queues, topic profiles, story selection, and **Ask**. Batch jobs that
+may run against verdicts newer than the cached column (circles, relations, campaigns, profile
+builder) call `kinds.decide_all`, computing the exact same rule on the spot.
+
+**Home** layer counts (`kinds.layers`, aggregate SQL only) partition all people into mutually
+exclusive layers that add up to the total: talked with (two-way email or direct chat), you
+wrote with no reply, they wrote with no reply from you, shared groups/lists only, saved
+contacts only (address book, LinkedIn, social networks); companies and mailing lists are shown
+separately. `contacts people` and `contacts stats` print the same layers.
+
+### 3. Understanding
+
+| Component | Module | Output |
+|---|---|---|
+| Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls |
+| Closeness today / at peak | `closeness.py` | `closeness` |
+| Main conversation language (daily votes; last 3 years win when sufficient; omitted when text is too short) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
+| Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
+| Estimated roles for everyone (rules + fast classifier, no LLM) | `roles_estimate.py` | `role_estimates` |
+| Company vs. person verdicts | `orgs.py` | `person_org` |
+| Company vs. person final decision | `kinds.py` | `people.kind`, `people.kind_by` (+ user choices in `owner_kind`) |
+| Topics | `topics.py` | `topic_clusters`, `person_topics`, `person_vectors` |
+| Relationship story (prose) | `story.py` | `person_story` |
+| Email deliverability | `deliverability.py` | `email_status` |
+| Relationship circles | `circles.py` | `circles`, `circle_members` (+ user edits in `circle_overrides`) |
+| Your lists (user-curated groups with keyword/circle suggestions, closest first) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members` |
+| Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
+| Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
+| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
+
+`memoria.py` answers natural-language questions. Count and date questions ("first time", "how
+many", "how many messages did Ana send me", "how many times did Beto call me", "in what year",
+"who did I talk to most", "owed replies", optionally scoped to a date range) go directly to SQL
+via fixed tools (`find_person`, `person_timeline`, `count_messages`, `last_conversations`,
+`owed_replies`), while a person's conversation language, city, and birthday come from
+`person_language` and their contact card. Open-ended questions run hybrid search (FTS5 +
+vectors fused with RRF, with dates and people parsed in code) and pass retrieved snippets to
+the local model, which can only cite passage keys returned by tools (`search_messages`,
+`read_passage`) or answer that nothing was found. If the local model is unavailable, search
+reports what it looked for without summarizing; without vector embeddings, it falls back to
+keyword search. `contacts memory evaluate` benchmarks the pilot and prints aggregate counts
+only.
+
+People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
+sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person
+in my life today") route to a dedicated fixed tool, `people_query.find`, backed by typed
+filters (min/max sent, received, or total messages; channel: all, email, chats, or a specific
+app; date range; a channel or period with no explicit count requires at least one message
+there; circle; role or excluded role via `tags.effective_roles`; primary conversation language
+or excluded language via `person_language`; last contact before/after a date and first contact
+within a period across messages and calls; organization by name, email domain, or card; city
+and birthday from cards; `has_email`; limit up to 500; sort by closeness, volume, received,
+sent, fewest messages, most recent contact, earliest contact, or name) — never LLM-generated
+SQL.
+Deterministic rules parse the question first (`people_query.parse`: "more than 3" → ≥ 4, "at
+least 3" → ≥ 3, "never replied" → 0 received, "each way" → both sides, "exchanged" → sum, "who
+wrote to me today" → ≥ 1 received today; "closest person" → top 1 by closeness with explanation
+and runners-up; bare "today" with no count or messaging verb → today's closeness rather than a
+date filter). Each rule blanks the tokens it consumed; remaining non-stopwords become `unused`.
+Whenever unused words or numbers remain, or no rule matches a non-content question, the local
+model receives only the question, today's date, and the filter schema (`memoria.PLAN_SCHEMA`)
+and returns a JSON plan validated and clamped via `people_query.from_plan`. Confident rule
+readings take precedence; the model fills in unparsed constraints and may only replace or drop
+weak rule guesses (such as a bare "today" or "a long time ago"), reporting anything dropped
+(`people_query.merge`). A person matched by rules (or pinned by the current Profile page) stays
+the subject; any person named in the plan is resolved in code. Leftover words clear from
+`unused` only when a plan filter accounts for them (e.g., city, nationality → language, holiday
+→ period): an empty `nao_usei` field from the model never silences leftover words.
+Message counts use the same `interactions` stream as closeness and Profile (personal email and
+one-on-one chats, excluding calls and group chats): asking for "emails" as output still counts
+all channels unless narrowed by "sent 3 emails" or "by email". Displayed addresses use
+`deliverability.best_email` (never a known-dead address). Companies, the user, and mailing
+lists are excluded; people who must not be contacted (`campaigns.excluded_people`) appear
+flagged with the reason and are excluded from **copy emails**. Every response starts with
+`"I understood: …"`, flags model-parsed filters with `"Read by the local model: …; check it"`,
+and warns on `"Not used: …"`. A question whose sole constraint could not be parsed refuses to
+dump an unfiltered list of everyone.
+
+#### Profile contract (`dossier.build(con, person_id) -> dict`)
+
+```json
+{
+  "uid": "p7f3a9c2", "person_id": 123, "name": "…", "aliases": ["…"],
+  "is_me": false, "is_org": false,
+  "identities": [{"kind": "email", "value": "…", "sources": ["gmail", "agenda"],
+                  "first": "2004-03-01", "last": "2019-05-02", "n_in": 12, "n_out": 10,
+                  "status": "active|valid|stale|dead|unknown", "status_reason": "…"}],
+  "facts": [{"field": "org|title|location|birthday|language|website|education|bio",
+             "value": "…", "source": "linkedin|agenda|signature|phone|model|facebook|twitter|owner|github|website", "url": "https://…|null",
+             "confidence": 0.9, "when": "2015–2019"}],
+  "closeness": {"today": 41.2, "peak": 77.0, "peak_from": "2013-04", "peak_to": "2015-04",
+                "first_day": "2004-03-01", "last_day": "2025-10-02", "days": 812},
+  "timeline": [{"year": 2014, "email": 34, "whatsapp": 120, "signal": 0, "telegram": 0,
+                "linkedin": 0, "facebook": 0, "twitter": 0, "calls": 2, "words": 5400}],
+  "rhythm": {"curve": [{"year": 2014, "score": 52.1}],
+             "initiations": {"me": 12, "them": 18, "total": 30, "pct_me": 0.4, "pct_them": 0.6, "window_years": 2},
+             "reply_time": {"me_sec": 5400, "them_sec": 7200, "me_n": 40, "them_n": 38,
+                            "window_years": 2, "from_year": 2025, "to_year": 2026}},
+  "roles": [{"tag": "socio", "label": "business partner", "p": 0.94, "p_current": 0.1,
+             "when": "passado|hoje|sempre", "source": "model|owner"}],
+  "owner_said": {"relation": "…", "roles": {"amigo": "atual"}, "note": "…"},
+  "groups": [{"source": "whatsapp", "title": "…", "n_members": 12, "last": "2023-01-02"}],
+  "mutual": [{"uid": "…", "name": "…", "n_shared": 5, "today": 12.5}],
+  "topics": [{"label": "artificial intelligence", "share": 0.31}],
+  "story": {"text": "…", "model": "…", "updated": "2026-11-22"},
+  "social": [{"source": "facebook", "kind": "friend", "n": 1, "first": "2009-05-01"}],
+  "reach": [{"channel": "email", "value": "…", "score": 0.8, "why": "…", "link": "mailto:…"}],
+  "merge": {"evidence": "card|written|name|approx|judge|owner|null", "n_identities": 4}
+}
+```
+
+Fields without data are returned empty (`[]`, `null`), never omitted.
+
+`rhythm.curve` gives end-of-year closeness on the exact same formula and scale as
+`closeness.today` (`closeness.yearly`, anchored to the reference timestamp saved in `meta` by
+`closeness.build`), ending at today's score; it is empty for unranked contacts. `reply_time`
+reports its window: the last 2 years (`window_years`) when enough replies exist, or the full
+`from_year`–`to_year` span otherwise.
+
+### 4. Action
+
+- `campaigns(id, created_at, title, kind, url, body, language, status)` — a piece to share
+  (article, video, book, event) or an outreach goal (reconnecting, Substack invitation).
+- `campaign_people(campaign_id, uid, tier, score, reasons, channel, address, draft, status,
+  updated_at)` — who is suggested, why, on which channel, the draft text, and workflow status
+  (`sugerido → aprovado → enviado → respondeu → aceitou`, or `pulado`). Only `aceitou`
+  (explicit consent, revocable at any time) is included in Substack CSV exports.
+- `campaign_versions(campaign_id, language, title, url)` — alternate-language versions of the
+  same piece; each recipient gets the version matching their conversation language with the
+  user (falling back to `shared_language` when they do not speak the user's primary language,
+  or else the original).
+- `contact_log(uid, ts, channel, campaign_id, note)` — every recorded outreach contact, used to
+  enforce cooldowns.
+- `do_not_contact(identity_id, reason)` — durable per-identity exclusion list.
+- Roles everywhere (Profile, lists, stories, campaigns) follow one rule,
+  `tags.effective_roles`: if the user set roles for a person, use exactly those; else use the
+  latest local-model classification; if neither exists, show estimates with `p ≥ 0.7`
+  (`contacts estimate-roles`) labeled as `"likely"` without treating them as permission (except
+  that an estimated past romantic relationship still excludes the person from campaigns).
+  Role vocabulary: `familia` (family), `amigo` (friend), `relacionamento` (partner), `socio`
+  (business partner), `equipe` (team: worked *for* the user), `colega` (colleague: worked
+  *with* the user at the same company, project, or lab), `academico` (academic),
+  `relacao_de_negocios` (business contact: client, buyer, partner, investor, vendor),
+  `prestador_de_servico` (service provider), `conhecido` (acquaintance), `nao_pessoa` (not a
+  person). Contacts emailing from a workplace domain during the user's years there are
+  estimated as `"likely colleague"`; legacy CLI role names `colega_de_trabalho` and `cliente`
+  map to colleague and business contact, while user-assigned `equipe` stays `equipe`.
+- Selection formula: `score = topic_relevance × tie_strength × channel_reach`, split into three
+  bands: **close** (`proximos`, direct personal outreach), **reconnect** (`reconectar`, once
+  close with shared topic interest), and **topic matches** (`relevantes`, lighter tie with
+  strong topic fit). Automatically excluded:
+  - companies (`kinds.py`), which never enter candidate pools;
+  - anyone marked `do_not_contact`;
+  - accounts blocked or muted by the user (Twitter, Signal, WhatsApp) when
+    `blocked_as_do_not_contact` is enabled (default: `true`);
+  - former romantic partners — including `"maybe"` guesses and unverified romance tags until
+    the user decides — when `exclude_past_romance` is enabled (default: `true`);
+  - people who never replied (`exclude_never_replied`) or who left
+    `campaign_max_unanswered` (2) campaign messages unanswered;
+  - anyone contacted within `campaign_fatigue_days` (30) days (close contacts and family
+    excepted);
+  - people with no working channel (dead emails and no phone or messaging profile).
+- Channels (restricted to `campaign_channels` minus `apps_left`): email (excluding dead
+  addresses; weak ties require recent proof of life), WhatsApp (requires a WhatsApp-sourced
+  number), Signal, Telegram, and LinkedIn; SMS/iMessage is offered only for close contacts
+  lacking any other channel. Messengers rank higher when active within the last 2 years (Signal
+  wins ties); for weak ties, email ranks ahead of messengers.
+- Drafts are generated by the local model in the language the pair actually uses, referencing
+  shared history. The user edits and sends each one: email (`mailto:`), WhatsApp
+  (`https://wa.me/<number>?text=<draft>`), and SMS links open pre-filled; Signal and Telegram
+  copy the draft to the clipboard and open the app.
+
+#### Groups (`campaign_groups.py`)
+
+Sometimes sharing a piece in a small active group chat (family, close friends) makes more sense
+than messaging each member separately. Alongside individuals, each campaign suggests **at most
+`max_groups` (3) group chats** (WhatsApp, Signal, Telegram, Messenger; respecting `apps_left`
+and `campaign_channels`) only when every condition holds:
+
+- the user genuinely participates: wrote there at least 5 times in the last 6 months;
+- the group is active (a message within 60 days), has 2 to 60 other members, and is a real
+  conversation rather than an announcement feed (at least 2 other members wrote in the last 6
+  months);
+- the piece fits: at least 30% of members (and at least 2) share topic relevance with the
+  piece, or — for a personal piece (article, video, book, event) — a majority of members are
+  family, friends, or close/present today;
+- no member is marked "do not contact", blocked/muted, or a past romantic partner (otherwise
+  the group is held out with the reason);
+- the group has not received another campaign within `group_fatigue_days` (60) days.
+
+Groups rank by matching members × active user weeks. Reconnect campaigns are strictly
+individual (no groups). Active user groups that fail a check are recorded with their reason in
+`campaign_group_left_out(campaign_id, thread_key, source, title, n_members, reason)`.
+
+`campaign_groups(campaign_id, thread_key, source, title, n_members, n_relevant, reasons,
+status, draft, updated_at, score, members, edited, draft_hash, draft_model, language, sent_at,
+note)` tracks `sugerido`, `enviado`, or `pulado`, with `members` storing member `uid`s at
+suggestion time. Marking a group as sent writes a `contact_log` entry for every member (note
+`grupo:<key>`, counting toward the 30-day cooldown) and skips their untouched individual rows
+(`sugerido`, unedited, not manually added) with `campaign_people.via_group`. Undoing removes
+those log entries and restores the individual rows unless another sent group in the campaign
+also covers that person. Individual cards for members of a suggested group note that they are
+also in that group.
+
+`thread_key` stays stable across imports (unlike `chat_threads.id`): WhatsApp group JID
+(`…@g.us`), Facebook thread folder name (consistent across `inbox/`, `archived_threads/`, and
+`message_requests/`), SHA-256 prefix of Signal's group master key (`sources.signal_group_ref`),
+or Telegram chat ID; when none exists, `source + title` (falling back to the transient import
+ID if untitled). If a stored key disappears, it follows a uniquely titled group from the same
+source.
+
+Group drafts come from the local model (`:cloud` refused): 2 to 4 light sentences, no member
+names or private history, a single link, in the group's recent language (or the piece's
+language).
+
+### 5. Interface
+
+`contacts web` runs an HTTP server bound strictly to `127.0.0.1` with zero external assets (no
+CDN fonts or scripts). An access key is generated next to the database
+(`data/contacts.db.web.key`, mode `0600`; the demo database uses its own key) and printed in
+the startup URL; requests without it are rejected. Restarting the server preserves open browser
+sessions; deleting the key file rotates the token. Every screen has a **Comment** button
+(`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
+(`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
+comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
+Screens: **Home**, **People**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
+**Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
+
+**Companies** (`#/empresas`, `web/orgs_api.py`): `organizacao` entities, kept separate from
+people with their own counts. `GET /api/empresas?q=&sort=volume|last|name&page=` lists name,
+domains, messages received and sent, active years, last contact, how many of your people work
+there (matching non-webmail domain or card company), and why it was classified as a company
+(`kind_by`). `GET /api/empresas/<uid>` shows addresses and associated people. Actions: **It's a
+person** (`POST /api/person/<uid>/kind` `{"kind": "pessoa"|"organizacao"|null}`, recording the
+user's word and clearing any `nao_pessoa` role) and **Do not contact**. Campaigns never target
+companies (see `docs/PRODUCT.md`).
+
+#### Circles (`contacts circles`)
+
+The larger social worlds in the user's archive (a community, a university, a workplace, school
+parents). A circle is a cluster of *sources* sharing the same people, discovered without an
+LLM:
+
+1. **Sources**: every group chat, mailing list, non-webmail organization domain (excluding ISP
+   domains whose people never co-occur elsewhere), and company on contact cards defines a set
+   of people. Excluded throughout: the user and non-person entities (`kinds.py`). Small email
+   threads are not sources (they tended to bridge unrelated companies through shared lawyers or
+   investors); `--threads` uses them only to test whether a domain belongs to one organization.
+2. **Bottom-up agglomeration** (`circles.agglomerate`): repeatedly merge the two source
+   clusters with highest cosine overlap (`|A∩B| / √(|A|·|B|) ≥ 0.25`) and at least 2 shared
+   people (down-weighting people who appear in >10 sources). Cosine similarity prevents one
+   huge audience group from gluing separate worlds together (a 10-person team inside a
+   1,000-person group scores 0.10; two 30-person cohorts sharing 20 people score 0.67). Above
+   300 members, a circle only absorbs clusters already mostly inside it (union ≤ 1.2× the
+   larger side).
+3. **Worlds and subcircles**: circles merge in a second pass at cosine ≥ 0.12 with at least 5
+   shared people and no size cap. Any world containing two or more circles becomes a parent
+   circle with **subcircles** (`circles.parent_key`), such as a company and its teams or a
+   university and its mailing lists.
+4. **Membership**: a person belongs to every circle containing one of their sources, weighted
+   by the share of their source weights (`1/√size`, lower for domains and card companies)
+   falling into that circle (`circle_members.weight`). They are a core member (`core = 1`)
+   wherever `weight ≥ 0.3` as well as in their top circle (allowing multiple circles per
+   person), and peripheral (`core = 0`, "Also in this circle's groups") elsewhere. Circles with
+   fewer than `circle_min_members` (8) core members are dropped.
+5. **Naming**: each circle records its top 15 representative sources, active years, and count
+   of close contacts today. Its fallback name comes from the most representative source title
+   (groups ahead of lists, groups where the user writes first; for subcircles, a source
+   distinct from the parent). By default, `contacts circles` asks the local model for a short
+   name from source titles alone — never from message bodies — only for circles whose titles
+   changed; `--no-names` skips the LLM.
+
+Circle keys (`circles.key`) stay stable across runs by inheriting the key of the previous
+circle with highest member Jaccard overlap (≥ 0.5). Custom names and hidden flags live in
+`circle_overrides`.
+
+#### Relations between people (`contacts relations`)
+
+While most modules place the user at the center, `relations.py` infers ties *between* other
+people: spouses, family members, colleagues, business contacts, and friends.
+
+1. **Candidate pairs**, restricted to people who co-occur (never all `N²` pairs): members of
+   the same group chat (up to 60 people), participants on a personal email (up to 6
+   recipients), people sharing an organization domain or card company (up to 150 people; up to
+   1,000 only reinforces pairs found elsewhere; domains with 5+ people where <20% co-occur in
+   groups or emails are treated as mail providers rather than companies), people sharing a
+   phone, landline, or email (up to 3: household; up to 30: office), an address-book card
+   mentioning the other person ("Roberto's wife" in name, nickname, company, or title; card
+   notes stay private and are never scanned for third-party names), and rare shared surnames
+   among people who talk with the user.
+2. **Evidence cues** (`relations.pieces`), each assigning a small explicit probability to a
+   relation type: shared surname (rarer weighs more), married surname pattern across different
+   first-name genders, one name carrying the other's surname, family-named group chat and its
+   size, small emails involving only the pair plus the user outside a shared work domain,
+   overlapping years on a company domain, shared landline, address-book mention, and each
+   person's roles toward the user (two members of the user's family are family to each other;
+   two people who worked with the user and share threads are colleagues). Cues combine via
+   noisy-OR: `p = 1 − Π(1 − pᵢ)`.
+   Coarse types: `conjuge` (spouse/partner), `familia` (parents, children, siblings,
+   relatives), `colega` (colleague), `negocios` (business), `amigos` (friends), and
+   `mesmo_grupo` (co-membership only, capped below 0.45 so it never displays as a named
+   relation, serving only as a weak graph edge).
+3. **Learning from user answers:** every confirmed or rejected pair updates the empirical
+   yes/no counts of each cue present on that pair, shifting the cue's weight across all pairs:
+   `p' = (p·5 + yes) / (5 + yes + no)`.
+4. **Optional local model pass** (`contacts relations-model`, or
+   `contacts update --relations-model`): for uncertain pairs (`0.3 ≤ p < 0.8`) among people
+   close to the user, asks `evaluate.noul` yes/no questions over shared group titles, rule
+   reasons, and a few short group messages where both write. Cached by input hash; model
+   answers supersede rule scores.
+
+**Directed kinship vocabulary.** Beyond generic `familia`, `relations.KIN` defines directed
+labels: `conjuge` (spouse), `pai` (father), `mae` (mother), `filho` (son), `filha` (daughter),
+`irmao` (brother), `irma` (sister), `avo_m`/`avo_f` (grandfather/grandmother), `neto`/`neta`
+(grandson/granddaughter), `tio`/`tia` (uncle/aunt), `sobrinho`/`sobrinha` (nephew/niece),
+`primo`/`prima` (cousin), `sogro`/`sogra` (father-/mother-in-law), `genro`/`nora`
+(son-/daughter-in-law), `cunhado`/`cunhada` (brother-/sister-in-law), `padrasto`/`madrasta`
+(stepfather/stepmother), `enteado`/`enteada` (stepson/stepdaughter), `ex_conjuge` (ex-spouse),
+`meio_irmao`/`meia_irma` (half-brother/half-sister), `irmao_criacao`/`irma_criacao`
+(stepbrother/stepsister), and `parente` (other relative), plus gender-neutral display forms
+("child", "sibling"). Each stored row records `holder`: `"Y is father of X"` stores `pai` with
+`holder = Y`, displaying as `"father"` on X's profile and as `"son"`/`"daughter"`/`"child"` on
+Y's profile according to X's first-name gender. Rules emit specific kinship only when supported
+by data: an address-book card saying `"Roberto's daughter"`, two identical compound surnames
+(siblings), or two of the user's own relatives named in the user's address book or notes
+(`"Mom"`, `"Aunt Rosa"`, `"Younger sister"`, `"my sister-in-law"`, current partner) via
+`relations.DERIVE`. Otherwise the pair stays `"likely family (which relative?)"` for **Review**.
+
+**User kinship.** Under "Who they are to you" on Profile, enabling `family` or `partner`
+exposes one-click kinship tags to the user (mother-in-law, half-brother, ex-spouse, …), stored
+in `owner_relations` between the user (`is_me`) and that person via `actions.set_kin` and kept
+consistent with roles (`family`, current `partner`, or past `partner`).
+
+**Logical kinship deduction** (`relations.deduce`). Premises: user answers (`p = 1.0`),
+address-book/note kinship to the user (`0.9`), and high-confidence guesses (`p ≥ 0.8`, scaled
+by `0.8`); `"nenhuma"` ("no relation") blocks deduction on that pair. Fixed rules cover
+in-laws (spouse's parents ↔ parents-in-law; unique spouse's parent-in-law → that spouse's
+parent), full/half/step-siblings, grandparents, aunts/uncles (including by marriage), cousins,
+siblings-in-law, and stepparents, while respecting divorced parents (`ex_conjuge`). Deductions
+score `0.95 × premises` (`0.8` for likely siblings, `0.85` for aunt/uncle by marriage), are
+stored in `person_relations` with source `dedução` and an explicit explanation, respect
+uniqueness of biological parents and current spouse, and never overwrite a contradicting user
+answer (surfacing the conflict alongside it instead). Deduction runs automatically after each
+user answer, after `contacts relations`, and via the **Deduce kinship** button on Profile and
+**Review** > **Relations**.
+
+**Exclusivity from user answers** (never from guesses): someone with a confirmed spouse (or who
+is the user's current partner) receives no other `"likely spouse"` guess; someone with a
+confirmed father or mother receives no competing guess for that parent slot unless the user
+marks more than one.
+
+`person_relations` is recomputable; `owner_relations(ident_a, ident_b, relation, created_at,
+holder)` is anchored to exclusive identities (`tags.own_anchor`) like `link_decisions` and
+survives rebuilds (`nenhuma` hides the pair). Across merges and splits, identity-anchored
+answers follow their identities (if a merge combines two different answers on the same pair,
+the newer one wins with a notice; splitting restores each to its record). Effective relation:
+user's word first, else model or rule (`"likely"` from `0.8`, `"maybe"` from `0.5`).
+
+For graph views, `relations.edges(con, min_p=0.5)` returns person-to-person edges
+`[(person_a, person_b, kind, p, weight)]` (`weight = p × TYPE_WEIGHT`, from `1.0` for spouse
+down to `0.2` for `mesmo_grupo`), and `GET /api/relacoes/grafo?min_p=&limit=` serves nodes and
+edges by `uid`.
+
+## Models
+
+| Task | Default Ollama tag | Method |
+|---|---|---|
+| Company or person | `gemma4:26b-a4b-it-q8_0` | yes/no probability (`evaluate.noul`) |
+| Roles and past/present | `qwen3.8:latest` | yes/no per role with evidence and user career context; newly added roles run incrementally without redoing existing ones |
+| Same person? (duplicate judge) | `qwen3.8:latest` | yes/no over two mini-profiles |
+| Topics and content↔person matching | `nomic-embed-text:latest` | embeddings (`clustering: ` prefix, 768 dims) + clustering; sampled units scored for substantive topic vs. small talk to flag noise clusters |
+| Topic names, relationship stories, outreach drafts | `gemma4:26b-a4b-it-q8_0` | text generation from evidence snippets |
+| Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
+| Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
+| Ask: semantic retrieval (pilot) | `nomic-embed-text:latest` | dedicated vectors in `data/memoria.db` with `search_document: ` / `search_query: ` prefixes |
+| Ask: passage reading and cited answers (pilot) | `gemma4:26b-a4b-it-q8_0` | structured JSON loop (search again, answer with citations, or not found), up to 3 steps |
+| Ask: query planner fallback (only when rules leave unused tokens or match no rule) | `gemma4:26b-a4b-it-q8_0` | schema-constrained JSON (`memoria.PLAN_SCHEMA`) seeing only the question, today's date, and filter menu; validated in code; 1–2 s |
+
+Only one heavy GPU job runs at a time against local Ollama (`127.0.0.1:11434`). `:cloud` model
+tags are rejected in code. `contacts update` verifies required Ollama models up front and
+prints the exact `ollama pull` commands if any are missing. Changing the embedding model clears
+vectors from the old space (`meta.embed_space`) and marks topic clusters for refitting
+(`meta.topics_fit_space`); run `contacts embed` followed by `contacts topics`.
+
+## Update pipeline (`contacts update`)
+
+Backup (`contacts backup`) → sources → people → match candidates → people → emails → embeddings
+→ topics → duplicate judge → match candidates → people → match candidates → people (final) →
+company vs. person (`contacts orgs --all`, uninspected contacts only) → circles → emails →
+topics → estimated roles → person-to-person relations (rules, seconds) → LLM roles → stories →
+(with `--relations-model` only) LLM relations on uncertain close pairs. Fast mode (`--no-gpu`)
+stops after the rule-based steps, ending with unnamed circles; the full pipeline names changed
+circles with the local model. If one source fails during import, its previous rows stay and the
+pipeline continues (exiting non-zero at the end); if any later step fails, the pipeline stops
+and prints the command to resume (`contacts update --no-import --no-backup --from N`).
+
+## What is not recomputed
+
+These tables hold user decisions and action history; no rebuild can recreate them.
+`contacts backup` copies the entire SQLite database and exports these tables to JSON (writing
+every identity as `(kind, value)` rather than database-local integer IDs) in `data/backups/`,
+mode `0600`, keeping the last 3 backups. A second run on the same day overwrites that day's
+files; UI-triggered updates (**Sources**, **Preferences**) export the small decisions JSON
+before every click while keeping the day's first full `.db` copy intact.
+
+| Table | Contents |
+|---|---|
+| `me` | Email addresses confirmed (or rejected) as belonging to the user |
+| `link_decisions` | Same person / different people decisions |
+| `profile_overrides` | User-assigned roles, primary relation, closeness override, and personal notes |
+| `do_not_contact` | Do-not-contact marks |
+| `campaigns`, `campaign_versions`, `campaign_people`, `campaign_identities`, `campaign_people_absorbed` | Campaigns, recipients, status, newsletter consent, and rows set aside during merges (restored on split) |
+| `campaign_groups` | Suggested group chats per campaign, drafts, and sent/skipped status (keyed by stable `thread_key`) |
+| `owner_feedback` | Right/wrong marks on profile facts, topics, and stories (keyed by item hash) |
+| `system_feedback` | Free-text comments submitted via the **Comment** button |
+| `contact_log` | Log of every sent outreach message |
+| `person_registry`, `uid_alias`, `uid_former` | Stable person `uid`s used by URLs and campaigns |
+| `outbound_log` | Audit log of every request that left the machine |
+| `circle_overrides` | User-assigned circle names and hidden circles |
+| `owner_relations` | User-confirmed relations between people (by identity, including `nenhuma`) |
+| `owner_kind` | User-confirmed entity kind (`pessoa`, `organizacao`, `outro`) by identity |
+| `owner_lists`, `owner_list_members` | User-created lists, members, and dismissed suggestions (by identity) |
+
+## Configuration
+
+Personal rules live in configuration rather than hardcoded constants: every preference has a
+sensible default and can be toggled or tuned per user. One module owns `data/config.json`:
+`settings.py` (`settings.get(key)`, `settings.save({key: value})`). A missing file uses
+defaults; an invalid value in the file falls back to its default and surfaces in
+`settings.problems()` and in the UI. Saving validates every value up front (any error aborts
+the write), preserves extra keys (`"me"`, API keys under `"online"`, etc.), and atomically
+replaces the file with mode `0600`. `CONTACTS_CONFIG` overrides the file path (tests use an
+isolated file; `contacts web --demo` uses `data/demo.config.json`).
+
+The **Preferences** screen (`#/preferencias`; `GET`/`POST /api/preferencias` in
+`web/settings_api.py`) shows each setting with its explanation, current value, default, and a
+**reset to default** action, plus an **Apply changes** button when saved changes require
+recomputing derived tables. Closeness thresholds, `circle_min_members`, and `academic_domains`
+also take effect across CLI runs and after restarting `contacts web`.
+
+| Key | Default | Description | Applies with |
+|---|---|---|---|
+| `me` | `[]` | You: Your email addresses. Addresses that belong to you; the system starts from these to find your others (Sent mail, same name). | `contacts identify` |
+| `default_region` | `"BR"` | You: Country for your phone numbers. Two-letter code (`US`, `GB`, `BR`, `PT`, `IT`, …) used to parse numbers without a country prefix. | `contacts update` |
+| `language` | `"pt"` | You: Your language. The language you write in. Drafts use each person's conversation language, falling back to this one. | next action |
+| `shared_language` | `"en"` | You: Language for people who don't speak yours. Recipients who talk with you in another language get a piece's version in this language when available. | next action |
+| `interface_language` | `"auto"` | You: Interface language (`auto`, `pt`, `en`; `auto` follows `language`). Controls screens, notices, terminal output, and model-generated summaries. | immediately |
+| `data_languages` | `["pt", "en"]` | You: Languages in your archive (`pt`, `en`, `it`, `es`). Vocabulary enabled when parsing messages, headers, bounces, and kinship. | `contacts update` |
+| `blocked_as_do_not_contact` | `true` | Who stays out of suggestions: Blocked and muted people count as "do not contact" (Twitter/X, Signal, WhatsApp) — excluded from suggestions, groups, newsletter exports, and online lookups. | next action |
+| `exclude_past_romance` | `true` | Who stays out of suggestions: Keep former partners (confirmed, likely, or uncertain model guesses) out of campaigns, groups, and online lookups unless added manually. | next action |
+| `exclude_never_replied` | `true` | Who stays out of suggestions: Leave out people who received messages from you and never wrote back, unless you labeled their role or closeness. | next action |
+| `show_photos` | `true` | Photos: Show local photos of people in place of initials across screens. | next action |
+| `photo_sources` | `["agenda", "whatsapp", "linkedin", "twitter", "pasta"]` | Photos: Priority order when multiple local sources have a photo for the same person; uncheck a source to hide its photos. | next action |
+| `campaign_channels` | all (`email`, `whatsapp`, `signal`, `telegram`, `linkedin`, `sms`) | Channels: Channels campaigns may suggest (SMS/iMessage is suggested only for close contacts with no other channel). | next action |
+| `apps_left` | `[]` (from `whatsapp`, `signal`, `telegram`, `facebook`, `linkedin`, `twitter`, `instagram`) | Channels: Apps you no longer use. History still counts for closeness and stories, but never as a way to reach someone, campaign channel, or suggested group. | next action |
+| `campaign_fatigue_days` | `30` | Campaign pace: Cooldown days between messages to the same person (family and very close contacts today excepted). | next action |
+| `campaign_max_unanswered` | `2` | Campaign pace: Unanswered campaign sends before stopping (outside your closest contacts). | next action |
+| `max_groups` | `3` | Campaign pace: Maximum suggested group chats per campaign (`0` disables groups). | next action |
+| `group_fatigue_days` | `60` | Campaign pace: Cooldown days before suggesting the same group chat again. | next action |
+| `twitter_bot_detection` | `true` | Bots and automation: Discount automated tweets and DMs written by apps on your behalf (repeated templates, mention bursts, automation services). | `contacts update` |
+| `twitter_bot_sources` | `[]` | Bots and automation: Twitter/X app names (as listed by `contacts twitter`) that always count as bots. | `contacts update` |
+| `twitter_human_sources` | `[]` | Bots and automation: Twitter/X app names that never count as bots (overrides false positives). | `contacts update` |
+| `org_name_rules` | `true` | Companies, lists, and names: Recognize companies by business words in names ("Clinic", "Ltd", "Store") or service-desk prefixes (`contact@`, `sales@`) without calling the LLM. | `contacts orgs` |
+| `org_name_words` | `[]` | Companies, lists, and names: Extra words in a contact's name that mark it as a company. | `contacts orgs` |
+| `org_desk_addresses` | `[]` | Companies, lists, and names: Extra email local-part prefixes (before `@`) that denote a service desk rather than a person. | `contacts orgs` |
+| `person_name_guard` | `true` | Companies, lists, and names: Protect personal names — common first + last names with no company word stay people even if work emails looked corporate to the model. | `contacts orgs` |
+| `person_name_guard_min` | `8` | Companies, lists, and names: Minimum number of contacts sharing a first name for it to count as common. | `contacts orgs` |
+| `mailing_list_domains` | `[]` | Companies, lists, and names: Extra domains that only host mailing lists and groups (added to built-ins like `googlegroups.com`). | `contacts identify` |
+| `academic_domains` | `[]` | Companies, lists, and names: University domain prefixes (e.g., `"myuni."` for `myuni.edu`, alongside built-in `.edu`, `.ac`, and `"univ"`), so university contacts are not guessed as coworkers. | `contacts update` |
+| `closeness_close` | `20` | Closeness and circles: Today's closeness threshold for "Close". | restart web UI (`uv run contacts web`) |
+| `closeness_present` | `8` | Closeness and circles: Today's closeness threshold for "Present" (must be below `closeness_close`). | restart web UI (`uv run contacts web`) |
+| `closeness_past_peak` | `12` | Closeness and circles: Peak closeness threshold for "Were close once" among people below "Present" today. | restart web UI (`uv run contacts web`) |
+| `circle_min_members` | `8` | Closeness and circles: Minimum core members required to form a circle. | `contacts circles` |
+| `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |
+| `online.gravatar` | `false` | Online lookups: Look up public Gravatar photo and profile by email hash. | `contacts enrich --provider gravatar` |
+| `online.github` | `false` | Online lookups: Look up public GitHub profile by email or username. | `contacts enrich --provider github` |
+| `online.website` | `false` | Online lookups: Fetch personal websites shared in email signatures, respecting `robots.txt`. | `contacts enrich --provider website` |
+
+Any new personal rule that represents a user preference belongs in `settings.py`, never as a
+hardcoded constant.
+
+## Online enrichment (off by default)
+
+`enrich.py` implements opt-in public data providers (Gravatar, GitHub, and personal websites
+found in email signatures). Each provider runs only when explicitly enabled in
+`data/config.json` (`"online": {"gravatar": true}`), and every outbound HTTP request (including
+every redirect hop) is logged to `outbound_log(id, ts, provider, what, person_uid, status)`
+before it leaves — `what` records only the data kind and a short reference, never raw personal
+values. Fetched fields go into `person_enrichment(uid, provider, field, value, url,
+fetched_at)` and surface as profile facts.
+Never queried online: the user, anyone marked "do not contact", accounts blocked or muted in
+any app, and past romantic relationships (`enrich.left_out`, using `tags.effective_roles`);
+requesting one of these via `--uid` is refused with the reason. Outbound requests send an
+honest bot `User-Agent` (`saudade`) without revealing why.
+Email domain DNS checking (`contacts emails --dns`) follows the same gate: `"online": {"dns":
+true}`, logging one row per batch of up to 250 domains (count only). Without it, deliverability
+relies solely on local bounce messages and previously cached DNS results. `contacts update`
+queries DNS only when `--dns` is passed; GitHub, Gravatar, and personal websites are queried
+only via explicit `contacts enrich --provider <name>` runs, never automatically by the update
+pipeline.
+
+## Code conventions
+
+- Importers never call `executescript` after deleting rows (`executescript` commits an implicit
+  transaction mid-way); use `db.ddl` so an interrupted import rolls back cleanly.
+- Each module creates its own tables (`CREATE TABLE IF NOT EXISTS`) without altering tables
+  owned by other modules.
+- CLI plugins expose `register(sub)` and `run(args)` and are listed in `cli.py` (`PLUGINS`).
+- Console output prints aggregate numbers only, except commands explicitly intended for the
+  user (`--show`, `top`, `profile`, `tags`, `memory ask`).
+- Tests use synthetic data only (`tests/`); `tests/demo.py` builds a synthetic demo database
+  (`data/demo.db`) for UI development and screenshots (`--lang en` builds an English-language
+  demo archive).
+- Language-specific words matched by rules (quotes, footers, kinship, bounces, month names)
+  live in `src/contacts/lexicon/` (one table per language), never inline in feature modules;
+  internal prompt protocol markers (`EU`, `CONTATO`, `(assunto:`) live in `markers.py`. See
+  `docs/I18N.md`.

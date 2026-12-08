@@ -1,0 +1,522 @@
+// Shared helpers: safe HTML templates, the API client, formatting, icons and labels.
+// Everything here is local: no request ever leaves 127.0.0.1.
+// Text the owner reads goes through t() / tn() (i18n.js, re-exported here): whole sentences,
+// with {params}; tables of labels keep msgids and translate when read.
+import {
+  currentLang, date, esc, isRaw, langDecided, N_, num, NX_, pct, raw, renderMsg, t, tHtml, tn,
+} from "./i18n.js";
+
+export {
+  ago, compact, currentLang, currentTag, date, esc, join, languageName, monthYear, N_, num, NX_, pct, raw, renderMsg,
+  score, setLocale, storedLang, t, tHtml, tn, tx,
+} from "./i18n.js";
+
+// ---------------------------------------------------------------- HTML
+
+function render(v) {
+  if (isRaw(v)) return v.toString();
+  if (Array.isArray(v)) return v.map(render).join("");
+  if (v === null || v === undefined || v === false) return "";
+  return esc(v);
+}
+
+/** Tagged template: interpolated values are escaped unless wrapped in raw() or produced by html``. */
+export function html(strings, ...values) {
+  let out = strings[0];
+  values.forEach((v, i) => { out += render(v) + strings[i + 1]; });
+  return raw(out);
+}
+
+export function mount(el, content) {
+  el.innerHTML = render(content);
+  return el;
+}
+
+export const $ = (sel, root = document) => root.querySelector(sel);
+export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+// ---------------------------------------------------------------- API
+
+/** A request the server refused: `message` to show, `code` to act on ("unknown_route", "busy"...). */
+export class ApiError extends Error {
+  constructor(status, message, code = "") { super(message); this.status = status; this.code = code; }
+}
+
+async function request(method, path, body, signal = null, lang = true) {
+  const init = { method, headers: { Accept: "application/json" } };
+  // The server answers in the page's language (once the page chose it: not while it boots).
+  if (lang && langDecided()) init.headers["X-Contatos-Lang"] = currentLang();
+  if (signal) init.signal = signal;
+  if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, init);  // same origin: the key's HttpOnly cookie goes along
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401) window.dispatchEvent(new Event("needkey"));
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || t("erro {status}", { status: res.status }), (data && data.code) || "");
+  return data;
+}
+
+/** `opts.lang === false`: let the server pick the language (the preference), as at the start. */
+export const api = {
+  get: (path, params, opts = {}) => {
+    const q = params ? new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null)).toString() : "";
+    return request("GET", q ? `${path}?${q}` : path, undefined, opts.signal || null, opts.lang !== false);
+  },
+  post: (path, body = {}, opts = {}) => request("POST", path, body, opts.signal || null, opts.lang !== false),
+};
+
+const activePolls = new Map();
+
+/** Poll a background job until it ends; onTick(job) on every answer.
+ *  At most one network loop runs per job id; passing `{ signal }` cancels that subscriber
+ *  cleanly (resolving to null) and stops the loop as soon as no subscriber remains. */
+export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
+  const opts = (typeof everyOrOpts === "object" && everyOrOpts !== null) ? everyOrOpts : (maybeOpts || {});
+  const every = Math.max(100, Number(typeof everyOrOpts === "number" ? everyOrOpts : (opts.every ?? 1500)) || 1500);
+  const signal = opts.signal || null;
+  if (signal?.aborted) return Promise.resolve(null);
+
+  return new Promise((resolve, reject) => {
+    let poll = activePolls.get(id);
+    if (!poll) {
+      poll = { subscribers: new Set(), timer: null, abortFetch: null, latest: null, stopped: false };
+      activePolls.set(id, poll);
+    }
+
+    const sub = { onTick, resolve, reject, every, cleanup: () => {} };
+    const onAbort = () => {
+      poll.subscribers.delete(sub);
+      sub.cleanup();
+      if (!poll.subscribers.size && !poll.stopped) {
+        poll.stopped = true;
+        if (poll.timer) { clearTimeout(poll.timer); poll.timer = null; }
+        poll.abortFetch?.abort();
+        poll.abortFetch = null;
+        if (activePolls.get(id) === poll) activePolls.delete(id);
+      }
+      resolve(null);
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      sub.cleanup = () => signal.removeEventListener("abort", onAbort);
+    }
+    poll.subscribers.add(sub);
+
+    if (poll.latest && poll.latest.status === "running") {
+      try { onTick?.(poll.latest); } catch { /* ignore */ }
+    }
+    if (poll.started) return;
+    poll.started = true;
+
+    const tick = async () => {
+      if (poll.stopped || !poll.subscribers.size) return;
+      const fetchAc = new AbortController();
+      poll.abortFetch = fetchAc;
+      try {
+        const job = await request("GET", `/api/jobs/${id}`, undefined, fetchAc.signal);
+        poll.abortFetch = null;
+        if (poll.stopped || !poll.subscribers.size) return;
+        poll.latest = job;
+        for (const s of [...poll.subscribers]) {
+          try { s.onTick?.(job); } catch { /* ignore */ }
+        }
+        if (job.status !== "running") {
+          poll.stopped = true;
+          if (activePolls.get(id) === poll) activePolls.delete(id);
+          const done = [...poll.subscribers];
+          poll.subscribers.clear();
+          for (const s of done) { s.cleanup(); s.resolve(job); }
+          return;
+        }
+        if (poll.stopped || !poll.subscribers.size) return;
+        const delay = Math.min(...[...poll.subscribers].map((s) => s.every));
+        poll.timer = setTimeout(() => { poll.timer = null; tick(); }, delay);
+      } catch (err) {
+        poll.abortFetch = null;
+        if (poll.stopped || fetchAc.signal.aborted || !poll.subscribers.size) return;
+        poll.stopped = true;
+        if (activePolls.get(id) === poll) activePolls.delete(id);
+        const failed = [...poll.subscribers];
+        poll.subscribers.clear();
+        for (const s of failed) { s.cleanup(); s.reject(err); }
+      }
+    };
+    tick();
+  });
+}
+
+/** The background job running now (one at a time on the server), or null. */
+export async function runningJob() {
+  try {
+    return (await api.get("/api/jobs/current"))?.job || null;
+  } catch {
+    return null;   // an older server without the route: nothing to pick up
+  }
+}
+
+// ---------------------------------------------------------------- formatting
+// num, compact, pct, score, date, monthYear, ago and languageName follow the interface language
+// (i18n.js); in Portuguese they write what they always wrote.
+
+export function timestamp(ts) {
+  if (!ts) return "–";
+  return date(new Date(ts * 1000).toISOString());
+}
+export function initials(name) {
+  const parts = String(name || "?").replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || "?") + (parts.length > 1 ? parts.at(-1)[0] : "")).toUpperCase();
+}
+/** "3 pessoas": the number and the word (one and many are msgids: "pessoa", "pessoas"). A
+ *  sentence with a count is better written whole: tn(n, "{n} pessoa ...", "{n} pessoas ..."). */
+export const plural = (n, one, many) => `${num(n)} ${tn(n, one, many)}`;
+
+// ---------------------------------------------------------------- vocabulary
+
+/** A table of labels kept as msgids (N_) and translated when read, so a language switch shows
+ *  at once: ROLE_LABEL.familia is "família" or "family", whichever the page speaks now. */
+export function vocab(table) {
+  return new Proxy(table, {
+    get(target, key, receiver) {
+      const v = Reflect.get(target, key, receiver);
+      return typeof v === "string" ? t(v) : v;
+    },
+  });
+}
+
+// The server's names (tags.ROLE_LABEL) replace these at start (app.js), so every screen says the same.
+export const ROLE_LABEL = vocab({
+  familia: N_("família"), amigo: N_("amigo"), romance: N_("relacionamento"), socio: N_("sócio"), equipe: N_("equipe"),
+  colega: N_("colega"), academico: N_("acadêmico"), negocios: N_("relação de negócios"), prestador: N_("prestador de serviço"),
+  conhecido: N_("conhecido"), nao_pessoa: N_("empresa / não é pessoa"), colega_de_trabalho: N_("colega de trabalho"),
+  colega_de_estudo: N_("colega de estudo"), cliente: N_("cliente"), organizacao: N_("organização"),
+  conjuge_ou_namoro: N_("relacionamento"), prestador_de_servico: N_("prestador de serviço"),
+});
+// The page's roles, in its order (web/data.py ROLES): equipe worked for you, colega with you.
+export const ROLES = ["familia", "amigo", "romance", "socio", "equipe", "colega", "academico", "negocios", "prestador", "conhecido", "nao_pessoa"];
+export const roleKey = (tag) => ({
+  conjuge_ou_namoro: "romance", prestador_de_servico: "prestador", organizacao: "nao_pessoa",
+  colega_de_trabalho: "colega", cliente: "negocios",
+})[tag] || tag;
+
+export const CHANNEL_LABEL = vocab({
+  email: N_("E-mail"), gmail: "Gmail", phone: N_("Telefone"), whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram",
+  linkedin: "LinkedIn", facebook: "Facebook", twitter: "Twitter/X", calls: N_("Ligações"), instagram: "Instagram",
+});
+export const CIRCLE_LABEL = vocab({
+  proximos: NX_("círculo", "próximos"), presentes: NX_("círculo", "presentes"), passado: NX_("círculo", "passado"),
+  distantes: NX_("círculo", "distantes"),
+});
+export const CIRCLE_HINT = vocab({
+  proximos: N_("muito presentes hoje"), presentes: N_("em contato regular"), passado: N_("já foram próximos, hoje não"),
+  distantes: N_("contato leve, nunca muito próximo"),
+});
+// When a role holds (tags.py): "hoje", "passado", "sempre".
+export const WHEN_LABEL = vocab({ hoje: NX_("quando", "hoje"), passado: NX_("quando", "passado"), sempre: NX_("quando", "sempre") });
+
+const status = (msgid, icon, cls) => ({ msgid, icon, cls, get label() { return t(this.msgid); } });
+export const STATUS = {
+  active: status(N_("ativo"), "check", "good"),
+  valid: status(N_("válido"), "check", "ok"),
+  unknown: status(N_("incerto"), "help", "muted"),
+  stale: status(N_("velho"), "alert", "warn"),
+  dead: status(N_("morto"), "x", "bad"),
+  none: status(N_("sem e-mail"), "minus", "muted"),
+};
+
+export const FIELD_LABEL = vocab({
+  org: N_("Organização"), title: N_("Cargo"), location: N_("Lugar"), birthday: N_("Aniversário"), language: N_("Idioma"),
+  website: N_("Site"), education: N_("Formação"), bio: N_("Sobre"), name: N_("Nome"), account: N_("Conta"), photo: N_("Foto"),
+});
+export const SOURCE_LABEL = vocab({
+  linkedin: "LinkedIn", agenda: N_("agenda"), signature: N_("assinatura"), phone: N_("telefone"), model: N_("modelo"),
+  facebook: "Facebook", twitter: "Twitter", owner: N_("você"), messages: N_("mensagens"), email: N_("e-mail"),
+  whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram", gmail: "Gmail", domain: N_("domínio"),
+  github: "GitHub", website: N_("site"), gravatar: "Gravatar",
+});
+
+const DOMAINS = {
+  role: ROLE_LABEL, channel: CHANNEL_LABEL, circle: CIRCLE_LABEL, circle_hint: CIRCLE_HINT, when: WHEN_LABEL,
+  field: FIELD_LABEL, source: SOURCE_LABEL,
+};
+/** The name of a code the server sent, in the interface language: label("role", "familia");
+ *  an unknown code is shown as it is. Domains: role, channel, circle, circle_hint, when, field,
+ *  source, status. */
+export function label(domain, code) {
+  const found = domain === "status" ? STATUS[code]?.label : DOMAINS[domain]?.[code];
+  return found ?? String(code ?? "");
+}
+
+/** A web address the page may link to (http or https only), or null. */
+export function webUrl(value) {
+  try {
+    const u = new URL(String(value || ""));
+    return u.protocol === "http:" || u.protocol === "https:" ? u : null;
+  } catch { return null; }
+}
+
+// ---------------------------------------------------------------- icons (inline SVG, stroke = currentColor)
+
+const PATHS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.1 4.4 1.8 5 5.4"/>',
+  map: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="2"/>',
+  ties: '<circle cx="5.5" cy="6.5" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/><circle cx="11" cy="18" r="2.5"/><path d="M7.9 7 16 7.7"/><path d="m6.8 8.7 3 7.1"/><path d="m17 10.1-4.6 5.9"/>',
+  circles: '<circle cx="8.5" cy="9" r="5.5"/><circle cx="15.5" cy="9" r="5.5"/><circle cx="12" cy="15" r="5.5"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.7"/><path d="M6.5 7.6A16.5 16.5 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  list: '<path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M4 18h.01"/>',
+  orgs: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M9 7h.01"/><path d="M15 7h.01"/><path d="M9 11h.01"/><path d="M15 11h.01"/><path d="M9 15h.01"/><path d="M15 15h.01"/><path d="M10 21v-3h4v3"/>',
+  building: '<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M9 7h.01"/><path d="M15 7h.01"/><path d="M9 11h.01"/><path d="M15 11h.01"/><path d="M9 15h.01"/><path d="M15 15h.01"/><path d="M10 21v-3h4v3"/>',
+  at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+  review: '<path d="M4 5h11"/><path d="M4 12h8"/><path d="M4 19h8"/><path d="m15 17 2.5 2.5L22 15"/>',
+  share: '<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1Z"/><path d="M15 8.5a5 5 0 0 1 0 7"/><path d="M18 6a8.5 8.5 0 0 1 0 12"/>',
+  sources: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
+  phone: '<path d="M5 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L14 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 3 5a2 2 0 0 1 2-2Z"/>',
+  whatsapp: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19Z"/><path d="M9 9.5c.3 2 1.8 3.8 4 4.6l1-1 1.8.8"/>',
+  signal: '<path d="M12 3.5a8.5 8.5 0 0 0-7.3 12.8L3.5 20.5l4.2-1.2A8.5 8.5 0 1 0 12 3.5Z"/>',
+  telegram: '<path d="m21 4-18 7.5 6 2L19 7l-8 8.5 7 5Z"/>',
+  linkedin: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10v7"/><path d="M8 7v.01"/><path d="M12 17v-4a2 2 0 0 1 4 0v4"/><path d="M12 10v7"/>',
+  facebook: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15.5 8H14a2 2 0 0 0-2 2v11"/><path d="M9.5 13h5"/>',
+  twitter: '<path d="M4 4l16 16"/><path d="M20 4 4 20"/>',
+  calls: '<path d="M5 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L14 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 3 5a2 2 0 0 1 2-2Z"/>',
+  gmail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  x: '<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
+  alert: '<path d="M12 4 2.5 20h19Z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><path d="M12 17v.01"/>',
+  minus: '<path d="M6 12h12"/>',
+  plus: '<path d="M12 6v12"/><path d="M6 12h12"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/>',
+  note: '<path d="M5 4h10l4 4v12H5Z"/><path d="M14 4v5h5"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
+  arrowLeft: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+  sparkle: '<path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="m6 6 2.5 2.5"/><path d="m15.5 15.5 2.5 2.5"/><path d="m6 18 2.5-2.5"/><path d="m15.5 8.5 2.5-2.5"/>',
+  merge: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7"/><path d="M8.3 7c4 1 5 3 7.2 4"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  settings: '<path d="M4 6h10"/><path d="M18 6h2"/><circle cx="16" cy="6" r="2"/><path d="M4 12h4"/><path d="M12 12h8"/><circle cx="10" cy="12" r="2"/><path d="M4 18h12"/><circle cx="18" cy="18" r="2"/>',
+  group: '<circle cx="12" cy="8" r="3"/><circle cx="5" cy="10" r="2.2"/><circle cx="19" cy="10" r="2.2"/><path d="M7 19c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><path d="M2 18c.4-2 1.5-3 3-3.2"/><path d="M22 18c-.4-2-1.5-3-3-3.2"/>',
+  heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/>',
+  comment: '<path d="M4 5h16v11H9l-5 4Z"/><path d="M8 9.5h8"/><path d="M8 12.5h5"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+};
+
+export function icon(name, cls = "") {
+  const d = PATHS[name] || PATHS.help;
+  return raw(`<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`);
+}
+
+// ---------------------------------------------------------------- small components
+
+export function roleChip(role, { showP = true } = {}) {
+  const key = roleKey(role.tag);
+  const name = ROLE_LABEL[role.tag] || (role.label ? t(role.label) : role.tag);
+  const shown = role.when === "passado" ? t("ex-{role}", { role: name }) : name;
+  const p = showP && role.source === "model" ? html` <span class="chip-p">${pct(role.p)}</span>` : "";
+  const mine = role.source === "owner" ? html`<span class="chip-owner" title="${t("você disse")}">●</span>` : "";
+  // An estimate (rules or the fast classifier) looks tentative: "provável", dashed, with its reason.
+  if (role.source === "estimado") {
+    const why = role.reason
+      ? t("estimativa: {reason} · confirme no dossiê", { reason: renderMsg(role.reason) })
+      : t("estimativa · confirme no dossiê");
+    return html`<span class="chip role-chip estimated" style="border-style:dashed;opacity:.85" title="${why}"><i class="dot r-${key}"></i>${t("provável {role}", { role: shown })}</span>`;
+  }
+  const who = role.source === "owner" ? t("você disse") : t("modelo");
+  return html`<span class="chip role-chip" title="${who}${role.when ? " · " + label("when", role.when) : ""}"><i class="dot r-${key}"></i>${shown}${p}${mine}</span>`;
+}
+
+export function channelIcon(ch) {
+  return html`<span class="ch ch-${ch}" title="${CHANNEL_LABEL[ch] || ch}">${icon(PATHS[ch] ? ch : "help")}</span>`;
+}
+
+export function statusBadge(status, reason) {
+  const s = STATUS[status] || STATUS.unknown;
+  return html`<span class="status s-${s.cls}" title="${reason || ""}">${icon(s.icon)}${s.label}</span>`;
+}
+
+export function bar(value, max = 100, cls = "") {
+  const w = Math.max(0, Math.min(100, (100 * (value || 0)) / max));
+  return html`<span class="meter ${cls}"><span style="width:${w.toFixed(1)}%"></span></span>`;
+}
+
+export function empty(text, sub = "") {
+  return html`<div class="empty"><p>${text}</p>${sub ? html`<p class="muted">${sub}</p>` : ""}</div>`;
+}
+
+export function unavailable(what) {
+  return html`<div class="empty unavailable">${icon("lock")}<p>${tHtml("<strong>{what}</strong> ainda não disponível.", { what })}</p>
+    <p class="muted">${t("O módulo que faz isso não está instalado ou não rodou nesta base.")}</p></div>`;
+}
+
+let toastTimer;
+/** A short message at the bottom. With `action` ({label, run}) it carries a button (e.g. "Desfazer")
+ * and stays longer; the button works once. */
+export function toast(message, kind = "", action = null) {
+  let el = $("#toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "toast";
+    el.setAttribute("role", "status");
+    document.body.append(el);
+  }
+  el.replaceChildren(document.createTextNode(message));
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      el.className = "";
+      action.run();
+    }, { once: true });
+    el.append(button);
+  }
+  el.className = `show ${kind} ${action ? "has-action" : ""}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = ""; }, action ? 9000 : 2600);
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  toast(t("Copiado"));
+}
+
+/** Read a CSS custom property (colors for canvas and SVG drawn by script). */
+export const cssVar = (name, el = document.documentElement) => getComputedStyle(el).getPropertyValue(name).trim();
+
+export function debounce(fn, ms = 250) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+}
+
+/** Hash routes carry their own query: "#/pessoas?circle=passado". */
+export function hashQuery() {
+  const i = location.hash.indexOf("?");
+  return new URLSearchParams(i >= 0 ? location.hash.slice(i + 1) : "");
+}
+export function setHashQuery(path, params, replace = true) {
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null && v !== false)).toString();
+  const target = `#${path}${q ? "?" + q : ""}`;
+  if (replace) history.replaceState(history.state, "", target);
+  else location.hash = target;
+}
+
+/** Show a count next to a section in the navigation (0 hides it). */
+export function setBadge(section, n) {
+  window.dispatchEvent(new CustomEvent("badge", { detail: { section, n } }));
+}
+
+// ---------------------------------------------------------------- "Calcular agora"
+
+/** The empty state of a screen whose data a rebuild computes (Circles, Ties), with its button
+ * and the box where the job's progress goes. */
+export function calcNowCard({ iconName, title, sub, buttonId, boxId }) {
+  return html`<div class="empty">
+    ${icon(iconName)}
+    <p><strong>${title}</strong></p>
+    <p class="muted">${sub}</p>
+    <p class="empty-actions"><button class="btn primary" type="button" id="${buttonId}">${icon("refresh")}${t("Calcular agora")}</button></p>
+    <div class="empty-job" id="${boxId}"></div>
+  </div>`;
+}
+
+function calcJobMarkup(job, errText = "") {
+  if (errText) return html`<div class="jobbar bad" role="status">${icon("alert")}<span class="jobbar-text">${errText}</span></div>`;
+  const ours = job?.meta?.kind === "rebuild";
+  const step = ours ? job?.detail || t("Calculando…") : t("Esperando outro trabalho terminar: {label}", { label: job?.label || t("trabalho") });
+  const frac = job?.total ? Math.max(0, Math.min(1, (job.done || 0) / job.total)) : null;
+  return html`<div class="jobbar" role="status">
+    <span class="spin" aria-hidden="true"></span>
+    <span class="jobbar-text">${step}${job?.total ? ` (${num(job.done || 0)}/${num(job.total)})` : ""}</span>
+    ${frac != null ? html`<span class="meter"><span style="width:${(100 * frac).toFixed(1)}%"></span></span>` : ""}
+  </div>`;
+}
+
+/**
+ * "Calcular agora" on a screen that is still empty. The button starts the rebuild
+ * (POST /api/people/rebuild, which also computes circles and ties). A job already running
+ * (`running`, from runningJob() before the screen was drawn: an earlier visit, another screen)
+ * is followed instead, so the button never asks for a second job the server would refuse.
+ * A rebuild that ends with circles and ties computed redraws the screen ("reroute"); one that
+ * ends without them says so (`what`: "os círculos"). Another kind of job holds the button
+ * until it ends, then the screen redraws. Returns a function that stops following; leaving the
+ * screen (the button goes out of the page) stops it too.
+ */
+export function calcNow({ button, box, what, running = null }) {
+  let stopped = false;
+  const live = () => !stopped && button.isConnected;
+  const show = (job, errText = "") => { if (live()) mount(box, calcJobMarkup(job, errText)); };
+  const fail = (text) => {
+    if (!live()) return;
+    show(null, text);
+    toast(text, "bad");
+    button.disabled = false;
+  };
+
+  async function follow(job) {
+    button.disabled = true;
+    show(job);
+    let finished;
+    try {
+      finished = await waitJob(job.id, show, 600);
+    } catch (err) {
+      fail(err.message);
+      return;
+    }
+    if (!live()) return;
+    if (finished.meta?.kind !== "rebuild") {   // someone else's job ended: look again
+      window.dispatchEvent(new Event("reroute"));
+      return;
+    }
+    if (finished.status !== "done") {
+      fail(t("Não concluiu: {error}", { error: finished.error || t("erro") }));
+      return;
+    }
+    if (finished.result?.circles_built === false) {
+      fail(t("Não consegui calcular {what}. O motivo aparece no terminal onde a interface está rodando.", { what }));
+      return;
+    }
+    toast(renderMsg(finished.result?.message) || t("Pronto."));
+    window.dispatchEvent(new Event("reroute"));
+  }
+
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    const starting = { done: 0, total: 4, detail: t("Iniciando cálculo…"), meta: { kind: "rebuild" } };
+    show(starting);
+    try {
+      const { job } = await api.post("/api/people/rebuild", {});
+      if (live()) follow({ ...starting, id: job });
+    } catch (err) {
+      if (!live()) return;
+      const other = await runningJob();   // one started in between: follow it instead of failing
+      if (!live()) return;
+      if (other) follow(other);
+      else fail(err.message);
+    }
+  });
+  if (running) follow(running);
+  return () => { stopped = true; };
+}

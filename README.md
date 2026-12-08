@@ -1,0 +1,299 @@
+# Saudade
+
+*Saudade* (sow-DAH-jee) is the Portuguese word for missing someone.
+
+Saudade is a private, local-first personal relationship manager (PRM). It builds a map of the
+people in your life from years of email, address-book contacts, Signal, WhatsApp, Telegram,
+LinkedIn, Facebook, and Twitter/X archives: who you were close to, who you drifted away from,
+and how to reach them today, so you can reconnect on purpose. Everything runs on your machine,
+with local models; nothing leaves it unless you turn it on, provider by provider.
+
+- How the system is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- What it does and how newsletter outreach works: [docs/PRODUCT.md](docs/PRODUCT.md)
+- How to test, validate, and give feedback: [docs/VALIDATE.md](docs/VALIDATE.md)
+
+## Daily use
+
+```bash
+uv run contacts web       # open the local web UI; use the URL with the key printed in the terminal
+uv run contacts update    # run the full pipeline in order (recomputes only what changed)
+```
+
+In the web interface:
+
+- **Home**: how many real people are in your archive, split into layers that add up: people you
+  had two-way conversations with, people you wrote to without a reply (and the reverse), people
+  who appear only in shared groups or mailing lists, and people only in your saved contacts.
+  Companies and mailing lists appear separately and are never counted as people.
+- **People** and **Map**: people only — who is close today, and who was once close and cooled
+  off.
+- **Companies**: banks, shops, services, and institutions, kept apart from people, showing
+  message history and which of your people work there. If an entry is actually a person, click
+  **It's a person** to return them to **People** across every future rebuild.
+- **Circles**: the larger social worlds of your life (a community, university, company, school
+  parents), assembled automatically from group chats, mailing lists, and organization domains
+  that share the same people. Large worlds split into subcircles (a community's groups, a
+  company's teams), and a person can belong to more than one. Names come from group titles via
+  the local model (never from message bodies). You can rename or hide any circle, and your
+  changes persist across rebuilds.
+- **Profile** for each person: who they are, your shared history, and how to reach them today.
+  Edit roles (`no` is also an answer), save personal notes, mark **Do not contact**, or **Split**
+  identities that were merged by mistake. Work relationships distinguish three roles: **team**
+  (worked for you), **colleague** (worked with you at the same company, project, or lab), and
+  **business contact** (client, buyer, partner, investor, vendor).
+- **Review**: pairs that might be the same person, weak automatic merges, uncertain roles,
+  uncertain relations between people close to you, and the **Quality** tab (counts of your
+  marks and decisions).
+- **Relations between people**: on each **Profile**, mutual contacts show how they relate to
+  that person ("likely spouse", "maybe colleague"), inferred from surnames, family groups,
+  workplaces, shared landlines, and their roles toward you. One click confirms, `no` hides, and
+  the menu picks another relation under **Family** (spouse, father, mother, son, daughter,
+  brother, …, other relative) or **Other** (colleague, business, friends). "Y is father of X"
+  displays as "father" on X's profile and as "son" or "daughter" on Y's. Every answer teaches
+  the rules and survives rebuilds. Under "Who they are to you", mark exact kinship to you
+  (mother-in-law, half-brother, ex-spouse, …) in one click. **Deduce kinship** derives logical
+  consequences from what you marked (if someone is your mother-in-law and you marked your
+  spouse, she is your spouse's mother) for one-click confirmation, and also runs automatically
+  after each answer. `uv run contacts relations` recomputes (counts only); `--show` lists pairs
+  with names.
+- **Comment** (on every screen): record a bug, idea, or wrong datum locally; read comments with
+  `uv run contacts feedback`.
+- **Outreach**: paste an article or link (plus an optional version in another language); the
+  system suggests who should receive it, why, and on which channel (email, WhatsApp, Signal,
+  Telegram, LinkedIn; SMS only for close contacts with no other channel), drafts a personal
+  note for each person, and lets you review, edit, and send. **Open in WhatsApp** opens the
+  chat with the text pre-filled; for Signal and Telegram the text is copied to your clipboard.
+  Outreach also suggests up to 3 active small group chats where you write regularly, provided
+  the piece fits the members and nobody in the group is excluded from contact; members reached
+  via a group have their pending individual cards skipped automatically. People who explicitly
+  accept your newsletter can be exported as a CSV for Substack. Exclusions, channels, cooldowns,
+  and group limits all follow your **Preferences**.
+- **Preferences**: personal rules, each explained in plain language, that you toggle or tune:
+  keeping former partners out of suggestions, treating blocked and muted accounts as "do not
+  contact", campaign channels, retired apps, outreach cooldowns, Twitter/X bot detection,
+  company keywords, closeness thresholds, archive/interface languages, and opt-in online
+  lookups. Stored in `data/config.json`; after saving, the screen offers to run any step needed
+  to update derived data.
+- **Ask** (pilot): ask questions of your own archive ("when did I first exchange a message with
+  X?", "who did I talk to the most in 2012?", "what did X tell me about Y?"). Counts and dates
+  come straight from SQLite; open-ended questions are answered by the local model reading
+  retrieved passages, citing every passage used (or stating nothing was found). On any profile,
+  use **Ask about this person**. Build the search index first with
+  `uv run contacts memory index` (takes minutes for keywords; add `--vectors` for semantic
+  search on the GPU). Evaluate with `uv run contacts memory evaluate` (counts only).
+
+### The `update` command
+
+`uv run contacts update` creates a backup, imports sources, and rebuilds people, email status,
+embeddings, topics, duplicate judgments, companies, circles, roles, person-to-person relations,
+and stories, printing each step as `=== N/22`. Options:
+
+| Option | Effect |
+|---|---|
+| `--no-import` | skip re-reading files in `sources/` |
+| `--no-gpu` | run only fast rule-based steps, without the local model |
+| `--no-backup` | skip the initial backup |
+| `--from N` | resume from step `N`, skipping earlier steps |
+| `--dns` | check email domain DNS (leaves the machine; requires `"dns": true` under `"online"` in `data/config.json`) |
+| `--relations-model` | at the end, ask the local model about uncertain relations among close contacts |
+
+If one source fails during import, its previous data is kept, the remaining steps run, and the
+command exits with an error naming the failed source. If a later step fails, the pipeline stops
+and prints the exact resume command (`uv run contacts update --no-import --no-backup --from N`).
+
+Before starting GPU work, `contacts update` verifies that Ollama has every required model
+installed; if any are missing, it exits immediately and prints the `ollama pull` commands.
+
+If you switch embedding models, old topic vectors are cleared: run `uv run contacts embed` and
+then `uv run contacts topics` (`contacts update` runs them in that order).
+
+## Opening from another computer
+
+The web server binds only to `127.0.0.1` on the machine running Saudade. To open it
+from another computer, forward the port over SSH:
+
+1. On the server: `uv run contacts web` (listens on port `8765`).
+2. On the other computer, in a terminal:
+   `ssh -N -L 8765:127.0.0.1:8765 <user>@<server>` — use the exact same port on both sides, or
+   the server will reject the `Host` header (`"host not allowed"`).
+3. In the browser on the other computer, open the full URL printed on the server terminal:
+   `http://127.0.0.1:8765/?t=<key>`. The key lives in `data/contacts.db.web.key` and persists
+   across restarts; delete that file to rotate the key.
+4. If port `8765` is busy, change both sides together: `uv run contacts web --port 8766` and
+   `ssh -N -L 8766:127.0.0.1:8766 <user>@<server>`.
+
+The interface is intentionally not exposed on the local network.
+
+## Adding new exports
+
+Drop new export files into `sources/<platform>/` and run `uv run contacts update`.
+
+| Source | Location |
+|---|---|
+| Gmail (Google Takeout) | Takeout `.zip` in the project root or `data/takeout/` → see Gmail steps below |
+| Additional Gmail accounts | each account's Takeout `.zip` in `sources/gmail-<account>/` → see Gmail steps below |
+| Address book (vCard) | `sources/contacts/*.vcf` |
+| Signal (Android backup) | `sources/signal/`, with the 30-digit passphrase in `sources/signal/key.txt` |
+| WhatsApp (iPhone) | `sources/whatsapp/ChatStorage.sqlite` and `ContactsV2.sqlite` |
+| WhatsApp Desktop & Signal Desktop | delivered automatically into `sources/relay/` → see "Relay" below |
+| Telegram (JSON export) | `sources/telegram/*.zip` |
+| LinkedIn | `sources/linkedin/*.zip` |
+| LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
+| Facebook (HTML/JSON export) | `sources/facebook/*.zip` |
+| Twitter/X | `sources/twitter/*.zip` |
+| Photos by identity | `sources/fotos/<kind>/<name>.jpg` (`.jpg`, `.jpeg`, `.png`, or `.webp`; `<kind>` is `linkedin`, `twitter`, `email`, `phone`, … and `<name>` is the identity value with characters outside letters, digits, `_`, `.`, `-` replaced by `_`). Address-book photos are read directly from `.vcf` files, and WhatsApp profile photos arrive in `Profile/` from the relay (or alongside `ChatStorage.sqlite` in `sources/whatsapp/`). |
+
+For address book, WhatsApp, and LinkedIn, replace the old export file with the new one (for
+WhatsApp SQLite files, copy any `-wal` and `-shm` files at the exact same moment). For other
+platforms, older export zips can stay alongside newer ones.
+
+Gmail uses its own rebuild sequence because email tables are re-indexed atomically from scratch
+(additional Gmail accounts in `sources/gmail-<account>/`, one zip per folder, are ingested in
+the same run and deduplicated across accounts):
+
+```bash
+uv run contacts backup       # back up beforehand
+uv run contacts extract      # extract the mbox from the Takeout zip
+uv run contacts ingest       # index the mbox into local SQLite
+uv run contacts identify     # detect your own addresses and per-contact counts
+uv run contacts me --review  # only if identify asks: confirm which addresses are yours
+uv run contacts update       # run the rest of the pipeline in order
+```
+
+## Relay: WhatsApp Desktop and Signal Desktop from a Mac
+
+Instead of exporting manually, a Mac where you use WhatsApp Desktop and Signal Desktop can sync
+their local databases to your Saudade server automatically every few hours. The
+server never receives account passwords, sessions, or encryption keys: the Mac reads WhatsApp's
+SQLite databases (`ChatStorage.sqlite`, `ContactsV2.sqlite`) plus WhatsApp profile photos
+(`Media/Profile`), decrypts Signal Desktop locally via Keychain and `sqlcipher` into a minimal
+SQLite file containing only contacts, groups, and messages (no keys, sessions, or attachments),
+and uploads them over SSH using a dedicated key restricted by `rrsync` to write-only access
+inside `sources/relay/`.
+
+### 1. On the server (where Saudade runs)
+
+```bash
+uv run contacts relay install
+```
+
+This creates `sources/relay/`, installs and enables a user `systemd` watcher
+(`contacts-relay.path` / `contacts-relay.service`) that automatically imports each delivery and
+runs the fast update chain (`contacts update --no-gpu`), and prints the absolute path to
+`sources/relay` (and `rrsync` path) to pass on the Mac.
+
+### 2. On the Mac
+
+```bash
+brew install sqlcipher rsync
+git clone <REPO_URL>
+cd <REPO_DIR>
+python3 relay/mac_relay.py install --host USER@SERVER --dest /ABSOLUTE/PATH/ON/SERVER/sources/relay --lang en
+python3 ~/.config/contacts-relay/mac_relay.py run
+```
+
+Placeholders and options:
+
+- `<REPO_URL>` and `<REPO_DIR>`: the Git URL of this repository and the directory created by
+  `git clone`.
+- `USER@SERVER`: the SSH login your Mac already uses to connect to the server (used once during
+  `install` to append the restricted `contacts-relay` key to `~/.ssh/authorized_keys` on the
+  server).
+- `--dest /ABSOLUTE/PATH/ON/SERVER/sources/relay`: the absolute path of the `sources/relay`
+  folder on the server, printed by `uv run contacts relay install` (if `rrsync` on the server
+  is not at `/usr/bin/rrsync`, also pass `--rrsync /path/on/server/to/rrsync` as printed).
+- `--lang en`: prints relay messages in English (use `--lang pt` for Portuguese).
+
+On that first manual `run`, macOS asks for two permissions:
+
+1. **Full Disk Access** (so Python can read WhatsApp Desktop's group container): if blocked,
+   the script prints the exact Python binary path to authorize under **System Settings >
+   Privacy & Security > Full Disk Access** (`+`, then `Cmd+Shift+G` and paste that path). Run
+   `python3 ~/.config/contacts-relay/mac_relay.py run` once more after granting it.
+2. **Keychain access** for Signal Desktop (`"Signal Safe Storage"`): click **Always Allow** on
+   the macOS prompt so scheduled background runs can read it unattended.
+
+After that, a `launchd` agent (`org.saudade.relay`) runs automatically every 4 hours
+and at login, copying `~/.config/contacts-relay/mac_relay.py` so it keeps working even if you
+move the cloned folder.
+
+- **Check status:** run `uv run contacts relay status` on the server (delivery counts are also
+  logged to `data/relay.log`), and inspect `~/Library/Logs/contacts-relay.log` on the Mac (or
+  run `python3 ~/.config/contacts-relay/mac_relay.py check` on the Mac to test local reading
+  without sending).
+- **Update the relay:** in `<REPO_DIR>` on the Mac, run `git pull` and re-run the same
+  `python3 relay/mac_relay.py install ...` command.
+- **Uninstall:** run `python3 ~/.config/contacts-relay/mac_relay.py uninstall` on the Mac, and
+  delete the line ending in `contacts-relay` from `~/.ssh/authorized_keys` on the server.
+
+Older history imported from a Signal backup or an iPhone WhatsApp backup merges cleanly with
+relay deliveries; messages present in both copies are counted once.
+
+## First-time setup (new machine or fresh install)
+
+1. Install [Ollama](https://ollama.com) listening on `127.0.0.1:11434` (the default) and pull
+   the three local models:
+   ```bash
+   ollama pull nomic-embed-text:latest
+   ollama pull qwen3.8:latest
+   ollama pull gemma4:26b-a4b-it-q8_0
+   ```
+2. Install Python dependencies with `uv sync`.
+3. Create `data/config.json` with your primary email address (`"me"`); all other settings are
+   optional and have sensible defaults (see the full table under "Configuration" in
+   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)):
+   ```json
+   {"me": ["you@example.com"], "default_region": "US", "language": "en"}
+   ```
+   Then open **Preferences** in the web UI to review personal safeguards and rules: exclusions
+   (former partners, blocked accounts, people who never replied), campaign channels, retired
+   apps, outreach cooldowns, archive languages, and online lookups (all off until you turn them
+   on).
+4. For Gmail, place your Takeout `.zip` in the project folder (or `data/takeout/`) and run the
+   Gmail sequence above (`extract`, `ingest`, `identify`, and `me --review` if prompted).
+5. Place your other exports under `sources/<platform>/` (see table above), with any Signal
+   backup key in `sources/signal/key.txt`.
+6. Run `uv run contacts update`. The first full run takes hours while the local model processes
+   your archive; later runs process only what changed.
+7. Restrict file permissions so only your OS user can read your data:
+   `chmod -R go-rwx data sources *takeout*.zip`
+
+## Backups
+
+`uv run contacts backup` writes mode-`0600` backups into `data/backups/`:
+
+- `contacts-<date>.db`: a consistent online copy of the full SQLite database;
+- `contacts-decisoes-<date>.json`: only the non-recomputable tables (same/different person
+  decisions, roles and notes, "do not contact", your addresses, campaigns, newsletter consents,
+  contact log, stable `uid`s, lists, and outbound request log), keyed by literal
+  `(kind, value)` identities so they survive full re-ingestion.
+
+The last 3 backups are kept (`--keep N` changes how many). `contacts update` runs a backup
+automatically at startup; also run `uv run contacts backup` manually before `contacts ingest`.
+Never delete `data/contacts.db`: your decisions live only there and in your backups.
+
+## Privacy
+
+- Nothing leaves your machine unless you explicitly turn it on, provider by provider, in
+  **Preferences** > **Online lookups** (or in `data/config.json`:
+  `"online": {"dns": true, "gravatar": true, "github": true, "website": true}`). Every outbound
+  request is logged to `outbound_log` before it goes out.
+- Personal safeguards are enabled by default: people you blocked or muted and former romantic
+  partners are neither suggested in campaigns nor queried online unless you change those
+  preferences.
+- `data/config.json` is written with permissions `0600` (readable only by you).
+- `contacts update` queries DNS only when you pass `--dns`. GitHub, Gravatar, and personal
+  websites are queried only when you run
+  `uv run contacts enrich --provider github|gravatar|website`; `uv run contacts enrich` alone
+  shows which providers are enabled.
+- All AI inference uses local Ollama; `:cloud` models are refused in code.
+- Commands that display names or message content (`top`, `tags`, `profile`, `story --show`,
+  `memory ask`, …) are for direct local use; all other commands print aggregate numbers only.
+- `data/memoria.db` (the **Ask** search index) holds message text locally, stays out of
+  backups, and can be rebuilt from scratch at any time with `uv run contacts memory index`.
+
+## License
+
+Saudade is free software under the [GNU Affero General Public License v3.0 or later](LICENSE).
+You can use, study, and change it freely. If you distribute a modified version, or let others
+use one over a network, you must share its source code under the same license.

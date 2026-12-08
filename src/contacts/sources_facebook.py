@@ -1,0 +1,781 @@
+"""Import the Facebook "Download your information" export (HTML flavour) into the common format.
+
+The export is a zip of HTML pages (sources/facebook/*.zip), read in place. A large one
+comes split in several zips, each holding different files: all the zips of the newest
+download are read as one (see find_export), and an import that would replace chats or
+friends already imported with none is refused (a part is missing).
+Every record is a `<section class="_a6-g">`: an `<h2>` with a person's name or a sentence
+("<owner> curtiu o post de <name>"), a `<div class="_a6-p">` body and a
+`<footer><div class="_a72d">` date written in the account's language and time zone
+("mar 05, 2014 3:04:05 da tarde/noite"); the zone comes from timezone.html.
+
+HTML pages carry no user ids, only display names. So a Facebook person is the identity
+("facebook", normalised display name) with one card holding the name as Facebook shows it;
+people.py's name matching then links them to the same person in other sources. Two
+homonyms on Facebook become one identity: the export gives no way to tell them apart.
+Placeholders ("Usuário do Facebook", deleted accounts) are never people.
+
+- Messenger threads (inbox, archived, requests...) become chat threads. A thread is a group
+  when its header lists participants or a group invite link; otherwise the partner is the
+  page title. The owner, recognised by the profile name, writes the from_me messages.
+  Group bookkeeping lines (left the group, changed the photo) are dropped, as for
+  WhatsApp; calls are kept as kind 'call' (missed ones as 'other').
+- Friends, friend requests, follows, pokes, photo tags and the owner's comments and
+  reactions on someone's content become social_events, only when a known sentence
+  template names the person. Follows, requests, likes and comments alone make no person
+  (pages, brands, strangers in a public thread): they are recorded for someone known
+  through friendship, a chat, a tag or a poke. Kinds beyond the common list: unfriend (owner removed them),
+  friend_request (in/out), friend_rejected (they asked, the owner declined), unfollow
+  (owner hid them from the feed). Event invitations name no inviter and are skipped.
+- contacts_uploaded_before_2021 is an address book the owner once uploaded: one card per
+  entry with its email. Its "user_id" is a Facebook account number, not a phone.
+- owner_facts() gives the owner's own profile (work, education, places, family) as text.
+
+Console output is aggregate numbers only.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import unicodedata
+import zipfile
+from collections import Counter
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import db
+from .paths import SOURCES
+from .phones import normalize_phone
+
+# --- a minimal DOM over html.parser ---------------------------------------------------
+
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+_BLOCK = {"div", "p", "li", "ul", "ol", "tr", "td", "th", "table", "section", "footer", "header", "h1", "h2", "h3"}
+
+
+class Node:
+    __slots__ = ("tag", "classes", "attrs", "children", "parent")
+
+    def __init__(self, tag: str, attrs: dict | None = None, parent: Node | None = None):
+        self.tag = tag
+        self.attrs = attrs or {}
+        self.classes = set((self.attrs.get("class") or "").split())
+        self.children: list[Node | str] = []
+        self.parent = parent
+
+    def elements(self) -> list[Node]:
+        return [c for c in self.children if isinstance(c, Node)]
+
+    def iter(self):
+        yield self
+        for c in self.elements():
+            yield from c.iter()
+
+    def find_all(self, tag: str | None = None, cls: str | None = None) -> list[Node]:
+        return [n for n in self.iter() if (tag is None or n.tag == tag) and (cls is None or cls in n.classes)]
+
+    def child(self, tag: str, cls: str | None = None) -> Node | None:
+        return next((c for c in self.elements() if c.tag == tag and (cls is None or cls in c.classes)), None)
+
+    def text(self) -> str:
+        """Text content, <br> and block elements as line breaks, whitespace inside lines collapsed."""
+        parts = []
+        for c in self.children:
+            if isinstance(c, str):
+                parts.append(c)
+            elif c.tag == "br":
+                parts.append("\n")
+            elif c.tag in _BLOCK:
+                parts.append("\n" + c.text() + "\n")
+            elif c.tag not in ("script", "style"):
+                parts.append(c.text())
+        lines = (" ".join(line.split()) for line in "".join(parts).split("\n"))
+        return fix_text("\n".join(line for line in lines if line))
+
+
+class _Builder(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.root = Node("#root")
+        self.cur = self.root
+
+    def handle_starttag(self, tag, attrs):
+        node = Node(tag, dict(attrs), self.cur)
+        self.cur.children.append(node)
+        if tag not in _VOID:
+            self.cur = node
+
+    def handle_startendtag(self, tag, attrs):
+        self.cur.children.append(Node(tag, dict(attrs), self.cur))
+
+    def handle_endtag(self, tag):
+        node = self.cur
+        while node is not self.root and node.tag != tag:
+            node = node.parent
+        if node is not self.root:  # a stray end tag closes nothing
+            self.cur = node.parent
+
+    def handle_data(self, data):
+        self.cur.children.append(data)
+
+
+def parse_html(raw: bytes | str) -> Node:
+    builder = _Builder()
+    builder.feed(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)
+    builder.close()
+    return builder.root
+
+
+# --- text, names, dates ----------------------------------------------------------------
+
+# UTF-8 bytes read back as Latin-1/CP1252 ("JoÃ£o", "â€™"): Facebook's JSON exports are
+# known for it; the HTML ones are checked and repaired the same way.
+_MOJIBAKE = re.compile("[ÂÃ][\u0080-¿]|â€")
+
+
+def fix_text(text: str) -> str:
+    if not _MOJIBAKE.search(text):
+        return text
+    for codec in ("latin-1", "cp1252"):
+        try:
+            return text.encode(codec).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+    return text
+
+
+def fb_key(name: str) -> str:
+    """Display name -> identity value: lowercase, no accents, dots and commas as spaces,
+    whitespace collapsed."""
+    s = unicodedata.normalize("NFKD", name)
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return " ".join(re.sub(r"[.,]", " ", s).split())
+
+
+# Names Facebook shows instead of a person (deleted or unknown accounts, system senders).
+PLACEHOLDERS = {fb_key(n) for n in (
+    "Usuário do Facebook", "Facebook user", "Facebook User", "Usuário do Instagram", "Instagram user",
+    "Usuário do Messenger", "Messenger user", "Conta excluída", "Deleted account", "Foto do grupo",
+    "Facebook", "Messenger", "Meta AI", "Participante", "Participant",
+)}
+
+_MONTHS = {m: i for i, m in enumerate("jan fev mar abr mai jun jul ago set out nov dez".split(), 1)}
+_MONTHS.update({m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)})
+_DATE = re.compile(
+    r"(?P<mon>[^\W\d_]{3})[^\W\d_]*\.? (?P<d>\d{1,2}),? (?P<y>\d{4}),? (?:às |at )?"
+    r"(?P<h>\d{1,2}):(?P<mi>\d\d)(?::(?P<s>\d\d))?\s*(?P<ampm>da manhã|da tarde/noite|am|pm)?",
+    re.I,
+)
+
+
+def parse_date(text: str, tz=timezone.utc) -> int | None:
+    """'mar 05, 2014 3:04:05 da tarde/noite' (or 'Mar 05, 2014 3:04:05 pm') -> UTC epoch."""
+    m = _DATE.search(text or "")
+    if not m or m["mon"].lower() not in _MONTHS:
+        return None
+    hour, ampm = int(m["h"]), (m["ampm"] or "").lower()
+    if ampm in ("da manhã", "am") and hour == 12:
+        hour = 0
+    elif ampm in ("da tarde/noite", "pm") and hour < 12:
+        hour += 12
+    try:
+        local = datetime(int(m["y"]), _MONTHS[m["mon"].lower()], int(m["d"]), hour, int(m["mi"]),
+                         int(m["s"] or 0), tzinfo=tz)
+    except ValueError:
+        return None
+    return int(local.timestamp())
+
+
+def _footer_ts(node: Node | None, tz) -> int | None:
+    """Date of the record a node belongs to: the footer of the nearest enclosing section."""
+    while node is not None:
+        if node.tag == "section":
+            footer = node.child("footer")
+            if footer is not None:
+                return parse_date(footer.text(), tz)
+        node = node.parent
+    return None
+
+
+def _labelled(root: Node) -> list[tuple[str, str, Node]]:
+    """(label, value, row) for every two-cell table row: <td class=_a6_q>label<td class=_a6_r>value."""
+    out = []
+    for tr in root.find_all("tr"):
+        tds = tr.elements()
+        if len(tds) == 2 and "_a6_q" in tds[0].classes:
+            out.append((tds[0].text().strip(), tds[1].text().strip(), tr))
+    return out
+
+
+# --- the export ------------------------------------------------------------------------
+
+
+DOWNLOAD_DAYS = 7  # the parts of one download are fetched within days of each other
+PART_OVERLAP = 0.5  # a zip holding this share of files already seen is another download of them
+
+
+def find_export(folder: Path | None = None) -> list[Path]:
+    """The zips of the newest download, newest first; [] when there is none.
+
+    A large export comes split in several zips, each holding different files, all of
+    which are needed. An older download left in the folder is not part of it: zips
+    fetched more than DOWNLOAD_DAYS before the newest are left out (Export also drops a
+    zip that repeats the files of a newer one)."""
+    zips = sorted((folder or SOURCES / "facebook").glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not zips:
+        return []
+    newest = zips[0].stat().st_mtime
+    return [p for p in zips if p.stat().st_mtime >= newest - DOWNLOAD_DAYS * 86400]
+
+
+class Export:
+    """The zip(s) of one download, with lookup by path inside the export. Raises
+    zipfile.BadZipFile (or OSError) when a zip does not open, as while still downloading."""
+
+    def __init__(self, paths: Path | list[Path]):
+        paths = [paths] if isinstance(paths, Path) else list(paths)
+        self.path = paths[0]
+        self.zips: list[zipfile.ZipFile] = []
+        self.skipped = 0  # zips that repeat a newer one's files: another download
+        self._where: dict[str, zipfile.ZipFile] = {}
+        for path in paths:  # newest first: a file is read from the newest zip holding it
+            z = zipfile.ZipFile(path)
+            files = [n for n in z.namelist() if not n.endswith("/")]
+            if self.zips and sum(n in self._where for n in files) > PART_OVERLAP * len(files):
+                self.skipped += 1
+                z.close()
+                continue
+            self.zips.append(z)
+            for name in files:
+                self._where.setdefault(name, z)
+        self.names = list(self._where)
+        self.tz = self._timezone()
+
+    def page(self, name: str) -> Node | None:
+        z = self._where.get(name)
+        return parse_html(z.read(name)) if z is not None else None
+
+    def _timezone(self):
+        root = self.page("logged_information/location/timezone.html")
+        for _label, value, _row in _labelled(root) if root else []:
+            try:
+                return ZoneInfo(value)
+            except (ValueError, KeyError, OSError):
+                continue
+        return timezone.utc
+
+    def profile(self) -> dict[str, Node]:
+        """profile_information.html rows: label (<th>) -> value cell (<td>)."""
+        root = self.page("personal_information/profile_information/profile_information.html")
+        rows = {}
+        for tr in root.find_all("tr") if root else []:
+            th, td = tr.child("th"), tr.child("td")
+            if th is not None and td is not None:
+                rows.setdefault(th.text().strip(), td)
+        return rows
+
+    def owner(self) -> str:
+        rows = self.profile()
+        cell = rows.get("Nome") or rows.get("Name")
+        return cell.text().strip() if cell is not None else ""
+
+
+# --- owner's profile ---------------------------------------------------------------------
+
+# Rows of the profile worth telling the model, as Facebook labels them (pt, en).
+_FACT_ROWS = (
+    ("Cidade atual", "Current city"), ("Cidade natal", "Hometown"),
+    ("Locais onde você morou", "Places lived"), ("Local de trabalho", "Work"),
+    ("Educação", "Education"), ("Idiomas falados", "Languages"),
+    ("Status de relacionamento", "Relationship"), ("Família", "Family members"),
+    ("Data de nascimento", "Birthday"),
+)
+_STAMP = re.compile(r"\s*\([^()]*\d{4}[^()]*\)")  # "(jun 05, 2015 3:04:05 da manhã)": when it was edited
+
+
+def _fact_lines(cell: Node) -> list[str]:
+    items = cell.find_all("li") or [cell]
+    out = []
+    for item in items:
+        if item.find_all("li")[1:]:
+            continue  # a list of lists: its own items are listed too
+        text = ", ".join(line for line in (_STAMP.sub("", x).strip() for x in item.text().split("\n")) if line)
+        if text:
+            out.append(text)
+    return out
+
+
+def owner_facts(path: Path | None = None) -> str:
+    """The owner's own Facebook profile as plain text lines, for owner.py; '' if absent."""
+    paths = [path] if path else find_export()
+    if not paths:
+        return ""
+    try:
+        rows = Export(paths).profile()
+    except (zipfile.BadZipFile, OSError):  # a zip still downloading: no facts rather than no prompt
+        return ""
+    lines = []
+    for labels in _FACT_ROWS:
+        label = next((x for x in labels if x in rows), None)
+        if label is None:
+            continue
+        values = _fact_lines(rows[label])
+        if len(values) == 1:
+            lines.append(f"- {label}: {values[0]}")
+        elif values:
+            lines.append(f"- {label}:" + "".join(f"\n  - {v}" for v in values))
+    return "\n".join(lines)
+
+
+# --- Messenger ---------------------------------------------------------------------------
+
+_MESSAGE_FILE = re.compile(r"(?:^|/)messages/(?P<thread>[^/]+/[^/]+)/message_(?P<n>\d+)\.html$")
+
+# Lines Messenger writes itself, matched whole so that a person writing "ele ligou para
+# mim" stays a text message. A call also shows its duration under the line.
+_CALL = re.compile(r"^((você|you) (ligou para|called) .{1,80}|.{1,80} (ligou para você|called you)"
+                   r"|(a|the) (ligação|chamada|call|video call)( de vídeo)? (terminou|ended))\.?$", re.I)
+_MISSED = re.compile(r"^.{1,80} (perdeu (sua|uma) (ligação|chamada)( de vídeo)?( (de|com) .{1,80})?"
+                     r"|não atendeu (sua|uma) (ligação|chamada).*|missed (your|a) (video )?call.*)\.?$", re.I)
+_SENT = re.compile(r"^.{1,80} (enviou (um|uma) (anexo|link|foto|vídeo|áudio|figurinha|gif)|sent an? "
+                   r"(attachment|link|photo|video|sticker|gif))\.?$", re.I)
+_SYSTEM = re.compile(
+    r"^.{1,80} (saiu do grupo|left the group|mudou a foto do grupo|alterou a foto do grupo|changed the group photo"
+    r"|criou a conversa em grupo|created the group|iniciou esta conversa|started this chat"
+    r"|começou uma amizade com .{1,80}|adicionou .{1,200} ao grupo|adicionou você (ao|no) .{1,80}"
+    r"|added .{1,200} to the group|removeu .{1,200} do grupo|removed .{1,200} from the group"
+    r"|nomeou o grupo .{1,120}|named the group .{1,120})\.?$",
+    re.I,
+)
+
+
+def _participants(line: str) -> list[str]:
+    """'Participantes: Ana Souza, Beto Lima e Carla' -> the three names."""
+    names = line.split(":", 1)[1].strip()
+    parts = [p.strip() for p in names.split(", ")]
+    if parts and (" e " in parts[-1] or " and " in parts[-1]):
+        parts[-1:] = re.split(r" (?:e|and) ", parts[-1], maxsplit=1)
+    return [p for p in parts if p]
+
+
+def _message(section: Node) -> tuple[str, str | None, int] | None:
+    """A message section -> (kind, text, n_att); None for group bookkeeping lines.
+
+    The body is a div holding, in order: (empty), the text, a link preview, (empty), media,
+    and sometimes a caption (call duration, the sender's IP address)."""
+    body = section.child("div", "_a6-p")
+    if body is None:
+        return "other", None, 0
+    top = body.elements()
+    parts = top[0].elements() if len(top) == 1 and top[0].tag == "div" else top
+    text = parts[1].text().strip() if len(parts) >= 4 else ""
+    share = parts[2].text().strip() if len(parts) >= 4 else ""
+    media = ("img", "video", "audio")
+    n_att = sum(1 for n in body.iter() if n.tag in media)
+    n_att += sum(1 for a in body.find_all("a")  # a file sent: a link into the export, not around a picture
+                 if not re.match(r"https?://", a.attrs.get("href") or "") and a.parent.tag not in media
+                 and not any(x.tag in media for x in a.iter()))
+    duration = any(p.text().startswith(("Duração", "Duration")) for p in parts[3:])
+    if text and len(text) < 300:
+        if _MISSED.match(text):
+            return "other", None, 0
+        if _CALL.match(text) or duration:
+            return "call", None, 0
+        if _SENT.match(text):
+            return "media", None, max(n_att, 1)
+        if _SYSTEM.match(text):
+            return None
+    if text:
+        return "text", text, n_att
+    if n_att:
+        return "media", None, n_att
+    if share:  # a shared link with no words of one's own
+        return "media", share, 1
+    return "other", None, 0
+
+
+def parse_threads(export: Export, owner: str) -> tuple[list[dict], Counter]:
+    """Messenger threads: {ext_id, title, is_group, members[names], messages[(ts, sender, from_me, kind, text, n_att)]}."""
+    files: dict[str, list[tuple[int, str]]] = {}
+    for name in export.names:
+        if m := _MESSAGE_FILE.search(name):
+            files.setdefault(m["thread"], []).append((int(m["n"]), name))
+    owner_key = fb_key(owner)
+
+    def person(name: str) -> bool:
+        return fb_key(name) not in PLACEHOLDERS and fb_key(name) not in ("", owner_key)
+
+    threads, counts = [], Counter()
+    for ext_id, pages in sorted(files.items()):
+        title, participants, is_group, sections = "", None, False, []
+        for _n, name in sorted(pages):
+            root = export.page(name)
+            if not title and (h1 := root.find_all("h1")):
+                title = h1[0].text().strip()
+            for section in root.find_all("section", "_a6-g"):
+                h2 = section.child("h2")
+                if h2 is None:
+                    continue
+                if "_a6-i" in h2.classes:
+                    sections.append(section)
+                    continue
+                line = h2.text().strip()  # header: participants, invite link, pending status
+                if line.startswith(("Participantes:", "Participants:")):
+                    participants = _participants(line)
+                    is_group = True
+                elif line.startswith(("Link de convite do grupo", "Group invite link")):
+                    is_group = True
+        messages = []
+        senders = []
+        for section in sections:
+            sender = section.child("h2").text().strip()
+            parsed = _message(section)
+            if parsed is None:
+                counts["avisos de grupo"] += 1
+                continue
+            kind, text, n_att = parsed
+            from_me = int(fb_key(sender) == owner_key)
+            messages.append((_footer_ts(section, export.tz), sender, from_me, kind, text, n_att))
+            if not from_me:
+                senders.append(sender)
+        if title.startswith(("Participantes:", "Participants:")):  # an unnamed thread is titled by its people
+            participants = participants or _participants(title)
+            title = ""
+        listed = [n for n in participants or [] if person(n)]
+        is_group = is_group or len(listed) > 1
+        if is_group:
+            members = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
+        else:
+            others = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
+            partner = title if person(title) else (others[0] if len(others) == 1 else None)
+            if partner is None:
+                counts["conversas sem pessoa identificável"] += 1
+                continue
+            members = [partner]
+            # In a one-to-one chat everyone but the owner is the partner (renamed, deactivated).
+            messages = [(ts, None if me else partner, me, kind, text, n) for ts, _s, me, kind, text, n in messages]
+            title = ""
+        messages = [(ts, s if s is None or person(s) else None, me, kind, text, n)
+                    for ts, s, me, kind, text, n in messages]
+        threads.append({"ext_id": ext_id, "title": title or None, "is_group": int(is_group),
+                        "members": members, "messages": messages})
+    return threads, counts
+
+
+# --- relationships (social_events) ----------------------------------------------------------
+
+# List pages: one person per <h2>, the date in the footer.
+LIST_PAGES = {
+    "connections/friends/your_friends.html": ("friend", "mutual"),
+    "connections/friends/removed_friends.html": ("unfriend", "out"),
+    "connections/friends/sent_friend_requests.html": ("friend_request", "out"),
+    "connections/friends/received_friend_requests.html": ("friend_request", "in"),
+    "connections/friends/rejected_friend_requests.html": ("friend_rejected", "in"),
+    "connections/followers/people_who_followed_you.html": ("follower", "in"),
+    "connections/followers/who_you've_followed.html": ("follow", "out"),
+}
+# Pages of labelled tables where the row "Nome" names the other person.
+NAME_ROW_PAGES = {
+    "your_facebook_activity/activity_you're_tagged_in/photos_and_videos_you're_tagged_in.html": ("tag", "in"),
+    "your_facebook_activity/activity_you're_tagged_in/video_tags.html": ("tag", "in"),
+    "preferences/feed/unfollowed_profiles.html": ("unfollow", "out"),
+}
+ACTIVITY_PAGES = (
+    "your_facebook_activity/comments_and_reactions/comments.html",
+    "your_facebook_activity/groups/your_comments_in_groups.html",
+)
+_REACTIONS_PAGE = re.compile(r"(?:^|/)comments_and_reactions/likes_and_reactions(?:_\d+)?\.html$")
+
+_VERB = {"curtiu": "like", "reagiu": "like", "comentou": "comment", "respondeu": "comment",
+         "liked": "like", "reacted to": "like", "commented on": "comment", "replied to": "comment"}
+_ON_PT = re.compile(
+    r"^(?P<verb>curtiu|reagiu|comentou|respondeu)(?: (?:o|a|ao|à|no|na|em))? "
+    r"(?:post|publicação|foto|vídeo|link|comentário|álbum|reel|nota|acontecimento|gif|story|status|evento|resposta)"
+    r" de (?P<name>.+?)\.?$"
+)
+_ON_EN = re.compile(
+    r"^(?P<verb>liked|reacted to|commented on|replied to) (?P<name>.+?)['’]s? "
+    r"(?:post|photo|video|link|comment|album|reel|note|life event|gif|story|status|event)\.?$"
+)
+_POKE = re.compile(r"^(?P<a>.+?) (?:cutucou|poked) (?P<b>.+?)(?: (?:de volta|back))?\.?$")
+
+
+def activity_target(sentence: str, owner: str) -> tuple[str, str] | None:
+    """'<owner> curtiu o post de Ana Souza' -> ('like', 'Ana Souza'); None when the sentence is
+    not the owner acting on a named person's content (own posts, 'um post')."""
+    if not owner or not sentence.startswith(owner + " "):
+        return None
+    rest = sentence[len(owner) + 1:].strip()
+    m = _ON_PT.match(rest) or _ON_EN.match(rest)
+    return (_VERB[m["verb"]], m["name"].strip()) if m else None
+
+
+def parse_social(export: Export, owner: str) -> tuple[list[tuple], dict[str, str]]:
+    """Social events as (kind, ts, name, direction), and emails a friend entry shows."""
+    events, emails = [], {}
+    for path, (kind, direction) in LIST_PAGES.items():
+        root = export.page(path)
+        for section in root.find_all("section", "_a6-g") if root else []:
+            h2 = section.child("h2")
+            if h2 is None:
+                continue
+            name = h2.text().strip()
+            events.append((kind, _footer_ts(section, export.tz), name, direction))
+            extra = section.child("div", "_a6-p")
+            if kind == "friend" and extra is not None and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", extra.text().strip()):
+                emails[name] = extra.text().strip().lower()
+    for path, (kind, direction) in NAME_ROW_PAGES.items():
+        root = export.page(path)
+        for label, value, row in _labelled(root) if root else []:
+            if label.lower() in ("nome", "name") and value:
+                events.append((kind, _footer_ts(row, export.tz), value, direction))
+    for path in ACTIVITY_PAGES:
+        root = export.page(path)
+        for h2 in root.find_all("h2") if root else []:
+            if target := activity_target(h2.text().strip(), owner):
+                events.append((target[0], _footer_ts(h2, export.tz), target[1], "out"))
+    for path in (n for n in export.names if _REACTIONS_PAGE.search(n)):
+        root = export.page(path)
+        for h2 in root.find_all("h2"):
+            text = h2.text().strip()
+            if target := activity_target(text, owner):
+                events.append((target[0], _footer_ts(h2, export.tz), target[1], "out"))
+            elif text in ("Dono", "Owner"):  # newer layout: whose content it was, in a "Nome" row
+                label = next((d for d in h2.parent.find_all("div", "_a6_q") if d.text().strip() in ("Nome", "Name")), None)
+                siblings = label.parent.elements() if label is not None else []
+                if label is not None and siblings.index(label) + 1 < len(siblings):
+                    name = siblings[siblings.index(label) + 1].text().strip()
+                    events.append(("like", _footer_ts(h2, export.tz), name, "out"))
+    root = export.page("your_facebook_activity/other_activity/pokes.html")
+    for h2 in root.find_all("h2") if root else []:
+        if m := _POKE.match(h2.text().strip()):
+            a, b = m["a"], m["b"]
+            if b in (owner, "você", "you"):
+                events.append(("poke", _footer_ts(h2, export.tz), a, "in"))
+            elif a in (owner, "Você", "You"):
+                events.append(("poke", _footer_ts(h2, export.tz), b, "out"))
+    return events, emails
+
+
+# --- uploaded address book ------------------------------------------------------------------
+
+
+def parse_uploaded(export: Export, region: str) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
+    """contacts_uploaded_before_2021: (name, identities) per entry with an email or phone."""
+    from .sources import _email
+
+    root = export.page("personal_information/profile_information/contacts_uploaded_before_2021.html")
+    entries = []
+    for table in root.find_all("table") if root else []:
+        if table.find_all("table")[1:]:
+            continue  # only the innermost tables are entries
+        fields: dict[str, list[str]] = {}
+        for label, value, _row in _labelled(table):
+            fields.setdefault(label, []).append(value)
+        identities = []
+        for raw in fields.get("Ponto de contato", []) + fields.get("Contact point", []):
+            if email := _email(raw):
+                identities.append(("email", email, "facebook", raw))
+            elif phone := normalize_phone(raw, region):
+                identities.append(("phone", phone, "facebook", raw))
+        if identities:
+            name = (fields.get("Nome") or fields.get("Name") or [""])[0]
+            entries.append((name, identities))
+    return entries
+
+
+# --- import -----------------------------------------------------------------------------------
+
+
+# Social events that alone do not make someone a person (see import_facebook).
+WEAK_KINDS = {"friend_rejected", "follower", "follow", "unfollow", "friend_request", "like", "comment"}
+
+
+def import_facebook(con, path: Path | None = None) -> dict | None:
+    """Rebuild every 'facebook' row (cards, chats, social events) from the export, in one
+    transaction: if anything stops it halfway, the previous import stays whole.
+    Everything is parsed first, so the shared database is locked only while writing."""
+    from .sources import _region
+
+    paths = [path] if path else find_export()
+    if not paths:
+        print("Facebook: nenhum zip em sources/facebook/")
+        return None
+    try:
+        export = Export(paths)
+    except (zipfile.BadZipFile, OSError):
+        print("Facebook: um zip não abre (download incompleto?); mantendo o que já foi importado")
+        return None
+    n_zips = 1 if path else len(list((SOURCES / "facebook").glob("*.zip")))
+    if n_zips > 1:
+        print(f"Facebook: {len(export.zips)} zip(s) do download mais recente lidos juntos; "
+              f"{n_zips - len(export.zips)} de downloads anteriores ignorado(s).")
+    owner = export.owner()
+    if not owner:
+        print("Facebook: o zip não tem profile_information.html; sem o seu nome não dá para separar suas mensagens")
+        return None
+    owner_key = fb_key(owner)
+    threads, counts = parse_threads(export, owner)
+    events, friend_emails = parse_social(export, owner)
+    uploaded = parse_uploaded(export, _region())
+
+    # A download split in parts, with a part missing, would otherwise replace the whole
+    # previous import with a fraction of it.
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    had_chats = "chat_threads" in tables and con.execute(
+        "SELECT 1 FROM chat_threads WHERE source = 'facebook' LIMIT 1").fetchone()
+    had_friends = "social_events" in tables and con.execute(
+        "SELECT 1 FROM social_events WHERE source = 'facebook' AND kind = 'friend' LIMIT 1").fetchone()
+    missing = [what for what, had, has in (("conversas", had_chats, threads),
+                                           ("amigos", had_friends, any(e[0] == "friend" for e in events)))
+               if had and not has]
+    if missing:
+        print(f"Facebook: o export não tem {' nem '.join(missing)}, que a importação anterior tinha (download "
+              "dividido em partes? baixe todas para sources/facebook/); mantendo o que já foi importado")
+        return None
+
+    db.clear_chats(con, "facebook")
+    db.clear_cards(con, "facebook")
+    db.clear_social(con, "facebook")
+
+    ids: dict[str, int | None] = {}
+    friends_since = {name: ts for kind, ts, name, _d in events if kind == "friend" and ts}
+
+    def identity(name: str) -> int | None:
+        """Display name -> identity id, creating the person's card on first sight."""
+        name = " ".join(name.split())
+        key = fb_key(name)
+        if key in ids:
+            return ids[key]
+        if not key or key in PLACEHOLDERS or key == owner_key:
+            ids[key] = None
+            return None
+        found = [("facebook", key, "", "")]
+        if email := friend_emails.get(name):
+            found.append(("email", email, "facebook", email))
+        since = friends_since.get(name)
+        note = f"Amizade no Facebook desde {datetime.fromtimestamp(since, timezone.utc):%Y-%m-%d}" if since else ""
+        db.add_card(con, "facebook", export.path.name, found, name=name, note=note)
+        ids[key] = db.identity_id(con, "facebook", key)
+        return ids[key]
+
+    # Friends first, so a person's card takes the spelling of the friends list. A request
+    # the owner turned down, a follower, a profile he followed or unfollowed, the author of
+    # something he liked or commented on is mostly a stranger, a page or a brand: it does
+    # not make a person (a homonym would then merge by name); it is recorded only for
+    # someone who is already there through stronger evidence (friendship, a chat, a tag).
+    for kind, _ts, name, _d in sorted(events, key=lambda e: e[0] != "friend"):
+        if kind not in WEAK_KINDS:
+            identity(name)
+
+    rows, by_year = [], Counter()
+    n_groups = n_direct = 0
+    for t in threads:
+        members = [i for i in (identity(n) for n in t["members"]) if i is not None]
+        if not t["is_group"] and not members:
+            continue
+        cur = con.execute(
+            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('facebook', ?, ?, ?)",
+            (t["ext_id"], t["title"], t["is_group"]),
+        )
+        n_groups += t["is_group"]
+        n_direct += not t["is_group"]
+        con.executemany("INSERT INTO chat_members VALUES (?, ?)", [(cur.lastrowid, i) for i in dict.fromkeys(members)])
+        for ts, sender, from_me, kind, text, n_att in t["messages"]:
+            sender_id = None if from_me or sender is None else identity(sender)
+            rows.append((cur.lastrowid, ts, sender_id, from_me, kind, text, n_att, 0))
+            if ts:
+                by_year[(datetime.fromtimestamp(ts, timezone.utc).year, from_me)] += 1
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+    social, by_kind = [], Counter()
+    for kind, ts, name, direction in events:
+        iid = ids.get(fb_key(" ".join(name.split()))) if kind in WEAK_KINDS else identity(name)
+        if iid is not None:
+            social.append(("facebook", kind, ts, iid, direction))
+            by_kind[f"{kind}/{direction}"] += 1
+    con.executemany(
+        "INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)", social)
+
+    n_phone = n_email = 0
+    for name, found in uploaded:
+        db.add_card(con, "facebook", "contacts_uploaded", found, name=name)
+        n_phone += any(k == "phone" for k, *_ in found)
+        n_email += any(k == "email" for k, *_ in found)
+    db.set_meta(con, "imported_at:facebook", int(time.time()))
+    con.commit()
+
+    n_people = sum(1 for i in ids.values() if i is not None)
+    calls = sum(1 for r in rows if r[4] == "call")
+    mine = sum(r[3] for r in rows)
+    result = {
+        "people": n_people, "direct": n_direct, "groups": n_groups, "mine": mine, "received": len(rows) - mine,
+        "calls": calls, "skipped_threads": counts["conversas sem pessoa identificável"],
+        "group_notices": counts["avisos de grupo"], "social": dict(by_kind), "by_year": dict(by_year),
+        "uploaded": len(uploaded), "uploaded_phone": n_phone, "uploaded_email": n_email,
+    }
+    _report(con, result)
+    return result
+
+
+def _report(con, r: dict) -> None:
+    print(
+        f"Facebook: {r['people']:,} pessoas; {r['direct']:,} conversas individuais e {r['groups']:,} grupos "
+        f"({r['skipped_threads']:,} conversas com conta excluída ou sem ninguém além de você ficaram de fora); "
+        f"{r['mine']:,} mensagens suas e {r['received']:,} recebidas, {r['calls']:,} ligações; "
+        f"{r['group_notices']:,} avisos de grupo descartados."
+    )
+    years = sorted({y for y, _ in r["by_year"]})
+    if years:
+        print("  Mensagens por ano (suas / recebidas):")
+        for y in years:
+            print(f"    {y}: {r['by_year'].get((y, 1), 0):>6,} / {r['by_year'].get((y, 0), 0):>6,}")
+    print("  Sinais de relação por tipo/direção: "
+          + ", ".join(f"{k} {v:,}" for k, v in sorted(r["social"].items(), key=lambda kv: -kv[1])))
+    print(f"  Agenda enviada ao Facebook (até 2021): {r['uploaded']:,} contatos, "
+          f"{r['uploaded_email']:,} com e-mail, {r['uploaded_phone']:,} com telefone.")
+    overlap = name_overlap(con)
+    if overlap:
+        print(f"  Nomes completos do Facebook que já existem em outra fonte: {overlap['any']:,} de {overlap['names']:,} "
+              f"(em fichas de outras fontes: {overlap['cards']:,}; como nome em e-mails: {overlap['email']:,}).")
+
+
+def name_overlap(con) -> dict | None:
+    """How many Facebook people (full names) already appear by the same name in other
+    sources: an estimate of how many will be linked across sources by name."""
+    from .people import name_key
+
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    fb = {k for (n,) in con.execute(
+        "SELECT name FROM cards WHERE origin = 'facebook' AND source != 'contacts_uploaded'") if (k := name_key(n))}
+    if not fb:
+        return None
+    cards = {name_key(n) for (n,) in con.execute("SELECT DISTINCT name FROM cards WHERE origin != 'facebook'")}
+    email = set()
+    if "message_addresses" in tables:
+        email = {name_key(n) for (n,) in con.execute(
+            "SELECT DISTINCT name FROM message_addresses WHERE name IS NOT NULL AND name != ''")}
+    return {"names": len(fb), "cards": len(fb & cards), "email": len(fb & email), "any": len(fb & (cards | email))}
+
+
+# --- command line --------------------------------------------------------------------------------
+
+
+def register(sub) -> list[str]:
+    sub.add_parser("facebook", help="importa o arquivo do Facebook (sources/facebook/*.zip): conversas, "
+                                    "amigos, curtidas, comentários e a agenda enviada")
+    return ["facebook"]
+
+
+def run(args) -> None:
+    if args.cmd == "facebook":
+        con = db.connect()
+        import_facebook(con)
+        con.close()

@@ -1,0 +1,459 @@
+"""SQLite schema.
+
+Two kinds of tables, kept strictly apart:
+- raw tables, rebuilt from the mbox by `contacts ingest` (safe to drop);
+- curated tables, holding what the owner confirmed or corrected by hand.
+  Nothing automatic ever overwrites those.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+from pathlib import Path
+
+from .paths import DATA, DB, SOURCES
+
+WEB_WAIT = 120  # seconds a web request waits for a write lock held by a job
+
+RAW_TABLES = ("messages", "addresses", "message_addresses", "message_labels", "attachments")
+STAGED = "_new"  # suffix of the raw tables while `contacts ingest` fills them (see stage_raw)
+
+RAW_SCHEMA = """
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY,
+    gm_msgid TEXT,
+    gm_thrid TEXT,
+    message_id TEXT,
+    in_reply_to TEXT,
+    ts INTEGER,              -- UTC epoch: Date header, else Gmail's internal date
+    tz_min INTEGER,          -- sender's UTC offset in minutes (a location hint)
+    internal_ts INTEGER,
+    subject TEXT,
+    list_id TEXT,
+    has_unsub INTEGER,
+    precedence TEXT,
+    auto_submitted INTEGER,
+    body TEXT,               -- cleaned text, quotes included
+    body_new TEXT,           -- only what the sender newly wrote
+    body_kind TEXT,          -- plain | html | none
+    n_att INTEGER,
+    size INTEGER,
+    mbox_offset INTEGER,
+    mbox_length INTEGER,
+    mbox_file TEXT,          -- which account's mbox (data/takeout/<conta>.mbox); NULL: all-mail.mbox
+    parse_error TEXT
+);
+CREATE TABLE addresses (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    domain TEXT NOT NULL
+);
+CREATE TABLE message_addresses (
+    message_id INTEGER NOT NULL,
+    address_id INTEGER NOT NULL,
+    role TEXT NOT NULL,      -- from | to | cc | bcc | reply_to
+    name TEXT
+);
+CREATE TABLE message_labels (
+    message_id INTEGER NOT NULL,
+    label TEXT NOT NULL
+);
+CREATE TABLE attachments (
+    message_id INTEGER NOT NULL,
+    filename TEXT,
+    content_type TEXT,
+    size INTEGER
+);
+"""
+
+RAW_INDEXES = """
+CREATE INDEX idx_msg_ts ON messages(ts);
+CREATE INDEX idx_msg_thrid ON messages(gm_thrid);
+CREATE INDEX idx_msg_message_id ON messages(message_id);
+CREATE INDEX idx_ma_address ON message_addresses(address_id, role, message_id);
+CREATE INDEX idx_ma_message ON message_addresses(message_id, role, address_id);
+CREATE INDEX idx_ml_label ON message_labels(label, message_id);
+CREATE INDEX idx_ml_message ON message_labels(message_id);
+CREATE INDEX idx_att_message ON attachments(message_id);
+"""
+
+CURATED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+-- Addresses that belong to the mailbox owner. Keyed by email (not address id)
+-- so the owner's confirmations survive a re-ingest.
+CREATE TABLE IF NOT EXISTS me (
+    email TEXT PRIMARY KEY,
+    source TEXT NOT NULL,        -- seed | sent | name | owner
+    n_sent INTEGER DEFAULT 0,
+    confirmed INTEGER            -- NULL = not reviewed, 1 = mine, 0 = not mine
+);
+-- Non-email identities (phones, messengers, accounts) the owner claimed as his own ("Isto sou eu").
+CREATE TABLE IF NOT EXISTS me_identities (
+    identity_id INTEGER PRIMARY KEY,
+    created_at INTEGER
+);
+
+-- One row per way of reaching someone: an email address, a phone number, a
+-- profile on some platform. Never dropped, so identity ids stay stable.
+CREATE TABLE IF NOT EXISTS identities (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,          -- email | phone | whatsapp | signal | telegram | linkedin | facebook | twitter
+    value TEXT NOT NULL,         -- canonical: lowercased email, E.164 phone, username
+    UNIQUE (kind, value)
+);
+-- The owner's verdict on whether two identities are the same person.
+-- Keyed by identity, so it survives any rebuild.
+CREATE TABLE IF NOT EXISTS link_decisions (
+    a INTEGER NOT NULL,
+    b INTEGER NOT NULL,
+    same INTEGER NOT NULL,       -- 1 = same person, 0 = different people
+    PRIMARY KEY (a, b)
+);
+"""
+
+# Filled by `contacts import`; each importer replaces only its own origin.
+CARD_TABLES = ("cards", "card_identities")
+CARD_SCHEMA = """
+CREATE TABLE cards (
+    id INTEGER PRIMARY KEY,
+    origin TEXT NOT NULL,        -- agenda | signal | whatsapp | ...
+    source TEXT NOT NULL,        -- which file the entry came from
+    name TEXT, given TEXT, family TEXT, nickname TEXT,
+    org TEXT, title TEXT, note TEXT, birthday TEXT,
+    categories TEXT,             -- JSON array
+    city TEXT, country TEXT
+);
+CREATE TABLE card_identities (
+    card_id INTEGER NOT NULL,
+    identity_id INTEGER NOT NULL,
+    types TEXT,                  -- e.g. "cell", "home,work"
+    raw TEXT                     -- as written in the address book
+);
+CREATE INDEX idx_ci_card ON card_identities(card_id);
+CREATE INDEX idx_ci_identity ON card_identities(identity_id);
+"""
+
+# Conversations from messengers and social networks, one shape for every source.
+# Each importer replaces only its own source's rows.
+CHAT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_threads (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,        -- signal | whatsapp | instagram | facebook
+    ext_id TEXT,
+    title TEXT,
+    is_group INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_members (
+    thread_id INTEGER NOT NULL,
+    identity_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL,
+    ts INTEGER,                  -- UTC epoch seconds
+    sender_id INTEGER,           -- identity; NULL when written by the owner
+    from_me INTEGER NOT NULL,
+    kind TEXT NOT NULL,          -- text | media | sticker | call | contact | deleted | other
+    text TEXT,
+    n_att INTEGER DEFAULT 0,
+    n_reactions INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cm_thread ON chat_messages(thread_id, ts);
+CREATE INDEX IF NOT EXISTS idx_cmem_thread ON chat_members(thread_id);
+CREATE INDEX IF NOT EXISTS idx_cmem_identity ON chat_members(identity_id);
+"""
+
+# Weak signals of a relationship on social networks: likes, comments, mentions,
+# follows, friendships, photo tags. Each importer replaces only its own source's rows.
+SOCIAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS social_events (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,        -- facebook | twitter | linkedin | signal | whatsapp ...
+    kind TEXT NOT NULL,          -- friend | follow | follower | like | comment | mention | reply |
+                                 -- retweet | tag | event | poke | endorsement |
+                                 -- block | mute (owner -> them) | not_registered (left Signal)
+    ts INTEGER,                  -- UTC epoch; NULL when the export has no date
+    identity_id INTEGER NOT NULL,-- the other person
+    direction TEXT NOT NULL,     -- out (owner -> them) | in (them -> owner) | mutual
+    automated INTEGER NOT NULL DEFAULT 0,  -- 1 = made by a bot or app, not by the owner
+    ext_ref TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_social_identity ON social_events(identity_id);
+CREATE INDEX IF NOT EXISTS idx_social_source ON social_events(source, kind);
+"""
+
+# Which stable id each identity's person had: a rebuilt person inherits the uid most of
+# its identities carried, so links, notes and campaign entries keep pointing at them.
+REGISTRY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS person_registry (
+    identity_id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_registry_uid ON person_registry(uid);
+"""
+
+# Rebuilt by `contacts people`.
+PEOPLE_TABLES = ("people", "person_identities", "person_cards")
+PEOPLE_SCHEMA = """
+CREATE TABLE people (
+    id INTEGER PRIMARY KEY,      -- valid within one build only; use uid across builds
+    uid TEXT,                    -- stable across rebuilds (see person_registry)
+    name TEXT,
+    is_me INTEGER NOT NULL DEFAULT 0,
+    n_emails INTEGER, n_phones INTEGER, n_cards INTEGER,
+    in_agenda INTEGER NOT NULL DEFAULT 0,
+    merged_by TEXT,              -- weakest evidence used: card | name | approx | NULL (single identity)
+    n_in_personal INTEGER, n_out INTEGER, n_out_small INTEGER, n_out_direct INTEGER,
+    first_ts INTEGER, last_ts INTEGER,
+    chat_in INTEGER NOT NULL DEFAULT 0,      -- one-to-one chat messages they wrote
+    chat_out INTEGER NOT NULL DEFAULT 0,     -- one-to-one chat messages the owner wrote
+    chat_first_ts INTEGER, chat_last_ts INTEGER,
+    n_groups INTEGER NOT NULL DEFAULT 0,     -- group chats shared with the owner
+    kind TEXT NOT NULL DEFAULT 'pessoa',     -- pessoa | organizacao | outro (kinds.py decides)
+    kind_by TEXT                             -- who said so: dono | modelo | regra:... | NULL (default)
+);
+CREATE TABLE person_identities (
+    person_id INTEGER NOT NULL,
+    identity_id INTEGER NOT NULL
+);
+CREATE TABLE person_cards (
+    person_id INTEGER NOT NULL,
+    card_id INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_people_uid ON people(uid);
+CREATE INDEX idx_pi_person ON person_identities(person_id);
+CREATE INDEX idx_pi_identity ON person_identities(identity_id);
+CREATE INDEX idx_pc_person ON person_cards(person_id);
+"""
+
+
+_CORE_SCHEMAS = (CURATED_SCHEMA, CHAT_SCHEMA, SOCIAL_SCHEMA, REGISTRY_SCHEMA)
+_CORE_OBJECTS = frozenset(
+    m.group(1)
+    for schema in _CORE_SCHEMAS
+    for m in re.finditer(r"CREATE\s+(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)", schema)
+)
+_init_lock = threading.Lock()
+_initialized: dict[str, tuple[int, int, int]] = {}  # resolved path -> (dev, ino, schema_version)
+
+
+def _db_signature(db_path: Path, con: sqlite3.Connection) -> tuple[int, int, int] | None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    sv = con.execute("PRAGMA schema_version").fetchone()[0]
+    if not sv:
+        return None
+    return (st.st_dev, st.st_ino, sv)
+
+
+def invalidate_init_cache(con: sqlite3.Connection | None = None) -> None:
+    """Drop cached schema-initialization state for `con`'s database (or all databases)."""
+    key = None
+    if con is not None:
+        try:
+            for _, name, file in con.execute("PRAGMA database_list"):
+                if name == "main" and file:
+                    key = str(Path(file).resolve())
+                    break
+        except sqlite3.Error:
+            key = None
+    with _init_lock:
+        if key is None:
+            _initialized.clear()
+        else:
+            _initialized.pop(key, None)
+
+
+def _init_schema(con: sqlite3.Connection) -> None:
+    mode = (con.execute("PRAGMA journal_mode").fetchone() or ("",))[0].lower()
+    if mode != "wal":
+        con.execute("PRAGMA journal_mode=WAL")
+    existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
+    if not _CORE_OBJECTS <= existing:
+        for schema in _CORE_SCHEMAS:
+            con.executescript(schema)
+        existing |= _CORE_OBJECTS
+    if "people" in existing and not any(
+            r[1] == "kind" for r in con.execute("PRAGMA table_info(people)")):
+        from . import kinds  # people built before kinds existed: person or organisation, once
+
+        kinds.ensure(con)
+
+
+def _owner_only(*folders) -> None:
+    """chmod 0700 the private folders created before the umask (contacts/__init__.py) was
+    set: data/ and sources/ hold the owner's whole history. Best effort: a folder that is
+    not his, or a read-only file system, is left as it is."""
+    for folder in folders:
+        try:
+            if folder.is_dir() and folder.stat().st_mode & 0o077:
+                folder.chmod(0o700)
+        except OSError:
+            pass
+
+
+def connect(web: bool = False) -> sqlite3.Connection:
+    db_path = Path(DB)
+    DATA.mkdir(parents=True, exist_ok=True)
+    is_memory = str(db_path) == ":memory:"
+    if not is_memory:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved = None if is_memory else db_path.resolve()
+    if resolved is not None and resolved.parent == DATA.resolve():  # the real data, not a database elsewhere (a test, a copy)
+        _owner_only(DATA, SOURCES)
+    # Several jobs may write at once. The web waits less than a batch job, but long enough
+    # for a click made during "Aplicar" (a rebuild holds the write lock about a minute) to
+    # land when the rebuild commits, instead of failing as "base ocupada".
+    con = sqlite3.connect(db_path, timeout=WEB_WAIT if web else 300)
+    try:
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute(f"PRAGMA cache_size={-64000 if web else -1000000}")  # ~64 MB on web, ~1 GB for batch jobs
+        con.execute("PRAGMA temp_store=MEMORY")
+        key = str(resolved) if resolved is not None else None
+        if key is not None:
+            sig = _db_signature(resolved, con)
+            if sig is not None:
+                with _init_lock:
+                    if _initialized.get(key) == sig:
+                        return con
+        with _init_lock:
+            if key is not None:
+                sig = _db_signature(resolved, con)
+                if sig is not None and _initialized.get(key) == sig:
+                    return con
+            _init_schema(con)
+            if key is not None:
+                sig = _db_signature(resolved, con)
+                if sig is not None:
+                    _initialized[key] = sig
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
+def stage_raw(con: sqlite3.Connection) -> None:
+    """Empty staging copies of the raw tables (`messages_new`...) for an ingest to fill,
+    dropping what an interrupted run left. The raw tables stay as they are, for every
+    reader, until swap_raw replaces them."""
+    invalidate_init_cache(con)
+    for table in RAW_TABLES:
+        con.execute(f"DROP TABLE IF EXISTS {table}{STAGED}")
+    ddl(con, re.sub(r"CREATE TABLE (\w+) \(", rf"CREATE TABLE \1{STAGED} (", RAW_SCHEMA))
+    con.commit()
+
+
+def analyze(con: sqlite3.Connection) -> None:
+    """Fresh planner statistics. A table dropped and made again loses its own, and without
+    them SQLite can pick a plan that walks every message once per address (minutes instead of
+    a second). The whole tables, not a sample: a sample misled the planner on a real archive."""
+    con.execute("PRAGMA analysis_limit = 0")
+    con.execute("ANALYZE")
+
+
+def swap_raw(con: sqlite3.Connection, **meta) -> None:
+    """Put the staged raw tables in place of the old ones, index them and set `meta`, in one
+    transaction: readers see the old mailbox or the new one, never half of it."""
+    invalidate_init_cache(con)
+    if not con.in_transaction:  # sqlite3 opens transactions only before DML: DROP would autocommit
+        con.execute("BEGIN")
+    for table in RAW_TABLES:
+        con.execute(f"DROP TABLE IF EXISTS {table}")
+    for table in RAW_TABLES:
+        con.execute(f"ALTER TABLE {table}{STAGED} RENAME TO {table}")
+    ddl(con, RAW_INDEXES)
+    analyze(con)
+    for key, value in meta.items():
+        set_meta(con, key, value)
+    con.commit()
+
+
+def reset(con: sqlite3.Connection, tables: tuple[str, ...], schema: str) -> None:
+    """Drop and recreate tables inside the open transaction: readers keep seeing the old
+    rows until the rebuild commits, and an interrupted rebuild rolls back to them."""
+    invalidate_init_cache(con)
+    if not con.in_transaction:  # sqlite3 opens transactions only before DML: DROP would autocommit
+        con.execute("BEGIN")
+    for table in tables:
+        con.execute(f"DROP TABLE IF EXISTS {table}")
+    ddl(con, schema)
+
+
+def identity_id(con: sqlite3.Connection, kind: str, value: str) -> int:
+    con.execute("INSERT OR IGNORE INTO identities(kind, value) VALUES (?, ?)", (kind, value))
+    return con.execute(
+        "SELECT id FROM identities WHERE kind = ? AND value = ?", (kind, value)
+    ).fetchone()[0]
+
+
+def ddl(con: sqlite3.Connection, script: str) -> None:
+    """Run a schema script one statement at a time, inside the open transaction.
+
+    executescript() COMMITs first: an importer that had already deleted its old rows
+    would make the deletion final before a single new row is in, and an interruption
+    would leave the source empty. Run this way, the clear and the rebuild stay one
+    transaction that either lands whole or rolls back to the previous import."""
+    parts = script.split(";")
+    stmt = ""
+    for n, part in enumerate(parts):
+        stmt += part + (";" if n < len(parts) - 1 else "")
+        if sqlite3.complete_statement(stmt):  # a ';' inside a comment or a string does not end it
+            con.execute(stmt)
+            stmt = ""
+    if stmt.strip():
+        con.execute(stmt)  # a last statement without ';' (or only a trailing comment)
+
+
+def clear_cards(con: sqlite3.Connection, origin: str) -> None:
+    """Drop one origin's address-book entries, creating the tables on first use."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cards'").fetchone():
+        ddl(con, CARD_SCHEMA)
+    con.execute("DELETE FROM card_identities WHERE card_id IN (SELECT id FROM cards WHERE origin = ?)", (origin,))
+    con.execute("DELETE FROM cards WHERE origin = ?", (origin,))
+
+
+def clear_chats(con: sqlite3.Connection, source: str) -> None:
+    threads = "SELECT id FROM chat_threads WHERE source = ?"
+    con.execute(f"DELETE FROM chat_messages WHERE thread_id IN ({threads})", (source,))
+    con.execute(f"DELETE FROM chat_members WHERE thread_id IN ({threads})", (source,))
+    con.execute("DELETE FROM chat_threads WHERE source = ?", (source,))
+
+
+def clear_social(con: sqlite3.Connection, source: str) -> None:
+    ddl(con, SOCIAL_SCHEMA)  # never executescript here: it would commit the clears before it
+    con.execute("DELETE FROM social_events WHERE source = ?", (source,))
+
+
+def add_card(con: sqlite3.Connection, origin: str, source: str, identities, **fields) -> int:
+    """Insert an address-book-like entry: identities known to belong together.
+    `identities` is an iterable of (kind, value, types, raw)."""
+    columns = ["origin", "source", *fields]
+    cur = con.execute(
+        f"INSERT INTO cards({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+        (origin, source, *fields.values()),
+    )
+    seen = set()
+    for kind, value, types, raw in identities:
+        if (kind, value) not in seen:
+            seen.add((kind, value))
+            con.execute(
+                "INSERT INTO card_identities VALUES (?, ?, ?, ?)",
+                (cur.lastrowid, identity_id(con, kind, value), types, raw),
+            )
+    return cur.lastrowid
+
+
+def set_meta(con: sqlite3.Connection, key: str, value) -> None:
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, str(value)))
+
+
+def get_meta(con: sqlite3.Connection, key: str, default=None):
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else default

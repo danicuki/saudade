@@ -1,0 +1,1970 @@
+"""The web interface on an invented database (tests/demo.py): every endpoint, the owner's
+actions, the campaign flow with the model replaced by a stub, and the safety checks
+(127.0.0.1 only, Origin and JSON on POST, nothing loaded from outside)."""
+
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "contacts" / "web" / "static"
+KEYS: dict[str, str] = {}   # base URL -> that server's key
+
+
+def start_server():
+    from contacts.web import server
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    KEYS[base] = srv.key
+    return srv, base
+
+
+@pytest.fixture(scope="module")
+def base(tmp_path_factory):
+    import demo
+    from contacts import db, paths
+
+    keep = (db.DB, paths.DB)
+    path = tmp_path_factory.mktemp("web") / "demo.db"
+    demo.generate(path, n_people=160, quiet=True)
+    srv, url = start_server()
+    yield url
+    srv.shutdown()
+    srv.server_close()
+    db.DB, paths.DB = keep
+
+
+def call(base, path, body=None, origin=True, ctype="application/json", host=None, key=True, lang=None):
+    """A request as the page makes it: with the key's cookie (key=False: none; a string: that cookie)."""
+    headers = {"Accept": "application/json"}
+    if key:
+        port = base.rsplit(":", 1)[1]
+        headers["Cookie"] = f"contatos_{port}={KEYS[base] if key is True else key}"
+    if lang:
+        headers["X-Contatos-Lang"] = lang
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = ctype
+        if origin:
+            headers["Origin"] = base if origin is True else origin
+    if host:
+        headers["Host"] = host
+    request = urllib.request.Request(base + path, data=data, headers=headers, method="POST" if body is not None else "GET")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+            return response.status, dict(response.headers), (json.loads(raw) if "json" in response.headers["Content-Type"] else raw)
+    except urllib.error.HTTPError as err:
+        return err.code, dict(err.headers), json.loads(err.read() or b"{}")
+
+
+def get(base, path):
+    status, _, payload = call(base, path)
+    assert status == 200, (path, payload)
+    return payload
+
+
+def wait(base, job_id):
+    for _ in range(200):
+        job = get(base, f"/api/jobs/{job_id}")
+        if job["status"] != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_page_and_static_files(base):
+    status, headers, page = call(base, "/")
+    assert status == 200 and b'type="module"' in page
+    assert "default-src 'none'" in headers["Content-Security-Policy"]
+    assert headers["Referrer-Policy"] == "no-referrer"
+    for name in ("app.js", "lib.js", "charts.js", "styles.css", "views/person.js", "views/map.js", "icon.svg"):
+        status, headers, _ = call(base, f"/static/{name}")
+        assert status == 200, name
+    assert call(base, "/static/app.js")[1]["Content-Type"].startswith("text/javascript")
+    assert call(base, "/static/../server.py")[0] == 404
+    assert call(base, "/nada")[0] == 404
+
+
+def test_nothing_is_loaded_from_outside():
+    loads = re.compile(r"""(src|href)\s*=\s*["']https?:|url\(\s*["']?https?:|@import|from\s+["']https?:|fetch\(\s*["']https?:""")
+    for file in STATIC.rglob("*"):
+        if file.suffix in (".html", ".js", ".css", ".svg"):
+            assert not loads.search(file.read_text()), file.name
+
+
+def test_read_endpoints(base):
+    home = get(base, "/api/home")
+    assert home["people"]["total"] > 100 and home["people"]["ranked"] > 50
+    assert {s["key"] for s in home["sources"]} >= {"gmail", "whatsapp", "signal", "facebook", "twitter"}
+    assert home["matches"]["available"] and home["campaigns"]["available"]
+    meta = get(base, "/api/meta")
+    assert meta["roles"][0]["tag"] == "familia" and meta["topics"]
+    assert get(base, "/api/sources")["identities"]
+    points = get(base, "/api/map")["points"]
+    assert len(points) == home["people"]["ranked"] - len([1 for p in points if p[5] == "nao_pessoa"])
+    page = get(base, "/api/people?size=10")
+    assert page["total"] == home["people"]["total"] and len(page["rows"]) == 10
+    row = page["rows"][0]
+    assert set(row) >= {"uid", "name", "today", "peak", "peak_year", "last", "roles", "channels", "email_status", "circle"}
+    for query in ("q=a", "role=familia", "role=sem_papel", "channel=signal", "email=dead", "email=none", "sort=name&dir=asc",
+                  "sort=last", "sort=peak", "circle=fora", "page=2&size=20"):
+        assert "rows" in get(base, f"/api/people?{query}"), query
+    counts = get(base, "/api/review/counts")
+    assert counts["matches"] >= 0 and counts["roles"] >= 0
+    assert "items" in get(base, "/api/review/roles")
+
+
+def test_email_filter_uses_the_best_address(base):
+    for status in ("active", "valid", "stale", "dead", "none"):
+        rows = get(base, f"/api/people?email={status}&size=200")["rows"]
+        assert all(r["email_status"] == status for r in rows), status
+    assert get(base, "/api/people?email=active&size=1")["total"] > 0
+
+
+def test_circles_agree_between_home_and_list(base):
+    home = get(base, "/api/home")["people"]
+    for circle in ("proximos", "presentes", "passado", "distantes"):
+        assert get(base, f"/api/people?circle={circle}&size=1")["total"] == home[circle], circle
+
+
+def test_dossier_follows_the_contract(base):
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    d = get(base, f"/api/person/{uid}")
+    for key in ("uid", "name", "aliases", "identities", "facts", "closeness", "timeline", "roles", "owner_said", "groups",
+                "mutual", "topics", "story", "social", "reach", "merge", "web"):
+        assert key in d, key
+    assert d["timeline"] and {"year", "email"} <= set(d["timeline"][0])
+    assert call(base, "/api/person/pnaoexiste")[0] == 404
+
+
+def test_basic_dossier_when_the_module_is_missing(base, monkeypatch):
+    from contacts.web import data
+
+    real = data.optional
+    monkeypatch.setattr(data, "optional", lambda name: None if name in ("dossier", "resolve", "campaigns") else real(name))
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    d = get(base, f"/api/person/{uid}")
+    assert d["web"]["partial"] and d["identities"] and d["timeline"]
+    # WhatsApp is a channel by default: a number WhatsApp gave opens on wa.me.
+    on_whatsapp = [i["value"] for i in d["identities"] if i["kind"] == "phone" and "whatsapp" in i["sources"]]
+    offered = [r for r in d["reach"] if r["channel"] == "whatsapp"]
+    assert [r["value"] for r in offered] == on_whatsapp
+    assert all(r["link"] == "https://wa.me/" + re.sub(r"\D", "", r["value"]) for r in offered)
+    assert not any(r["channel"] == "facebook" for r in d["reach"])  # an exported Facebook identity has no link
+    assert get(base, "/api/review/matches") == {"available": False}
+    assert get(base, "/api/campaigns") == {"available": False}
+    assert get(base, "/api/home")["matches"]["available"] is False
+
+
+def test_owner_roles_note_and_not_person(base):
+    from contacts import db
+
+    rows = get(base, "/api/people?circle=ranking&size=40")["rows"]
+    uid = next(r["uid"] for r in rows if not any(x["source"] == "owner" for x in r["roles"]))
+    status, _, r = call(base, f"/api/person/{uid}/roles", {"roles": {"amigo": "atual", "socio": "passado"}})
+    assert status == 200 and r["owner_said"]["roles"] == {"amigo": "atual", "socio": "passado"}
+    assert r["owner_said"]["relation"] == "amigo"
+    assert call(base, f"/api/person/{uid}/roles", {"roles": {"amigo": "sempre"}})[0] == 400
+    assert call(base, f"/api/person/{uid}/roles", {"roles": {"chefe": "atual"}})[0] == 400
+
+    con = db.connect()
+    anchor, roles = con.execute(
+        "SELECT o.anchor, o.roles FROM profile_overrides o JOIN person_identities pi ON pi.identity_id = o.anchor"
+        " JOIN people p ON p.id = pi.person_id WHERE p.uid = ?", (uid,)).fetchone()
+    assert json.loads(roles) == {"amigo": "atual", "socio": "passado"}
+    # A role from the older CLI vocabulary is kept when the page rewrites the roles.
+    con.execute("UPDATE profile_overrides SET roles = ? WHERE anchor = ?",
+                (json.dumps({"amigo": "atual", "colega_de_estudo": "passado"}), anchor))
+    con.commit()
+    call(base, f"/api/person/{uid}/roles", {"roles": {"familia": "atual"}})
+    assert json.loads(con.execute("SELECT roles FROM profile_overrides WHERE anchor = ?", (anchor,)).fetchone()[0]) == \
+        {"familia": "atual", "colega_de_estudo": "passado"}
+    con.close()
+
+    status, _, r = call(base, f"/api/person/{uid}/note", {"note": "  conhecemos no vôlei  "})
+    assert r["owner_said"]["note"] == "conhecemos no vôlei"
+    assert get(base, f"/api/person/{uid}")["web"]["owner_said"]["note"] == "conhecemos no vôlei"
+
+    on_map = lambda: uid in {p[0] for p in get(base, "/api/map")["points"]}  # noqa: E731
+    assert on_map()
+    status, _, r = call(base, f"/api/person/{uid}/not-person", {"value": True})
+    assert r["not_person"] and not on_map()
+    status, _, r = call(base, f"/api/person/{uid}/not-person", {"value": False})
+    assert not r["not_person"] and on_map()
+    assert r["owner_said"]["roles"] == {"familia": "atual", "colega_de_estudo": "passado"}
+
+
+def test_colega_and_negocios_are_roles_the_owner_sets(base):
+    """"colega" (worked with him, not for him) and "negocios" (a client, a partner, an investor)
+    sit next to "equipe" in the page's roles: listed with their labels, saved, shown, filtered.
+    The older CLI's "colega_de_trabalho" and "cliente" read as them; an "equipe" stays "equipe"."""
+    from contacts import db
+
+    meta = {r["tag"]: r["label"] for r in get(base, "/api/meta")["roles"]}
+    assert meta["colega"] == "colega" and meta["negocios"] == "relação de negócios" and meta["equipe"] == "equipe"
+    rows = get(base, "/api/people?circle=ranking&size=60")["rows"]
+    free = [r["uid"] for r in rows if not any(x["source"] == "owner" for x in r["roles"])]
+    uid, other, third = free[-1], free[-2], free[-3]
+    status, _, r = call(base, f"/api/person/{uid}/roles", {"roles": {"colega": "passado", "negocios": "atual"}})
+    assert status == 200 and r["owner_said"]["roles"] == {"colega": "passado", "negocios": "atual"}
+    assert {(x["tag"], x["label"], x["when"]) for x in r["roles"]} == {
+        ("colega", "colega", "passado"), ("negocios", "relação de negócios", "hoje")}
+    assert r["owner_said"]["relation"] == "negocios"                   # the present role first
+    assert uid in uids(base, "/api/people?role=colega&size=500") and uid in uids(base, "/api/people?role=negocios&size=500")
+
+    con = db.connect()
+    anchor = lambda u: con.execute(  # noqa: E731
+        "SELECT MIN(pi.identity_id) FROM person_identities pi JOIN people p ON p.id = pi.person_id WHERE p.uid = ?"
+        " AND NOT EXISTS (SELECT 1 FROM person_identities o WHERE o.identity_id = pi.identity_id"
+        " AND o.person_id != pi.person_id)", (u,)).fetchone()[0]
+    con.execute("INSERT OR REPLACE INTO profile_overrides(anchor, roles) VALUES (?, ?)",
+                (anchor(other), json.dumps({"colega_de_trabalho": "atual", "cliente": "passado"})))
+    con.execute("INSERT OR REPLACE INTO profile_overrides(anchor, roles) VALUES (?, ?)",
+                (anchor(third), json.dumps({"equipe": "passado"})))
+    con.commit()
+    con.close()
+    d = get(base, f"/api/person/{other}")
+    assert d["web"]["owner_said"]["roles"] == {"colega": "atual", "negocios": "passado"}
+    assert {(x["tag"], x["source"]) for x in d["roles"]} == {("colega", "owner"), ("negocios", "owner")}
+    assert get(base, f"/api/person/{third}")["web"]["owner_said"]["roles"] == {"equipe": "passado"}
+
+
+def test_do_not_contact(base):
+    from contacts import db
+
+    pid, uid, ids = _person(base, 5, "(SELECT COUNT(*) FROM person_identities WHERE person_id = p.id) >= 2"
+                                     " AND NOT EXISTS (SELECT 1 FROM do_not_contact d JOIN person_identities pi"
+                                     " ON pi.identity_id = d.identity_id WHERE pi.person_id = p.id)")
+    status, _, r = call(base, f"/api/person/{uid}/dnc", {"value": True})
+    assert status == 200 and r["dnc"] is True
+    assert get(base, f"/api/person/{uid}")["web"]["dnc"] is True
+    assert call(base, f"/api/person/{uid}/dnc", {"value": False})[2]["dnc"] is False
+
+    # Existing original reason is preserved when marked again (and carried over to new identities),
+    # and Undo after removal restores each identity's exact original reason.
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO do_not_contact(identity_id, reason, uid, created_at) VALUES (?, 'ex-colega', ?, 100)",
+                    (ids[0], uid))
+        con.commit()
+
+        # Re-marking via batch DNC preserves 'ex-colega' on ids[0] and carries it over to ids[1+].
+        status, _, marked = call(base, "/api/people/batch", {"uids": [uid], "action": "dnc", "value": True})
+        assert status == 200 and marked["count"] == 1
+        reasons = dict(con.execute(
+            "SELECT identity_id, reason FROM do_not_contact WHERE identity_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ))
+        assert reasons[ids[0]] == "ex-colega" and reasons[ids[1]] == "ex-colega"
+
+        # Undo of that mark restores ONLY the original single row with 'ex-colega'.
+        assert call(base, "/api/people/batch-undo", {"undo": marked["undo"]})[0] == 200
+        reasons = dict(con.execute(
+            "SELECT identity_id, reason FROM do_not_contact WHERE identity_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ))
+        assert reasons == {ids[0]: "ex-colega"}
+
+        # Different original reasons per identity: removing then undoing restores every exact reason.
+        con.execute("INSERT INTO do_not_contact(identity_id, reason, uid, created_at) VALUES (?, 'pedido dele', ?, 200)",
+                    (ids[1], uid))
+        con.commit()
+        status, _, removed = call(base, "/api/people/batch", {"uids": [uid], "action": "dnc", "value": False})
+        assert status == 200 and not con.execute(
+            "SELECT 1 FROM do_not_contact WHERE identity_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ).fetchone()
+        assert call(base, "/api/people/batch-undo", {"undo": removed["undo"]})[0] == 200
+        reasons = dict(con.execute(
+            "SELECT identity_id, reason FROM do_not_contact WHERE identity_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ))
+        assert reasons == {ids[0]: "ex-colega", ids[1]: "pedido dele"}
+
+        # Single-person /api/person/<uid>/dnc also preserves reason when re-marked and returns undo.
+        status, _, single_off = call(base, f"/api/person/{uid}/dnc", {"value": False})
+        assert status == 200 and single_off["dnc"] is False and single_off["undo"]
+        assert call(base, "/api/people/batch-undo", {"undo": single_off["undo"]})[0] == 200
+        reasons = dict(con.execute(
+            "SELECT identity_id, reason FROM do_not_contact WHERE identity_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ))
+        assert reasons == {ids[0]: "ex-colega", ids[1]: "pedido dele"}
+    finally:
+        call(base, f"/api/person/{uid}/dnc", {"value": False})
+        con.close()
+
+
+def uids(base, path):
+    return {r["uid"] for r in get(base, path)["rows"]}
+
+
+def test_owner_no_drops_the_model_roles_everywhere(base):
+    """The owner's "não" on a model role is kept: the role shows on no screen (tags.effective_roles)."""
+    rows = get(base, "/api/people?circle=ranking&size=300")["rows"]
+    guessed = [r for r in rows if r["roles"] and all(x["source"] == "model" for x in r["roles"])
+               and not r["not_person"]]
+    a, b = guessed[-1], guessed[-2]
+    tag = a["roles"][0]["tag"]
+    assert a["uid"] in uids(base, f"/api/people?role={tag}&size=500")
+
+    # Every role left at "não" and confirmed: none of these roles, for good.
+    status, _, r = call(base, f"/api/person/{a['uid']}/roles", {"roles": {}})
+    assert status == 200 and r["roles"] == [] and r["owner_said"]["none"] is True
+    d = get(base, f"/api/person/{a['uid']}")
+    assert d["roles"] == [] and d["web"]["roles"] == []
+    assert any(m["tag"] == tag for m in d["web"]["model"])   # still shown as the model's guess, next to the owner's "não"
+    assert a["uid"] not in uids(base, f"/api/people?role={tag}&size=500")
+    assert a["uid"] not in uids(base, "/api/people?role=sem_papel&size=500")   # answered: not "sem papel"
+    assert next(p for p in get(base, "/api/map")["points"] if p[0] == a["uid"])[5] is None
+    assert a["uid"] not in {i["uid"] for i in get(base, "/api/review/roles?limit=200")["items"]}
+    row = next(r for r in get(base, "/api/people?circle=ranking&size=300")["rows"] if r["uid"] == a["uid"])
+    assert row["roles"] == [] and row["main_role"] is None
+
+    # Naming other roles: exactly those; the model's guess is gone from the list, the filter and the map.
+    tag_b = b["roles"][0]["tag"]
+    other = "amigo" if tag_b != "amigo" else "familia"
+    r = call(base, f"/api/person/{b['uid']}/roles", {"roles": {other: "atual"}})[2]
+    assert [(x["tag"], x["source"]) for x in r["roles"]] == [(other, "owner")]
+    assert b["uid"] not in uids(base, f"/api/people?role={tag_b}&size=500")
+    assert b["uid"] in uids(base, f"/api/people?role={other}&size=500")
+    assert next(p for p in get(base, "/api/map")["points"] if p[0] == b["uid"])[5] == other
+
+    # Taking the word back: the model decides again.
+    r = call(base, f"/api/person/{a['uid']}/roles", {"reset": True})[2]
+    assert not r["owner_said"]["roles"] and not r["owner_said"]["none"]
+    assert any(x["tag"] == tag and x["source"] == "model" for x in r["roles"])
+    assert a["uid"] in uids(base, f"/api/people?role={tag}&size=500")
+
+
+def test_a_save_speaks_for_every_identity_of_the_person(base):
+    """After merges a person can carry the owner's word on several identities: a save replaces all of it."""
+    from contacts import db
+
+    con = db.connect()
+    pid, uid = con.execute(
+        "SELECT p.id, p.uid FROM people p JOIN closeness c ON c.person_id = p.id WHERE p.is_me = 0"
+        " AND (SELECT COUNT(*) FROM person_identities WHERE person_id = p.id) >= 2"
+        " AND NOT EXISTS (SELECT 1 FROM profile_overrides o JOIN person_identities pi ON pi.identity_id = o.anchor"
+        "                 WHERE pi.person_id = p.id) ORDER BY c.today LIMIT 1").fetchone()
+    first, second = [r[0] for r in con.execute(
+        "SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY identity_id LIMIT 2", (pid,))]
+    con.execute("INSERT INTO profile_overrides(anchor, relation, roles, note) VALUES (?, NULL, NULL, 'nota um')", (first,))
+    con.execute("INSERT INTO profile_overrides(anchor, relation, roles, note) VALUES (?, 'socio', ?, 'nota dois')",
+                (second, json.dumps({"socio": "atual"})))
+    con.commit()
+    con.close()
+    assert [x["tag"] for x in get(base, f"/api/person/{uid}")["roles"]] == ["socio"]
+    r = call(base, f"/api/person/{uid}/roles", {"roles": {"familia": "atual"}})[2]
+    assert [(x["tag"], x["source"]) for x in r["roles"]] == [("familia", "owner")]
+    assert r["owner_said"]["note"] == "nota um · nota dois"
+    r = call(base, f"/api/person/{uid}/note", {"note": "uma nota só"})[2]
+    assert r["owner_said"]["note"] == "uma nota só"
+    r = call(base, f"/api/person/{uid}/not-person", {"value": False})[2]
+    assert [x["tag"] for x in r["roles"]] == ["familia"]
+
+
+def test_role_review_asks_until_the_owner_names_roles(base):
+    items = get(base, "/api/review/roles?limit=200")["items"]
+    uid = items[-1]["uid"]
+    call(base, f"/api/person/{uid}/note", {"note": "só uma nota"})
+    assert uid in {i["uid"] for i in get(base, "/api/review/roles?limit=200")["items"]}  # a note does not answer
+    call(base, f"/api/person/{uid}/roles", {"roles": {}})
+    assert uid not in {i["uid"] for i in get(base, "/api/review/roles?limit=200")["items"]}
+
+
+def test_phone_search_accepts_formatted_numbers(base):
+    from urllib.parse import quote
+
+    from contacts import db
+
+    con = db.connect()
+    uid, value = con.execute(
+        "SELECT p.uid, i.value FROM identities i JOIN person_identities pi ON pi.identity_id = i.id"
+        " JOIN people p ON p.id = pi.person_id WHERE i.kind = 'phone' AND i.value LIKE '+55__9________'"
+        " AND p.is_me = 0 ORDER BY i.id LIMIT 1").fetchone()
+    con.close()
+    dd, rest = value[3:5], value[5:]
+    for typed in (f"({dd}) {rest[:5]}-{rest[5:]}", f"+55 {dd} {rest[:5]}-{rest[5:]}", f"+55 ({dd}) {rest[:5]}-{rest[5:]}",
+                  f"{dd} {rest}", f"0{dd} {rest}", f"{rest[:5]}-{rest[5:]}", value[1:], value):
+        assert uid in uids(base, f"/api/people?q={quote(typed)}&size=100"), typed
+    assert get(base, f"/api/people?q={quote('(99) 00000-0001')}")["total"] == 0
+
+
+def test_sources_count_people_not_accounts(base):
+    """A follow-only account never became a person: the Sources screen does not count it."""
+    from contacts import db
+
+    con = db.connect()
+    before = next(s for s in get(base, "/api/sources")["sources"] if s["key"] == "twitter")
+    for n in range(5):
+        iid = db.identity_id(con, "twitter", f"seguidor_inventado_{n}")
+        con.execute("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                    " VALUES ('twitter', 'follower', 1600000000, ?, 'in', 0)", (iid,))
+    con.commit()
+    accounts = con.execute("SELECT COUNT(DISTINCT identity_id) FROM social_events WHERE source = 'twitter'").fetchone()[0]
+    con.close()
+    after = next(s for s in get(base, "/api/sources")["sources"] if s["key"] == "twitter")
+    assert after["social_events"] == before["social_events"] + 5
+    assert 0 < after["people"] == before["people"] < accounts
+
+
+def test_split_identities_from_the_dossier(base, monkeypatch):
+    """The dossier can undo a weak merge (resolve.split), instead of sending the owner to a screen
+    that never shows the pair."""
+    from contacts import db, resolve
+
+    con = db.connect()
+    uid = con.execute(
+        "SELECT p.uid FROM people p WHERE p.is_me = 0 AND (SELECT COUNT(*) FROM person_identities WHERE person_id = p.id) >= 3"
+        " ORDER BY p.id LIMIT 1").fetchone()[0]
+    ids = {(k, v): i for i, k, v in con.execute(
+        "SELECT i.id, i.kind, i.value FROM identities i JOIN person_identities pi ON pi.identity_id = i.id"
+        " JOIN people p ON p.id = pi.person_id WHERE p.uid = ?", (uid,))}
+    con.close()
+    calls = []
+
+    def split(con, person_uid, identity_ids):
+        calls.append((person_uid, list(identity_ids)))
+        return {"uids": [person_uid, "pnova"], "person_id": 1}
+
+    monkeypatch.setattr(resolve, "split", split, raising=False)
+    d = get(base, f"/api/person/{uid}")
+    assert d["web"]["can_split"] is True
+    one = {"kind": d["identities"][0]["kind"], "value": d["identities"][0]["value"]}
+    status, _, r = call(base, f"/api/person/{uid}/split", {"identities": [one]})
+    assert status == 200 and r["ok"] and r["n"] == 1 and "person_id" not in r
+    assert calls == [(uid, [ids[(one["kind"], one["value"])]])]
+    everything = [{"kind": k, "value": v} for k, v in ids]
+    assert call(base, f"/api/person/{uid}/split", {"identities": everything})[0] == 400   # someone must stay
+    assert call(base, f"/api/person/{uid}/split", {"identities": [{"kind": "email", "value": "x@outra.example"}]})[0] == 400
+    assert call(base, f"/api/person/{uid}/split", {"identities": []})[0] == 400
+    assert call(base, f"/api/person/{uid}/split", {"identities": "tudo"})[0] == 400
+    assert call(base, "/api/person/pnaoexiste/split", {"identities": [one]})[0] == 404
+    assert len(calls) == 1
+
+    monkeypatch.delattr(resolve, "split")
+    assert call(base, f"/api/person/{uid}/split", {"identities": [one]})[2] == {"available": False}
+    assert get(base, f"/api/person/{uid}")["web"]["can_split"] is False
+    js = (STATIC / "views" / "person.js").read_text()
+    assert "/split" in js and "#/revisar/duplicatas" not in js   # no more pointing at a screen that cannot split
+
+
+def test_weak_merges_listed_for_review(base, monkeypatch):
+    from contacts import resolve
+
+    monkeypatch.delattr(resolve, "merged_pairs_for_review", raising=False)
+    monkeypatch.delattr(resolve, "merged_pairs_count", raising=False)
+    assert get(base, "/api/review/merged") == {"available": False}
+    assert get(base, "/api/review/counts")["merged"] is None
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    side = lambda iid, kind, value, name: {  # noqa: E731  (resolve._side's shape)
+        "identity_id": iid, "identities": [{"id": iid, "kind": kind, "value": value}],
+        "cards": [{"origin": "agenda", "name": name, "org": "", "title": ""}], "names": [name]}
+    monkeypatch.setattr(resolve, "merged_pairs_for_review", lambda con, limit: [
+        {"key": "7-9", "uid": uid, "name": "Pessoa Inventada", "person_id": 7, "evidence": "name", "ident_a": 7,
+         "ident_b": 9, "closeness": 3.0, "a": side(7, "email", "a@demo.example", "Pessoa Inventada"),
+         "b": side(9, "phone", "+5511900000000", "Pessoa I."), "candidate": None}], raising=False)
+    monkeypatch.setattr(resolve, "merged_pairs_count", lambda con, evidence=None: 1234, raising=False)
+    r = get(base, "/api/review/merged")
+    assert r["available"] and r["items"][0]["uid"] == uid and "person_id" not in json.dumps(r)
+    assert r["items"][0]["a"]["identities"][0]["value"] == "a@demo.example" and r["items"][0]["b"]["names"] == ["Pessoa I."]
+    assert get(base, "/api/review/counts")["merged"] == 1234   # counted, not capped at a page
+    js = (STATIC / "views" / "review.js").read_text()
+    assert "mergedSide(it.a" in js and "data-merged" in js
+
+
+def test_a_weak_merge_is_kept_or_undone_from_the_review(base):
+    from contacts import db
+
+    items = get(base, "/api/review/merged?limit=5")["items"]
+    assert items, "the demo has people joined by name"
+    before = get(base, "/api/review/counts")["merged"]
+    first = items[0]
+    path = f"/api/review/merged/{first['ident_a']}-{first['ident_b']}"
+    assert call(base, path, {"same": "sim"})[0] == 400
+    assert call(base, path, {"same": 1})[0] == 400
+    assert call(base, "/api/review/merged/999998-999999", {"same": True})[0] == 404
+    status, _, r = call(base, path, {"same": True})
+    assert status == 200 and "quando você aplicar" in r["message"] and r["merged"] == before - 1
+    assert first["key"] not in {i["key"] for i in get(base, "/api/review/merged?limit=200")["items"]}
+    con = db.connect()
+    a, b = sorted((first["ident_a"], first["ident_b"]))
+    assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", (a, b)).fetchone() == (1,)
+    con.execute("DELETE FROM link_decisions WHERE a = ? AND b = ?", (a, b))
+    con.commit()
+    con.close()
+
+
+def test_empty_database_gives_empty_screens_not_errors(tmp_path):
+    """Before `contacts people` runs there is no people table: empty screens and 404s, not 500s."""
+    from contacts import db, paths
+
+    keep = (db.DB, paths.DB)
+    db.DB = paths.DB = tmp_path / "vazia.db"
+    srv = None
+    try:
+        db.connect().close()   # the core schema only
+        srv, url = start_server()
+        assert get(url, "/api/people") == {"total": 0, "page": 1, "size": 50, "rows": []}
+        assert get(url, "/api/people?q=ana&role=familia")["total"] == 0
+        assert call(url, "/api/person/pqualquer")[0] == 404
+        assert call(url, "/api/person/pqualquer/note", {"note": "x"})[0] == 404
+        assert call(url, "/api/person/pqualquer/roles", {"roles": {}})[0] == 404
+        for path in ("/api/home", "/api/map", "/api/sources", "/api/review/roles", "/api/review/counts", "/api/meta"):
+            get(url, path)
+    finally:
+        if srv:
+            srv.shutdown()
+            srv.server_close()
+        db.DB, paths.DB = keep
+
+
+def test_api_needs_the_key(base):
+    """Another account or a container on this machine reaches 127.0.0.1 too: without the key
+    made at start, no /api/ request is answered, GET or POST."""
+    import http.client
+
+    port = int(base.rsplit(":", 1)[1])
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    assert call(base, "/api/people", key=False)[0] == 401
+    assert call(base, f"/api/person/{uid}", key="chave-errada")[0] == 401
+    assert call(base, "/api/home", key="çhave")[0] == 401
+    assert call(base, f"/api/person/{uid}/dnc", {"value": False}, key=False)[0] == 401   # right Origin, no key
+    assert call(base, f"/api/person/{uid}/note", {"note": "x"}, key=False)[0] == 401
+
+    def raw(path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+        response = conn.getresponse()
+        response.read()
+        conn.close()
+        return response
+
+    assert raw("/api/people?size=1", {"X-Contatos-Key": KEYS[base]}).status == 200   # scripts may send the header
+    assert raw("/api/people?size=1", {"X-Contatos-Key": "errada"}).status == 401
+    assert call(base, "/", key=False)[0] == 200 and call(base, "/static/app.js", key=False)[0] == 200   # no data there
+    first = raw(f"/?t={KEYS[base]}")   # the address the terminal shows
+    cookie = first.getheader("Set-Cookie")
+    assert first.status == 303 and first.getheader("Location") == "/"
+    assert cookie.startswith(f"contatos_{port}={KEYS[base]};") and "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    assert raw("/?t=errada").status == 403
+    assert raw("/api/people?size=1", {"Cookie": cookie.split(";")[0]}).status == 200
+
+    from contacts.web import server
+
+    other = server.make_server(0)
+    try:
+        assert other.key != KEYS[base] and len(other.key) >= 40
+        assert other.address() == f"http://127.0.0.1:{other.server_address[1]}/?t={other.key}"
+    finally:
+        other.server_close()
+
+
+def test_identity_match_decision(base):
+    first = get(base, "/api/review/matches?limit=5")
+    assert first["available"] and first["items"]
+    item = first["items"][0]
+    assert {"id", "p", "prior", "a", "b", "facts"} <= set(item) and item["a"]["uid"] != item["b"]["uid"]
+    assert {"name", "identities", "cards", "first", "last"} <= set(item["a"])
+    assert call(base, f"/api/review/matches/{item['id']}", {"same": "talvez"})[0] == 400
+    status, _, r = call(base, f"/api/review/matches/{item['id']}", {"same": False})
+    assert status == 200 and r["pending"] == first["pending"] - 1
+    assert call(base, "/api/review/matches/999999", {"same": True})[0] == 404
+
+
+def test_campaign_flow_with_a_stub_model(base, monkeypatch):
+    from contacts import campaigns
+
+    people = [r["uid"] for r in get(base, "/api/people?circle=ranking&size=5")["rows"]]
+
+    def suggest(con, cid, limit=300, caps=None):  # stands in for the embedding model
+        con.executemany("INSERT INTO campaign_people(campaign_id, uid, tier, score, reasons, channel, address, status,"
+                        " updated_at) VALUES (?, ?, 'proximos', 0.9, '[\"teste\"]', 'email', 'x@demo.example', 'sugerido', 0)",
+                        [(cid, uid) for uid in people])
+        con.commit()
+        return {"tiers": {"proximos": len(people)}}
+
+    def draft_all(con, cid, tier=None, limit=None, model=None):  # stands in for the drafting model
+        for uid in people[:2]:
+            campaigns._store_draft(con, cid, uid, f"Oi! {uid}", "Assunto", "pt", "h", "stub")
+        return {"done": 2}
+
+    monkeypatch.setattr(campaigns, "suggest", suggest)
+    monkeypatch.setattr(campaigns, "draft_all", draft_all)
+    assert call(base, "/api/campaigns", {"title": "", "kind": "artigo"})[0] == 400
+    assert call(base, "/api/campaigns", {"title": "x", "kind": "spam"})[0] == 400
+    status, _, r = call(base, "/api/campaigns", {"title": "Ensaio inventado", "kind": "artigo", "url": "https://demo.example/x",
+                                                 "body": "Um texto sobre privacidade."})
+    assert status == 200
+    cid = r["id"]
+    assert wait(base, r["job"])["status"] == "done"
+    detail = get(base, f"/api/campaigns/{cid}")
+    assert {e["uid"] for e in detail["people"]} == set(people)
+    assert all(e["link"].startswith("mailto:") and e["gmail"].startswith("https://mail.google.com/") for e in detail["people"])
+
+    job = call(base, f"/api/campaigns/{cid}/drafts", {"tier": "proximos"})[2]["job"]
+    finished = wait(base, job)
+    assert finished["status"] == "done" and finished["done"] == 2
+    uid = people[0]
+    status, _, e = call(base, f"/api/campaigns/{cid}/people/{uid}", {"draft": "Meu texto", "subject": "Oi"})
+    assert e["draft"] == "Meu texto" and e["edited"] == 1 and "Meu%20texto" in e["link"]
+    status, _, e = call(base, f"/api/campaigns/{cid}/people/{uid}", {"status": "enviado"})
+    assert e["status"] == "enviado"
+    assert call(base, f"/api/campaigns/{cid}/people/{uid}", {"status": "spam"})[0] == 400
+    assert call(base, f"/api/campaigns/{cid}/people/pnaoexiste", {"status": "pulado"})[0] == 404
+    listed = next(c for c in get(base, "/api/campaigns")["items"] if c["id"] == cid)
+    assert listed["by_status"]["enviado"] == 1 and listed["n_drafts"] == 2
+
+
+def test_post_needs_same_origin_and_json(base):
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    path = f"/api/person/{uid}/note"
+    assert call(base, path, {"note": "x"}, origin=False)[0] == 403
+    assert call(base, path, {"note": "x"}, origin="http://evil.example")[0] == 403
+    assert call(base, path, {"note": "x"}, ctype="text/plain")[0] == 415
+    assert call(base, "/api/home", host="evil.example")[0] == 403  # DNS rebinding
+
+
+def test_client_errors_are_logged(base, capfd):
+    status, _, r = call(base, "/api/client-log", {"message": "boom", "where": "app.js:1"})
+    assert status == 200 and r["ok"]
+    assert "boom" in capfd.readouterr().err
+
+
+def test_server_binds_to_localhost_only():
+    from contacts.web import server
+
+    srv = server.make_server(0)
+    try:
+        assert srv.server_address[0] == "127.0.0.1"
+    finally:
+        srv.server_close()
+
+
+# --- campaign endpoints: regressions -----------------------------------------------------
+
+def _campaign_count():
+    from contacts import db
+
+    con = db.connect()
+    try:
+        return con.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_no_campaign_is_created_while_a_job_runs(base):
+    from contacts.web import server
+
+    before = _campaign_count()
+    fake = {"id": "f" * 12, "label": "campanha 999: rascunhos", "status": "running", "done": 0, "total": None,
+            "started": time.time(), "finished": None, "error": None, "result": None, "poll": None, "meta": {}}
+    server.JOBS.items[fake["id"]] = fake
+    try:
+        for _ in range(3):   # the owner clicks again after each error
+            status, _, r = call(base, "/api/campaigns", {"title": "Ensaio inventado", "kind": "artigo"})
+            assert status == 400 and "trabalho rodando" in r["error"]
+    finally:
+        fake["status"] = "done"
+    assert _campaign_count() == before
+
+
+def test_a_version_in_the_originals_language_is_refused(base):
+    before = _campaign_count()
+    status, _, r = call(base, "/api/campaigns", {"title": "Why I left", "kind": "artigo", "language": "en",
+                                                 "other_language": "en", "other_title": "Por que voltei às cartas",
+                                                 "other_url": "https://demo.example/pt"})
+    assert status == 400 and "mesma língua" in r["error"]
+    status, _, r = call(base, "/api/campaigns", {"title": "Why I left", "kind": "artigo", "other_language": "en",
+                                                 "body": "Why I went back to letters: thanks for all the years, but "
+                                                         "this is what I would like you to know about the time with you.",
+                                                 "other_title": "Por que voltei às cartas"})
+    assert status == 400 and "mesma língua" in r["error"]   # "detectar" found English: checked as well
+    status, _, r = call(base, "/api/campaigns", {"title": "Ensaio", "kind": "artigo", "other_language": "",
+                                                 "other_title": "An essay"})
+    assert status == 400 and "língua" in r["error"]
+    assert _campaign_count() == before
+
+
+def test_consent_is_marked_withdrawn_and_exported_from_the_campaign_screen(base):
+    from contacts import campaigns, db
+
+    uids = [r["uid"] for r in get(base, "/api/people?circle=ranking&size=3")["rows"]]
+    con = db.connect()
+    cid = campaigns.create(con, "Convite inventado", "substack", url="https://demo.example/pt", language="pt",
+                           versions={"en": {"title": "Invented invitation", "url": "https://demo.example/en"}})
+    con.executemany("INSERT INTO campaign_people(campaign_id, uid, tier, score, reasons, channel, address, status, language)"
+                    " VALUES (?, ?, 'proximos', 0.9, '[]', 'email', ?, 'enviado', ?)",
+                    [(cid, u, f"{u}@demo.example", "en" if n == 0 else "pt") for n, u in enumerate(uids)])
+    con.commit()
+    con.close()
+    detail = get(base, f"/api/campaigns/{cid}")
+    gmail = {e["uid"]: e["gmail"] for e in detail["people"]}
+    assert "su=Invented%20invitation" in gmail[uids[0]] and "su=Convite%20inventado" in gmail[uids[1]]
+
+    assert get(base, f"/api/campaigns/{cid}/substack")["csv"] == "email\n"   # a reply or a send is not consent
+    for uid in uids[:2]:
+        status, _, e = call(base, f"/api/campaigns/{cid}/people/{uid}", {"status": "aceitou"})
+        assert status == 200 and e["status"] == "aceitou" and e["accepted"] == 1
+    status, _, e = call(base, f"/api/campaigns/{cid}/people/{uids[0]}", {"consent": False})
+    assert status == 200 and e["status"] == "respondeu" and e["accepted"] == 0
+    assert call(base, f"/api/campaigns/{cid}/people/{uids[1]}", {"consent": True})[0] == 400
+    export = get(base, f"/api/campaigns/{cid}/substack")
+    assert export["n"] == 1 and export["csv"].splitlines() == ["email", f"{uids[1]}@demo.example"]
+    assert call(base, "/api/campaigns/999999/substack")[0] == 404
+
+
+# --- the owner's rules, corrections and feedback ---------------------------------------------
+
+def _person(base, n=0, where="1"):
+    """(person id, uid, identity ids) of the n-th ranked person matching `where` (SQL over p)."""
+    from contacts import db
+
+    con = db.connect()
+    try:
+        pid, uid = con.execute(
+            f"SELECT p.id, p.uid FROM people p JOIN closeness c ON c.person_id = p.id WHERE p.is_me = 0 AND {where}"
+            " ORDER BY c.today DESC, p.id LIMIT 1 OFFSET ?", (n,)).fetchone()
+        ids = [r[0] for r in con.execute("SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY 1", (pid,))]
+        return pid, uid, ids
+    finally:
+        con.close()
+
+
+def test_blocked_or_muted_on_twitter_shows_as_do_not_contact(base):
+    """With the default settings, whoever the owner blocked or muted on Twitter is "do not contact"."""
+    from contacts import db
+
+    _, uid, ids = _person(base, 7, "NOT EXISTS (SELECT 1 FROM do_not_contact d JOIN person_identities pi"
+                                   " ON pi.identity_id = d.identity_id WHERE pi.person_id = p.id)")
+    assert get(base, f"/api/person/{uid}")["reach"]
+    con = db.connect()
+    con.execute("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                " VALUES ('twitter', 'block', 1700000000, ?, 'out', 0)", (ids[-1],))
+    con.commit()
+    try:
+        d = get(base, f"/api/person/{uid}")
+        assert d["web"]["shut"] is True and d["web"]["shut_reason"] == "bloqueado no Twitter"
+        assert d["reach"] == [] and d["web"]["dnc"] is False   # his own mark stays truthful
+        row = next(r for r in get(base, f"/api/people?q={uid}&size=500")["rows"] + get(base, "/api/people?size=500")["rows"]
+                   if r["uid"] == uid)
+        assert row["dnc"] is True and row["dnc_owner"] is False and row["shut"] is True
+        assert row["shut_reason"] == "bloqueado no Twitter"
+        js = (STATIC / "views" / "person.js").read_text()
+        assert 'block: N_("você bloqueou")' in js and 'mute: N_("você silenciou")' in js and "shut_reason" in js
+    finally:
+        con.execute("DELETE FROM social_events WHERE kind = 'block' AND identity_id = ?", (ids[-1],))
+        con.commit()
+        con.close()
+
+
+def test_the_block_reason_is_the_same_on_the_list_and_the_dossier(base):
+    """One rule for "bloqueado no X e no Y": the people list and the dossier say the same."""
+    from contacts import db
+    from contacts.web import actions, data
+
+    pid, uid, ids = _person(base, 9, "NOT EXISTS (SELECT 1 FROM do_not_contact d JOIN person_identities pi"
+                                     " ON pi.identity_id = d.identity_id WHERE pi.person_id = p.id)")
+    con = db.connect()
+    con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                    " VALUES (?, ?, 1700000000, ?, 'out', 0)",
+                    [("twitter", "block", ids[0]), ("whatsapp", "mute", ids[-1])])
+    con.commit()
+    try:
+        said = "bloqueado ou silenciado no Twitter e no WhatsApp"
+        assert get(base, f"/api/person/{uid}")["web"]["shut_reason"] == said
+        row = next(r for r in get(base, "/api/people?size=500")["rows"] if r["uid"] == uid)
+        assert row["shut_reason"] == said and row["dnc"] is True and row["dnc_owner"] is False
+        assert actions.shut_reason(con, pid) == data.kept_out_details(con, [pid])[1][pid] == said
+        assert not hasattr(actions, "APP_PT")   # the app names live in data only
+    finally:
+        con.execute("DELETE FROM social_events WHERE kind IN ('block', 'mute') AND ts = 1700000000"
+                    " AND identity_id IN (?, ?)", (ids[0], ids[-1]))
+        con.commit()
+        con.close()
+
+
+def test_do_not_contact_is_flagged_in_the_people_list(base):
+    uid = get(base, "/api/people?size=5")["rows"][4]["uid"]
+    assert call(base, f"/api/person/{uid}/dnc", {"value": True})[2]["dnc"] is True
+    rows = {r["uid"]: r for r in get(base, "/api/people?size=500")["rows"]}
+    assert rows[uid]["dnc"] is True and sum(r["dnc"] for r in rows.values()) >= 1
+    call(base, f"/api/person/{uid}/dnc", {"value": False})
+    assert {r["uid"]: r for r in get(base, "/api/people?size=500")["rows"]}[uid]["dnc"] is False
+    home = (STATIC / "views" / "home.js").read_text()
+    assert "#/divulgar/nova?tipo=reconectar" in home and "circle=passado&sort=peak" not in home
+
+
+def test_saving_one_holder_of_a_shared_identity_leaves_the_other_alone(base):
+    """A family landline in two people: the word the owner gave on one (an ex) must not change
+    when he corrects the other (her mother)."""
+    from contacts import db
+
+    ex_pid, ex_uid, ex_ids = _person(base, 20)
+    mom_pid, mom_uid, _ = _person(base, 21)
+    shared = ex_ids[0]
+    con = db.connect()
+    con.execute("DELETE FROM profile_overrides WHERE anchor IN (SELECT identity_id FROM person_identities"
+                " WHERE person_id IN (?, ?))", (ex_pid, mom_pid))
+    con.execute("INSERT INTO person_identities VALUES (?, ?)", (mom_pid, shared))
+    con.execute("INSERT INTO profile_overrides(anchor, relation, roles, note) VALUES (?, 'romance', ?, 'nota sobre a ex')",
+                (shared, json.dumps({"romance": "passado"})))
+    con.execute("INSERT INTO people(uid, name, is_me) VALUES ('psocompart', 'Só o fixo', 0)")
+    con.execute("INSERT INTO person_identities VALUES ((SELECT id FROM people WHERE uid = 'psocompart'), ?)", (shared,))
+    con.commit()
+    try:
+        row = lambda: con.execute("SELECT relation, roles, note FROM profile_overrides WHERE anchor = ?",  # noqa: E731
+                                  (shared,)).fetchone()
+        assert call(base, f"/api/person/{mom_uid}/roles", {"roles": {"familia": "atual"}})[0] == 200
+        assert call(base, f"/api/person/{mom_uid}/note", {"note": "mãe dela"})[0] == 200
+        assert call(base, f"/api/person/{mom_uid}/roles", {"reset": True})[0] == 200
+        assert row() == ("romance", json.dumps({"romance": "passado"}), "nota sobre a ex")
+        said = get(base, f"/api/person/{ex_uid}")["web"]["owner_said"]
+        assert said["roles"] == {"romance": "passado"} and said["note"] == "nota sobre a ex"
+        mine = con.execute("SELECT o.note FROM profile_overrides o WHERE o.anchor = (SELECT MIN(pi.identity_id)"
+                           " FROM person_identities pi WHERE pi.person_id = ? AND pi.identity_id != ?)",
+                           (mom_pid, shared)).fetchone()
+        assert mine == ("mãe dela",)     # written on her own identity
+        status, _, r = call(base, "/api/person/psocompart/roles", {"roles": {"amigo": "atual"}})
+        assert status == 400 and "compartilhada" in r["error"]
+    finally:
+        con.execute("DELETE FROM person_identities WHERE identity_id = ? AND person_id != ?", (shared, ex_pid))
+        con.execute("DELETE FROM people WHERE uid = 'psocompart'")
+        con.execute("DELETE FROM profile_overrides WHERE anchor IN (SELECT identity_id FROM person_identities"
+                    " WHERE person_id IN (?, ?))", (ex_pid, mom_pid))
+        con.commit()
+        con.close()
+
+
+def test_an_old_link_opens_the_whole_dossier(base):
+    from contacts import db
+
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    live = get(base, f"/api/person/{uid}")
+    con = db.connect()
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('pantigo001', ?)", (uid,))
+    con.commit()
+    try:
+        d = get(base, "/api/person/pantigo001")
+        assert d["uid"] == uid and not d["web"]["partial"]
+        assert d["topics"] == live["topics"] and d["story"] == live["story"]
+        js = (STATIC / "views" / "person.js").read_text()
+        assert "history.replaceState" in js and "const uid = d.uid" in js
+    finally:
+        con.execute("DELETE FROM uid_alias WHERE old_uid = 'pantigo001'")
+        con.commit()
+        con.close()
+
+
+def test_a_changed_note_takes_the_story_written_with_it(base):
+    from contacts import db, story
+
+    _, with_note, _ = _person(base, 30)
+    _, without, _ = _person(base, 31)
+    con = db.connect()
+    story.ensure_schema(con)
+    for uid in (with_note, without):
+        con.execute("DELETE FROM profile_overrides WHERE anchor IN (SELECT pi.identity_id FROM person_identities pi"
+                    " JOIN people p ON p.id = pi.person_id WHERE p.uid = ?)", (uid,))
+        con.execute("INSERT OR REPLACE INTO person_story(uid, text, model, input_hash, created_at, flags)"
+                    " VALUES (?, 'Uma história inventada.', 'stub', 'h', 1, '[]')", (uid,))
+    con.commit()
+    has_story = lambda uid: bool(con.execute("SELECT 1 FROM person_story WHERE uid = ?", (uid,)).fetchone())  # noqa: E731
+    try:
+        call(base, f"/api/person/{with_note}/note", {"note": "separou em 2020"})
+        assert has_story(with_note)                # a first note: the story did not use one
+        call(base, f"/api/person/{with_note}/note", {"note": "separou em 2020"})
+        assert has_story(with_note)                # the same note again changes nothing
+        call(base, f"/api/person/{with_note}/note", {"note": ""})
+        assert not has_story(with_note)            # cleared: the story written with it goes too
+        call(base, f"/api/person/{with_note}/note", {"note": "mudou para Lisboa"})
+        con.execute("INSERT OR REPLACE INTO person_story(uid, text, model, input_hash, created_at, flags)"
+                    " VALUES (?, 'Outra história inventada.', 'stub', 'h', 2, '[]')", (with_note,))
+        con.commit()
+        call(base, f"/api/person/{with_note}/note", {"note": "mudou para o Porto"})
+        assert not has_story(with_note)            # edited: the same
+        call(base, f"/api/person/{with_note}/note", {"note": ""})
+        call(base, f"/api/person/{without}/roles", {"roles": {"amigo": "atual"}})
+        assert has_story(without)
+    finally:
+        con.execute("DELETE FROM person_story WHERE uid IN (?, ?) AND model = 'stub'", (with_note, without))
+        con.commit()
+        con.close()
+
+
+def test_identity_decisions_say_when_they_apply_and_can_be_undone(base):
+    """Split, Merge and the pair review store the owner's word at once; people change at the
+    next rebuild, which the page says. Each answer carries what undoes it."""
+    from contacts import db
+
+    con = db.connect()
+    decisions = lambda: set(con.execute("SELECT a, b, same FROM link_decisions"))  # noqa: E731
+    start = decisions()
+    # Join two people the matcher never paired.
+    a_pid, a_uid, a_ids = _person(base, 40)
+    b_pid, b_uid, b_ids = _person(base, 41)
+    con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 0)", (min(a_ids[0], b_ids[-1]), max(a_ids[0], b_ids[-1])))
+    con.commit()
+    status, _, r = call(base, f"/api/person/{a_uid}/join", {"other": b_uid})
+    assert status == 200 and "quando você aplicar" in r["message"] and r["undo"]
+    tie = (min(a_ids[0], b_ids[0]), max(a_ids[0], b_ids[0]), 1)
+    assert tie in decisions() and not any(s == 0 for x, y, s in decisions() - start)   # his newer word wins
+    assert get(base, f"/api/person/{a_uid}")["web"]["pending_join"] == [{"uid": b_uid, "name": get(base, f"/api/person/{b_uid}")["name"]}]
+    assert call(base, "/api/review/undo", {"pairs": r["undo"]})[0] == 200
+    assert decisions() == start | {(min(a_ids[0], b_ids[-1]), max(a_ids[0], b_ids[-1]), 0)}
+    assert call(base, f"/api/person/{a_uid}/join", {"other": a_uid})[0] == 400
+    assert call(base, f"/api/person/{a_uid}/join", {"other": "pnaoexiste"})[0] == 404
+    for bad in ([], [[2, 1, None, None]], [[1, 2, 5, None]], [["1", 2, None, None]], [[1, 2]], [[1, 2, None]],
+                [[1, 2, None, "talvez"]], [[1, 2, True, None]]):
+        assert call(base, "/api/review/undo", {"pairs": bad})[0] == 400
+    con.execute("DELETE FROM link_decisions")
+    con.executemany("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, ?)", start)
+    con.commit()
+
+    # The pair review: "different people", then undo: the pair is pending again.
+    item = get(base, "/api/review/matches?limit=3")["items"][0]
+    status, _, r = call(base, f"/api/review/matches/{item['id']}", {"same": False})
+    assert status == 200 and "quando você aplicar" in r["message"] and len(r["undo"]) == 1
+    assert call(base, "/api/review/undo", {"pairs": r["undo"]})[2]["pending"] == r["pending"] + 1
+    assert con.execute("SELECT status FROM match_candidates WHERE id = ?", (item["id"],)).fetchone() == ("pending",)
+    assert decisions() == start
+    con.close()
+
+
+def test_split_answer_says_it_is_pending_and_undoes(base, monkeypatch):
+    from contacts import db, resolve
+
+    pid, uid, ids = _person(base, 3, "(SELECT COUNT(*) FROM person_identities WHERE person_id = p.id) >= 3")
+    con = db.connect()
+    start = set(con.execute("SELECT a, b, same FROM link_decisions"))
+    d = get(base, f"/api/person/{uid}")
+    one = {"kind": d["identities"][0]["kind"], "value": d["identities"][0]["value"]}
+    status, _, r = call(base, f"/api/person/{uid}/split", {"identities": [one]})
+    assert status == 200 and "quando você aplicar" in r["message"] and len(r["undo"]) == len(ids) - 1
+    assert get(base, f"/api/person/{uid}")["web"]["pending_apart"] == len(ids) - 1
+    call(base, "/api/review/undo", {"pairs": r["undo"]})
+    assert set(con.execute("SELECT a, b, same FROM link_decisions")) == start
+    assert get(base, f"/api/person/{uid}")["web"]["pending_apart"] == 0
+    con.close()
+
+
+def test_undo_gives_each_candidate_its_earlier_status(base):
+    """A wrong Split on two identities that had merged by themselves, then Undo: the pair
+    merges by itself again ('auto') instead of waiting in the owner's queue. A join confirms
+    every candidate across the two people; its undo gives each one back."""
+    from contacts import db
+
+    con = db.connect()
+    decisions = lambda: set(con.execute("SELECT a, b, same FROM link_decisions"))  # noqa: E731
+    status = lambda a, b: con.execute("SELECT status FROM match_candidates WHERE ident_a = ? AND ident_b = ?",  # noqa: E731
+                                      (a, b)).fetchone()[0]
+    start = decisions()
+    free = ("(SELECT COUNT(*) FROM person_identities WHERE person_id = p.id) >= 2 AND NOT EXISTS (SELECT 1 FROM"
+            " match_candidates m JOIN person_identities x ON x.identity_id IN (m.ident_a, m.ident_b) WHERE x.person_id = p.id)")
+    _, uid, ids = _person(base, 0, free)
+    _, a_uid, a_ids = _person(base, 1, free)
+    _, b_uid, b_ids = _person(base, 2, free)
+    across = (min(a_ids[1], b_ids[1]), max(a_ids[1], b_ids[1]))
+    con.executemany("INSERT INTO match_candidates(ident_a, ident_b, features, prior, status) VALUES (?, ?, '{}', 0.97, ?)",
+                    [(ids[0], ids[1], "auto"), (*across, "pending")])
+    con.commit()
+    try:
+        kind, value = con.execute("SELECT kind, value FROM identities WHERE id = ?", (ids[1],)).fetchone()
+        r = call(base, f"/api/person/{uid}/split", {"identities": [{"kind": kind, "value": value}]})[2]
+        assert status(ids[0], ids[1]) == "rejected" and [ids[0], ids[1], None, "auto"] in r["undo"]
+        call(base, "/api/review/undo", {"pairs": r["undo"]})
+        assert status(ids[0], ids[1]) == "auto" and decisions() == start
+
+        r = call(base, f"/api/person/{a_uid}/join", {"other": b_uid})[2]
+        assert status(*across) == "confirmed" and [*across, None, "pending"] in r["undo"]
+        call(base, "/api/review/undo", {"pairs": r["undo"]})
+        assert status(*across) == "pending" and decisions() == start
+    finally:
+        con.execute("DELETE FROM match_candidates WHERE prior = 0.97 AND features = '{}'")
+        con.execute("DELETE FROM link_decisions")
+        con.executemany("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, ?)", start)
+        con.commit()
+        con.close()
+
+
+def test_weak_merges_by_evidence_and_their_undo(base):
+    from contacts import db
+
+    top = get(base, "/api/review/merged?limit=5")
+    bands = top["bands"]
+    assert sum(bands.values()) == get(base, "/api/review/counts")["merged"]
+    assert top["orgs_left_out"] >= 1
+    org_band = get(base, "/api/review/merged?evidence=org&limit=20")
+    assert len(org_band["items"]) == top["orgs_left_out"] and org_band["evidence"] == "org"
+    first_item = top["items"][0]
+    assert first_item["circle"] in ("proximos", "presentes", "passado", "distantes")
+    assert isinstance(first_item["shared_groups"], list)
+    ev = next(e for e, n in bands.items() if n)
+    only = get(base, f"/api/review/merged?evidence={ev}&limit=200")["items"]
+    assert len(only) == min(bands[ev], 200) and {i["evidence"] for i in only} == {ev}
+    assert call(base, "/api/review/merged?evidence=palpite")[0] == 400
+    con = db.connect()
+    start = set(con.execute("SELECT a, b, same FROM link_decisions"))
+    item = only[0]
+    status, _, r = call(base, f"/api/review/merged/{item['ident_a']}-{item['ident_b']}", {"same": False})
+    assert status == 200 and r["undo"] and r["merged"] == sum(bands.values()) - 1
+    assert set(con.execute("SELECT a, b, same FROM link_decisions")) - start == {(a, b, 0) for a, b, *_ in r["undo"]}
+    call(base, "/api/review/undo", {"pairs": r["undo"]})
+    assert set(con.execute("SELECT a, b, same FROM link_decisions")) == start
+    assert item["key"] in {i["key"] for i in get(base, f"/api/review/merged?evidence={ev}&limit=200")["items"]}
+    con.close()
+    js = (STATIC / "views" / "review.js").read_text()
+    assert "data-band" in js and "undoMerged" in js
+
+
+def test_the_basic_dossier_offers_no_way_in_to_someone_out_of_contact(base, monkeypatch):
+    """When the full dossier fails, the basic one is shown: the owner's rules still hold there."""
+    from contacts import db, dossier
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("dossiê quebrado de propósito")
+
+    monkeypatch.setattr(dossier, "build", broken)
+    _, uid, ids = _person(base, 11, "NOT EXISTS (SELECT 1 FROM do_not_contact d JOIN person_identities pi"
+                                    " ON pi.identity_id = d.identity_id WHERE pi.person_id = p.id)")
+    d = get(base, f"/api/person/{uid}")
+    assert d["web"]["partial"] and d["reach"]
+    con = db.connect()
+    con.execute("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                " VALUES ('twitter', 'mute', 1700000000, ?, 'out', 0)", (ids[0],))
+    con.commit()
+    try:
+        d = get(base, f"/api/person/{uid}")
+        assert d["web"]["partial"] and d["reach"] == [] and d["web"]["shut_reason"] == "silenciado no Twitter"
+    finally:
+        con.execute("DELETE FROM social_events WHERE kind = 'mute' AND identity_id = ?", (ids[0],))
+        con.commit()
+        con.close()
+
+
+def test_none_of_these_roles_answers_someone_nobody_placed(base):
+    """'Sem papel': someone neither the owner nor the model gave a role can be answered with
+    "nenhum destes papéis", and then leaves both the list and the home count."""
+    home = get(base, "/api/home")["roles_missing"]
+    if not home["people"]:
+        pytest.skip("the demo has nobody without a role among the most present")
+    uid = home["people"][0]["uid"]
+    assert uid in uids(base, "/api/people?role=sem_papel&size=500")
+    assert call(base, f"/api/person/{uid}/roles", {"roles": {}})[0] == 200
+    assert uid not in uids(base, "/api/people?role=sem_papel&size=500")
+    after = get(base, "/api/home")["roles_missing"]
+    assert after["n"] == home["n"] - 1 and uid not in {p["uid"] for p in after["people"]}
+    call(base, f"/api/person/{uid}/roles", {"reset": True})
+    js = (STATIC / "views" / "person.js").read_text()
+    assert "Salvar: nenhum destes" in js
+
+
+def test_owner_marks_facts_topics_and_the_story(base):
+    """Right/wrong marks on dossier items, kept by hash; a wrong fact leaves the dossier and can come back."""
+    from contacts import db
+
+    uid = next(r["uid"] for r in get(base, "/api/people?size=60")["rows"]
+               if [f for f in get(base, f"/api/person/{r['uid']}")["facts"] if f["source"] != "owner"])
+    d = get(base, f"/api/person/{uid}")
+    fact = next(f for f in d["facts"] if f["source"] != "owner")
+    assert len(fact["ref"]) == 16 and fact["verdict"] is None
+    before = get(base, "/api/feedback/stats")
+    assert call(base, f"/api/person/{uid}/feedback", {"area": "fact", "ref": fact["ref"], "verdict": "errado"})[0] == 200
+    d = get(base, f"/api/person/{uid}")
+    assert fact["ref"] not in {f["ref"] for f in d["facts"]}
+    assert [f["ref"] for f in d["web"]["wrong_facts"]] == [fact["ref"]]
+    stats = get(base, "/api/feedback/stats")
+    assert stats["items"]["fact"]["errado"] == before["items"]["fact"]["errado"] + 1
+    assert call(base, f"/api/person/{uid}/feedback", {"area": "fact", "ref": fact["ref"], "verdict": None})[0] == 200
+    assert fact["ref"] in {f["ref"] for f in get(base, f"/api/person/{uid}")["facts"]}
+    for area, ref, verdict in (("fato", fact["ref"], "ok"), ("fact", "não-é-hash", "ok"), ("fact", fact["ref"], "talvez")):
+        assert call(base, f"/api/person/{uid}/feedback", {"area": area, "ref": ref, "verdict": verdict})[0] == 400
+    assert call(base, "/api/person/pnaoexiste/feedback", {"area": "fact", "ref": fact["ref"], "verdict": "ok"})[0] == 404
+    with_topics = next(r["uid"] for r in get(base, "/api/people?size=60")["rows"] if get(base, f"/api/person/{r['uid']}")["topics"])
+    topic = get(base, f"/api/person/{with_topics}")["topics"][0]
+    call(base, f"/api/person/{with_topics}/feedback", {"area": "topic", "ref": topic["ref"], "verdict": "ok"})
+    assert get(base, f"/api/person/{with_topics}")["topics"][0]["verdict"] == "ok"
+    con = db.connect()
+    stored = json.dumps(con.execute("SELECT * FROM owner_feedback").fetchall())
+    con.close()
+    assert fact["value"] not in stored and topic["label"] not in stored     # hashes only
+
+
+def test_comments_from_any_screen_and_quality_counts(base, capsys, monkeypatch):
+    status, _, r = call(base, "/api/feedback/comment", {"screen": "person", "uid": "p7f3a9c2", "kind": "dado errado",
+                                                        "text": "O cargo no cabeçalho é antigo."})
+    assert status == 200 and r["ok"]
+    assert call(base, "/api/feedback/comment", {"screen": "home", "kind": "ideia", "text": "Um atalho de teclado."})[0] == 200
+    for bad in ({"kind": "elogio", "text": "x"}, {"kind": "erro", "text": "   "}, {"kind": "erro"},
+                {"kind": "erro", "text": "x", "uid": "<script>"}, {"kind": "erro", "text": "x" * 4001}):
+        assert call(base, "/api/feedback/comment", bad)[0] == 400
+    stats = get(base, "/api/feedback/stats")
+    assert stats["comments"]["by_kind"]["dado errado"] >= 1 and stats["comments"]["by_status"]["novo"] >= 2
+    assert set(stats["decisions"]) == {"merges_confirmed", "merges_rejected", "roles_confirmed", "roles_changed"}
+    assert stats["decisions"]["roles_changed"] + stats["decisions"]["roles_confirmed"] >= 1
+    assert "cabeçalho" not in json.dumps(stats)                                  # counts only
+
+    import argparse
+
+    from contacts import db, feedback
+
+    sub = argparse.ArgumentParser().add_subparsers(dest="cmd")
+    assert feedback.register(sub) == ["feedback"]
+    feedback.run(argparse.Namespace(cmd="feedback", stats=False, status=None, set_status=None, n=50))
+    out = capsys.readouterr().out
+    assert "O cargo no cabeçalho é antigo." in out and "[dado errado · novo]" in out and "pessoa p7f3a9c2" in out
+    con = db.connect()
+    cid = con.execute("SELECT MAX(id) FROM system_feedback WHERE kind = 'dado errado'").fetchone()[0]
+    con.close()
+    feedback.run(argparse.Namespace(cmd="feedback", stats=False, status=None, set_status=[str(cid), "resolvido"], n=50))
+    feedback.run(argparse.Namespace(cmd="feedback", stats=True, status=None, set_status=None, n=50))
+    out = capsys.readouterr().out
+    assert f"#{cid}: resolvido" in out and "Comentários:" in out and "cabeçalho" not in out.split("resolvido.", 1)[1]
+    app = (STATIC / "app.js").read_text()
+    assert "/api/feedback/comment" in app and "Comentar" in app
+
+
+def test_the_key_survives_a_restart(tmp_path):
+    import os
+    import stat
+
+    from contacts.web import server
+
+    path = tmp_path / "web.key"
+    first = server.stored_key(path)
+    assert len(first) >= 40 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert server.stored_key(path) == first                  # the next start: the same key
+    os.chmod(path, 0o644)
+    second = server.stored_key(path)                         # readable by others: replaced
+    assert second != first and stat.S_IMODE(path.stat().st_mode) == 0o600
+    # One key per database: a key shown while serving a demo copy never opens the real base.
+    real, demo = server.key_file(tmp_path / "contacts.db"), server.key_file(tmp_path / "demo.db")
+    assert real.name == "contacts.db.web.key" and real != demo
+    assert server.stored_key(real) != server.stored_key(demo)
+    assert server.stored_key(real) == server.stored_key(real)
+    src = (Path(server.__file__)).read_text()
+    assert "stored_key(key_file(db.DB))" in src and 'DATA / "web.key"' not in src
+    assert server.make_server.__doc__ and "new key" in server.make_server.__doc__
+    app = (STATIC / "app.js").read_text()
+    assert 'overlay.id = "lock"' in app and "data-unlock" in app
+
+
+def test_campaign_groups_routes(base):
+    """Groups come with the campaign; a group is acted on by its key; a member's card names it."""
+    cid = next(c["id"] for c in get(base, "/api/campaigns")["items"] if c["title"] == "Por que voltei a escrever cartas")
+    detail = get(base, f"/api/campaigns/{cid}")
+    assert detail["groups"] and "groups_left_out" in detail
+    group = detail["groups"][0]
+    assert set(group) >= {"key", "title", "app", "n_members", "n_relevant", "reasons", "draft", "status", "link"}
+    assert any(g["key"] == group["key"] for e in detail["people"] for g in e.get("groups", []))
+    assert call(base, f"/api/campaigns/{cid}/groups", {"key": "whatsapp:nao-existe", "status": "pulado"})[0] == 404
+    assert call(base, f"/api/campaigns/{cid}/groups", {"key": group["key"], "status": "spam"})[0] == 400
+    status, _, g = call(base, f"/api/campaigns/{cid}/groups", {"key": group["key"], "draft": "Meu texto para o grupo"})
+    assert status == 200 and g["draft"] == "Meu texto para o grupo" and g["edited"]
+    status, _, g = call(base, f"/api/campaigns/{cid}/groups", {"key": group["key"], "status": "pulado", "note": "agora não"})
+    assert status == 200 and g["status"] == "pulado" and g["note"] == "agora não"
+    status, _, g = call(base, f"/api/campaigns/{cid}/groups", {"key": group["key"], "status": "sugerido"})
+    assert status == 200 and g["status"] == "sugerido"
+    assert call(base, f"/api/campaigns/{cid}/drafts", {"group": "whatsapp:nao-existe"})[0] == 404
+
+
+def test_the_join_search_can_preview_the_latest_messages(base):
+    rows = get(base, "/api/people?size=40&circle=proximos")["rows"] or get(base, "/api/people?size=40")["rows"]
+    seen = 0
+    for row in rows:
+        p = get(base, f"/api/person/{row['uid']}/preview")
+        assert {"total", "first", "items", "n_groups", "groups", "email_subjects", "work", "linkedin", "domains", "profiles", "photo"} <= set(p)
+        assert len(p["items"]) <= 8
+        for item in p["items"]:
+            assert {"day", "channel", "from_me", "text", "subject", "gmail"} <= set(item) and len(item["text"]) <= 240
+            if item["channel"] == "email":
+                assert item.get("gmail", "").startswith("https://mail.google.com/")
+        seen += bool(p["items"])
+    assert seen, "the demo has people with messages"
+
+
+def test_the_preview_carries_the_groups_in_common_for_the_pair_review(base):
+    from contacts import db
+
+    con = db.connect()
+    uid, n_groups = con.execute("SELECT uid, n_groups FROM people WHERE is_me = 0 AND n_groups > 0"
+                                " AND chat_in + chat_out + n_out > 0 ORDER BY n_groups DESC LIMIT 1").fetchone()
+    con.close()
+    p = get(base, f"/api/person/{uid}/preview?n=5")
+    assert len(p["items"]) <= 5 and p["items"] and p["n_groups"] >= n_groups   # the group chats, and lists if any
+    assert 0 < len(p["groups"]) <= 12
+    for g in p["groups"]:
+        assert set(g) == {"source", "title", "n_members", "last"} and isinstance(g["title"], str)
+    assert [g["last"] or "" for g in p["groups"]] == sorted((g["last"] or "" for g in p["groups"]), reverse=True)
+    assert get(base, f"/api/person/{uid}/preview?n=999")["items"] == get(base, f"/api/person/{uid}/preview?n=20")["items"]
+    assert call(base, "/api/person/pnaoexiste/preview", None)[0] == 404
+
+
+def test_decisions_waiting_to_be_applied_follow_each_answer_and_undo(base):
+    before = get(base, "/api/decisions/pending")["waiting"]
+    first = get(base, "/api/review/matches?limit=3")
+    assert first["waiting"] == before
+    item = first["items"][-1]
+    status, _, r = call(base, f"/api/review/matches/{item['id']}", {"same": True})
+    assert status == 200 and r["waiting"] == before + 1
+    assert get(base, "/api/decisions/pending")["waiting"] == before + 1
+    status, _, u = call(base, "/api/review/undo", {"pairs": r["undo"]})
+    assert status == 200 and u["waiting"] == before
+    assert get(base, "/api/decisions/pending")["waiting"] == before
+
+
+def test_this_is_me_makes_a_persons_addresses_the_owners(base):
+    from contacts import db
+
+    rows = get(base, "/api/people?size=60")["rows"]
+    target = next(r for r in rows if "email" in (r.get("channels") or []))
+    con = db.connect()
+    target_emails = [v for (v,) in con.execute(
+        "SELECT i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id WHERE p.uid = ? AND i.kind = 'email'", (target["uid"],))]
+    target_others = [iid for (iid,) in con.execute(
+        "SELECT i.id FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id WHERE p.uid = ? AND i.kind != 'email'", (target["uid"],))]
+    con.close()
+    status, _, r = call(base, f"/api/person/{target['uid']}/this-is-me", {})
+    assert status == 200 and r["emails"] == len(target_emails) and r["others"] == len(target_others)
+    con = db.connect()
+    stored = {x for (x,) in con.execute("SELECT identity_id FROM me_identities")}
+    con.close()
+    assert set(target_others) <= stored
+
+
+def test_db_connect_web_cache_and_invalidation(tmp_path, monkeypatch):
+    import sqlite3
+
+    from contacts import db, paths
+
+    keep = (db.DB, paths.DB)
+    path = tmp_path / "cache.db"
+    db.DB = paths.DB = path
+    try:
+        con_batch = db.connect()
+        assert con_batch.execute("PRAGMA cache_size").fetchone()[0] == -1000000
+        con_batch.close()
+
+        calls = 0
+        real_init = db._init_schema
+
+        def spy_init(con):
+            nonlocal calls
+            calls += 1
+            return real_init(con)
+
+        monkeypatch.setattr(db, "_init_schema", spy_init)
+        con_web = db.connect(web=True)
+        assert con_web.execute("PRAGMA cache_size").fetchone()[0] == -64000
+        assert calls == 0  # already cached by first connect()
+        con_web.close()
+
+        # Replacing the file at the same path invalidates the cache.
+        path.unlink()
+        for suffix in ("-wal", "-shm"):
+            side = path.with_name(path.name + suffix)
+            if side.exists():
+                side.unlink()
+        con_new = db.connect(web=True)
+        assert calls == 1
+        assert con_new.execute("SELECT 1 FROM sqlite_master WHERE name = 'identities'").fetchone()
+        con_new.close()
+
+        # External schema change adding an old-style people table triggers kinds.ensure on next connect.
+        raw = sqlite3.connect(path)
+        raw.execute("CREATE TABLE people(id INTEGER PRIMARY KEY, name TEXT, is_me INTEGER DEFAULT 0)")
+        raw.commit()
+        raw.close()
+        con_migrated = db.connect(web=True)
+        assert calls == 2
+        assert any(r[1] == "kind" for r in con_migrated.execute("PRAGMA table_info(people)"))
+        con_migrated.close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_post_retries_on_transient_sqlite_lock(base, monkeypatch):
+    import sqlite3
+
+    from contacts.web import actions
+
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    real_set_note = actions.set_note
+    attempts = 0
+
+    def flaky_note(con, u, text):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise sqlite3.OperationalError("database is locked")
+        return real_set_note(con, u, text)
+
+    monkeypatch.setattr(actions, "set_note", flaky_note)
+    status, _, r = call(base, f"/api/person/{uid}/note", {"note": "teste retry"})
+    assert status == 200 and attempts == 3 and r["owner_said"]["note"] == "teste retry"
+
+    # When locked permanently, returns 503 with a clear message instead of 500.
+    monkeypatch.setattr(actions, "set_note", lambda con, u, text: (_ for _ in ()).throw(sqlite3.OperationalError("database is busy")))
+    status, _, r = call(base, f"/api/person/{uid}/note", {"note": "ocupado"})
+    assert status == 503 and "ocupada" in r["error"]
+    monkeypatch.setattr(actions, "set_note", real_set_note)
+    # A real concurrent writer holding BEGIN IMMEDIATE briefly does not break a POST.
+    from contacts import db
+
+    locked = threading.Event()
+    released = threading.Event()
+    writer_err: list[Exception] = []
+
+    def hold_lock():
+        w = db.connect()
+        try:
+            w.execute("BEGIN IMMEDIATE")
+            w.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('lock_test', '1')")
+            locked.set()
+            time.sleep(0.15)
+            w.commit()
+        except Exception as exc:
+            writer_err.append(exc)
+        finally:
+            w.close()
+            locked.set()
+            released.set()
+
+    t = threading.Thread(target=hold_lock, daemon=True)
+    t.start()
+    assert locked.wait(timeout=5)
+    try:
+        status, _, r = call(base, f"/api/person/{uid}/note", {"note": "escritor concorrente"})
+        assert status == 200 and r["owner_said"]["note"] == "escritor concorrente"
+    finally:
+        t.join(timeout=5)
+        assert released.is_set() and not writer_err
+        call(base, f"/api/person/{uid}/note", {"note": ""})
+
+
+def test_malformed_content_length_nul_static_and_rebuild_uids(base):
+    import socket
+
+    port = int(base.rsplit(":", 1)[1])
+
+    def raw_send(request_bytes: bytes) -> int:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(request_bytes)
+            head = sock.recv(4096).split(b"\r\n", 1)[0]
+            return int(head.split()[1])
+
+    for bad_len in ("abc", "-5"):
+        req = (
+            f"POST /api/client-log HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Origin: {base}\r\n"
+            f"X-Contatos-Key: {KEYS[base]}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: {bad_len}\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode()
+        assert raw_send(req) == 400, bad_len
+
+    # NUL byte in static path returns 404 safely.
+    nul_req = (
+        f"GET /static/app.js\x00.txt HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode()
+    assert raw_send(nul_req) == 404
+
+    # post_rebuild rejects non-list uids and non-string entries with 400.
+    for bad_body in ({"uids": "p12345"}, {"uids": [123]}, {"uids": 42}, {"uid": 123}):
+        assert call(base, "/api/people/rebuild", bad_body)[0] == 400, bad_body
+
+
+def test_dossier_exposes_kind_and_ui_hides_nao_pessoa_filter_and_offers_is_person(base):
+    from contacts import db
+
+    uid = get(base, "/api/people?size=1")["rows"][0]["uid"]
+    d = get(base, f"/api/person/{uid}")
+    assert d["web"]["kind"] == "pessoa" and "kind_by" in d["web"]
+
+    con = db.connect()
+    org_uid = con.execute("SELECT uid FROM people WHERE kind = 'organizacao' AND is_me = 0 LIMIT 1").fetchone()[0]
+    con.close()
+    org_d = get(base, f"/api/person/{org_uid}")
+    assert org_d["web"]["kind"] == "organizacao" and org_d["is_org"] is True
+
+    people_js = (STATIC / "views" / "people.js").read_text()
+    assert 'r !== "nao_pessoa"' in people_js
+    person_js = (STATIC / "views" / "person.js").read_text()
+    assert "mark-is-person" in person_js and "É uma pessoa" in person_js
+
+
+def test_review_homonyms_and_stars_endpoints_with_undo(base):
+    from contacts import db
+
+    # The demo DB has homonym groups (>= 3 profiles sharing the same full name).
+    hom = get(base, "/api/review/homonyms?limit=10")
+    assert hom["available"] is True and hom["items"]
+    grp = hom["items"][0]
+    ids = [p["identity_id"] for p in grp["profiles"]]
+    assert len(ids) >= 3
+    con = db.connect()
+    start = set(con.execute("SELECT a, b, same FROM link_decisions"))
+    before_pending = hom["pending"]
+    status, _, r = call(base, "/api/review/homonyms", {"piles": [ids[:2], *([x] for x in ids[2:])]})
+    assert status == 200 and r["same_pairs"] == 1 and r["diff_pairs"] >= 2 and r["undo"]
+    assert r["pending"] < before_pending
+    # Undo restores the exact state before the homonym decision.
+    assert call(base, "/api/review/undo", {"pairs": r["undo"]})[0] == 200
+    assert set(con.execute("SELECT a, b, same FROM link_decisions")) == start
+    con.close()
+
+    # Invalid payloads rejected cleanly with 400.
+    assert call(base, "/api/review/homonyms", {"piles": [[1, 1]]})[0] == 400
+    assert call(base, "/api/review/stars", {"pairs": [], "chosen": None})[0] == 400
+    assert call(base, "/api/review/stars", {"pairs": [[1, 2]], "chosen": [True]})[0] == 400
+    assert get(base, "/api/review/stars?limit=10")["available"] is True
+
+    # Multi-pick star decision confirms hub-candidate AND candidate-candidate pairs, and Undo reverts all of them.
+    con = db.connect()
+    start = set(con.execute("SELECT a, b, same FROM link_decisions"))
+    rows = con.execute("SELECT id FROM identities ORDER BY id LIMIT 4").fetchall()
+    hub_id, c1, c2, c3 = [r[0] for r in rows]
+    status, _, r = call(base, "/api/review/stars", {"pairs": [[hub_id, c1], [hub_id, c2], [hub_id, c3]], "chosen": [c1, c2]})
+    assert status == 200 and r["confirmed"] == 3 and r["rejected"] == 1 and len(r["undo"]) == 4
+    c_pair = (min(c1, c2), max(c1, c2))
+    assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", c_pair).fetchone() == (1,)
+    assert call(base, "/api/review/undo", {"pairs": r["undo"]})[0] == 200
+    assert set(con.execute("SELECT a, b, same FROM link_decisions")) == start
+    con.close()
+
+
+def test_person_preview_and_mini_expose_rich_context_and_gmail_links(base):
+    from contacts import db
+    from contacts.web import context
+
+    # Pick a person with emails and a LinkedIn card if available.
+    con = db.connect()
+    row = con.execute(
+        "SELECT p.id, p.uid FROM people p WHERE p.is_me = 0 AND p.n_in_personal + p.n_out > 0 LIMIT 1"
+    ).fetchone()
+    pid, uid = row
+    # Add a synthetic LinkedIn card with "Conexão no LinkedIn desde ..." and verify local-only photo rule.
+    cur = con.execute(
+        "INSERT INTO cards(origin, source, name, org, title, note)"
+        " VALUES ('linkedin', 'Connections_2025.csv', 'Teste', 'Empresa Alfa', 'Diretora', 'Conexão no LinkedIn desde 14 Mar 2021')"
+    )
+    cid = cur.lastrowid
+    con.execute("INSERT INTO person_cards(person_id, card_id) VALUES (?, ?)", (pid, cid))
+    con.commit()
+    try:
+        prev = get(base, f"/api/person/{uid}/preview?n=8")
+        assert prev["linkedin"]["org"] == "Empresa Alfa"
+        assert prev["linkedin"]["title"] == "Diretora"
+        assert prev["linkedin"]["connected_on"] == "14 Mar 2021"
+        assert prev["email_subjects"]
+        assert all(s["gmail"].startswith("https://mail.google.com/mail/") for s in prev["email_subjects"])
+        assert any(m["channel"] == "email" and m["gmail"] for m in prev["items"])
+        assert "domains" in prev and "profiles" in prev
+        # Gmail URL builder handles RFC Message-ID, numeric gm_thrid, and subject fallback.
+        assert "rfc822msgid" in context.gmail_url(message_id="<abc@ex.example>")
+        assert "#all/ff" in context.gmail_url(gm_thrid="255")
+        assert "#search/" in context.gmail_url(subject="Re: Proposta", email="ana@ex.example")
+    finally:
+        con.execute("DELETE FROM person_cards WHERE card_id = ?", (cid,))
+        con.execute("DELETE FROM cards WHERE id = ?", (cid,))
+        con.commit()
+        con.close()
+
+
+def test_saved_views_and_duplicate_pair_lookup(base):
+    esf = get(base, "/api/people?view=esfriaram&size=100")["rows"]
+    assert esf, "demo has people who cooled down"
+    assert all(r["peak"] >= 12 and (r["today"] or 0) < r["peak"] * 0.4 for r in esf)
+    drops = [r["peak"] - (r["today"] or 0) for r in esf]
+    assert drops == sorted(drops, reverse=True)
+
+    sem_papel = get(base, "/api/people?view=sem_papel&size=50")
+    by_role = get(base, "/api/people?role=sem_papel&size=50")
+    assert sem_papel["total"] == by_role["total"] and all(not r["roles"] for r in sem_papel["rows"])
+
+    sem_email = get(base, "/api/people?view=sem_email_ok&size=100")["rows"]
+    assert sem_email and all(r["email_status"] not in ("active", "valid") for r in sem_email)
+
+    dups = get(base, "/api/people?view=duplicatas&size=50")["rows"]
+    assert dups, "demo has pending duplicate candidates"
+    first_dup = dups[0]["duplicate"]
+    assert first_dup and isinstance(first_dup["id"], int) and first_dup["n"] >= 1
+    picked = get(base, f"/api/review/matches?limit=5&par={first_dup['id']}")
+    assert picked["items"] and picked["items"][0]["id"] == first_dup["id"]
+
+
+def test_batch_quick_actions_and_undo(base):
+    from contacts import circles, db
+
+    rows = get(base, "/api/people?size=10&circle=ranking")["rows"]
+    u1, u2 = rows[0]["uid"], rows[1]["uid"]
+    before_roles = {u: get(base, f"/api/person/{u}")["roles"] for u in (u1, u2)}
+    before_dnc = {u: bool(get(base, f"/api/person/{u}")["web"]["dnc"]) for u in (u1, u2)}
+
+    # Batch role set + undo restores exact prior state.
+    status, _, r = call(base, "/api/people/batch", {"uids": [u1, u2], "action": "role", "value": "amigo"})
+    assert status == 200 and r["count"] == 2 and len(r["undo"]) == 2
+    assert all(any(x["tag"] == "amigo" and x["source"] == "owner" for x in get(base, f"/api/person/{u}")["roles"]) for u in (u1, u2))
+    status, _, u = call(base, "/api/people/batch-undo", {"undo": r["undo"]})
+    assert status == 200 and u["count"] == 2
+    assert {u: get(base, f"/api/person/{u}")["roles"] for u in (u1, u2)} == before_roles
+
+    # Batch DNC + undo.
+    status, _, r = call(base, "/api/people/batch", {"uids": [u1, u2], "action": "dnc", "value": True})
+    assert status == 200 and all(x["dnc"] is True for x in r["updated"])
+    status, _, _ = call(base, "/api/people/batch-undo", {"undo": r["undo"]})
+    assert status == 200
+    assert {u: bool(get(base, f"/api/person/{u}")["web"]["dnc"]) for u in (u1, u2)} == before_dnc
+
+    # Batch kind -> organizacao removes from people; undo restores.
+    total_before = get(base, "/api/people?size=1")["total"]
+    status, _, r = call(base, "/api/people/batch", {"uids": [u2], "action": "kind", "value": "organizacao"})
+    assert status == 200 and get(base, "/api/people?size=1")["total"] == total_before - 1
+    status, _, _ = call(base, "/api/people/batch-undo", {"undo": r["undo"]})
+    assert status == 200 and get(base, "/api/people?size=1")["total"] == total_before
+
+    # Circle member removal + undo restores core membership & circle size; detail carries member years.
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+    first_circle = get(base, "/api/circles")["circles"][0]["key"]
+    detail = get(base, f"/api/circles/{first_circle}")
+    assert detail["members"] and isinstance(detail["members"][0]["years"], list)
+    victim = detail["members"][0]["uid"]
+    size_before = detail["size"]
+    status, _, r = call(base, "/api/people/batch", {"uids": [victim], "action": "circle_remove", "circle_key": first_circle})
+    assert status == 200 and get(base, f"/api/circles/{first_circle}")["size"] == size_before - 1
+    status, _, _ = call(base, "/api/people/batch-undo", {"undo": r["undo"]})
+    assert status == 200
+    restored = get(base, f"/api/circles/{first_circle}")
+    assert restored["size"] == size_before and any(m["uid"] == victim for m in restored["members"])
+
+    # Invalid inputs rejected with 400.
+    for bad in ({"uids": [], "action": "dnc", "value": True}, {"uids": [u1], "action": "nope"},
+                {"uids": [u1], "action": "role", "value": "invalido"}):
+        assert call(base, "/api/people/batch", bad)[0] == 400
+    assert call(base, "/api/people/batch-undo", {"undo": []})[0] == 400
+
+
+def test_dossier_exposes_rich_context(base):
+    uid = get(base, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    d = get(base, f"/api/person/{uid}")
+    ctx = d["web"]["context"]
+    assert {"work", "linkedin", "domains", "profiles", "photo"} <= set(ctx)
+
+
+def test_sources_panel_ages_staleness_jobs_and_gpu_confirmation(base, monkeypatch):
+    from contacts.web import server, updates_api
+
+    src = get(base, "/api/sources")
+    gmail = next(s for s in src["sources"] if s["key"] == "gmail")
+    assert isinstance(gmail["age_days"], int) and gmail["age_days"] >= 20
+    assert gmail["age_label"].startswith("há ")
+    steps = {s["key"]: s for s in src["steps"]}
+    assert {"importar", "pessoas", "circulos", "lacos", "emails", "temas", "historias", "papeis", "empresas", "juiz"} <= set(steps)
+    assert all(isinstance(s["online"], bool) for s in steps.values())
+    assert steps["emails"]["online"] is False
+    assert not steps["pessoas"]["requires_confirm"] and steps["pessoas"]["group"] == "rapido"
+    for gpu_key in ("temas", "historias", "papeis", "empresas", "juiz"):
+        assert steps[gpu_key]["requires_confirm"] is True
+        assert steps[gpu_key]["group"] == "gpu"
+        assert steps[gpu_key]["estimate_label"]
+        assert steps[gpu_key]["model"]
+
+    # Validation and confirmation gates (GPU steps and "Atualizar tudo")
+    assert call(base, "/api/sources/run", {})[0] == 400
+    assert call(base, "/api/sources/run", {"step": "nao_existe"})[0] == 400
+    status, _, err = call(base, "/api/sources/run", {"step": "historias"})
+    assert status == 400 and "confirme" in err["error"]
+    status, _, err = call(base, "/api/sources/run", {"step": "tudo_rapido"})
+    assert status == 400 and "confirme" in err["error"]
+
+    from contacts import db
+
+    ran = []
+    backup_calls = []
+    real_backup = updates_api.run_backup
+
+    def spy_backup():
+        backup_calls.append(len(ran))   # must happen before any step runs
+        return real_backup()
+
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
+    monkeypatch.setattr(updates_api, "run_backup", spy_backup)
+
+    # Fast chain runs backup next to db.DB first, then step-by-step
+    status, _, started = call(base, "/api/sources/run", {"step": "tudo_rapido", "confirm": True})
+    assert status == 200 and started["job"]
+    finished = wait(base, started["job"])
+    assert finished["status"] == "done" and finished["done"] == finished["total"] == len(updates_api.FAST_CHAIN)
+    assert backup_calls == [0] and ran == list(updates_api.FAST_CHAIN)
+    backups_dir = db.DB.parent / "backups"
+    assert backups_dir.is_dir() and list(backups_dir.glob(f"{db.DB.stem}-decisoes-*.json"))
+
+    # If backup fails, no step runs and the job reports the failure cleanly
+    ran.clear()
+    monkeypatch.setattr(updates_api, "run_backup", lambda: (_ for _ in ()).throw(SystemExit("disco cheio")))
+    status, _, started = call(base, "/api/sources/run", {"step": "lacos"})
+    assert status == 200
+    failed = wait(base, started["job"])
+    assert failed["status"] == "error" and "cópia de segurança falhou" in (failed["error"] or "").lower()
+    assert ran == []
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+
+    # GPU step runs only with explicit confirmation
+    ran.clear()
+    status, _, started = call(base, "/api/sources/run", {"step": "historias", "confirm": True})
+    assert status == 200
+    assert wait(base, started["job"])["status"] == "done"
+    assert ran == ["historias"]
+
+    # Strictly one job at a time + /api/jobs/current reports the active job
+    fake = {"id": "e" * 12, "label": "atualizar teste", "detail": "Etapa 1/2…", "status": "running",
+            "done": 0, "total": 2, "started": time.time(), "finished": None, "error": None,
+            "result": None, "poll": None, "meta": {}}
+    server.JOBS.items[fake["id"]] = fake
+    try:
+        assert get(base, "/api/jobs/current")["job"]["id"] == fake["id"]
+        assert get(base, "/api/sources")["running_job"]["id"] == fake["id"]
+        status, _, r = call(base, "/api/sources/run", {"step": "lacos"})
+        assert status == 400 and "trabalho rodando" in r["error"]
+    finally:
+        fake["status"] = "done"
+    assert get(base, "/api/jobs/current")["job"] is None
+
+    # No terminal commands on the Sources screen
+    sources_js = (STATIC / "views" / "sources.js").read_text()
+    for cmd in ("contacts extract", "contacts ingest", "contacts import", "contacts atualizar", "uv run"):
+        assert cmd not in sources_js, cmd
+
+
+def test_preferences_apply_runs_only_needed_steps(base, monkeypatch):
+    from contacts.web import updates_api
+
+    # Immediate setting (closeness band): empty apply_steps
+    status, _, saved = call(base, "/api/preferencias", {"values": {"closeness_close": 22}})
+    assert status == 200 and saved["apply"] == [] and saved["apply_steps"] == []
+
+    # Setting that needs recomputation: structured apply_steps in Portuguese, no terminal commands
+    status, _, saved = call(base, "/api/preferencias", {"values": {"circle_min_members": 10, "org_name_words": ["cooperativa"]}})
+    assert status == 200
+    assert [s["step"] for s in saved["apply_steps"]] == ["circulos", "orgs_regras"]
+    for step in saved["apply_steps"]:
+        assert "contacts " not in step["label"] and "uv run" not in step["label"]
+        assert step["online"] is False
+
+    # Turning an online provider on flags online=True (and GET /api/preferencias exposes online too); turning off clears it
+    prefs = {s["key"]: s for s in get(base, "/api/preferencias")["settings"]}
+    assert prefs["online.gravatar"]["online"] is True and prefs["circle_min_members"]["online"] is False
+    status, _, on = call(base, "/api/preferencias", {"values": {"online.gravatar": True, "online.dns": True}})
+    assert status == 200
+    assert {s["step"]: s["online"] for s in on["apply_steps"]} == {"enrich_gravatar": True, "emails_dns": True}
+    assert next(s for s in get(base, "/api/sources")["steps"] if s["key"] == "emails")["online"] is True
+    status, _, off = call(base, "/api/preferencias", {"values": {"online.gravatar": False, "online.dns": False}})
+    assert status == 200 and off["apply_steps"] == []
+
+    # Applying runs only the requested steps via JOBS
+    assert call(base, "/api/preferencias/aplicar", {})[0] == 400
+    assert call(base, "/api/preferencias/aplicar", {"steps": ["invalida"]})[0] == 400
+    ran = []
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+    status, _, r = call(base, "/api/preferencias/aplicar", {"steps": ["circulos", "orgs_regras"]})
+    assert status == 200
+    job = wait(base, r["job"])
+    assert job["status"] == "done" and ran == ["circulos", "orgs_regras"]
+
+
+def test_screen_updates_keep_the_days_first_database_copy(base, monkeypatch):
+    """Two clicks on "Atualizar" the same day: the database copy from before the first one
+    stays; the owner's decisions are exported again before each."""
+    import sqlite3
+    from datetime import date
+
+    from contacts import db
+    from contacts.web import updates_api
+
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: None)
+    where = db.DB.parent / "backups"
+    copy = where / f"{db.DB.stem}-{date.today().isoformat()}.db"
+    decisions = where / f"{db.DB.stem}-decisoes-{date.today().isoformat()}.json"
+    copy.unlink(missing_ok=True)
+
+    status, _, r = call(base, "/api/sources/run", {"step": "lacos"})
+    assert status == 200 and wait(base, r["job"])["status"] == "done" and copy.exists()
+    _, _, ids = _person(base, 3)
+    con = db.connect()
+    con.execute("INSERT INTO do_not_contact(identity_id, reason, uid, created_at) VALUES (?, 'entre os cliques', 'x', 1)",
+                (ids[0],))
+    con.commit()
+    try:
+        status, _, r = call(base, "/api/sources/run", {"step": "circulos"})
+        assert status == 200 and wait(base, r["job"])["status"] == "done"
+        kept = sqlite3.connect(copy)
+        assert kept.execute("SELECT COUNT(*) FROM do_not_contact WHERE reason = 'entre os cliques'").fetchone()[0] == 0
+        kept.close()
+        assert "entre os cliques" in decisions.read_text()
+    finally:
+        con.execute("DELETE FROM do_not_contact WHERE reason = 'entre os cliques'")
+        con.commit()
+        con.close()
+
+
+def test_with_dns_on_every_step_that_checks_emails_is_marked_online(base):
+    """The "consulta a internet" mark follows what each step really runs: with online.dns on,
+    the region change's "Atualizar fontes, pessoas e regras" and the E-mails step of
+    "Atualizar tudo" ask the DNS, so both carry the mark; with it off, neither does."""
+    status, _, on = call(base, "/api/preferencias", {"values": {"online.dns": True, "default_region": "PT"}})
+    assert status == 200
+    assert {s["step"]: s["online"] for s in on["apply_steps"]} == {"emails_dns": True, "atualizar_rapido": True}
+    assert {s["key"]: s for s in on["settings"]}["default_region"]["online"] is True
+    src = get(base, "/api/sources")
+    chain = {s["key"]: s["online"] for s in src["fast_chain"]}
+    assert chain == {"importar": False, "pessoas": False, "matches": False, "emails": True, "circulos": False}
+    assert get(base, "/api/sources/status")["fast_chain"] == src["fast_chain"]
+
+    status, _, off = call(base, "/api/preferencias", {"values": {"online.dns": False, "default_region": "BR"}})
+    assert status == 200
+    assert [(s["step"], s["online"]) for s in off["apply_steps"]] == [("atualizar_rapido", False)]
+    assert {s["key"]: s for s in off["settings"]}["default_region"]["online"] is False
+    assert not any(s["online"] for s in get(base, "/api/sources")["fast_chain"])
+
+
+def test_online_mark_matches_what_each_step_runs(monkeypatch):
+    """One rule: a step is marked online exactly when what it runs looks something up outside."""
+    from contacts import circles, cli, closeness, orgs, settings, ties
+    from contacts.web import updates_api
+
+    argv_seen = []
+    monkeypatch.setattr(cli, "main", lambda argv: argv_seen.append(list(argv)))
+    for mod, name in ((circles, "build"), (ties, "build"), (orgs, "name_rules"),
+                      (orgs, "person_name_guard"), (closeness, "build")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: None)
+    monkeypatch.setattr(updates_api, "_main_base", lambda: True)
+    monkeypatch.setattr(updates_api.data, "tables", lambda con: set())
+    monkeypatch.setattr(updates_api.data, "optional", lambda name: object())
+
+    def asks_outside(argv) -> bool:
+        return "--dns" in argv or argv[:1] == ["enrich"]
+
+    for dns in (False, True):
+        settings.save({"online.dns": dns})
+        for key in updates_api.STEP_INFO:
+            argv_seen.clear()
+            updates_api.run_step(None, key)
+            ran_online = any(asks_outside(a) for a in argv_seen)
+            # "Verificar e-mails (com DNS)" is offered only once DNS is on: always marked.
+            expected = ran_online or key == "emails_dns"
+            assert updates_api.is_online(key) is expected, (key, dns)
+
+
+def test_applying_the_decisions_rebuilds_people_and_nothing_waits_after(base):
+    # Last in this file: it rebuilds the people of the shared demo base.
+    from contacts import db
+
+    item = get(base, "/api/review/matches?limit=3")["items"][0]
+    assert call(base, f"/api/review/matches/{item['id']}", {"same": True})[0] == 200
+    assert get(base, "/api/decisions/pending")["waiting"] >= 1
+    status, _, r = call(base, "/api/people/rebuild", {})
+    assert status == 200
+    job = wait(base, r["job"])
+    assert job["status"] == "done" and job["result"]["uids"] == [], job
+    assert job["meta"] == {"kind": "rebuild"} and job["result"]["circles_built"] is True
+    assert "laços e círculos" in job["result"]["message"]
+    assert get(base, "/api/decisions/pending")["waiting"] == 0
+    # Confirmed emails from `this_is_me` had message_flags.from_me updated during rebuild,
+    # and claimed non-email identities merged into is_me = 1.
+    con = db.connect()
+    try:
+        stale = con.execute(
+            "SELECT COUNT(*) FROM addresses ad JOIN me ON me.email = ad.email"
+            " JOIN message_addresses ma ON ma.address_id = ad.id AND ma.role = 'from'"
+            " JOIN message_flags f ON f.message_id = ma.message_id"
+            " WHERE me.confirmed = 1 AND f.from_me = 0").fetchone()[0]
+        assert stale == 0
+        claimed = {i for (i,) in con.execute("SELECT identity_id FROM me_identities")}
+        me_ids = {i for (i,) in con.execute(
+            "SELECT pi.identity_id FROM people p JOIN person_identities pi ON pi.person_id = p.id WHERE p.is_me = 1")}
+        assert claimed <= me_ids
+    finally:
+        con.close()
+
+
+def test_a_rebuild_whose_circles_fail_says_the_circles_were_not_built(base, monkeypatch):
+    # The empty Circles and Ties screens read this flag: "done" alone would bring them back empty
+    # with a success message.
+    from contacts import circles, cli
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("falha inventada")
+
+    monkeypatch.setattr(cli, "main", lambda argv=None: None)   # the people as they are: only the circles matter
+    monkeypatch.setattr(circles, "build", broken)
+    status, _, r = call(base, "/api/people/rebuild", {})
+    assert status == 200
+    job = wait(base, r["job"])
+    assert job["status"] == "done", job
+    assert job["result"]["circles_built"] is False
+    assert "laços e círculos" not in job["result"]["message"]
+
+
+def test_batch_role_adds_to_the_owner_roles_and_skips_who_cannot_take_it(base, monkeypatch):
+    from contacts.web import actions
+
+    rows = get(base, "/api/people?size=10&circle=ranking")["rows"]
+    u1, u2 = rows[2]["uid"], rows[3]["uid"]
+    assert call(base, f"/api/person/{u1}/roles", {"roles": {"familia": "atual", "colega": "passado"}})[0] == 200
+    status, _, r = call(base, "/api/people/batch", {"uids": [u1], "action": "role", "value": "amigo"})
+    assert status == 200
+    owner = {x["tag"] for x in get(base, f"/api/person/{u1}")["roles"] if x["source"] == "owner"}
+    assert {"familia", "colega", "amigo"} <= owner   # the role is added, the others stay
+    call(base, "/api/people/batch-undo", {"undo": r["undo"]})
+
+    # One person the action cannot apply to is skipped; the rest is saved and can be undone.
+    real = actions.set_kind
+
+    def picky(con, uid, kind):
+        if uid == u1:
+            raise actions.BadRequest("identidade compartilhada: separe antes")
+        return real(con, uid, kind)
+
+    monkeypatch.setattr(actions, "set_kind", picky)
+    status, _, r = call(base, "/api/people/batch", {"uids": [u1, u2], "action": "kind", "value": "outro"})
+    assert status == 200 and r["count"] == 1 and r["skipped"] == 1 and [x["uid"] for x in r["undo"]] == [u2]
+    monkeypatch.setattr(actions, "set_kind", real)
+    assert call(base, "/api/people/batch-undo", {"undo": r["undo"]})[0] == 200
+
+
+def test_update_steps_never_import_real_sources_into_another_base():
+    from contacts import db, i18n
+    from contacts.web import actions, updates_api
+
+    assert not updates_api._main_base()   # the tests run on a scratch base
+    with pytest.raises(actions.BadRequest):
+        updates_api.run_step(db.connect(), "importar")
+    with i18n.using("en"):
+        with pytest.raises(actions.BadRequest, match="main database"):
+            updates_api.run_step(db.connect(), "importar")
+
+
+def test_updates_and_data_endpoints_speak_english(base, monkeypatch):
+    from contacts import db, i18n
+    from contacts.web import data, updates_api
+
+    # 1. data.age_label and data.shut_reasons in English
+    with i18n.using("en"):
+        assert data.age_label(0) == "today"
+        assert data.age_label(1) == "1 day ago"
+        assert data.age_label(33) == "33 days ago"
+        assert data.age_label(95) == "3 months ago"
+        assert data.age_label(400) == "1 year ago"
+        assert data.age_label(800) == "2 years ago"
+
+    pid, uid, ids = _person(base, 11, "NOT EXISTS (SELECT 1 FROM do_not_contact d JOIN person_identities pi"
+                                      " ON pi.identity_id = d.identity_id WHERE pi.person_id = p.id)")
+    con = db.connect()
+    con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction, automated)"
+                    " VALUES (?, ?, 1700000001, ?, 'out', 0)",
+                    [("twitter", "block", ids[0]), ("whatsapp", "mute", ids[-1])])
+    con.commit()
+    try:
+        with i18n.using("en"):
+            assert data.shut_reasons(con, [pid])[pid] == "blocked or muted on Twitter and WhatsApp"
+        status, _, people_en = call(base, "/api/people?size=500", lang="en")
+        assert status == 200
+        row = next(r for r in people_en["rows"] if r["uid"] == uid)
+        assert row["shut_reason"] == "blocked or muted on Twitter and WhatsApp"
+    finally:
+        con.execute("DELETE FROM social_events WHERE ts = 1700000001 AND identity_id IN (?, ?)", (ids[0], ids[-1]))
+        con.commit()
+        con.close()
+
+    # 2. /api/sources and /api/sources/run in English (including job progress/completion & backup error)
+    status, _, src_en = call(base, "/api/sources", lang="en")
+    assert status == 200
+    gmail = next(s for s in src_en["sources"] if s["key"] == "gmail")
+    assert gmail["age_label"].endswith("ago")
+    steps_en = {s["key"]: s for s in src_en["steps"]}
+    assert steps_en["importar"]["label"] == "Import sources"
+    assert steps_en["pessoas"]["label"] == "People"
+    assert steps_en["historias"]["label"] == "Stories"
+    assert steps_en["juiz"]["label"] == "Duplicate judge"
+    assert steps_en["importar"]["status_label"] in ("up to date", "out of date", "never run")
+    assert [s["label"] for s in src_en["fast_chain"]] == [
+        "Import sources", "People", "Duplicate candidates", "Emails", "Circles"]
+
+    status, _, err = call(base, "/api/sources/run", {}, lang="en")
+    assert status == 400 and err["error"] == "choose what to update"
+    status, _, err = call(base, "/api/sources/run", {"step": "nao_existe"}, lang="en")
+    assert status == 400 and err["error"] == "unknown step: nao_existe"
+    status, _, err = call(base, "/api/sources/run", {"step": "historias"}, lang="en")
+    assert status == 400 and "confirm" in err["error"]
+    status, _, err = call(base, "/api/sources/run", {"step": "tudo_rapido"}, lang="en")
+    assert status == 400 and err["error"] == "confirm before updating everything"
+
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key: None)
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+    status, _, started = call(base, "/api/sources/run", {"steps": ["circulos", "lacos"]}, lang="en")
+    assert status == 200
+    done = wait(base, started["job"])
+    assert done["status"] == "done" and done["label"] == "update 2 steps" and done["detail"] == "Done."
+    assert done["result"]["message"] == "Done: Circles, Ties."
+
+    monkeypatch.setattr(updates_api, "run_backup", lambda: (_ for _ in ()).throw(SystemExit(2)))
+    status, _, started = call(base, "/api/sources/run", {"step": "lacos"}, lang="en")
+    assert status == 200
+    failed = wait(base, started["job"])
+    assert failed["status"] == "error" and failed["error"] == "The backup failed (code 2); nothing was changed."
+
+    # 3. /api/preferencias and /api/home in English
+    status, _, prefs_en = call(base, "/api/preferencias", lang="en")
+    assert status == 200 and prefs_en["groups"][0]["label"] == "You"
+    assert any(s["key"] == "me" and s["label"] == "Your email addresses" for s in prefs_en["settings"])
+    status, _, home_en = call(base, "/api/home", lang="en")
+    assert status == 200 and home_en["layers"][0]["label"] == "people you talked with"
+    with i18n.using("en"):
+        assert data.estimate_view({"socio": (0.85, "hoje", "")})[0]["label"] == "business partner"
+        assert data.estimate_view({"desconhecido": (0.8, "hoje", "")})[0]["label"] == "none of these roles"
+
+
+def test_hosts_the_owner_listed_are_let_in_and_only_them(base, monkeypatch):
+    """`web_hosts`: his machine's name on a private network (Tailscale serve, HTTPS) works for
+    pages and for POSTs from that page; any other name is still refused."""
+    from contacts.web import server
+    real = server.settings.get
+    monkeypatch.setattr(server.settings, "get",
+                        lambda key: ["maquina.exemplo.ts.net"] if key == "web_hosts" else real(key))
+    assert call(base, "/api/home", host="maquina.exemplo.ts.net")[0] == 200
+    assert call(base, "/api/home", host="evil.example")[0] == 403
+    path = "/api/person/xx/note"
+    assert call(base, path, {"note": "x"}, origin="https://evil.example")[0] == 403
+    assert call(base, path, {"note": "x"}, origin="https://maquina.exemplo.ts.net")[0] != 403
+
+
+def test_people_list_filters_by_language_and_by_words_said(base):
+    meta = get(base, "/api/meta")
+    assert isinstance(meta["person_langs"], list)
+    if meta["person_langs"]:
+        lang = meta["person_langs"][0]
+        some = get(base, f"/api/people?lang={lang}&size=500")
+        assert 0 < some["total"] <= get(base, "/api/people?size=1")["total"]
+    assert get(base, "/api/people?lang=xx")["total"] == 0
+    assert get(base, "/api/people?word=palavraquenaoexiste")["total"] == 0
+    everyone = get(base, "/api/people?size=1")["total"]
+    assert get(base, "/api/people?word=oi")["total"] <= everyone

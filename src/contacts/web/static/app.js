@@ -1,0 +1,392 @@
+// The single-page app: navigation, hash routing, the "Comentar" button on every screen, the
+// language switch, and an in-page error reporter (errors go to the local server's terminal,
+// nowhere else).
+import {
+  $, api, currentLang, html, icon, mount, N_, ROLE_LABEL, setLocale, storedLang, t, tHtml, toast,
+} from "./lib.js";
+import { activeDrawerUid, closeDrawer } from "./drawer.js";
+import * as home from "./views/home.js";
+import * as people from "./views/people.js";
+import * as person from "./views/person.js";
+import * as map from "./views/map.js";
+import * as circles from "./views/circles.js";
+import * as lists from "./views/lists.js";
+import * as ties from "./views/ties.js";
+import * as orgs from "./views/orgs.js";
+import * as review from "./views/review.js";
+import * as share from "./views/share.js";
+import * as sources from "./views/sources.js";
+import * as ask from "./views/ask.js";
+import * as prefs from "./views/settings.js";
+
+function report(message, where) {
+  fetch("/api/client-log", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message: String(message).slice(0, 300), where: String(where || "").slice(0, 200) }),
+  }).catch(() => {});
+}
+window.addEventListener("error", (e) => report(e.message, `${(e.filename || "").split("/").pop()}:${e.lineno}`));
+window.addEventListener("unhandledrejection", (e) => report(e.reason?.message || e.reason, "promise"));
+
+const ROUTES = [
+  [/^\/?$/, home, "home"],
+  [/^\/pessoas$/, people, "people"],
+  [/^\/p\/([\w-]+)$/, person, "people"],
+  [/^\/mapa$/, map, "map"],
+  [/^\/circulos(?:\/([\w-]+))?$/, circles, "circles"],
+  [/^\/listas(?:\/(\d+))?$/, lists, "list"],
+  [/^\/lacos$/, ties, "ties"],
+  [/^\/empresas(?:\/([\w-]+))?$/, orgs, "orgs"],
+  [/^\/revisar(?:\/(duplicatas|papeis|juncoes|relacoes|qualidade))?$/, review, "review"],
+  [/^\/divulgar(?:\/(\d+|nova))?$/, share, "share"],
+  [/^\/fontes$/, sources, "sources"],
+  [/^\/perguntar$/, ask, "ask"],
+  [/^\/preferencias$/, prefs, "settings"],
+];
+const NAV = [
+  ["#/", "home", N_("Início")], ["#/pessoas", "people", N_("Pessoas")], ["#/mapa", "map", N_("Mapa")],
+  ["#/circulos", "circles", N_("Círculos")], ["#/listas", "list", N_("Listas")], ["#/lacos", "ties", N_("Laços")], ["#/empresas", "orgs", N_("Empresas")],
+  ["#/revisar", "review", N_("Revisar")], ["#/divulgar", "share", N_("Divulgar")], ["#/perguntar", "ask", N_("Perguntar")],
+  ["#/fontes", "sources", N_("Fontes")], ["#/preferencias", "settings", N_("Preferências")],
+];
+// Before /api/meta answers (the page without its key): the languages the interface offers.
+const LANGS = [{ code: "pt", name: "Português" }, { code: "en", name: "English" }];
+
+const ctx = { meta: null, badges: {} };
+let cleanup = null;
+let current = "";
+let routeSeq = 0;
+let pendingTyped = null;   // kept from a screen being drawn again, until it is back
+
+// Views report counts for the navigation (pending reviews) through a "badge" event.
+window.addEventListener("badge", (e) => {
+  ctx.badges[e.detail.section] = e.detail.n;
+  drawNav();
+});
+
+/** The page's fixed text (index.html holds it in Portuguese until the script runs). */
+function drawStatic() {
+  document.title = t("Contatos");
+  const brand = $(".brand strong");
+  if (brand) brand.textContent = t("Contatos");
+  const tagline = $(".brand small");
+  if (tagline) tagline.textContent = t("privado · só nesta máquina");
+  $("nav.side")?.setAttribute("aria-label", t("Seções"));
+}
+
+function drawNav(active = ctx.active) {
+  ctx.active = active;
+  mount($("#nav"), NAV.map(([href, key, label]) => {
+    const n = ctx.badges[key];
+    return html`<a href="${href}" class="${key === active ? "active" : ""}" ${key === active ? html`aria-current="page"` : ""}>
+      ${icon(key)}<span class="label">${t(label)}</span>${n ? html`<span class="badge">${n > 99 ? "99+" : n}</span>` : ""}</a>`;
+  }));
+}
+
+// ---------------------------------------------------------------- the same screen, drawn again
+// A change of language draws the open screen again. What the owner typed or picked there and
+// has not saved must come back: every form control whose value is not the one the screen drew
+// (a question being written, a preference not yet saved), found again by its id, or by its
+// place under the nearest element with an id or a data-key. A view that holds more than its
+// controls (an answer that took the local model minutes) reads ctx.relocalize, true while it
+// is drawn again for a new language, and keeps that itself.
+
+const CONTROLS = "input, textarea, select";
+const CHECKABLE = new Set(["checkbox", "radio"]);
+const NOT_TYPED = new Set(["button", "submit", "reset", "image", "file", "hidden"]);
+
+function edited(el) {
+  if (el.disabled || NOT_TYPED.has(el.type)) return false;
+  if (CHECKABLE.has(el.type)) return el.checked !== el.defaultChecked;
+  if (el.tagName === "SELECT") return [...el.options].some((o) => o.selected !== o.defaultSelected);
+  return el.value !== el.defaultValue;
+}
+
+function controlKey(el, root) {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  const anchor = el.parentElement?.closest("[id], [data-key]");
+  const inside = anchor && root.contains(anchor) ? anchor : null;
+  const where = !inside ? "" : inside.id ? `#${CSS.escape(inside.id)}` : `[data-key="${CSS.escape(inside.dataset.key)}"]`;
+  return `${where}|${[...(inside || root).querySelectorAll(CONTROLS)].indexOf(el)}`;
+}
+
+function findControl(key, root) {
+  if (!key.includes("|")) return root.querySelector(key);
+  const [where, at] = key.split("|");
+  const inside = where ? root.querySelector(where) : root;
+  return inside ? inside.querySelectorAll(CONTROLS)[Number(at)] || null : null;
+}
+
+/** The unsaved values on a screen (and which control had the cursor), to put back after a redraw. */
+function keepTyped(root) {
+  const values = [];
+  for (const el of root.querySelectorAll(CONTROLS)) {
+    if (!edited(el)) continue;
+    const value = CHECKABLE.has(el.type) ? el.checked
+      : el.tagName === "SELECT" ? [...el.options].map((o) => o.selected) : el.value;
+    values.push({ key: controlKey(el, root), tag: el.tagName, type: el.type, value });
+  }
+  const active = document.activeElement;
+  const focus = active && root.contains(active) && active.matches(CONTROLS)
+    ? { key: controlKey(active, root), start: active.selectionStart, end: active.selectionEnd } : null;
+  return { values, focus };
+}
+
+/** Put the kept values back, each telling the screen it changed (as typing or a click would). */
+function restoreTyped(root, kept) {
+  for (const { key, tag, type, value } of kept.values) {
+    const el = findControl(key, root);
+    if (!el || el.tagName !== tag || el.type !== type) continue;
+    if (CHECKABLE.has(type)) el.checked = value;
+    else if (tag === "SELECT") [...el.options].forEach((o, i) => { o.selected = Boolean(value[i]); });
+    else el.value = value;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    if (CHECKABLE.has(type) || tag === "SELECT") el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const el = kept.focus && findControl(kept.focus.key, root);
+  if (el) {
+    el.focus({ preventScroll: true });
+    try { if (kept.focus.start != null) el.setSelectionRange(kept.focus.start, kept.focus.end); } catch { /* not a text field */ }
+  }
+}
+
+async function route({ keepScroll = false, keep = null } = {}) {
+  const hash = location.hash.slice(1) || "/";
+  const path = hash.split("?")[0];
+  if (path === current) return;
+  current = path;
+  const mySeq = ++routeSeq;
+  const scrolled = window.scrollY;
+  // Switched twice before the screen came back: what was kept the first time still holds.
+  const typed = keep ? (pendingTyped || keepTyped($("#view"))) : null;
+  pendingTyped = typed;
+  // "Back to the list" holds only while the owner goes from that list into people and back.
+  if (!path.startsWith("/p/") && path !== "/pessoas") {
+    try { sessionStorage.removeItem("voltar"); } catch { /* storage off: nothing kept */ }
+  }
+  const view = $("#view");
+  closeDrawer({ syncUrl: false });
+  // The previous screen tidies up (observers, timers) before its element goes away.
+  if (cleanup) { try { cleanup(); } catch { /* ignore */ } }
+  cleanup = null;
+  // Each screen gets a fresh element, so listeners of the previous one go away with it.
+  const root = document.createElement("div");
+  view.replaceChildren(root);
+  for (const [pattern, module, section] of ROUTES) {
+    const m = path.match(pattern);
+    if (!m) continue;
+    drawNav(section);
+    if (!keepScroll) window.scrollTo(0, 0);
+    mount(root, html`<div class="loading">${t("Carregando…")}</div>`);
+    try {
+      ctx.relocalize = Boolean(keep);   // read by the view as it starts drawing
+      const fn = (await module.render(root, m.slice(1), ctx)) || null;
+      if (mySeq !== routeSeq) {
+        if (fn) { try { fn(); } catch { /* ignore */ } }
+        return;
+      }
+      cleanup = fn;
+      if (keepScroll) window.scrollTo(0, scrolled);
+    } catch (err) {
+      if (mySeq !== routeSeq) return;
+      mount(root, html`<div class="empty error-box">${icon("alert")}<p>${t("Algo falhou ao montar esta tela.")}</p><p class="muted">${err.message}</p></div>`);
+      report(err.message, `render ${path}`);
+    }
+    view.focus({ preventScroll: true });
+    if (typed) restoreTyped(root, typed);
+    pendingTyped = null;
+    return;
+  }
+  pendingTyped = null;
+  mount(root, html`<div class="empty"><p>${t("Página não encontrada.")}</p><p><a href="#/">${t("Voltar ao início")}</a></p></div>`);
+}
+
+// Without the key (an old tab after the key changed, or the address typed by hand) nothing loads:
+// say how to get in. Over a screen already shown, the message is an overlay: the screen and what
+// the owner is typing stay, and a save that failed keeps its text, so it can be retried after.
+let locked = false;
+let started = false;
+const lockText = () => html`${icon("lock")}<p><strong>${t("Esta página precisa da chave.")}</strong></p>
+  <p class="muted">${tHtml("Abra o endereço que o terminal mostrou ao rodar <code>contacts web</code> (ele termina em <code>?t=…</code>), numa aba nova. A chave fica guardada entre um início e outro; ela só muda se o arquivo da chave, ao lado da base (<code>data/contacts.db.web.key</code>), for apagado.")}</p>
+  <p><button class="btn primary" type="button" data-unlock>${t("Já abri o endereço com a chave: continuar")}</button></p>`;
+
+function drawLock() {
+  if (!started) {   // nothing on screen yet: nothing to lose
+    mount($("#view"), html`<div class="page"><div class="empty">${lockText()}</div></div>`);
+    return;
+  }
+  let overlay = $("#lock");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "lock";
+    overlay.setAttribute("role", "alertdialog");
+    document.body.append(overlay);
+  }
+  overlay.setAttribute("aria-label", t("Esta página precisa da chave"));
+  mount(overlay, html`<div class="lock-box empty">${lockText()}</div>`);
+}
+window.addEventListener("needkey", () => {
+  if (locked) return;
+  locked = true;
+  drawLock();
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-unlock]")) return;
+  locked = false;
+  $("#lock")?.remove();
+  if (!started) start();   // the first load never got in: start now (asks again if still locked)
+});
+
+// ---------------------------------------------------------------- "Comentar": the owner's feedback on anything
+// The kinds are codes kept with the comment; the page shows their names.
+const KINDS = [
+  ["erro", N_("erro"), N_("algo não funcionou")], ["dado errado", N_("dado errado"), N_("uma informação está errada")],
+  ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
+];
+const SCREEN = {
+  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), map: N_("Mapa"), circles: N_("Círculos"), ties: N_("Laços"),
+  orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"), sources: N_("Fontes"), ask: N_("Perguntar"),
+  settings: N_("Preferências"),
+};
+
+function where() {
+  const drawerUid = activeDrawerUid();
+  if (drawerUid) return { screen: "person", uid: drawerUid };
+  const path = (location.hash.slice(1) || "/").split("?")[0];
+  const person = path.match(/^\/p\/([\w-]+)$/);
+  return { screen: person ? "person" : ctx.active || "home", uid: person ? person[1] : null };
+}
+
+function openComment() {
+  const { screen, uid } = where();
+  let dialog = $("#comment");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "comment";
+    document.body.append(dialog);
+  }
+  const screenName = SCREEN[screen] ? t(SCREEN[screen]) : screen;
+  mount(dialog, html`<form method="dialog" class="comment-form">
+    <div class="card-head"><h2>${t("Comentar")}</h2><span class="hint">${t("fica só nesta máquina")}</span></div>
+    <p class="tag-note">${uid ? tHtml("Tela: <b>{screen}</b> · pessoa <code>{uid}</code>", { screen: screenName, uid }) : tHtml("Tela: <b>{screen}</b>", { screen: screenName })}</p>
+    ${uid ? html`<label class="check"><input type="checkbox" id="comment-uid" checked> ${t("sobre esta pessoa")}</label>` : ""}
+    <label class="field">${t("Tipo")}<select id="comment-kind">${KINDS.map(([k, name, hint]) => html`<option value="${k}">${t(name)} — ${t(hint)}</option>`)}</select></label>
+    <label class="field">${t("O que você viu ou quer")}
+      <textarea id="comment-text" rows="5" maxlength="4000" placeholder="${t("Ex.: o cargo no cabeçalho é de 2012; a pessoa saiu dessa empresa.")}"></textarea></label>
+    <p class="tag-note">${tHtml("Seus comentários aparecem com <code>contacts feedback</code>, para você e para o assistente quando você pedir.")}</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>${t("Cancelar")}</button>
+      <button class="btn primary" id="comment-send" value="send">${t("Enviar")}</button></div>
+  </form>`);
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "send") return;
+    const text = $("#comment-text", dialog).value.trim();
+    if (!text) return toast(t("Comentário vazio: nada foi gravado"), "bad");
+    try {
+      await api.post("/api/feedback/comment", {
+        screen, uid: uid && $("#comment-uid", dialog)?.checked ? uid : null, kind: $("#comment-kind", dialog).value, text,
+      });
+      toast(t("Comentário gravado. Obrigado!"));
+    } catch (err) {
+      toast(t("Não gravou ({error}). Seu texto continua no formulário.", { error: err.message }), "bad");
+      dialog.showModal();   // the text is still there: try again
+      dialog.returnValue = "";
+    }
+  };
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("#comment-text", dialog).focus();
+}
+
+// ---------------------------------------------------------------- the language of the interface
+
+function langSwitch() {
+  const langs = ctx.meta?.langs?.length ? ctx.meta.langs : LANGS;
+  if (langs.length < 2) return "";
+  const now = currentLang();
+  return html`<div class="lang-switch" role="group" aria-label="${t("Língua da interface")}" title="${t("Língua da interface")}">
+    ${langs.map((l) => html`<button type="button" class="${l.code === now ? "on" : ""}" data-lang="${l.code}" lang="${l.code}"
+      aria-pressed="${l.code === now ? "true" : "false"}" aria-label="${l.name}"><span class="lang-name">${l.name}</span><span class="lang-code" aria-hidden="true">${l.code.toUpperCase()}</span></button>`)}
+  </div>`;
+}
+
+function drawFoot() {
+  const tag = ctx.meta?.demo
+    ? html`<span class="demo-tag" title="${t("dados inventados por tests/demo.py")}">${icon("sparkle")}<span class="label">${t("base de demonstração")}</span></span>`
+    : html`<span class="local-tag" title="${t("servidor em 127.0.0.1, sem recursos externos")}">${icon("lock")}<span class="label">${t("nada sai desta máquina")}</span></span>`;
+  mount($("#side-foot"), html`<button class="btn ghost sm comment-btn" type="button" id="comment-open" title="${t("comentar: erro, ideia, dado errado")}">
+    ${icon("comment")}<span class="label">${t("Comentar")}</span></button>${langSwitch()}${tag}`);
+}
+document.addEventListener("click", (e) => { if (e.target.closest("#comment-open")) openComment(); });
+
+/** Everything on screen in the language just chosen, without a reload: the fixed text, the
+ *  navigation, the footer and the current screen (where it was scrolled, with what the owner
+ *  typed and has not saved; an open side panel comes back from the address). */
+function relocalize() {
+  drawStatic();
+  drawNav();
+  drawFoot();
+  if (locked) drawLock();
+  else if (started) { current = ""; route({ keepScroll: true, keep: true }); }
+}
+
+/** The owner chose a language in the footer: the page speaks it at once, and the preference
+ *  keeps it (the next visit and the server's messages follow it). */
+async function chooseLanguage(code) {
+  if (!code || code === currentLang()) return;
+  const now = await setLocale(code);
+  relocalize();
+  if (locked || now !== code) return;   // without the key the choice stays in this browser only
+  try {
+    await api.post("/api/preferencias", { values: { interface_language: code } });
+  } catch (err) {
+    toast(t("A língua mudou só nesta visita: não consegui gravar a preferência ({error}).", { error: err.message }), "bad");
+  }
+}
+document.addEventListener("click", (e) => {
+  const button = e.target.closest(".lang-switch [data-lang]");
+  if (button) chooseLanguage(button.dataset.lang);
+});
+// Another screen changed the preference (Preferences): {detail: {lang}}, or none to ask the server.
+window.addEventListener("set-locale", async (e) => {
+  let code = e.detail?.lang;
+  if (!code || code === "auto") {
+    try { code = (await api.get("/api/meta", null, { lang: false })).lang; } catch { return; }
+  }
+  if (code && code !== currentLang()) {
+    await setLocale(code);
+    relocalize();
+  }
+});
+
+async function start() {
+  // The language first, so the first screen is drawn in it: the preference (the server says
+  // which), else what this browser chose last, else the browser's own languages.
+  let meta = null;
+  try {
+    meta = await api.get("/api/meta", null, { lang: false });
+  } catch {
+    meta = null;
+  }
+  const wanted = meta?.lang || storedLang() || (navigator.languages || [navigator.language]).filter(Boolean).join(",");
+  await setLocale(wanted || "pt", { remember: Boolean(meta?.lang) });
+  ctx.meta = meta || { roles: [], channels: [], topics: [], modules: {}, demo: false };
+  drawStatic();
+  drawNav(ctx.active || "home");
+  drawFoot();
+  if (locked) {
+    drawLock();
+    return;
+  }
+  if (started) return;
+  started = true;
+  Object.assign(ROLE_LABEL, ctx.meta.labels || {});  // one vocabulary: the server's role names
+  window.addEventListener("hashchange", () => route());
+  // A view can ask to be re-rendered (after a save) by dispatching "reroute".
+  window.addEventListener("reroute", () => { current = ""; route(); });
+  // A view that rewrote its own address (an old link that now opens another uid) says so.
+  window.addEventListener("rehash", () => { current = (location.hash.slice(1) || "/").split("?")[0]; });
+  route();
+}
+
+start();

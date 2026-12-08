@@ -1,0 +1,209 @@
+"""One stream of every contact with each person, whatever the channel.
+
+Each row is one message or call between the owner and one person: personal
+email (theirs when not bulk; the owner's when sent to five people or fewer, as
+in `closeness`), every one-to-one chat of every messenger (the channel is the
+chat's source), and calls. Group chats are left out on purpose: being in the
+same group of two hundred people is not talking to someone; the dossier lists
+those groups apart. Each message counts once and for one person: an email that
+reached two of someone's addresses is one contact, and a one-to-one chat on a
+number two people share goes to one of them (see `chat_pairs`). `closeness`
+reads the same pairs, so the ranking and the dossier agree.
+
+`people.id` changes on every rebuild of people, so the stream is rebuilt in
+full, with set-based SQL, whenever the people or the sources change (a cheap
+fingerprint tells). It takes seconds; nothing here is expensive to redo.
+"""
+
+from __future__ import annotations
+
+import time
+
+from . import db
+
+VERSION = "2"            # bump when the rows change meaning, so the stream is redone
+MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
+FUTURE_SLACK = 2 * 86400  # clocks and time zones; anything beyond is a broken date too
+
+SCHEMA = [
+    """CREATE TABLE interactions (
+        person_id INTEGER NOT NULL,   -- people.id of this build (see fingerprint)
+        ts INTEGER NOT NULL,          -- UTC epoch seconds
+        day TEXT NOT NULL,            -- YYYY-MM-DD (UTC)
+        channel TEXT NOT NULL,        -- email | whatsapp | signal | telegram | linkedin | facebook | ...
+        direction TEXT NOT NULL,      -- in (they wrote or called) | out (the owner did)
+        chars INTEGER NOT NULL,       -- length of what was newly written (0 for calls and media)
+        thread_ref TEXT,              -- 'email:<gmail thread>' or 'chat:<chat_threads.id>'
+        kind TEXT NOT NULL            -- text | media | sticker | call | contact | deleted | other
+    )""",
+    # Per person and channel, so the people list and the reach ranking need no scan.
+    """CREATE TABLE interaction_channels (
+        person_id INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        n_in INTEGER NOT NULL,        -- messages from them (calls apart)
+        n_out INTEGER NOT NULL,       -- messages from the owner (calls apart)
+        n_calls INTEGER NOT NULL,
+        chars INTEGER NOT NULL,
+        first_ts INTEGER, last_ts INTEGER,
+        PRIMARY KEY (person_id, channel)
+    )""",
+]
+
+# CROSS JOIN pins the order: the flags are read per message found, never scanned per address
+# (left to the planner, a fresh archive took 20 minutes instead of a second).
+# Personal email between the owner and each person -> (person_id, message_id), once per pair
+# however many of the person's addresses, or roles (to and cc), the message carries.
+# `closeness` reads the same pairs, so the ranking and the dossier count the same mail.
+EMAIL_HITS = """
+    SELECT DISTINCT pi.person_id, a.message_id
+    FROM person_identities pi
+    JOIN people p ON p.id = pi.person_id AND p.is_me = 0
+    JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'
+    JOIN addresses ad ON ad.email = i.value
+    JOIN message_addresses a ON a.address_id = ad.id
+    CROSS JOIN message_flags f ON f.message_id = a.message_id
+    WHERE f.is_spam = 0 AND (
+          (a.role = 'from' AND f.from_me = 0 AND f.is_bulk = 0)
+       OR (a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.n_rcpt <= 5 AND f.is_draft = 0))
+"""
+
+EMAIL_SQL = f"""
+INSERT INTO interactions
+WITH hits AS ({EMAIL_HITS})
+SELECT h.person_id, m.ts, date(m.ts, 'unixepoch'), 'email',
+       CASE WHEN f.from_me THEN 'out' ELSE 'in' END,
+       COALESCE(LENGTH(m.body_new), 0), 'email:' || COALESCE(m.gm_thrid, 'm' || m.id), 'text'
+FROM hits h
+JOIN messages m ON m.id = h.message_id
+JOIN message_flags f ON f.message_id = h.message_id
+WHERE m.ts BETWEEN :min_ts AND :max_ts
+"""
+
+CHAT_SQL = """
+INSERT INTO interactions
+WITH pairs AS ({pairs})
+SELECT pr.person_id, m.ts, date(m.ts, 'unixepoch'), pr.source,
+       CASE WHEN m.from_me THEN 'out' ELSE 'in' END,
+       COALESCE(LENGTH(m.text), 0), 'chat:' || pr.thread_id, m.kind
+FROM pairs pr
+JOIN chat_messages m ON m.thread_id = pr.thread_id
+WHERE m.ts BETWEEN :min_ts AND :max_ts
+"""
+
+
+def chat_pairs(con, person: str | None = None) -> str:
+    """SQL for each one-to-one chat and the one person it is with -> (person_id, thread_id, source).
+    A number can sit in two people (a shared landline, a number that changed hands, two cards
+    whose names did not match): its chat then goes to the one whose card from that same
+    messenger carries the number (the name the messenger itself shows), else to the one with
+    the smallest uid, never to both. `closeness` reads the same pairs, and so do the message
+    snippets (`classify.snippets`) and the topics of each person.
+
+    `person`, an SQL parameter such as ':person_id', ranks only the chats that person is in:
+    the same pairs for them, without ranking every chat (about 1 ms instead of 20)."""
+    named = "0"
+    if all(_has(con, t) for t in ("cards", "card_identities", "person_cards")):
+        named = ("EXISTS (SELECT 1 FROM person_cards pc JOIN cards k ON k.id = pc.card_id AND k.origin = t.source"
+                 " JOIN card_identities ci ON ci.card_id = k.id AND ci.identity_id = cm.identity_id"
+                 " WHERE pc.person_id = pi.person_id)")
+    only = ""
+    if person:
+        only = (" AND t.id IN (SELECT cm2.thread_id FROM person_identities pi2 JOIN chat_members cm2"
+                f" ON cm2.identity_id = pi2.identity_id WHERE pi2.person_id = {person})")
+    return f"""
+    SELECT person_id, thread_id, source FROM (
+        SELECT c.person_id, c.thread_id, c.source,
+               ROW_NUMBER() OVER (PARTITION BY c.thread_id
+                                  ORDER BY c.named DESC, p.uid IS NULL, p.uid, c.person_id) AS rank
+        FROM (SELECT pi.person_id, t.id AS thread_id, t.source, MAX({named}) AS named
+              FROM chat_threads t
+              JOIN chat_members cm ON cm.thread_id = t.id
+              JOIN person_identities pi ON pi.identity_id = cm.identity_id
+              WHERE t.is_group = 0{only}
+              GROUP BY pi.person_id, t.id) c
+        JOIN people p ON p.id = c.person_id AND p.is_me = 0)
+    WHERE rank = 1
+    """
+
+CHANNELS_SQL = """
+INSERT INTO interaction_channels
+SELECT person_id, channel,
+       SUM(direction = 'in' AND kind != 'call'), SUM(direction = 'out' AND kind != 'call'),
+       SUM(kind = 'call'), SUM(chars), MIN(ts), MAX(ts)
+FROM interactions GROUP BY person_id, channel
+"""
+
+
+def _has(con, table: str) -> bool:
+    return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
+
+
+def fingerprint(con) -> str:
+    """Changes whenever people are rebuilt or messages are imported (a few ms)."""
+    parts = [VERSION]
+    parts += con.execute("SELECT COUNT(*), TOTAL(person_id * identity_id) FROM person_identities").fetchone()
+    parts += con.execute("SELECT COUNT(*), MAX(id) FROM chat_threads").fetchone()
+    parts += con.execute("SELECT COUNT(*), MAX(id) FROM chat_messages").fetchone()
+    if _has(con, "messages"):
+        parts += con.execute("SELECT COUNT(*), MAX(id) FROM messages").fetchone()
+    if _has(con, "message_flags"):  # redone by `identify`, which is always followed by a people rebuild
+        parts += con.execute("SELECT COUNT(*) FROM message_flags").fetchone()
+    return "|".join(str(p) for p in parts)
+
+
+def is_fresh(con) -> bool:
+    return _has(con, "interaction_channels") and db.get_meta(con, "interactions_fingerprint") == fingerprint(con)
+
+
+def build(con, quiet: bool = False) -> dict[str, int]:
+    """Rebuild the whole stream in one transaction (readers keep the old one meanwhile).
+    Commits whatever the connection had pending first. Returns the number of rows per channel."""
+    started = time.monotonic()
+    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        con.execute("DROP TABLE IF EXISTS interactions")
+        con.execute("DROP TABLE IF EXISTS interaction_channels")
+        for statement in SCHEMA:
+            con.execute(statement)
+        params = {"min_ts": MIN_TS, "max_ts": int(time.time()) + FUTURE_SLACK}
+        if all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
+            con.execute(EMAIL_SQL, params)
+        con.execute(CHAT_SQL.format(pairs=chat_pairs(con)), params)
+        con.execute("CREATE INDEX idx_interactions_person ON interactions(person_id, ts)")
+        con.execute(CHANNELS_SQL)
+        db.set_meta(con, "interactions_fingerprint", fingerprint(con))
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    by_channel = dict(con.execute("SELECT channel, COUNT(*) FROM interactions GROUP BY channel ORDER BY 2 DESC"))
+    if not quiet:
+        n_people = con.execute("SELECT COUNT(DISTINCT person_id) FROM interaction_channels").fetchone()[0]
+        n_calls = con.execute("SELECT TOTAL(n_calls) FROM interaction_channels").fetchone()[0]
+        print(f"Interações: {sum(by_channel.values()):,} mensagens e ligações com {n_people:,} pessoas "
+              f"({int(n_calls):,} ligações), em {time.monotonic() - started:.1f} s.")
+        print("  por canal: " + ", ".join(f"{channel} {n:,}" for channel, n in by_channel.items()))
+    return by_channel
+
+
+def ensure(con) -> bool:
+    """Rebuild the stream if people or sources changed since it was built. True if rebuilt."""
+    if is_fresh(con):
+        return False
+    build(con, quiet=True)
+    return True
+
+
+# --- command line ------------------------------------------------------------------
+
+
+def register(sub) -> list[str]:
+    sub.add_parser("interactions", help="refaz o fluxo único de contatos (e-mail, mensageiros, ligações) por pessoa")
+    return ["interactions"]
+
+
+def run(args) -> None:
+    con = db.connect()
+    build(con)
+    con.close()

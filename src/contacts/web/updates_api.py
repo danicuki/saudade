@@ -1,0 +1,598 @@
+"""On-screen updates and derived-step status for Sources and Preferences.
+
+Replaces terminal command lists with live status (import ages, derived steps that are
+stale or never ran, estimated times for local-model work) and background jobs run one
+at a time through server.JOBS. Local-model (GPU) steps always require explicit
+confirmation (`confirm: true`), and nothing ever contacts `:cloud` models.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from pathlib import Path
+
+from .. import db, i18n, settings
+from ..i18n import N_, t, tn
+from . import actions, data
+from .server import JOBS, _me_needs_identify, _public_job, route
+
+# Step registry: key -> (label, group, requires_confirm)
+STEP_INFO: dict[str, tuple[str, str, bool]] = {
+    "importar": (N_("Importar fontes"), "rapido", False),
+    "identify": (N_("Reidentificar seus endereços"), "rapido", False),
+    "pessoas": (N_("Pessoas"), "rapido", False),
+    "matches": (N_("Candidatos a duplicatas"), "rapido", False),
+    "circulos": (N_("Círculos"), "rapido", False),
+    "lacos": (N_("Laços"), "rapido", False),
+    "emails": (N_("E-mails"), "rapido", False),
+    "emails_dns": (N_("Verificar e-mails"), "rapido", False),
+    "orgs_regras": (N_("Regras de empresas e nomes"), "rapido", False),
+    "atualizar_rapido": (N_("Atualizar fontes, pessoas e regras"), "rapido", False),
+    "enrich_gravatar": (N_("Consultar Gravatar"), "rapido", False),
+    "enrich_github": (N_("Consultar GitHub"), "rapido", False),
+    "enrich_website": (N_("Consultar sites pessoais"), "rapido", False),
+    "temas": (N_("Temas"), "gpu", True),
+    "historias": (N_("Histórias"), "gpu", True),
+    "papeis": (N_("Papéis"), "gpu", True),
+    "empresas": (N_("Empresas"), "gpu", True),
+    "juiz": (N_("Juiz de duplicatas"), "gpu", True),
+}
+
+FAST_CHAIN = ("importar", "pessoas", "matches", "emails", "circulos")
+SOURCES_STEPS = frozenset({"importar", "pessoas", "circulos", "lacos", "emails",
+                           "temas", "historias", "papeis", "empresas", "juiz"})
+PREFS_STEPS = frozenset({"identify", "atualizar_rapido", "orgs_regras", "circulos", "matches",
+                         "emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"})
+# Steps that always look something up outside this machine (each provider is switched on
+# in Preferences before it is ever offered).
+ONLINE_STEPS = frozenset({"emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"})
+# Steps that run the e-mail check, which asks the DNS when `online.dns` is on (see run_step).
+DNS_STEPS = frozenset({"emails", "atualizar_rapido"})
+
+
+def is_online(key: str) -> bool:
+    """Whether running this update step, with the current preferences, makes requests
+    outside this machine. The one rule behind every "consulta a internet" mark."""
+    return key in ONLINE_STEPS or (key in DNS_STEPS and bool(settings.get("online.dns")))
+
+STATUS_LABEL = {"ok": N_("em dia"), "desatualizado": N_("desatualizado"), "nunca": N_("nunca rodou")}
+
+
+def _meta_int(con, key: str) -> int | None:
+    raw = db.get_meta(con, key)
+    if raw is None:
+        return None
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _one(con, sql: str, args: tuple = ()) -> int:
+    row = con.execute(sql, args).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def _max_col(con, table: str, col: str) -> int | None:
+    row = con.execute(f"SELECT MAX({col}) FROM {table}").fetchone()
+    if not row or row[0] is None:
+        return None
+    try:
+        return int(float(row[0]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _fmt_minutes(minutes: int | None) -> str | None:
+    if minutes is None:
+        return None
+    if minutes <= 0:
+        return "< 1 min"
+    if minutes < 60:
+        return f"~{minutes} min"
+    hours, rem = divmod(minutes, 60)
+    return f"~{hours}h{rem:02d}" if rem else f"~{hours} h"
+
+
+def _step(key: str, *, status: str, detail: str, ts: int | None = None, now: int,
+          pending: int | None = None, estimate_min: int | None = None,
+          model: str | None = None, available: bool = True) -> dict:
+    label, group, confirm = STEP_INFO[key]
+    days = data.age_days(ts, now)
+    return {
+        "key": key,
+        "label": t(label),
+        "group": group,
+        "status": status,
+        "status_label": t(STATUS_LABEL[status]),
+        "detail": detail,
+        "updated_at": data.day(ts),
+        "age_days": days,
+        "pending": pending,
+        "estimate_min": estimate_min,
+        "estimate_label": _fmt_minutes(estimate_min) if confirm else None,
+        "model": model,
+        "requires_confirm": confirm,
+        "online": is_online(key),
+        "available": available,
+    }
+
+
+def _model_name(module_name: str, attr: str = "MODEL") -> str | None:
+    mod = data.optional(module_name)
+    return getattr(mod, attr, None) if mod is not None else None
+
+
+def steps_status(con, sources_list: list[dict] | None = None, now: int | None = None) -> list[dict]:
+    """Freshness and time estimates for every fast and local-model step shown on Sources."""
+    now = int(time.time()) if now is None else now
+    have = data.tables(con)
+    if sources_list is None:
+        sources_list = data.sources(con, now=now)["sources"]
+
+    import_times = [s["imported_ts"] for s in sources_list if s.get("imported_ts")]
+    non_gmail_times = [s["imported_ts"] for s in sources_list if s["key"] != "gmail" and s.get("imported_ts")]
+    newest_import = max(import_times) if import_times else None
+    newest_other = max(non_gmail_times) if non_gmail_times else newest_import
+
+    has_people = "people" in have and _one(con, "SELECT COUNT(*) FROM people WHERE is_me = 0") > 0
+    has_closeness = "closeness" in have and has_people
+    people_at = _meta_int(con, "people_built_at")
+    ref_ts = max((ts for ts in (people_at, newest_import) if ts is not None), default=None)
+    # 60 s grace avoids flagging steps produced inside the same chain as stale against each other.
+    stale_after = (ref_ts - 60) if ref_ts is not None else None
+
+    try:
+        waiting = actions.decisions_waiting(con) if has_people else 0
+    except actions.Unavailable:
+        waiting = 0
+    needs_id = _me_needs_identify(con) if "messages" in have else False
+
+    out: list[dict] = []
+
+    # --- Fast steps (no local model) ---
+    if newest_other is not None:
+        days = data.age_days(newest_other, now)
+        out.append(_step("importar", status="ok", detail=data.age_label(days) or t("importado"),
+                         ts=newest_other, now=now))
+    else:
+        out.append(_step("importar", status="nunca", detail=t("nenhum arquivo de sources/ importado"), now=now))
+
+    if not has_people:
+        out.append(_step("pessoas", status="nunca", detail=t("ainda não reunidas"), now=now))
+    elif waiting > 0:
+        out.append(_step("pessoas", status="desatualizado",
+                         detail=tn(waiting, "{n} decisão esperando", "{n} decisões esperando"),
+                         ts=people_at, now=now, pending=waiting))
+    elif needs_id:
+        out.append(_step("pessoas", status="desatualizado", detail=t("novos endereços seus para reidentificar"),
+                         ts=people_at, now=now))
+    elif people_at is not None and newest_import is not None and people_at < newest_import - 60:
+        out.append(_step("pessoas", status="desatualizado", detail=t("há fontes mais novas"),
+                         ts=people_at, now=now))
+    else:
+        age = data.age_label(data.age_days(people_at, now))
+        out.append(_step("pessoas", status="ok", detail=age or t("em dia"), ts=people_at, now=now))
+
+    # Circles
+    circles_at = _meta_int(con, "circles_built_at")
+    n_circles = _one(con, "SELECT COUNT(*) FROM circles") if "circles" in have else 0
+    if circles_at is None and n_circles == 0:
+        out.append(_step("circulos", status="nunca", detail=t("ainda não calculados"), now=now,
+                         available=data.optional("circles") is not None))
+    elif circles_at is not None and stale_after is not None and circles_at < stale_after:
+        out.append(_step("circulos", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=circles_at, now=now, available=data.optional("circles") is not None))
+    else:
+        age = data.age_label(data.age_days(circles_at, now))
+        detail = (tn(n_circles, "{n} círculo · {age}", "{n} círculos · {age}", age=age) if age
+                  else tn(n_circles, "{n} círculo", "{n} círculos"))
+        out.append(_step("circulos", status="ok", detail=detail, ts=circles_at, now=now,
+                         available=data.optional("circles") is not None))
+
+    # Ties
+    ties_at = _meta_int(con, "ties_built_at")
+    n_ties = _one(con, "SELECT COUNT(*) FROM ties") if "ties" in have else 0
+    if ties_at is None and n_ties == 0:
+        out.append(_step("lacos", status="nunca", detail=t("ainda não calculados"), now=now,
+                         available=data.optional("ties") is not None))
+    elif ties_at is not None and stale_after is not None and ties_at < stale_after:
+        out.append(_step("lacos", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=ties_at, now=now, available=data.optional("ties") is not None))
+    else:
+        age = data.age_label(data.age_days(ties_at, now))
+        out.append(_step("lacos", status="ok", detail=age or tn(n_ties, "{n} laço", "{n} laços"),
+                         ts=ties_at, now=now, available=data.optional("ties") is not None))
+
+    # Emails
+    emails_at = _meta_int(con, "deliverability_refreshed_at")
+    n_emails = _one(con, "SELECT COUNT(*) FROM email_status") if "email_status" in have else 0
+    if emails_at is None and "email_status" in have:
+        emails_at = _max_col(con, "email_status", "checked_at")
+    if emails_at is None and n_emails == 0:
+        out.append(_step("emails", status="nunca", detail=t("ainda não verificados"), now=now,
+                         available=data.optional("deliverability") is not None))
+    elif emails_at is not None and stale_after is not None and emails_at < stale_after:
+        out.append(_step("emails", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=emails_at, now=now, available=data.optional("deliverability") is not None))
+    elif emails_at is not None and (data.age_days(emails_at, now) or 0) > 30:
+        out.append(_step("emails", status="desatualizado",
+                         detail=data.age_label(data.age_days(emails_at, now)) or t("antigo"),
+                         ts=emails_at, now=now, available=data.optional("deliverability") is not None))
+    else:
+        age = data.age_label(data.age_days(emails_at, now))
+        out.append(_step("emails", status="ok", detail=age or t("em dia"), ts=emails_at, now=now,
+                         available=data.optional("deliverability") is not None))
+
+    # --- Local-model (GPU) steps: always show estimate and require confirmation ---
+    top_ranked = (
+        f"SELECT p.id, p.uid FROM closeness c JOIN people p ON p.id = c.person_id"
+        f" WHERE p.is_me = 0 AND {data.PERSON_ONLY}"
+        f" ORDER BY {data.RANK} DESC LIMIT 300"
+    )
+    n_top = _one(con, f"SELECT COUNT(*) FROM ({top_ranked})") if has_closeness else 0
+
+    # Topics (embed + topics)
+    topics_at = _meta_int(con, "topics_built_at")
+    n_topics = _one(con, "SELECT COUNT(*) FROM topic_clusters WHERE label IS NOT NULL") if "topic_clusters" in have else 0
+    unembedded = _one(con, "SELECT COUNT(*) FROM units WHERE vector IS NULL") if "units" in have else None
+    topics_model = _model_name("topics", "LABEL_MODEL") or _model_name("embed", "MODEL")
+    if topics_at is None and n_topics == 0:
+        n_msgs = (_one(con, "SELECT COUNT(*) FROM messages") if "messages" in have else 0) + (
+            _one(con, "SELECT COUNT(*) FROM chat_messages") if "chat_messages" in have else 0)
+        est = max(1, min(60, math.ceil(n_msgs / 5000))) if n_msgs else 1
+        out.append(_step("temas", status="nunca", detail=t("ainda não agrupados"), now=now,
+                         estimate_min=est, model=topics_model, available=data.optional("topics") is not None))
+    elif (unembedded or 0) > 0:
+        est = max(1, math.ceil((unembedded or 0) / 2500) + 1)
+        out.append(_step("temas", status="desatualizado",
+                         detail=tn(unembedded, "{n} trecho novo", "{n} trechos novos"),
+                         ts=topics_at, now=now, pending=unembedded, estimate_min=est,
+                         model=topics_model, available=data.optional("topics") is not None))
+    elif topics_at is not None and stale_after is not None and topics_at < stale_after:
+        out.append(_step("temas", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=topics_at, now=now, estimate_min=2,
+                         model=topics_model, available=data.optional("topics") is not None))
+    else:
+        age = data.age_label(data.age_days(topics_at, now))
+        detail = (tn(n_topics, "{n} tema · {age}", "{n} temas · {age}", age=age) if age
+                  else tn(n_topics, "{n} tema", "{n} temas"))
+        out.append(_step("temas", status="ok", detail=detail,
+                         ts=topics_at, now=now, estimate_min=1, model=topics_model,
+                         available=data.optional("topics") is not None))
+
+    # Stories
+    stories_at = _meta_int(con, "stories_built_at")
+    n_stories = _one(con, "SELECT COUNT(*) FROM person_story") if "person_story" in have else 0
+    if stories_at is None and "person_story" in have:
+        stories_at = _max_col(con, "person_story", "created_at")
+    missing_stories = (
+        _one(con, f"SELECT COUNT(*) FROM ({top_ranked}) t"
+                  + (" LEFT JOIN person_story s ON s.uid = t.uid WHERE s.uid IS NULL"
+                     if "person_story" in have else ""))
+        if n_top else 0
+    )
+    story_model = _model_name("story")
+    if stories_at is None and n_stories == 0:
+        est = max(1, round(missing_stories * 12 / 60)) if missing_stories else 1
+        detail = (tn(missing_stories, "{n} pessoa sem história", "{n} pessoas sem história")
+                  if missing_stories else t("ainda não escritas"))
+        out.append(_step("historias", status="nunca", detail=detail,
+                         now=now, pending=missing_stories, estimate_min=est, model=story_model,
+                         available=data.optional("story") is not None))
+    elif missing_stories > 0:
+        est = max(1, round(missing_stories * 12 / 60))
+        out.append(_step("historias", status="desatualizado",
+                         detail=t("{n} sem história", n=i18n.fmt_num(missing_stories)),
+                         ts=stories_at, now=now, pending=missing_stories, estimate_min=est,
+                         model=story_model, available=data.optional("story") is not None))
+    elif stories_at is not None and stale_after is not None and stories_at < stale_after:
+        out.append(_step("historias", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=stories_at, now=now, estimate_min=2, model=story_model,
+                         available=data.optional("story") is not None))
+    else:
+        age = data.age_label(data.age_days(stories_at, now))
+        detail = (tn(n_stories, "{n} escrita · {age}", "{n} escritas · {age}", age=age) if age
+                  else tn(n_stories, "{n} escrita", "{n} escritas"))
+        out.append(_step("historias", status="ok", detail=detail,
+                         ts=stories_at, now=now, pending=0, estimate_min=1, model=story_model,
+                         available=data.optional("story") is not None))
+
+    # Roles (model)
+    tags_at = _meta_int(con, "tags_built_at")
+    n_tags = _one(con, "SELECT COUNT(DISTINCT anchor) FROM person_tags") if "person_tags" in have else 0
+    if tags_at is None and "person_tags" in have:
+        tags_at = _max_col(con, "person_tags", "created_at")
+    missing_tags = 0
+    if n_top:
+        if "person_tags" in have:
+            missing_tags = _one(
+                con,
+                f"SELECT COUNT(*) FROM ({top_ranked}) t WHERE NOT EXISTS ("
+                "  SELECT 1 FROM person_identities pi JOIN person_tags pt ON pt.anchor = pi.identity_id"
+                "  WHERE pi.person_id = t.id)",
+            )
+        else:
+            missing_tags = n_top
+    tags_model = _model_name("tags")
+    if tags_at is None and n_tags == 0:
+        est = max(1, round(missing_tags * 10 / 60)) if missing_tags else 1
+        detail = (tn(missing_tags, "{n} pessoa para classificar", "{n} pessoas para classificar")
+                  if missing_tags else t("ainda não rodou"))
+        out.append(_step("papeis", status="nunca", detail=detail,
+                         now=now, pending=missing_tags, estimate_min=est, model=tags_model))
+    elif missing_tags > 0:
+        est = max(1, round(missing_tags * 10 / 60))
+        out.append(_step("papeis", status="desatualizado",
+                         detail=t("{n} sem papel do modelo", n=i18n.fmt_num(missing_tags)),
+                         ts=tags_at, now=now, pending=missing_tags, estimate_min=est, model=tags_model))
+    elif tags_at is not None and stale_after is not None and tags_at < stale_after:
+        out.append(_step("papeis", status="desatualizado", detail=t("base atualizada depois"),
+                         ts=tags_at, now=now, estimate_min=2, model=tags_model))
+    else:
+        age = data.age_label(data.age_days(tags_at, now))
+        out.append(_step("papeis", status="ok", detail=age or t("em dia"), ts=tags_at, now=now,
+                         pending=0, estimate_min=1, model=tags_model))
+
+    # Companies (model)
+    orgs_at = _meta_int(con, "orgs_built_at")
+    n_orgs_judged = _one(con, "SELECT COUNT(*) FROM person_org") if "person_org" in have else 0
+    if orgs_at is None and "person_org" in have:
+        orgs_at = _max_col(con, "person_org", "created_at")
+    pending_orgs = 0
+    if has_closeness:
+        if "person_org" in have:
+            pending_orgs = _one(
+                con,
+                "SELECT COUNT(*) FROM closeness c JOIN people p ON p.id = c.person_id"
+                " WHERE p.is_me = 0 AND NOT EXISTS ("
+                "   SELECT 1 FROM person_identities pi JOIN person_org g ON g.anchor = pi.identity_id"
+                "   WHERE pi.person_id = p.id)",
+            )
+        else:
+            pending_orgs = _one(con, "SELECT COUNT(*) FROM closeness")
+    orgs_model = _model_name("orgs")
+    if orgs_at is None and n_orgs_judged == 0:
+        est = max(1, round(pending_orgs * 3 / 60)) if pending_orgs else 1
+        detail = (tn(pending_orgs, "{n} contato para examinar", "{n} contatos para examinar")
+                  if pending_orgs else t("ainda não rodou"))
+        out.append(_step("empresas", status="nunca", detail=detail,
+                         now=now, pending=pending_orgs, estimate_min=est, model=orgs_model))
+    elif pending_orgs > 0:
+        est = max(1, round(pending_orgs * 3 / 60))
+        out.append(_step("empresas", status="desatualizado",
+                         detail=t("{n} por examinar", n=i18n.fmt_num(pending_orgs)),
+                         ts=orgs_at, now=now, pending=pending_orgs, estimate_min=est, model=orgs_model))
+    else:
+        age = data.age_label(data.age_days(orgs_at, now))
+        out.append(_step("empresas", status="ok", detail=age or t("em dia"), ts=orgs_at, now=now,
+                         pending=0, estimate_min=1, model=orgs_model))
+
+    # Duplicate judge
+    judge_model = _model_name("resolve")
+    if "match_candidates" not in have:
+        out.append(_step("juiz", status="nunca", detail=t("sem pares calculados"), now=now,
+                         estimate_min=1, model=judge_model, available=data.optional("resolve") is not None))
+    else:
+        unjudged = _one(
+            con, "SELECT COUNT(*) FROM match_candidates WHERE status = 'pending' AND p_judge IS NULL AND prior >= 0.40"
+        )
+        judged_at = _max_col(con, "match_candidates", "created_at")
+        if unjudged > 0:
+            est = max(1, round(unjudged * 2 / 60))
+            out.append(_step("juiz", status="desatualizado",
+                             detail=tn(unjudged, "{n} par sem juiz", "{n} pares sem juiz"),
+                             ts=judged_at, now=now, pending=unjudged, estimate_min=est,
+                             model=judge_model, available=data.optional("resolve") is not None))
+        else:
+            out.append(_step("juiz", status="ok", detail=t("todos julgados"), ts=judged_at, now=now,
+                             pending=0, estimate_min=0, model=judge_model,
+                             available=data.optional("resolve") is not None))
+
+    return out
+
+
+# ---------------------------------------------------------------- execution
+
+
+def _run_identify(con) -> None:
+    from .. import cli, identity
+
+    tables = data.tables(con)
+    if "messages" not in tables:
+        return
+    try:
+        cli.main(["identify"])
+    except SystemExit:
+        # Demo or seedless DB where `me` lives in SQLite without config.json: still recompute flags/stats.
+        if (db.get_meta(con, "ingest_state") in (None, "done")
+                and "label_kinds" in tables
+                and con.execute(f"SELECT 1 FROM me WHERE {identity.MINE} LIMIT 1").fetchone()):
+            identity._derive(con)
+        else:
+            raise
+
+
+def _main_base() -> bool:
+    """Is the web on the owner's own base? Only that one imports the files in sources/:
+    a demo or scratch base must never receive the real archive."""
+    from .. import paths
+
+    return str(db.DB) != ":memory:" and Path(db.DB).resolve() == (paths.DATA / "contacts.db").resolve()
+
+
+def run_step(con, key: str) -> None:
+    """Execute one update step synchronously. Monkeypatched in tests for heavy/GPU steps."""
+    from .. import circles, cli, closeness, orgs, ties
+
+    if key == "importar":
+        if not _main_base():
+            raise actions.BadRequest(t("esta base não é a principal: importar as fontes só na base principal"))
+        cli.main(["import"])
+    elif key == "identify":
+        _run_identify(con)
+        cli.main(["people"])
+    elif key == "pessoas":
+        if "messages" in data.tables(con) and _me_needs_identify(con):
+            _run_identify(con)
+        cli.main(["people"])
+    elif key == "matches":
+        if data.optional("resolve") is not None:
+            cli.main(["matches"])
+            cli.main(["people"])   # with the links just made, as `contacts atualizar` does
+    elif key in ("emails", "emails_dns"):
+        if data.optional("deliverability") is not None:
+            cli.main(["emails", "--dns"] if settings.get("online.dns") else ["emails"])
+    elif key == "circulos":
+        closeness.build(con)   # the circles stand on closeness, whose rule is in the same preferences
+        circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
+    elif key == "lacos":
+        ties.build(con)
+    elif key == "orgs_regras":
+        orgs.name_rules(con)
+        orgs.person_name_guard(con)
+        closeness.build(con)
+    elif key == "atualizar_rapido":
+        if _main_base():
+            try:
+                cli.main(["import"])
+            except SystemExit:
+                pass  # keep previously imported sources if one file is missing or broken
+        if "messages" in data.tables(con) and _me_needs_identify(con):
+            _run_identify(con)
+        cli.main(["people"])
+        if data.optional("resolve") is not None:
+            cli.main(["matches"])
+            cli.main(["people"])
+        if data.optional("deliverability") is not None:
+            cli.main(["emails", "--dns"] if settings.get("online.dns") else ["emails"])
+        if data.optional("circles") is not None:
+            circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
+        if data.optional("roles_estimate") is not None:
+            cli.main(["papeis-estimar"])
+        if data.optional("relations") is not None:
+            cli.main(["relacoes"])
+    elif key == "enrich_gravatar":
+        cli.main(["enrich", "--provider", "gravatar"])
+    elif key == "enrich_github":
+        cli.main(["enrich", "--provider", "github"])
+    elif key == "enrich_website":
+        cli.main(["enrich", "--provider", "website"])
+    elif key == "temas":
+        cli.main(["embed"])
+        cli.main(["topics"])
+    elif key == "historias":
+        cli.main(["story", "--limit", "300"])
+    elif key == "papeis":
+        cli.main(["tag", "--limit", "300", "--incertos", "50"])
+    elif key == "empresas":
+        cli.main(["orgs", "--todos"])
+    elif key == "juiz":
+        cli.main(["judge", "--limit", "5000"])
+    else:
+        raise actions.BadRequest(t("etapa desconhecida: {step}", step=key))
+
+
+def fast_chain_info() -> list[dict]:
+    """Ordered fast steps run by "Atualizar tudo" (`tudo_rapido`), for the confirmation dialog,
+    each with whether it consults the internet under the current preferences."""
+    return [{"key": k, "label": t(STEP_INFO[k][0]), "online": is_online(k)} for k in FAST_CHAIN]
+
+
+def run_backup() -> dict | None:
+    """Back up next to `db.DB` before a screen update (skipping only in-memory databases):
+    the owner's decisions every time, the whole database once a day. Clicks follow one
+    another, so the day's first database copy is kept rather than replaced by each click
+    (`contacts backup` and `contacts atualizar` still replace it). Monkeypatched in tests."""
+    from .. import backup as backup_mod
+
+    if str(db.DB) == ":memory:":
+        return None
+    return backup_mod.backup(keep_today=True)
+
+
+def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False,
+                meta: dict | None = None, do_backup: bool = True) -> dict:
+    """Queue a single background job that backs up the database first and runs `steps` in order."""
+    ordered = list(dict.fromkeys(steps))
+    if not ordered:
+        raise actions.BadRequest(t("nenhuma etapa para rodar"))
+
+    def work(job_con, progress):
+        total = len(ordered)
+        if do_backup:
+            progress(0, total, t("Cópia de segurança…"))
+            try:
+                run_backup()
+            except SystemExit as exc:
+                if exc.code not in (0, None):
+                    reason = exc.code if isinstance(exc.code, str) else t("código {code}", code=exc.code)
+                    raise SystemExit(t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=reason)) from None
+            except Exception as exc:
+                raise SystemExit(t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=type(exc).__name__)) from None
+        done_labels: list[str] = []
+        warnings: list[str] = []
+        for idx, key in enumerate(ordered):
+            step_label = t(STEP_INFO[key][0])
+            progress(idx, total, t("Etapa {step}/{total}: {label}…", step=idx + 1, total=total, label=step_label))
+            if allow_import_warn and key == "importar":
+                try:
+                    run_step(job_con, key)
+                except SystemExit as exc:
+                    warnings.append(str(exc))
+                    continue
+            else:
+                run_step(job_con, key)
+            done_labels.append(step_label)
+        progress(total, total, t("Pronto."))
+        done_text = ", ".join(done_labels) if done_labels else t("concluído")
+        if warnings:
+            summary = t("Pronto: {done}. Aviso na importação ({warning}).", done=done_text, warning=warnings[0])
+        else:
+            summary = t("Pronto: {done}.", done=done_text)
+        return {"steps": ordered, "message": summary, "warnings": warnings}
+
+    job = JOBS.start(label, work, meta=meta or {"kind": "update", "steps": ordered})
+    return {"job": job["id"]}
+
+
+@route("GET", "/api/sources/status")
+def get_sources_status(con, query, body):
+    src = data.sources(con)
+    return {"steps": steps_status(con, src["sources"]), "fast_chain": fast_chain_info(),
+            "running_job": _public_job(con, JOBS.running())}
+
+
+@route("POST", "/api/sources/run")
+def post_sources_run(con, query, body):
+    """Run one update step or the full fast chain (`tudo_rapido`), one job at a time.
+    Local-model (GPU) steps and `tudo_rapido` require explicit `confirm: true`."""
+    raw_steps = body.get("steps")
+    raw_step = body.get("step")
+    if raw_steps is not None:
+        if not isinstance(raw_steps, list) or not raw_steps or not all(isinstance(s, str) for s in raw_steps):
+            raise actions.BadRequest(t("etapas inválidas"))
+        requested = list(raw_steps)
+    elif isinstance(raw_step, str) and raw_step:
+        requested = [raw_step]
+    else:
+        raise actions.BadRequest(t("escolha o que atualizar"))
+
+    if requested == ["tudo_rapido"]:
+        if body.get("confirm") is not True:
+            raise actions.BadRequest(t("confirme antes de atualizar tudo"))
+        return start_steps(list(FAST_CHAIN), t("atualizar tudo (passos rápidos)"),
+                           allow_import_warn=True, meta={"kind": "sources", "steps": list(FAST_CHAIN)})
+
+    bad = [s for s in requested if s not in SOURCES_STEPS]
+    if bad:
+        raise actions.BadRequest(t("etapa desconhecida: {step}", step=bad[0]))
+
+    needs_confirm = any(STEP_INFO[s][2] for s in requested)
+    if needs_confirm and body.get("confirm") is not True:
+        raise actions.BadRequest(t("confirme antes de rodar um trabalho com o modelo local"))
+
+    label = (t(STEP_INFO[requested[0]][0]) if len(requested) == 1
+             else tn(len(requested), "atualizar {n} etapa", "atualizar {n} etapas"))
+    return start_steps(requested, label, meta={"kind": "sources", "steps": requested})

@@ -1,0 +1,362 @@
+"""How present each person is in the owner's life, today and at the peak.
+
+Computed from the data alone, with no model. The unit is a "day of contact":
+a day on which the two exchanged anything, on any channel. Each day weighs by
+how much was written, with diminishing returns (square root of the words, each
+message capped), so a long email counts for more than an "ok" but a hundred
+chat lines do not count a hundred times, and the email years are not dwarfed
+by the chat years. Days fade with age, halving every two years: what counts
+is the relationship today, and the past is kept apart as "peak".
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from datetime import date, datetime, timezone
+
+from . import db, i18n, interactions, settings
+from .i18n import N_, NX_, t
+
+PEAK_WINDOW_DAYS = 730
+DAYS_PER_MONTH = 365.25 / 12
+MESSAGE_CAP_CHARS = 1800     # about 300 words: beyond that a message adds nothing
+WORDS_FOR_FULL_DAY = 100     # a day with this many words weighs 1.0
+MAX_DAY_WEIGHT = 2.0
+CHARS_PER_WORD = 6
+MIN_SHARE = 0.2              # share of the text the quieter side must have written for full weight
+ONE_SIDED = 0.05             # below this share it is a broadcast, not a relationship: left out
+CALL_CHARS = 180             # a call (no text) weighs as much as a short note
+MEDIA_CHARS = 30             # a photo, audio or sticker as a few words
+
+
+def half_life_days() -> float:
+    """Days after which a day of contact weighs half (setting, in months)."""
+    return settings.get("closeness_half_life_months") * DAYS_PER_MONTH
+
+
+def silence(gap_days: float) -> float:
+    """What a silence of `gap_days` since the last contact leaves of today's score: nothing is
+    lost up to `closeness_silence_after_months`, then it halves every `closeness_silence_half_months`."""
+    after = settings.get("closeness_silence_after_months") * DAYS_PER_MONTH
+    half = settings.get("closeness_silence_half_months") * DAYS_PER_MONTH
+    return 0.5 ** ((gap_days - after) / half) if gap_days > after else 1.0
+
+
+def steady() -> float:
+    """The share of its days a relationship in full swing for the last two years keeps."""
+    hl = half_life_days()
+    return sum(0.5 ** (age / hl) for age in range(PEAK_WINDOW_DAYS)) / PEAK_WINDOW_DAYS
+
+
+# Circles, on the closeness scale (0-100, relative to the most present person), shared by
+# the map, the people list, the dossier and the home page. The defaults (20, 8, 12) put
+# about 1% of a typical ranking in "close", 4% in "present" and 10% in "past"; each user may
+# move them (settings closeness_close, closeness_present, closeness_past_peak), read live
+# on every use (no restart needed).
+CIRCLE_KEYS = ("proximos", "presentes", "distantes", "passado")
+CIRCLE_LABEL: dict[str, str] = {
+    "proximos": NX_("círculo", "próximos"),
+    "presentes": NX_("círculo", "presentes"),
+    "passado": NX_("círculo", "passado"),
+    "distantes": NX_("círculo", "distantes"),
+}
+CIRCLE_HINT: dict[str, str] = {
+    "proximos": N_("muito presentes hoje"),
+    "presentes": N_("em contato regular"),
+    "passado": N_("já foram próximos, hoje não"),
+    "distantes": N_("contato leve, nunca muito próximo"),
+}
+
+
+def circle_label(code: str | None) -> str:
+    """The circle's display name in the current language."""
+    return i18n.label("circle", code)
+
+
+def circle_hint(code: str | None) -> str:
+    """The one-line explanation of a circle in the current language."""
+    key = CIRCLE_HINT.get(code or "")
+    return t(key) if key else ""
+
+
+def thresholds() -> tuple[int, int, int]:
+    """Current (close, present, past_peak) bands from settings; defaults if out of order."""
+    close = settings.get("closeness_close")
+    present = settings.get("closeness_present")
+    past_peak = settings.get("closeness_past_peak")
+    if present >= close:   # a hand-edited file out of order: the defaults
+        close = settings.BY_KEY["closeness_close"].default
+        present = settings.BY_KEY["closeness_present"].default
+    return close, present, past_peak
+
+
+def circles_sql() -> dict[str, str]:
+    """SQL conditions over the closeness table aliased as c, from current settings."""
+    close, present, past_peak = thresholds()
+    return {
+        "proximos": f"c.today >= {close}",
+        "presentes": f"c.today >= {present} AND c.today < {close}",
+        "distantes": f"c.today < {present} AND c.peak < {past_peak}",
+        "passado": f"c.today < {present} AND c.peak >= {past_peak}",
+    }
+
+
+def circle(today: float | None, peak: float | None) -> str | None:
+    if today is None:
+        return None
+    close, present, past_peak = thresholds()
+    if today >= close:
+        return "proximos"
+    if today >= present:
+        return "presentes"
+    return "passado" if (peak or 0) >= past_peak else "distantes"
+
+
+def __getattr__(name: str):
+    """Live module attributes CLOSE, PRESENT, PAST_PEAK and CIRCLES, read from settings on every access."""
+    if name == "CLOSE":
+        return thresholds()[0]
+    if name == "PRESENT":
+        return thresholds()[1]
+    if name == "PAST_PEAK":
+        return thresholds()[2]
+    if name == "CIRCLES":
+        return circles_sql()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def day_weight(chars: float) -> float:
+    return min(MAX_DAY_WEIGHT, math.sqrt(chars / CHARS_PER_WORD / WORDS_FOR_FULL_DAY))
+
+
+SCHEMA = """
+DROP TABLE IF EXISTS closeness;
+CREATE TABLE closeness (
+    person_id INTEGER PRIMARY KEY,
+    today REAL,            -- 0-100: days of contact, faded by age
+    peak REAL,             -- 0-100: the best two years ever, on the same scale
+    peak_from TEXT,        -- first month of that best window (YYYY-MM)
+    peak_to TEXT,
+    first_day TEXT,
+    last_day TEXT,
+    days INTEGER           -- days of contact in total
+);
+"""
+
+def chars_sql(length: str, kind: str = "'text'") -> str:
+    """SQL for what one message adds to its day: its text, capped; messages without text still
+    mean contact, so a call is worth a short note and media a few words. The ranking (`days_sql`)
+    and the yearly series (`person_days`, from the interaction stream) count alike."""
+    return (f"MIN({length}, {MESSAGE_CAP_CHARS})"
+            f" + CASE {kind} WHEN 'call' THEN {CALL_CHARS} WHEN 'text' THEN 0 ELSE {MEDIA_CHARS} END")
+
+
+def days_sql(con) -> str:
+    """(person_id, day, chars, from_me) for every message, on the pairs the interaction stream
+    uses: an email once per person however many of their addresses it reached, and a
+    one-to-one chat for the one person it is with (see interactions)."""
+    email = f"""
+SELECT h.person_id, date(m.ts, 'unixepoch') AS day,
+       {chars_sql("COALESCE(LENGTH(m.body_new), 0)")} AS chars, f.from_me
+FROM ({interactions.EMAIL_HITS}) h
+JOIN messages m ON m.id = h.message_id
+JOIN message_flags f ON f.message_id = h.message_id
+WHERE m.ts IS NOT NULL
+UNION ALL"""
+    has_mail = all(_has(con, table) for table in ("messages", "message_addresses", "addresses", "message_flags"))
+    return (email if has_mail else "") + f"""
+SELECT pr.person_id, date(m.ts, 'unixepoch'),
+       {chars_sql("COALESCE(LENGTH(m.text), 0)", "m.kind")},
+       m.from_me
+FROM ({interactions.chat_pairs(con)}) pr
+JOIN chat_messages m ON m.thread_id = pr.thread_id
+WHERE m.ts IS NOT NULL
+"""
+
+
+def person_days(con, person_id: int) -> tuple[dict[int, int], list[int]]:
+    """({day ordinal: chars}, [their chars, owner's chars]) for one person, from the interaction
+    stream (the same pairs and the same count as `days_sql`, read by person in a few ms)."""
+    by_day: defaultdict[int, int] = defaultdict(int)
+    written = [0, 0]
+    for day, chars, from_me in con.execute(
+        f"SELECT day, {chars_sql('chars', 'kind')}, direction = 'out' FROM interactions WHERE person_id = ?",
+        (person_id,),
+    ):
+        if day and day >= "1990-01-01":
+            by_day[date.fromisoformat(day).toordinal()] += chars
+            written[1 if from_me else 0] += chars
+    return by_day, written
+
+
+def _weights(by_day: dict[int, int], until: int) -> tuple[list[int], list[float]]:
+    """The days of contact up to `until` (an ordinal), in order, and the weight of each."""
+    ordinals = sorted(o for o in by_day if o <= until)
+    return ordinals, [day_weight(by_day[o]) for o in ordinals]
+
+
+def _faded(ordinals: list[int], weights: list[float], at: int) -> float:
+    """Every day of contact up to `at`, each faded by its age, and the whole by the silence
+    since the last of them (today's score before scaling)."""
+    hl = half_life_days()
+    past = [(o, w) for o, w in zip(ordinals, weights) if o <= at]
+    if not past:
+        return 0.0
+    return sum(w * 0.5 ** ((at - o) / hl) for o, w in past) * silence(at - past[-1][0])
+
+
+def _best_window(ordinals: list[int], weights: list[float]) -> tuple[float, int]:
+    """(weight, first day) of the heaviest two-year window."""
+    best, best_start, start, window = 0.0, ordinals[0], 0, 0.0
+    for end, o in enumerate(ordinals):
+        window += weights[end]
+        while o - ordinals[start] >= PEAK_WINDOW_DAYS:
+            window -= weights[start]
+            start += 1
+        if window > best:
+            best, best_start = window, ordinals[start]
+    return best, best_start
+
+
+def _share(written: list[int]) -> float:
+    """Share of the text the quieter side wrote (0 to 0.5)."""
+    theirs, mine = written
+    return min(theirs, mine) / max(theirs + mine, 1)
+
+
+def _balance(share: float) -> float:
+    """Full weight from MIN_SHARE up; less for a lopsided stream."""
+    return min(1.0, share / MIN_SHARE)
+
+
+def yearly(con, person_id: int) -> list[dict]:
+    """[{year, score}]: the person's closeness as it stood at the end of each year, from the
+    first contact to the day the ranking was built, by the same rule and on the same 0-100 scale
+    as `today` (so the last point is today's score). Empty for whoever the ranking leaves out
+    (organisations, one-way streams), and until the ranking is built again by this version,
+    which stores the scale's reference."""
+    if not (_has(con, "closeness") and _has(con, "interactions")):
+        return []
+    if not con.execute("SELECT 1 FROM closeness WHERE person_id = ?", (person_id,)).fetchone():
+        return []
+    try:
+        reference = float(db.get_meta(con, "closeness_reference") or 0)
+        end = date.fromisoformat(db.get_meta(con, "closeness_built_on") or "")
+    except ValueError:
+        return []
+    if reference <= 0:
+        return []
+    by_day, written = person_days(con, person_id)
+    ordinals, weights = _weights(by_day, end.toordinal())
+    if not ordinals:
+        return []
+    balance = _balance(_share(written))
+    hl = half_life_days()
+    out, acc, at, i = [], 0.0, None, 0
+    for year in range(date.fromordinal(ordinals[0]).year, end.year):
+        end_day = date(year, 12, 31).toordinal()
+        if at is not None:
+            acc *= 0.5 ** ((end_day - at) / hl)
+        while i < len(ordinals) and ordinals[i] <= end_day:
+            acc += weights[i] * 0.5 ** ((end_day - ordinals[i]) / hl)
+            i += 1
+        quiet = silence(end_day - ordinals[i - 1]) if i else 1.0
+        out.append({"year": year, "score": _scale(acc * quiet * balance, reference)})
+        at = end_day
+    # The last point is computed exactly as `build` computes today's score.
+    out.append({"year": end.year, "score": _scale(_faded(ordinals, weights, end.toordinal()) * balance, reference)})
+    return out
+
+
+def _has(con, table: str) -> bool:
+    return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
+
+
+def _scale(value: float, reference: float) -> float:
+    """0-100 against the most present person. A square root keeps the middle
+    readable without letting a faded relationship look half as close as a daily one."""
+    return round(min(100.0, 100 * math.sqrt(value / reference)), 1) if reference > 0 else 0.0
+
+
+def build(con=None, today: date | None = None) -> None:
+    own = con is None
+    con = con or db.connect()
+    today = today or datetime.now(timezone.utc).date()
+    days: defaultdict[int, defaultdict[int, int]] = defaultdict(lambda: defaultdict(int))  # person -> day -> chars
+    written: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])  # person -> [their chars, owner's chars]
+    for person_id, day, chars, from_me in con.execute(days_sql(con)):
+        if day and day >= "1990-01-01":
+            days[person_id][date.fromisoformat(day).toordinal()] += chars
+            written[person_id][1 if from_me else 0] += chars
+    me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
+    two_way = {r[0] for r in con.execute(
+        "SELECT id FROM people p WHERE (p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1)")}
+    # The ranking is of people: organisations (the owner's word first, then the model and the
+    # name rules; see kinds.py) leave it. The decision is stored here, for every screen.
+    from . import kinds
+
+    kinds.apply(con)
+    not_people = {r[0] for r in con.execute(kinds.ORG_IDS)}
+
+    # People whose name is just their mail domain's name.
+    brand_named = set()
+    for person_id, name, domain in con.execute(
+        "SELECT p.id, p.name, substr(i.value, instr(i.value, '@') + 1) FROM people p"
+        " JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email' WHERE p.name != ''"
+    ):
+        label = "".join(ch for ch in name.lower() if ch.isalnum())
+        if len(label) >= 4 and any(part == label or part.startswith(label) for part in domain.split(".")[:-1]):
+            brand_named.add(person_id)
+    left_out = 0
+
+    now = today.toordinal()
+    full_swing = steady()
+    raw = {}
+    for person_id, by_day in days.items():
+        if person_id in me or person_id not in two_way or person_id in not_people:
+            continue
+        ordinals, weights = _weights(by_day, now)
+        if not ordinals:
+            continue
+        faded = _faded(ordinals, weights, now)
+        best, best_start = _best_window(ordinals, weights)
+        # Companies are not people. A stream where one side wrote almost everything
+        # (a bank, a shop, a newsletter the owner once answered) is left out; so is a
+        # lopsided one whose name is the name of its own mail domain ("AcmeBank" at acmebank.example).
+        share = _share(written[person_id])
+        if share < ONE_SIDED or (share < MIN_SHARE and person_id in brand_named):
+            left_out += 1
+            continue
+        balance = _balance(share)
+        raw[person_id] = (faded * balance, best * full_swing * balance, best_start, ordinals)
+    reference = max((v[0] for v in raw.values()), default=0.0)
+    reference = max(reference, max((v[1] for v in raw.values()), default=0.0))
+
+    db.ddl(con, SCHEMA)
+    # The scale and the day it was taken on, for the yearly series of each dossier (`yearly`).
+    db.set_meta(con, "closeness_reference", repr(reference))
+    db.set_meta(con, "closeness_built_on", today.isoformat())
+    con.executemany(
+        "INSERT INTO closeness VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                person_id, _scale(faded, reference), _scale(peak, reference),
+                date.fromordinal(start).strftime("%Y-%m"),
+                date.fromordinal(min(start + PEAK_WINDOW_DAYS, ordinals[-1])).strftime("%Y-%m"),
+                date.fromordinal(ordinals[0]).isoformat(), date.fromordinal(ordinals[-1]).isoformat(),
+                len(ordinals),
+            )
+            for person_id, (faded, peak, start, ordinals) in raw.items()
+        ],
+    )
+    con.commit()
+    n = len(raw)
+    count = {name: con.execute(f"SELECT COUNT(*) FROM closeness c WHERE {cond}").fetchone()[0]  # same circles as the screens
+             for name, cond in circles_sql().items()}
+    print(f"Proximidade: {n:,} pessoas; {count['proximos']:,} próximas hoje, {count['presentes']:,} presentes; "
+          f"{count['passado']:,} que já foram próximas e hoje estão distantes; "
+          f"{left_out:,} fluxos de mão única (empresas, avisos) ficaram de fora.")
+    if own:
+        con.close()

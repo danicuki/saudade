@@ -1,0 +1,1014 @@
+"""Import everything found under sources/ other than the mailbox.
+
+Each platform has its own folder. Importing rebuilds that source's rows from
+scratch, so it is safe to re-run after dropping in new files. Each importer replaces
+its rows in one transaction and stamps `imported_at:<source>` in it, so the stamp
+says when the rows were really rebuilt; it returns True when it did.
+Console output is aggregate numbers only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+import zipfile
+from collections import Counter
+
+from . import db, markers
+from .paths import SOURCES
+from .phones import normalize_phone
+from .vcard import parse_vcards
+
+
+def signal_group_ref(master_key: bytes) -> str | None:
+    """A Signal group's ref that survives re-imports: a hash of its master key (the key
+    itself never leaves the import). The chat id is only valid inside one backup file."""
+    return "group:" + hashlib.sha256(master_key).hexdigest()[:24] if master_key else None
+
+
+def _config() -> dict:
+    from . import settings
+
+    return dict(settings.raw())
+
+
+def _region() -> str:
+    """The country phone numbers without a country code are read as (setting `default_region`)."""
+    from . import settings
+
+    return settings.get("default_region")
+
+
+def _email(value: str) -> str | None:
+    value = value.strip().strip("<>").lower()
+    local, at, domain = value.partition("@")
+    return value if at and local and "." in domain and " " not in value else None
+
+
+def _done(con, origin: str) -> bool:
+    """Stamp and commit a rebuilt source: Sources shows the date, and it must not move
+    when an import kept the old rows (no file, no key, a zip that does not open)."""
+    db.set_meta(con, f"imported_at:{origin}", int(time.time()))
+    con.commit()
+    return True
+
+
+# --- address book -------------------------------------------------------------
+
+
+def import_agenda(con) -> bool | None:
+    region = _region()
+    files = sorted((SOURCES / "contacts").glob("*.vcf"))
+    if not files:
+        print("Agenda: nenhum .vcf em sources/contacts/")
+        return None
+    if len(files) > 1:
+        print(f"Agenda: aviso: {len(files)} arquivos .vcf em sources/contacts/, lidos juntos. Se um deles é uma "
+              "exportação antiga, remova a exportação antiga: contatos apagados voltariam e números antigos "
+              "virariam fichas à parte.")
+    db.clear_cards(con, "agenda")
+    n_cards = n_phones = n_bad_phones = n_emails = 0
+    for path in files:
+        for card in parse_vcards(path.read_bytes().decode("utf-8", "replace")):
+            identities = []
+            for entry in card["phones"]:
+                phone = normalize_phone(entry["value"], region)
+                n_bad_phones += phone is None
+                if phone:
+                    identities.append(("phone", phone, ",".join(entry["types"]), entry["value"]))
+            for entry in card["emails"]:
+                if email := _email(entry["value"]):
+                    identities.append(("email", email, ",".join(entry["types"]), entry["value"]))
+            identities = list({i[:2]: i for i in identities}.values())
+            n_phones += sum(1 for i in identities if i[0] == "phone")
+            n_emails += sum(1 for i in identities if i[0] == "email")
+            place = (card["places"] or [{}])[0]
+            db.add_card(
+                con, "agenda", path.name, identities,
+                name=card["name"], given=card["given"], family=card["family"],
+                nickname=card["nickname"], org=card["org"], title=card["title"], note=card["note"],
+                birthday=card["birthday"], categories=json.dumps(card["categories"], ensure_ascii=False),
+                city=place.get("city"), country=place.get("country"),
+            )
+            n_cards += 1
+    _done(con, "agenda")
+    print(
+        f"Agenda: {n_cards:,} contatos de {len(files)} arquivo(s); {n_phones:,} telefones, "
+        f"{n_emails:,} e-mails; {n_bad_phones:,} telefones incompletos (sem DDD/país) ficaram de fora."
+    )
+    return True
+
+
+# --- Signal -------------------------------------------------------------------
+
+
+def _signal_key() -> str | None:
+    for name in ("key.txt", "chave.txt", "key"):
+        path = SOURCES / "signal" / name
+        if path.is_file():
+            return path.read_text()
+    return None
+
+
+def _full(given: str, family: str) -> str:
+    return " ".join(p for p in (given.strip(), family.strip()) if p)
+
+
+def import_signal(con) -> bool | None:
+    from .proto import signal_backup_pb2 as pb
+    from .signal_backup import BadKey, find_backup, open_backup
+
+    folder = SOURCES / "signal"
+    desktop = signal_desktop_file()
+    stream = ()
+    if folder.is_dir() and find_backup(folder) is not None:
+        key = _signal_key()
+        problem = None
+        if key is None:
+            problem = "sem chave em sources/signal/key.txt"
+        else:
+            try:
+                stream = open_backup(folder, key)
+            except BadKey as exc:
+                problem = str(exc)
+        if problem is not None:
+            if desktop is None:
+                print(f"Signal: {problem}; mantendo o que já foi importado")
+                return None
+            print(f"Signal: {problem}; o que veio do backup fica, e entra só o que é novo no Signal Desktop")
+            return _signal_desktop_on_top(con, desktop)
+    elif desktop is None:
+        print("Signal: nenhum backup em sources/signal/ (nem do sincronizador)")
+        return None
+    # Only now, with everything there opening, replace what was imported before.
+    db.clear_chats(con, "signal")
+    db.clear_cards(con, "signal")
+    db.clear_social(con, "signal")
+
+    recipients: dict[int, tuple[str, int | None]] = {}  # recipient id -> (kind, identity id)
+    by_aci: dict[bytes, int] = {}
+    groups: dict[int, tuple[str, list[bytes]]] = {}  # recipient id -> (title, member ACIs)
+    threads: dict[int, int] = {}  # chat id -> thread id
+    private: dict[int, int] = {}  # identity id -> its one-to-one thread
+    by_ref: dict[str, int] = {}  # group ref -> thread id
+    counts: Counter[str] = Counter()
+    rows, events = [], []
+
+    for frame in stream:
+        if isinstance(frame, pb.BackupInfo):
+            continue
+        which = frame.WhichOneof("item")
+        if which == "recipient":
+            r = frame.recipient
+            kind = r.WhichOneof("destination")
+            if kind == "contact":
+                c = r.contact
+                identities = []
+                if c.HasField("aci"):
+                    identities.append(("signal", str(uuid.UUID(bytes=c.aci)), "", ""))
+                elif c.HasField("pni"):
+                    identities.append(("signal", "pni:" + str(uuid.UUID(bytes=c.pni)), "", ""))
+                phone = normalize_phone(f"+{c.e164}") if c.HasField("e164") else None
+                if phone:
+                    identities.append(("phone", phone, "signal", f"+{c.e164}"))
+                if not identities:
+                    recipients[r.id] = ("other", None)
+                    continue
+                profile = _full(c.profileGivenName, c.profileFamilyName)
+                system = _full(c.systemGivenName, c.systemFamilyName)
+                name = system or _full(c.nickname.given, c.nickname.family) or profile
+                db.add_card(con, "signal", "signal", identities, name=name, nickname=profile, note=c.note)
+                iid = db.identity_id(con, *identities[0][:2])
+                recipients[r.id] = ("contact", iid)
+                if c.HasField("aci"):
+                    by_aci[c.aci] = iid
+                counts["contatos"] += 1
+                counts["contatos com telefone"] += phone is not None
+                # The owner blocked them; or they left Signal (the number no longer reaches them there).
+                if c.blocked:
+                    events.append(("signal", "block", (c.blockedAtTimestamp // 1000) or None, iid, "out"))
+                    counts["bloqueados"] += 1
+                if c.HasField("notRegistered"):
+                    events.append(("signal", "not_registered",
+                                   (c.notRegistered.unregisteredTimestamp // 1000) or None, iid, "in"))
+                    counts["fora do Signal"] += 1
+            elif kind == "group":
+                members = [m.userId for m in r.group.snapshot.members]
+                groups[r.id] = (r.group.snapshot.title.title, members, signal_group_ref(r.group.masterKey))
+                recipients[r.id] = ("group", None)
+            else:
+                recipients[r.id] = (kind or "other", None)
+        elif which == "chat":
+            kind, iid = recipients.get(frame.chat.recipientId, ("other", None))
+            if kind not in ("contact", "group"):
+                continue
+            title, ref = groups[frame.chat.recipientId][::2] if kind == "group" else (None, None)
+            cur = con.execute(
+                "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', ?, ?, ?)",
+                (ref or str(frame.chat.id), title, int(kind == "group")),
+            )
+            threads[frame.chat.id] = cur.lastrowid
+            if kind == "contact":
+                con.execute("INSERT INTO chat_members VALUES (?, ?)", (cur.lastrowid, iid))
+                private[iid] = cur.lastrowid
+            else:
+                by_ref[ref or str(frame.chat.id)] = cur.lastrowid
+                threads[-frame.chat.id] = frame.chat.recipientId  # resolved after all contacts are known
+        elif which == "chatItem":
+            item = frame.chatItem
+            thread = threads.get(item.chatId)
+            if thread is None:
+                continue
+            from_me = item.WhichOneof("directionalDetails") == "outgoing"
+            what = item.WhichOneof("item")
+            text, n_att, n_reactions = None, 0, 0
+            if what == "standardMessage":
+                m = item.standardMessage
+                text, n_att, n_reactions = m.text.body or None, len(m.attachments), len(m.reactions)
+                kind = "text" if text else "media"
+            elif what == "directStoryReplyMessage":
+                text = item.directStoryReplyMessage.textReply.text.body or item.directStoryReplyMessage.emoji or None
+                kind = "text"
+            elif what == "updateMessage":
+                update = item.updateMessage.WhichOneof("update")
+                if update == "individualCall":
+                    call = item.updateMessage.individualCall
+                    from_me = call.direction == pb.IndividualCall.OUTGOING
+                    answered = call.state in (pb.IndividualCall.ACCEPTED, pb.IndividualCall.UNKNOWN_STATE)
+                elif update == "groupCall":
+                    answered = item.updateMessage.groupCall.state not in (
+                        pb.GroupCall.DECLINED, pb.GroupCall.MISSED, pb.GroupCall.MISSED_NOTIFICATION_PROFILE,
+                        pb.GroupCall.RINGING)
+                else:
+                    continue  # timers, profile changes, joins: not interaction
+                kind = "call" if answered else "other"  # missed, declined, unanswered: as Telegram and Facebook
+            else:
+                kind = {
+                    "stickerMessage": "sticker", "viewOnceMessage": "media", "contactMessage": "contact",
+                    "remoteDeletedMessage": "deleted", "adminDeletedMessage": "deleted",
+                }.get(what, "other")
+            sender = None if from_me else recipients.get(item.authorId, ("other", None))[1]
+            rows.append((thread, item.dateSent // 1000, sender, int(from_me), kind, text, n_att, n_reactions))
+            counts["suas" if from_me else "recebidas"] += 1
+
+    for chat_id, thread in list(threads.items()):
+        if chat_id > 0 and -chat_id in threads:
+            members = {by_aci[aci] for aci in groups[threads[-chat_id]][1] if aci in by_aci}
+            con.executemany("INSERT INTO chat_members VALUES (?, ?)", [(thread, i) for i in members])
+    if desktop is not None:
+        rows += _signal_desktop(con, desktop, private, by_ref, by_aci, Counter(_signal_mark(r) for r in rows), counts)
+    rows.sort(key=lambda r: r[1])
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
+                    events)
+    _done(con, "signal")
+    n_threads = con.execute("SELECT COUNT(*), SUM(is_group) FROM chat_threads WHERE source = 'signal'").fetchone()
+    n_groups = n_threads[1] or 0
+    print(
+        f"Signal: {counts['contatos']:,} contatos ({counts['contatos com telefone']:,} com telefone, "
+        f"{counts['bloqueados']:,} bloqueados, {counts['fora do Signal']:,} que saíram do Signal), "
+        f"{n_threads[0] - n_groups:,} conversas individuais, {n_groups:,} grupos, "
+        f"{counts['suas']:,} mensagens suas e {counts['recebidas']:,} recebidas."
+        + (f" Do Signal Desktop: {counts['desktop']:,} mensagens a mais ({counts['repetidas']:,} já estavam no backup)."
+           if desktop is not None else "")
+    )
+    return True
+
+
+def signal_desktop_file():
+    """What the Mac relay extracted from Signal Desktop (sources/relay/signal/), or None."""
+    path = SOURCES / "relay" / "signal" / "signal-desktop.sqlite"
+    return path if path.is_file() else None
+
+
+SIGNAL_DESKTOP_FORMAT = "1"
+
+
+def _signal_mark(row) -> tuple:
+    """A message as Signal Desktop and the backup can both name it: thread, second, direction, sender."""
+    return (row[0], row[1], row[3], row[2])
+
+
+def _signal_desktop_on_top(con, path) -> bool:
+    """The backup no longer opens (its key was put away) but Signal Desktop sent news: keep every
+    row the backup gave and add only what is new, as a full import would."""
+    private = {iid: thread for thread, iid in con.execute(
+        "SELECT t.id, m.identity_id FROM chat_threads t JOIN chat_members m ON m.thread_id = t.id"
+        " WHERE t.source = 'signal' AND t.is_group = 0")}
+    by_ref = {ext: thread for thread, ext in con.execute(
+        "SELECT id, ext_id FROM chat_threads WHERE source = 'signal' AND is_group = 1 AND ext_id IS NOT NULL")}
+    by_aci = {value: iid for iid, value in con.execute("SELECT id, value FROM identities WHERE kind = 'signal'")}
+    have = Counter(_signal_mark(r) for r in con.execute(
+        "SELECT m.thread_id, m.ts, m.sender_id, m.from_me FROM chat_messages m"
+        " JOIN chat_threads t ON t.id = m.thread_id WHERE t.source = 'signal'"))
+    counts: Counter[str] = Counter()
+    rows = _signal_desktop(con, path, private, by_ref, by_aci, have, counts)
+    rows.sort(key=lambda r: r[1])
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    _done(con, "signal")
+    print(f"Signal: do Signal Desktop, {counts['desktop']:,} mensagens novas e {counts['contatos']:,} contatos novos "
+          f"({counts['repetidas']:,} mensagens já estavam aqui).")
+    return True
+
+
+def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: Counter, counts: Counter) -> list:
+    """What Signal Desktop holds beyond what is already here: its contacts, chats and groups (the
+    same thread when there is one) and the messages not yet here, returned as rows to insert. A
+    message counts as one already here when `have` holds its mark (thread, second, direction,
+    sender) as many times as it came. The file is the relay's own small format
+    (relay/mac_relay.py), never the app's database: no keys, no sessions."""
+    import sqlite3
+
+    # The backup keys its ACIs as bytes; here they are text, as Signal Desktop writes them.
+    by_aci = {(str(uuid.UUID(bytes=k)) if isinstance(k, bytes) else k): v for k, v in by_aci.items()}
+    src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        meta = dict(src.execute("SELECT key, value FROM meta"))
+        if meta.get("format") != SIGNAL_DESKTOP_FORMAT:
+            raise ValueError("formato desconhecido")
+        conv_thread: dict[str, int] = {}
+        partner_of: dict[str, int] = {}
+        for conv_id, aci, e164, name, profile in src.execute(
+                "SELECT conv_id, aci, e164, name, profile_name FROM contacts"):
+            aci = (aci or "").lower() or None
+            identities = [("signal", aci, "", "")] if aci else []
+            phone = normalize_phone(e164) if e164 else None
+            if phone:
+                identities.append(("phone", phone, "signal", e164))
+            if not identities:
+                continue
+            known = by_aci.get(aci) if aci else None
+            if known is None:
+                db.add_card(con, "signal", "signal", identities, name=name or profile or "", nickname=profile or "")
+                known = db.identity_id(con, *identities[0][:2])
+                counts["contatos"] += 1
+                counts["contatos com telefone"] += phone is not None
+                if aci:
+                    by_aci[aci] = known
+            partner_of[conv_id] = known
+        for conv_id, iid in partner_of.items():
+            thread = private.get(iid)
+            if thread is None:
+                thread = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', ?, NULL, 0)",
+                                     (conv_id,)).lastrowid
+                con.execute("INSERT INTO chat_members VALUES (?, ?)", (thread, iid))
+                private[iid] = thread
+            conv_thread[conv_id] = thread
+        membership = set(con.execute("SELECT thread_id, identity_id FROM chat_members WHERE thread_id IN"
+                               " (SELECT id FROM chat_threads WHERE source = 'signal')"))
+        for conv_id, ref, title, members in src.execute("SELECT conv_id, ref, title, members FROM groups"):
+            thread = by_ref.get(ref) if ref else None
+            if thread is None:
+                thread = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', ?, ?, 1)",
+                                     (ref or conv_id, title)).lastrowid
+                if ref:
+                    by_ref[ref] = thread
+            elif title:
+                con.execute("UPDATE chat_threads SET title = ? WHERE id = ?", (title, thread))  # the current name
+            conv_thread[conv_id] = thread
+            for aci in json.loads(members or "[]"):
+                iid = by_aci.get((aci or "").lower())
+                if iid is not None and (thread, iid) not in membership:
+                    membership.add((thread, iid))
+                    con.execute("INSERT INTO chat_members VALUES (?, ?)", (thread, iid))
+        rows = []
+        for conv_id, sent_at, from_me, author, kind, text, n_att, n_reactions in src.execute(
+                "SELECT conv_id, sent_at, from_me, author_aci, kind, text, n_att, n_reactions FROM messages"):
+            thread = conv_thread.get(conv_id)
+            if thread is None or not sent_at:
+                continue
+            from_me = int(bool(from_me))
+            sender = None if from_me else (by_aci.get((author or "").lower()) or partner_of.get(conv_id))
+            row = (thread, int(sent_at) // 1000, sender, from_me, kind or "other", text or None,
+                   int(n_att or 0), int(n_reactions or 0))
+            if have[_signal_mark(row)] > 0:
+                have[_signal_mark(row)] -= 1
+                counts["repetidas"] += 1
+                continue
+            rows.append(row)
+            counts["desktop"] += 1
+            counts["suas" if from_me else "recebidas"] += 1
+        return rows
+    finally:
+        src.close()
+
+
+# --- WhatsApp (iPhone ChatStorage.sqlite) ----------------------------------------
+
+APPLE_EPOCH = 978307200  # Core Data timestamps count from 2001-01-01
+# ZMESSAGETYPE values; anything not listed is kept as "other".
+_WA_KINDS = {0: "text", 7: "text", 1: "media", 2: "media", 3: "media", 8: "media", 11: "media",
+             4: "contact", 14: "deleted", 15: "sticker"}
+_WA_SYSTEM = (6, 10)  # group events and system notices: not interaction
+_WA_CALL = 59  # a voice or video call; how it ended is in its media item's metadata
+
+
+def _proto(buf: bytes) -> dict[int, list]:
+    """A protobuf message without its schema -> field number -> values (ints for varints
+    and fixed-size fields, bytes for length-delimited ones). ValueError if malformed."""
+    fields: dict[int, list] = {}
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        value = shift = 0
+        while True:
+            if pos >= len(buf) or shift > 63:
+                raise ValueError("truncated varint")
+            byte = buf[pos]
+            pos += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+
+    while pos < len(buf):
+        key = varint()
+        number, wire = key >> 3, key & 7
+        if wire == 0:
+            value = varint()
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            value, pos = int.from_bytes(buf[pos:pos + size], "little"), pos + size
+        elif wire == 2:
+            size = varint()
+            value, pos = bytes(buf[pos:pos + size]), pos + size
+        else:
+            raise ValueError(f"wire type {wire}")
+        if pos > len(buf) or not number:
+            raise ValueError("truncated field")
+        fields.setdefault(number, []).append(value)
+    return fields
+
+
+def _wa_call_kind(metadata: bytes | None) -> str:
+    """A WhatsApp call -> 'call' when it connected, 'other' when it did not (missed, declined,
+    silenced...), as for Telegram and Facebook. The media item's metadata holds the call in
+    field 87.1, whose field 2 is the outcome (0, the default, = connected). A call whose
+    metadata is missing or does not parse stays a call."""
+    try:
+        call = _proto(_proto(_proto(metadata)[87][0])[1][0])
+        outcome = call.get(2, [0])[0]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return "call"
+    return "call" if outcome == 0 else "other"
+
+
+def whatsapp_folders() -> list:
+    """The WhatsApp databases to read, oldest first: the phone's copy (sources/whatsapp/) and
+    the one the Mac relay keeps up to date (sources/relay/whatsapp/). Where both name someone,
+    the newer copy's name wins; a message in both counts once."""
+    return [f for f in (SOURCES / "whatsapp", SOURCES / "relay" / "whatsapp") if (f / "ChatStorage.sqlite").is_file()]
+
+
+def import_whatsapp(con) -> bool | None:
+    import sqlite3
+
+    folders = whatsapp_folders()
+    if not folders:
+        print("WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)")
+        return None
+    srcs = [(f, sqlite3.connect(f"file:{f / 'ChatStorage.sqlite'}?mode=ro", uri=True)) for f in folders]
+    db.clear_chats(con, "whatsapp")
+    db.clear_cards(con, "whatsapp")
+
+    # Address book as WhatsApp saw it: names, and which hidden id ("lid") is which phone.
+    book: dict[str, str] = {}  # phone JID -> full name
+    lid_phone: dict[str, str] = {}  # lid JID -> phone JID
+    push: dict[str, str] = {}
+    for folder, src in srcs:
+        if (folder / "ContactsV2.sqlite").is_file():
+            contacts = sqlite3.connect(f"file:{folder / 'ContactsV2.sqlite'}?mode=ro", uri=True)
+            for jid, lid, name, business in contacts.execute(
+                "SELECT ZWHATSAPPID, ZLID, ZFULLNAME, ZBUSINESSNAME FROM ZWAADDRESSBOOKCONTACT"
+            ):
+                if jid and jid.endswith("@s.whatsapp.net"):
+                    book[jid] = (name or business or "").strip() or book.get(jid, "")
+                    if lid:
+                        lid_phone[lid] = jid
+            contacts.close()
+        for jid, name in src.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME"):
+            push[jid] = (name or "").strip() or push.get(jid, "")
+
+    identity_of: dict[str, int | None] = {}
+    n_cards = 0
+
+    phone_lid = {phone: lid for lid, phone in lid_phone.items()}
+
+    def identity(jid: str | None) -> int | None:
+        """JID -> identity id, creating the person's card on first sight."""
+        nonlocal n_cards
+        if not jid:
+            return None
+        jid = lid_phone.get(jid, jid)  # prefer the phone number when the hidden id is known
+        if jid in identity_of:
+            return identity_of[jid]
+        user, _, server = jid.partition("@")
+        user = user.split(":")[0]
+        identities = []
+        if server == "s.whatsapp.net":
+            phone = normalize_phone("+" + user)
+            identities.append(("phone", phone, "whatsapp", "+" + user) if phone else ("whatsapp", user, "", ""))
+            if jid in phone_lid:
+                identities.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0], "", ""))
+        elif server == "lid":
+            identities.append(("whatsapp", "lid:" + user, "", ""))
+        if not identities:
+            identity_of[jid] = None
+            return None
+        nickname = push.get(jid) or push.get(phone_lid.get(jid, ""), "")
+        db.add_card(con, "whatsapp", "ChatStorage.sqlite", identities, name=book.get(jid, ""), nickname=nickname)
+        n_cards += 1
+        identity_of[jid] = db.identity_id(con, *identities[0][:2])
+        return identity_of[jid]
+
+    for jid in book:  # everyone in the address book, even without a conversation
+        identity(jid)
+
+    # One thread per conversation across the copies: a group by its JID, a chat by the person.
+    thread_of: dict[tuple, tuple[int, int | None]] = {}
+    members: set[tuple[int, int]] = set()
+    rows = []
+    earlier: Counter[tuple] = Counter()  # messages the copies read so far hold, with how many times
+    counts: Counter[str] = Counter()
+    for _folder, src in srcs:
+        this_copy: Counter[tuple] = Counter()
+        threads: dict[int, tuple[int, int | None]] = {}  # session pk -> (thread id, partner identity)
+        for pk, jid, title in src.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM ZWACHATSESSION"):
+            if not jid:
+                continue
+            is_group = jid.endswith("@g.us")
+            partner = None if is_group else identity(jid)
+            if not is_group and partner is None:
+                continue  # status updates, broadcasts
+            key = ("group", jid) if is_group else ("chat", partner)
+            if key in thread_of:
+                if is_group and title:  # the newer copy has the group's current name
+                    con.execute("UPDATE chat_threads SET title = ? WHERE id = ?", (title, thread_of[key][0]))
+            else:
+                cur = con.execute(
+                    "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', ?, ?, ?)",
+                    (jid if is_group else None, title if is_group else None, int(is_group)),
+                )
+                thread_of[key] = (cur.lastrowid, partner)
+                if partner is not None:
+                    members.add((cur.lastrowid, partner))
+            threads[pk] = thread_of[key]
+        for session, jid in src.execute("SELECT ZCHATSESSION, ZMEMBERJID FROM ZWAGROUPMEMBER"):
+            if session in threads and (iid := identity(jid)) is not None:
+                members.add((threads[session][0], iid))
+
+        src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        columns = {r[1] for r in src.execute("PRAGMA table_info(ZWAMESSAGE)")}
+        has_media = "ZWAMEDIAITEM" in src_tables and "ZMEDIAITEM" in columns
+        for session, date, from_me, mtype, text, author, metadata, stanza in src.execute(
+            f"""
+            SELECT m.ZCHATSESSION, m.ZMESSAGEDATE, m.ZISFROMME, m.ZMESSAGETYPE, m.ZTEXT, gm.ZMEMBERJID,
+                   {f"CASE WHEN m.ZMESSAGETYPE = {_WA_CALL} THEN mi.ZMETADATA END" if has_media else "NULL"},
+                   {"m.ZSTANZAID" if "ZSTANZAID" in columns else "NULL"}
+            FROM ZWAMESSAGE m LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
+            {"LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM" if has_media else ""}
+            ORDER BY m.ZMESSAGEDATE
+            """
+        ):
+            if session not in threads or mtype in _WA_SYSTEM:
+                continue
+            thread, partner = threads[session]
+            ts = int(date) + APPLE_EPOCH if date else None
+            # The same message in an earlier copy: by WhatsApp's own id, or by what it is. Only
+            # across copies, and as many times as it was there: two alike in one copy are two.
+            mark = (thread, "id", stanza) if stanza else (thread, ts, bool(from_me), mtype, text)
+            if earlier[mark] > 0:
+                earlier[mark] -= 1
+                counts["repetidas"] += 1
+                continue
+            this_copy[mark] += 1
+            kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
+            counts["ligações"] += kind == "call"
+            sender = None if from_me else (partner if partner is not None else identity(author))
+            rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None, int(kind == "media"), 0))
+            counts["suas" if from_me else "recebidas"] += 1
+        earlier += this_copy
+    con.executemany("INSERT INTO chat_members VALUES (?, ?)", sorted(members))
+    rows.sort(key=lambda r: (r[1] is None, r[1] or 0))
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+    # Numbers the owner blocked, as the newest copy that keeps the list says. Only someone already
+    # known (an identity from any source) is linked; a blocked stranger's hidden id would make
+    # nobody, so no identity is created for it.
+    blocks = None
+    with_list = [(f, s) for f, s in srcs if "ZWABLACKLISTITEM" in
+                 {r[0] for r in s.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}]
+    if with_list:
+        src = max(with_list, key=lambda fs: (fs[0] / "ChatStorage.sqlite").stat().st_mtime)[1]
+        db.clear_social(con, "whatsapp")
+        blocks = Counter()
+        found = set()
+        for (jid,) in src.execute("SELECT ZJID FROM ZWABLACKLISTITEM"):
+            jid = lid_phone.get(jid or "", jid or "")
+            user, _, server = jid.partition("@")
+            user = user.split(":")[0]
+            keys = []
+            if server == "s.whatsapp.net":
+                phone = normalize_phone("+" + user)
+                keys += [("phone", phone)] if phone else [("whatsapp", user)]
+                if jid in phone_lid:
+                    keys.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0]))
+            elif server == "lid":
+                keys.append(("whatsapp", "lid:" + user))
+            iid = next((row[0] for key in keys if (row := con.execute(
+                "SELECT id FROM identities WHERE kind = ? AND value = ?", key).fetchone())), None)
+            blocks["ligados" if iid is not None else "sem ligação"] += 1
+            if iid is not None:
+                found.add(iid)
+        con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
+                        [("whatsapp", "block", None, iid, "out") for iid in sorted(found)])
+    _done(con, "whatsapp")
+    for _folder, src in srcs:
+        src.close()
+    n_groups = con.execute("SELECT COUNT(*) FROM chat_threads WHERE source = 'whatsapp' AND is_group = 1").fetchone()[0]
+    print(
+        f"WhatsApp: {n_cards:,} contatos ({len(book):,} com nome na agenda), "
+        f"{len(thread_of) - n_groups:,} conversas individuais, {n_groups:,} grupos, "
+        f"{counts['suas']:,} mensagens suas e {counts['recebidas']:,} recebidas, {counts['ligações']:,} ligações."
+        + (f" {len(folders)} cópias lidas; {counts['repetidas']:,} mensagens estavam nas duas." if len(folders) > 1 else "")
+    )
+    if blocks is not None:
+        print(f"WhatsApp: {sum(blocks.values()):,} números bloqueados; {blocks['ligados']:,} ligados a alguém "
+              f"conhecido, {blocks['sem ligação']:,} sem ficha em nenhuma fonte ficaram de fora.")
+    return True
+
+
+# --- LinkedIn (data export zip) ---------------------------------------------------------
+
+
+def _linkedin_slug(url: str | None) -> str | None:
+    import re
+
+    m = re.search(r"/in/([^/?#]+)", url or "")
+    return m.group(1).strip().lower() if m else None
+
+
+def _linkedin_rows(z, name: str) -> list[dict]:
+    """LinkedIn CSVs may start with explanatory notes before the header row."""
+    import csv
+    import io
+
+    try:
+        text = z.read(name).decode("utf-8-sig", "replace")
+    except KeyError:
+        return []
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines)
+                  if line.startswith(("First Name", '"CONVERSATION', "CONVERSATION"))), 0)
+    return list(csv.DictReader(io.StringIO("\n".join(lines[start:]))))
+
+
+def import_linkedin(con) -> bool | None:
+    import zipfile
+    from collections import Counter, defaultdict
+    from datetime import datetime, timezone
+
+    # The newest download by date on disk: the names (Basic_/Complete_ prefixes, month-first
+    # dates) do not sort by age.
+    files = sorted((SOURCES / "linkedin").glob("*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
+    recent = SOURCES / "linkedin" / "recentes"
+    has_recent = any((recent / name).is_file() for name in ("connections.jsonl", "messages.jsonl"))
+    if not files and not has_recent:
+        print("LinkedIn: nenhum zip em sources/linkedin/")
+        return None
+    z, label = None, "recentes"
+    if files:
+        newest = files[-1]
+        if len(files) > 1:  # export names hold no personal data
+            print(f"LinkedIn: {len(files)} zips em sources/linkedin/; lido só o mais recente, {newest.name}.")
+        try:
+            z = zipfile.ZipFile(newest)
+        except (zipfile.BadZipFile, OSError):
+            print("LinkedIn: o zip não abre (download incompleto?); mantendo o que já foi importado")
+            return None
+        label = newest.name
+    db.clear_chats(con, "linkedin")
+    db.clear_cards(con, "linkedin")
+
+    cards: dict[str, int] = {}  # slug -> identity id
+
+    def person(slug: str, name: str = "", **fields) -> int:
+        if slug not in cards:
+            db.add_card(con, "linkedin", label, [("linkedin", slug, "", "")], name=name, **fields)
+            cards[slug] = db.identity_id(con, "linkedin", slug)
+        return cards[slug]
+
+    n_email = 0
+    for r in (_linkedin_rows(z, "Connections.csv") if z else []):
+        slug = _linkedin_slug(r.get("URL"))
+        if not slug:
+            continue
+        name = " ".join(x for x in (r.get("First Name", "").strip(), r.get("Last Name", "").strip()) if x)
+        identities = [("linkedin", slug, "", "")]
+        if email := _email(r.get("Email Address") or ""):
+            identities.append(("email", email, "linkedin", r["Email Address"]))
+            n_email += 1
+        db.add_card(con, "linkedin", label, identities, name=name,
+                    given=r.get("First Name", "").strip(), family=r.get("Last Name", "").strip(),
+                    org=r.get("Company", "").strip(), title=r.get("Position", "").strip(),
+                    note=f"Conexão no LinkedIn desde {r.get('Connected On', '').strip()}")
+        cards[slug] = db.identity_id(con, "linkedin", slug)
+    n_connections = len(cards)
+
+    messages = [r for r in (_linkedin_rows(z, "messages.csv") if z else []) if r.get("FOLDER") != "SPAM"]
+    senders = Counter(_linkedin_slug(r.get("SENDER PROFILE URL")) for r in messages)
+    senders.pop(None, None)
+    owner = senders.most_common(1)[0][0] if senders else None
+    by_thread: defaultdict[str, list[dict]] = defaultdict(list)
+    for r in messages:
+        by_thread[r["CONVERSATION ID"]].append(r)
+
+    rows, n_threads, n_groups = [], 0, 0
+    for conv, items in by_thread.items():
+        members: dict[str, str] = {}
+        for r in items:
+            slug = _linkedin_slug(r.get("SENDER PROFILE URL"))
+            if slug and slug != owner:
+                members.setdefault(slug, (r.get("FROM") or "").strip())
+            for url in (r.get("RECIPIENT PROFILE URLS") or "").split(","):
+                if (slug := _linkedin_slug(url)) and slug != owner:
+                    members.setdefault(slug, "")
+        if not members:
+            continue
+        is_group = len(members) > 1
+        cur = con.execute(
+            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('linkedin', ?, ?, ?)",
+            (conv, (items[0].get("CONVERSATION TITLE") or None) if is_group else None, int(is_group)),
+        )
+        n_threads += 1
+        n_groups += is_group
+        ids = {slug: person(slug, name) for slug, name in members.items()}
+        con.executemany("INSERT INTO chat_members VALUES (?, ?)", [(cur.lastrowid, i) for i in ids.values()])
+        for r in items:
+            slug = _linkedin_slug(r.get("SENDER PROFILE URL"))
+            try:
+                ts = int(datetime.strptime(r["DATE"][:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+            except (KeyError, ValueError):
+                ts = None
+            text = (r.get("CONTENT") or "").strip() or None
+            subject = (r.get("SUBJECT") or "").strip()
+            if text and subject:
+                text = f"{markers.subject(subject)} {text}"   # a protocol marker, never translated
+            from_me = int(slug == owner)
+            rows.append((cur.lastrowid, ts, None if from_me else ids.get(slug), from_me,
+                         "text" if text else "other", text, int(bool(r.get("ATTACHMENTS"))), 0))
+    recent_counts = _linkedin_recent(con, recent, cards, person, rows) if has_recent else None
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    _done(con, "linkedin")
+    mine = sum(r[3] for r in rows)
+    n_threads, n_groups = con.execute(
+        "SELECT COUNT(*), COALESCE(SUM(is_group), 0) FROM chat_threads WHERE source = 'linkedin'").fetchone()
+    print(f"LinkedIn: {n_connections:,} conexões ({n_email:,} com e-mail), {n_threads - n_groups:,} conversas "
+          f"individuais, {n_groups:,} em grupo, {mine:,} mensagens suas e {len(rows) - mine:,} recebidas."
+          + (f" Das visitas de todo dia: {recent_counts['conexões']:,} conexões e {recent_counts['mensagens']:,} "
+             f"mensagens a mais ({recent_counts['repetidas']:,} já estavam no export)." if recent_counts else ""))
+    return True
+
+
+def _jsonl(path) -> list[dict]:
+    out = []
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # a line cut by a crash mid-write
+            if isinstance(row, dict):
+                out.append(row)
+    return out
+
+
+def _linkedin_recent(con, folder, cards: dict, person, rows: list) -> Counter:
+    """What a daily visit to LinkedIn saw since the export (sources/linkedin/recentes/): new
+    connections (connections.jsonl: slug, name, headline, connected_on) and the last message of
+    each recent conversation (messages.jsonl: conversation, group, title, members [{slug, name,
+    headline}], from (a slug; null for the owner), from_me, at (ms), text). A connection the export
+    has stays as the export says; a message the export has (the same conversation, direction and
+    second, give or take one) counts once. The visits themselves are the owner's own tool."""
+    counts: Counter[str] = Counter()
+    for r in _jsonl(folder / "connections.jsonl"):
+        slug = r.get("slug")
+        if not slug or slug in cards:
+            continue
+        person(slug, (r.get("name") or "").strip(), title=(r.get("headline") or "").strip(),
+               note=f"Conexão no LinkedIn desde {r['connected_on']}" if r.get("connected_on") else "")
+        counts["conexões"] += 1
+    threads = {ext: tid for tid, ext in con.execute(
+        "SELECT id, ext_id FROM chat_threads WHERE source = 'linkedin' AND ext_id IS NOT NULL")}
+    members_of = set(con.execute(
+        "SELECT thread_id, identity_id FROM chat_members WHERE thread_id IN (SELECT id FROM chat_threads WHERE source = 'linkedin')"))
+    have = Counter((r[0], r[1], r[3]) for r in rows if r[1] is not None)
+    for r in sorted(_jsonl(folder / "messages.jsonl"), key=lambda r: r.get("at") or 0):
+        conv, at = r.get("conversation"), r.get("at")
+        members = [m for m in r.get("members") or [] if isinstance(m, dict) and m.get("slug")]
+        if not conv or not isinstance(at, (int, float)) or not members:
+            continue
+        tid = threads.get(conv)
+        if tid is None:
+            is_group = bool(r.get("group")) or len(members) > 1
+            tid = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('linkedin', ?, ?, ?)",
+                              (conv, (r.get("title") or None) if is_group else None, int(is_group))).lastrowid
+            threads[conv] = tid
+        for m in members:
+            iid = person(m["slug"], (m.get("name") or "").strip(), title=(m.get("headline") or "").strip())
+            if (tid, iid) not in members_of:
+                members_of.add((tid, iid))
+                con.execute("INSERT INTO chat_members VALUES (?, ?)", (tid, iid))
+        ts, from_me = int(at) // 1000, int(bool(r.get("from_me")))
+        twin = next((k for k in ((tid, ts + d, from_me) for d in (0, -1, 1)) if have[k] > 0), None)
+        if twin is not None:
+            have[twin] -= 1
+            counts["repetidas"] += 1
+            continue
+        sender = None if from_me else (cards.get(r.get("from")) if r.get("from") else None)
+        if not from_me and sender is None and len(members) == 1:
+            sender = cards.get(members[0]["slug"])
+        text = (r.get("text") or "").strip() or None
+        rows.append((tid, ts, sender, from_me, "text" if text else "other", text, 0, 0))
+        counts["mensagens"] += 1
+    return counts
+
+
+# --- Telegram (JSON export, zipped or unpacked) -----------------------------------------
+
+
+def _telegram_result(folder) -> dict | None:
+    import zipfile
+
+    files = sorted(folder.rglob("result.json"))
+    if files:
+        return json.loads(files[-1].read_text(encoding="utf-8"))
+    for path in sorted(folder.glob("*.zip"), reverse=True):
+        with zipfile.ZipFile(path) as z:
+            inner = [n for n in z.namelist() if n.endswith("result.json") and not n.startswith("__MACOSX")]
+            if inner:
+                return json.loads(z.read(sorted(inner)[-1]))
+    return None
+
+
+def _telegram_call(action: str) -> tuple[str, int | None] | None:
+    """Service line -> (kind, from_me) for calls; None for anything else."""
+    if "Call" not in action:
+        return None
+    if action.startswith(("Missed", "Canceled", "Declined")):
+        return "other", None
+    return "call", int(action.startswith("Outgoing"))
+
+
+def _telegram_peer(value) -> str | None:
+    """A sender or caller id as the apps write it -> the bare number. The native apps
+    write an int (or its digits); Telegram Desktop writes "user<id>", while its
+    personal_information.user_id stays a plain number."""
+    if value is None or isinstance(value, bool):
+        return None
+    value = str(value).strip()
+    return value.removeprefix("user") or None
+
+
+def import_telegram(con) -> bool | None:
+    region = _region()
+    try:
+        data = _telegram_result(SOURCES / "telegram")
+    except (OSError, ValueError, zipfile.BadZipFile):
+        print("Telegram: o export não abre (download incompleto?); mantendo o que já foi importado")
+        return None
+    if data is None:
+        print("Telegram: nenhum result.json (nem zip com ele) em sources/telegram/")
+        return None
+    db.clear_chats(con, "telegram")
+    db.clear_cards(con, "telegram")
+    me = _telegram_peer(data.get("personal_information", {}).get("user_id"))
+
+    def is_me(peer) -> bool:
+        return me is not None and _telegram_peer(peer) == me
+
+    # The contact list has phones but no Telegram ids; a chat has the id and the name the
+    # owner saved, so the name is the bridge. In one's own address book a name saved twice
+    # is almost always one person with two numbers, so the chat takes all of them. But a
+    # name that two chats carry (two people, or a stranger's self-chosen name) bridges
+    # neither: the card would join them unchecked; the name matching of `contacts people`,
+    # with its vetoes and the review queue, decides instead.
+    chat_names = Counter((chat.get("name") or "").strip() for chat in data.get("chats", {}).get("list", [])
+                         if chat.get("type") == "personal_chat")
+    phones_by_name: dict[str, set[str]] = {}
+    n_contacts = 0
+    for c in data.get("contacts", {}).get("list", []):
+        name = " ".join(x for x in (c.get("first_name", "").strip(), c.get("last_name", "").strip()) if x)
+        phone = normalize_phone(c.get("phone_number") or "", region)
+        if not phone:
+            continue
+        n_contacts += 1
+        db.add_card(con, "telegram", "contacts", [("phone", phone, "telegram", c["phone_number"])],
+                    name=name, given=c.get("first_name", "").strip(), family=c.get("last_name", "").strip())
+        if name:
+            phones_by_name.setdefault(name, set()).add(phone)
+
+    rows, counts = [], Counter()
+    for chat in data.get("chats", {}).get("list", []):
+        if chat.get("type") != "personal_chat" or not chat.get("messages"):
+            continue
+        name = (chat.get("name") or "").strip()
+        if name == "Deleted Account":
+            continue
+        identities = [("telegram", str(chat["id"]), "", "")]
+        phones = sorted(phones_by_name.get(name, ())) if chat_names[name] == 1 else []
+        if 0 < len(phones) <= 3:
+            identities += [("phone", phone, "telegram", "") for phone in phones]
+            counts["com telefone"] += 1
+        db.add_card(con, "telegram", "chats", identities, name=name)
+        partner = db.identity_id(con, "telegram", str(chat["id"]))
+        cur = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('telegram', ?, NULL, 0)",
+                          (str(chat["id"]),))
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (cur.lastrowid, partner))
+        counts["conversas"] += 1
+        for m in chat["messages"]:
+            ts = int(m["date_unixtime"]) if m.get("date_unixtime") else None
+            if m.get("type") == "service":
+                action = m.get("action") or ""
+                if action == "phone_call":  # Telegram Desktop: the caller in actor_id, how it ended
+                    kind = "other" if m.get("discard_reason") in ("missed", "busy") else "call"
+                    from_me = int(is_me(m.get("actor_id")))
+                else:
+                    call = _telegram_call(action)
+                    if call is None:
+                        continue  # "joined Telegram", auto-delete settings
+                    kind, from_me = call
+                    from_me = 0 if from_me is None else from_me
+                rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, None, 0, 0))
+                counts["ligações"] += kind == "call"
+                continue
+            from_me = int(is_me(m.get("from_id")))
+            text = m.get("text")
+            if isinstance(text, list):  # official Desktop export: list of strings and entities
+                text = "".join(x if isinstance(x, str) else x.get("text", "") for x in text)
+            text = (text or "").strip() or None
+            kind = "text" if text else "media"
+            rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, text,
+                         int(kind == "media"), len(m.get("reactions") or [])))
+            counts["suas" if from_me else "recebidas"] += 1
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    _done(con, "telegram")
+    print(f"Telegram: {n_contacts:,} contatos com telefone, {counts['conversas']:,} conversas individuais "
+          f"({counts['com telefone']:,} ligadas a um telefone pelo nome), {counts['suas']:,} mensagens suas, "
+          f"{counts['recebidas']:,} recebidas e {counts['ligações']:,} ligações.")
+    if counts["recebidas"] and not counts["suas"]:
+        print("Telegram: aviso: nenhuma mensagem foi reconhecida como sua; o formato do export mudou?")
+    return True
+
+
+SOURCE_NAMES = {"agenda": "Agenda", "signal": "Signal", "whatsapp": "WhatsApp", "linkedin": "LinkedIn",
+                "telegram": "Telegram", "facebook": "Facebook", "twitter": "Twitter"}
+
+
+def import_all() -> None:
+    """Every source in turn. One that fails (a corrupt export, a zip still copying) keeps
+    what it had and does not stop the others; `contacts import` then exits with an error."""
+    from .sources_facebook import import_facebook
+    from .sources_twitter import import_twitter
+
+    con = db.connect()
+    failed = []
+    for origin, importer in (("agenda", import_agenda), ("signal", import_signal), ("whatsapp", import_whatsapp),
+                             ("linkedin", import_linkedin), ("telegram", import_telegram),
+                             ("facebook", import_facebook), ("twitter", import_twitter)):
+        try:
+            importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
+        except Exception as exc:
+            con.rollback()  # whatever it had started: its previous rows stay
+            # the error type only: a parse error's message can quote names or text from the export
+            print(f"{SOURCE_NAMES[origin]}: falhou ({type(exc).__name__}); mantendo o que já foi importado")
+            failed.append(origin)
+    from .photos import import_photos
+
+    import_photos(con, SOURCES)  # people's photos, from the sources just read
+    con.close()
+    if failed:
+        raise SystemExit(f"Importação: {len(failed)} fonte(s) falharam: {', '.join(failed)}")

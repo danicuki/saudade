@@ -1,0 +1,25 @@
+{
+  "Histórias em {requested} ainda não têm filtros de segurança; usando {used}.": "Stories in {requested} do not have safety filters yet; using {used}.",
+  "História em {lang} — reescreva para {target}": "Story in {lang} — rewrite in {target}",
+  "{n} pessoa ({top} mais presente hoje ou no auge e {more} que já tinham história), modelo {model}.|{n} pessoas (as {top} mais presentes hoje ou no auge e {more} que já tinham história), modelo {model}.": {
+    "one": "{n} person ({top} most present today or at peak and {more} who already had a story), model {model}.",
+    "other": "{n} people (top {top} today or at peak and {more} who already had a story), model {model}."
+  },
+  "{n} pessoa ({top} mais presente hoje ou no auge), modelo {model}.|{n} pessoas (as {top} mais presentes hoje ou no auge), modelo {model}.": {
+    "one": "{n} person (top {top} today or at peak), model {model}.",
+    "other": "{n} people (top {top} today or at peak), model {model}."
+  },
+  "falha ({error}); seguindo": "failed ({error}); continuing",
+  "{done} feitas, {rate}s cada, faltam ~{left} h": "{done} done, {rate}s each, ~{left} h left",
+  "Pronto: {done} histórias, {skipped} já em dia, {failed} falhas, {mins} min.": "Done: {done} stories, {skipped} already up to date, {failed} failed, {mins} min.",
+  "{rate}s cada; média de {words} palavras; {flagged} com alerta para revisar.": "{rate}s each; average of {words} words; {flagged} flagged for review.",
+  "{n} história já escrita teve os alertas revistos.|{n} histórias já escritas tiveram os alertas revistos.": {
+    "one": "{n} existing story had its alerts rechecked.",
+    "other": "{n} existing stories had their alerts rechecked."
+  },
+  "[revisar: {flags}]": "[review: {flags}]",
+  "escreve a história de cada relação com o modelo local (gemma)": "write the story of each relationship with the local model (gemma)",
+  "quantas pessoas do topo do ranking (padrão: 300); quem já tem história é sempre revisto": "how many top-ranked people (default: 300); anyone who already has a story is always checked",
+  "língua das histórias (padrão: a língua da interface)": "language for the stories (default: the interface language)",
+  "mostra as histórias já escritas (mostra nomes e conteúdo: rode você mesmo)": "show already written stories (prints names and content: run it yourself)"
+}

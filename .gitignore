@@ -1,0 +1,20 @@
+# Private data never leaves this machine and never enters version control.
+data/
+sources/
+*.zip
+*.mbox
+*.db
+*.db-wal
+*.db-shm
+*.csv
+
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+*.key
+.env
+.env.*
+.claude/settings.local.json

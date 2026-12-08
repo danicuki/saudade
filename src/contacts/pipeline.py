@@ -1,0 +1,215 @@
+"""The whole chain, in order: sources -> identity -> understanding.
+
+Every step is incremental (importers rebuild only their own rows; model steps skip
+what has not changed), so running it again after adding a file or deciding some
+duplicates redoes only what is needed. The steps that use the local model on the
+GPU run one at a time, after the fast ones.
+
+The order matters: people must exist before anything about them; matches found on
+one build of people can link more people, so the identity loop runs twice; companies
+(orgs) are told from people on the final people, and leave the ranking before roles
+(tags) and stories, which read it; stories read roles and topics. Circles (a few seconds, no
+model) close the fast steps and are redone on the final people, without the companies, where
+the local model names the ones whose group titles changed.
+
+Before anything changes, a backup of the database and of the owner's decisions
+(`contacts backup`). A source that fails to import keeps its previous rows and the
+chain goes on with them; any other step that fails stops it, with the command that
+resumes from that step.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import traceback
+import urllib.request
+
+from . import i18n
+from .i18n import N_, t
+
+FAST = [
+    ("import", N_("fontes (agenda, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter)")),
+    ("people", N_("pessoas")),
+    ("matches", N_("candidatos a mesma pessoa")),
+    ("people", N_("pessoas, com as ligações novas")),
+    ("emails", N_("validade dos e-mails")),
+    ("circulos", N_("círculos de relacionamento")),
+]
+GPU = [
+    ("embed", N_("vetores das mensagens novas")),
+    ("topics", N_("temas")),
+    ("judge", N_("juiz local nos pares incertos")),
+    ("matches", N_("candidatos, depois do juiz")),
+    ("people", N_("pessoas, com as decisões do juiz")),
+    ("matches", N_("candidatos, na base nova")),
+    ("people", N_("pessoas, final")),
+    ("orgs", N_("empresa ou pessoa, para quem ainda não foi examinado")),
+    ("circulos", N_("círculos de relacionamento, na base final e sem as empresas, com nomes do modelo local")),
+    ("emails", N_("validade dos e-mails, com as pessoas novas")),
+    ("topics", N_("temas das pessoas, na base final")),
+    ("papeis-estimar", N_("papéis estimados para todos (regras e classificador rápido)")),
+    ("relacoes", N_("relações entre as pessoas (casais, família, colegas), por regras")),
+    ("tag", N_("papéis das 300 pessoas mais importantes")),
+    ("story", N_("a história de cada relação, das 300 mais importantes")),
+    ("relacoes-modelo", N_("relações em dúvida entre pessoas próximas, com o modelo local (só com --relacoes-modelo)")),
+]
+STEPS = FAST + GPU  # numbered from 1 in this order whatever the flags, so --desde N always names the same step
+ARGS = {"judge": ["--limit", "5000"], "orgs": ["--todos"], "tag": ["--limit", "300", "--incertos", "50"], "story": ["--limit", "300"],
+        "relacoes-modelo": ["--limite", "40"]}
+OPTIONAL = {"relacoes-modelo"}   # steps that run only when asked (their number stays the same)
+OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"  # the local Ollama only
+
+
+def plan(gpu: bool = True, skip_import: bool = False, start: int = 1,
+         optional: frozenset | set = frozenset()) -> list[tuple[int, str, str]]:
+    """(number, command, what) for each step to run; an OPTIONAL step only when in `optional`."""
+    last = len(FAST) + (len(GPU) if gpu else 0)
+    return [(n, command, what) for n, (command, what) in enumerate(STEPS[:last], start=1)
+            if n >= start and not (skip_import and command == "import")
+            and (command not in OPTIONAL or command in optional)]
+
+
+def gpu_models() -> dict[str, list[str]]:
+    """Each local model the GPU steps use -> the commands that use it."""
+    from . import circles, embed, orgs, relations, resolve, story, tags, topics
+
+    uses = {"embed": embed.MODEL, "topics": topics.LABEL_MODEL, "judge": resolve.MODEL, "orgs": orgs.MODEL,
+            "circulos": circles.NAME_MODEL, "tag": tags.MODEL, "story": story.MODEL,
+            "relacoes-modelo": relations.MODEL}
+    out: dict[str, list[str]] = {}
+    for command, model in uses.items():
+        out.setdefault(model, []).append(command)
+    return out
+
+
+def _tag(name: str) -> str:
+    return name if ":" in name else f"{name}:latest"
+
+
+def missing_models() -> list[str]:
+    """The GPU steps' models the local Ollama does not have. Stops when Ollama does not answer."""
+    try:
+        with urllib.request.urlopen(OLLAMA_TAGS, timeout=10) as response:
+            listed = json.load(response).get("models", [])
+    except (OSError, ValueError) as exc:
+        raise SystemExit(t(
+            "O Ollama não respondeu em 127.0.0.1:11434 ({error}). Inicie o Ollama "
+            "ou rode só os passos rápidos: uv run contacts atualizar --sem-gpu",
+            error=type(exc).__name__,
+        ))
+    have = {_tag(m[key]) for m in listed for key in ("name", "model") if m.get(key)}
+    return [model for model in gpu_models() if _tag(model) not in have]
+
+
+def _resume(n: int, gpu: bool, dns: bool, relations_model: bool = False) -> str:
+    if i18n.current() == "pt":
+        flags = ["--sem-importar", "--sem-backup", *([] if gpu else ["--sem-gpu"]), *(["--dns"] if dns else []),
+                 *(["--relacoes-modelo"] if relations_model else [])]
+        return f"uv run contacts atualizar {' '.join(flags)} --desde {n}"
+    flags = ["--no-import", "--no-backup", *([] if gpu else ["--no-gpu"]), *(["--dns"] if dns else []),
+             *(["--relations-model"] if relations_model else [])]
+    return f"uv run contacts update {' '.join(flags)} --from {n}"
+
+
+def _call(main, argv: list[str]) -> str | None:
+    """Run one command; None when it went well, else a short reason (no names: messages are not printed)."""
+    try:
+        main(argv)
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            return None
+        return exc.code if isinstance(exc.code, str) else t("saiu com código {code}", code=exc.code)
+    except Exception as exc:
+        traceback.print_exc()
+        return t("erro {error}", error=type(exc).__name__)
+    return None
+
+
+def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, backup: bool = True,
+            start: int = 1, relations_model: bool = False) -> None:
+    from .cli import display_argv, main
+
+    steps = plan(gpu, skip_import, start, {"relacoes-modelo"} if relations_model else set())
+    total = len(FAST) + (len(GPU) if gpu else 0)
+    if not steps:
+        raise SystemExit(t("Nenhum passo a rodar: --desde vai de 1 a {total}.", total=total))
+    if any(n > len(FAST) for n, _, _ in steps) and (missing := missing_models()):
+        pulls = "\n".join(f"  ollama pull {model}" for model in missing)
+        raise SystemExit(t(
+            "Faltam modelos no Ollama desta máquina. Baixe-os e rode de novo:\n{pulls}\n"
+            "Ou só os passos rápidos: uv run contacts atualizar --sem-gpu",
+            pulls=pulls,
+        ))
+    started = time.monotonic()
+    if backup:
+        print("\n=== " + t("cópia de segurança (contacts backup; pule com --sem-backup)"), flush=True)
+        if failed := _call(main, ["backup"]):
+            raise SystemExit(t(
+                "A cópia de segurança falhou ({failed}); nada foi mudado. "
+                "Para seguir sem ela: uv run contacts atualizar --sem-backup",
+                failed=failed,
+            ))
+    import_failed = None
+    for n, command, what in steps:
+        args = list(ARGS.get(command, []))
+        if command == "emails" and dns:
+            args = ["--dns"]  # still only when "online": {"dns": true} in config
+        if command == "circulos" and n <= len(FAST):
+            args = ["--sem-nomear"]  # the fast steps never use the model; the final circles are named on the GPU
+        label = t(what)
+        shown = " ".join(display_argv([command, *args]))
+        print(f"\n=== {n}/{total} {label} (contacts {shown})", flush=True)
+        step_started = time.monotonic()
+        failed = _call(main, [command, *args])
+        if failed and command == "import":
+            # Each failed source kept what it had imported before: the rest can run on that.
+            import_failed = failed
+            print(t("{failed}; continuando com o que já estava importado.", failed=failed), flush=True)
+        elif failed:
+            raise SystemExit("\n" + t(
+                "Passo {n} falhou ({failed}). Para retomar sem reimportar: {cmd}",
+                n=n, failed=failed, cmd=_resume(n, gpu, dns, relations_model),
+            ))
+        print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
+    minutes = (time.monotonic() - started) / 60
+    if import_failed:
+        raise SystemExit("\n" + t(
+            "Pronto em {minutes} min, mas a importação teve falhas ({failed}): o resto "
+            "usou o que já estava importado. Troque o arquivo e rode de novo.",
+            minutes=f"{minutes:.0f}", failed=import_failed,
+        ))
+    print("\n" + t("Tudo pronto em {minutes} min.", minutes=f"{minutes:.0f}"))
+
+
+def _flags(pt: str, en: str) -> tuple[str, str]:
+    return (pt, en) if i18n.current() == "pt" else (en, pt)
+
+
+def register(sub) -> list[str]:
+    name, alias = ("atualizar", "update") if i18n.current() == "pt" else ("update", "atualizar")
+    p = sub.add_parser(
+        name,
+        aliases=[alias],
+        help=t("roda a cadeia inteira na ordem certa (cópia de segurança, fontes, pessoas, "
+               "e-mails, temas, juiz, empresas, papéis, histórias)"),
+    )
+    p.add_argument(*_flags("--sem-gpu", "--no-gpu"), dest="sem_gpu", action="store_true",
+                   help=t("só os passos rápidos, sem o modelo local"))
+    p.add_argument(*_flags("--sem-importar", "--no-import"), dest="sem_importar", action="store_true",
+                   help=t("não reimporta as fontes"))
+    p.add_argument(*_flags("--sem-backup", "--no-backup"), dest="sem_backup", action="store_true",
+                   help=t("não faz a cópia de segurança antes (contacts backup)"))
+    p.add_argument(*_flags("--desde", "--from"), dest="desde", type=int, default=1, metavar="N",
+                   help=t("retoma do passo N (o número em '=== N/...'); os anteriores não rodam"))
+    p.add_argument("--dns", action="store_true",
+                   help=t('consulta o DNS dos domínios (sai da máquina; só se ligado em '
+                          'data/config.json "online": {"dns": true}; senão usa o já guardado)'))
+    p.add_argument(*_flags("--relacoes-modelo", "--relations-model"), dest="relacoes_modelo", action="store_true",
+                   help=t("no fim, pergunta ao modelo local sobre as relações em dúvida entre pessoas próximas"))
+    return ["atualizar"]
+
+
+def run(args) -> None:
+    run_all(gpu=not args.sem_gpu, skip_import=args.sem_importar, dns=args.dns, backup=not args.sem_backup,
+            start=args.desde, relations_model=args.relacoes_modelo)

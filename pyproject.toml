@@ -1,0 +1,31 @@
+[project]
+name = "saudade"
+version = "0.1.0"
+description = "A private, local-first personal relationship manager: a map of the people in your life, built from your email and chat archives"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=50.0.2",
+    "numpy>=2.5.5",
+    "phonenumbers>=9.0.44",
+    "protobuf>=7.36.2",
+    "scikit-learn>=1.9.1",
+]
+
+[project.scripts]
+contacts = "contacts.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.13,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "contacts"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+# Only evaluate.evaluate_laya uses it (it brings torch and CUDA, ~5 GB); not installed by default:
+# HF_HUB_OFFLINE=1 uv run --group eval ...
+eval = ["laya==0.5.0"]

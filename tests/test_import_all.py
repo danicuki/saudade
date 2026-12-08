@@ -1,0 +1,175 @@
+"""`contacts import`: one bad source neither stops the others nor gets stamped as imported.
+Synthetic files only, in a temporary folder."""
+
+import json
+import sqlite3
+import zipfile
+
+import pytest
+
+from contacts import db, paths, sources, sources_facebook as fb, sources_twitter as tw
+
+VCARD = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Souza\r\nN:Souza;Ana;;;\r\nTEL;TYPE=CELL:+55 11 98765-4321\r\nEND:VCARD\r\n"
+OLD = 1_000_000_000
+
+
+def telegram(chat: dict) -> dict:
+    return {"personal_information": {"user_id": 1}, "contacts": {"list": []}, "chats": {"list": [chat]}}
+
+
+GOOD_CHAT = {"id": 10, "name": "Ana Souza", "type": "personal_chat", "messages": [
+    {"id": 1, "type": "message", "date_unixtime": "1700000100", "from_id": 10, "text": "Oi!"},
+    {"id": 2, "type": "message", "date_unixtime": "1700000200", "from_id": 1, "text": "Oi, Ana"}]}
+BROKEN_CHAT = {"name": "Ana Souza", "type": "personal_chat", "messages": [  # no id: the export is damaged
+    {"id": 1, "type": "message", "date_unixtime": "1700000100", "from_id": 10, "text": "Oi!"}]}
+
+
+def twitter_zip(path) -> None:
+    files = {"account": [{"account": {"accountId": "100"}}], "direct-messages": [{"dmConversation": {
+        "conversationId": "100-201", "messages": [
+            {"messageCreate": {"id": "1", "createdAt": "2015-01-01T10:00:00.000Z", "senderId": "201",
+                               "recipientId": "100", "text": "Oi!"}},
+            {"messageCreate": {"id": "2", "createdAt": "2015-01-01T11:00:00.000Z", "senderId": "100",
+                               "recipientId": "201", "text": "Tudo bem?"}}]}}]}
+    with zipfile.ZipFile(path, "w") as z:
+        for name, rows in files.items():
+            z.writestr(f"data/{name}.js", f"window.YTD.{name}.part0 = " + json.dumps(rows))
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    src = tmp_path / "sources"
+    for module in (sources, fb, tw):
+        monkeypatch.setattr(module, "SOURCES", src)
+    monkeypatch.setattr(paths, "CONFIG", tmp_path / "data" / "config.json")
+    monkeypatch.setattr(db, "DATA", tmp_path / "data")
+    monkeypatch.setattr(db, "SOURCES", src)
+    monkeypatch.setattr(db, "DB", tmp_path / "data" / "contacts.db")
+    for folder in ("contacts", "telegram", "twitter"):
+        (src / folder).mkdir(parents=True)
+    (src / "contacts" / "agenda.vcf").write_text(VCARD)
+    (src / "telegram" / "result.json").write_text(json.dumps(telegram(GOOD_CHAT)))
+    twitter_zip(src / "twitter" / "twitter-2026-11-22.zip")
+    return src
+
+
+def stamps() -> dict:
+    con = sqlite3.connect(db.DB)
+    try:
+        return {k.split(":", 1)[1]: int(v) for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'imported_at:%'")}
+    finally:
+        con.close()
+
+
+def count(sql: str) -> int:
+    con = sqlite3.connect(db.DB)
+    try:
+        return con.execute(sql).fetchone()[0]
+    finally:
+        con.close()
+
+
+def test_only_rebuilt_sources_are_stamped(root):
+    sources.import_all()
+    # Signal, WhatsApp, LinkedIn and Facebook have no files: nothing was imported, nothing is stamped.
+    assert set(stamps()) == {"agenda", "telegram", "twitter"}
+    assert count("SELECT COUNT(*) FROM cards WHERE origin = 'agenda'") == 1  # the address book is committed too
+
+
+def test_a_bad_source_keeps_its_rows_and_the_others_still_run(root, capsys):
+    sources.import_all()
+    con = sqlite3.connect(db.DB)
+    con.execute("UPDATE meta SET value = ? WHERE key LIKE 'imported_at:%'", (OLD,))
+    con.commit()
+    con.close()
+    telegram_rows = count("SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+                          " WHERE t.source = 'telegram'")
+    assert telegram_rows == 2
+
+    (root / "telegram" / "result.json").write_text(json.dumps(telegram(BROKEN_CHAT)))   # fails halfway
+    (root / "twitter" / "twitter-2026-11-22.zip").write_bytes(b"PK\x03\x04 still downloading")
+    (root / "facebook").mkdir()
+    (root / "facebook" / "facebook-eu.zip").write_bytes(b"PK\x03\x04 still copying")
+    with pytest.raises(SystemExit) as exit_:
+        sources.import_all()
+    assert "telegram" in str(exit_.value)
+    out = capsys.readouterr().out
+    assert "Telegram: falhou (KeyError)" in out
+    assert "Facebook: um zip não abre" in out and "Twitter: o zip não abre" in out  # still ran after Telegram
+    after = stamps()
+    assert after["agenda"] > OLD  # rebuilt: stamped today
+    assert after["telegram"] == after["twitter"] == OLD  # kept the old rows: the date stays
+    assert "facebook" not in after
+    assert count("SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+                 " WHERE t.source = 'telegram'") == telegram_rows
+    assert count("SELECT COUNT(*) FROM chat_threads WHERE source = 'twitter'") == 1
+
+
+def test_standalone_commands_stamp_their_source(root):
+    import argparse
+
+    con = db.connect()
+    con.close()
+    tw.run(argparse.Namespace(cmd="twitter"))
+    assert set(stamps()) == {"twitter"}
+
+
+def age(path, days: float):
+    """Set a file's modification time `days` ago, as if downloaded then."""
+    import os
+    import time
+
+    when = time.time() - days * 86400
+    os.utime(path, (when, when))
+    return path
+
+
+def linkedin_zip(path, slug: str):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Connections.csv", "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+                                      f"Ana,Souza,https://www.linkedin.com/in/{slug},,Acme,CTO,01 Mar 2015\n")
+    return path
+
+
+def test_linkedin_reads_the_newest_download_by_date_not_by_name(root, capsys):
+    """Export names put the month first and start with Basic_ or Complete_: an older Complete
+    zip sorts after a newer Basic one. The newest file on disk wins, and its name is shown."""
+    (root / "linkedin").mkdir()
+    age(linkedin_zip(root / "linkedin" / "Complete_LinkedInDataExport_12-01-2025.zip", "antigo"), 300)
+    linkedin_zip(root / "linkedin" / "Basic_LinkedInDataExport_11-20-2026.zip", "novo")
+    con = db.connect()
+    assert sources.import_linkedin(con) is True
+    assert [v for (v,) in con.execute("SELECT value FROM identities WHERE kind = 'linkedin'")] == ["novo"]
+    assert con.execute("SELECT DISTINCT source FROM cards WHERE origin = 'linkedin'").fetchall() == [
+        ("Basic_LinkedInDataExport_11-20-2026.zip",)]
+    con.close()
+    assert "lido só o mais recente, Basic_LinkedInDataExport_11-20-2026.zip" in capsys.readouterr().out
+
+
+def test_several_vcf_files_are_merged_with_a_warning(root, capsys):
+    con = db.connect()
+    sources.import_agenda(con)
+    assert "aviso" not in capsys.readouterr().out
+    (root / "contacts" / "agenda-antiga.vcf").write_text(VCARD.replace("Ana Souza", "Beto Lima"))
+    sources.import_agenda(con)
+    out = capsys.readouterr().out
+    assert "2 arquivos .vcf" in out and "remova a exportação antiga" in out
+    assert con.execute("SELECT COUNT(*) FROM cards WHERE origin = 'agenda'").fetchone()[0] == 2
+    con.close()
+
+
+def test_private_folders_and_files_are_owner_only(root, tmp_path):
+    """Another login on the machine must not read the data: folders 0700, new files 0600."""
+    import os
+
+    data = tmp_path / "data"
+    data.mkdir()
+    for folder in (data, root):
+        folder.chmod(0o755)
+    con = db.connect()
+    con.close()
+    assert (data.stat().st_mode & 0o777) == (root.stat().st_mode & 0o777) == 0o700
+    assert (db.DB.stat().st_mode & 0o777) == 0o600   # contacts sets umask 077 on import
+    previous = os.umask(0o077)
+    os.umask(previous)
+    assert previous == 0o077
