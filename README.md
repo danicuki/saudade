@@ -135,7 +135,7 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | Address book (vCard) | `sources/contacts/*.vcf` |
 | Signal (Android backup) | `sources/signal/`, with the 30-digit passphrase in `sources/signal/key.txt` |
 | WhatsApp (iPhone) | `sources/whatsapp/ChatStorage.sqlite` and `ContactsV2.sqlite` |
-| WhatsApp Desktop & Signal Desktop | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
+| WhatsApp Desktop, Signal Desktop & Gmail (incremental) | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
 | Telegram (JSON export) | `sources/telegram/*.zip` |
 | LinkedIn | `sources/linkedin/*.zip` |
 | LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
@@ -178,8 +178,12 @@ uv run contacts update       # run the rest of the pipeline in order
 From WhatsApp Desktop: its two SQLite databases (`ChatStorage.sqlite`, `ContactsV2.sqlite`) and the
 profile photos (`Media/Profile`). From Signal Desktop: the relay decrypts the app's database
 locally (with the key kept in the system keychain) and sends a minimal SQLite file with only
-contacts, groups, and messages: no keys, sessions, or attachments. Everything travels over SSH
-with a dedicated key that `rrsync` restricts to write-only access inside `sources/relay/`.
+contacts, groups, and messages: no keys, sessions, or attachments. From Gmail (optional): if you
+sign in on your Mac, the relay fetches only new messages with read-only access, strips attachment
+bodies larger than 1 MB (keeping MIME headers so attachment counts stay right), and sends small
+Takeout-style `.mbox` files: no Google client JSON, passwords, or tokens ever go to the server.
+Everything travels over SSH with a dedicated key that `rrsync` restricts to write-only access
+inside `sources/relay/`.
 
 Today the relay runs on **macOS** (it reads the apps where the Mac versions keep their data and
 schedules itself with `launchd`), and the server side needs **Linux with systemd**. Relays for
@@ -240,8 +244,40 @@ move the cloned folder.
 - **Uninstall:** run `python3 ~/.config/contacts-relay/mac_relay.py uninstall` on your computer, and
   delete the line ending in `contacts-relay` from `~/.ssh/authorized_keys` on the server.
 
-Older history imported from a Signal backup or an iPhone WhatsApp backup merges cleanly with
-relay deliveries; messages present in both copies are counted once.
+Older history imported from a Signal backup, an iPhone WhatsApp backup, or a Gmail Takeout archive
+merges cleanly with relay deliveries; messages present in both copies are counted once.
+
+### Gmail (Sign in with Google)
+
+If you want new Gmail messages to arrive through the relay after your initial Takeout import, set
+up a personal read-only OAuth client once on Google Cloud and sign in on your Mac:
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create a new project.
+2. Go to **APIs & Services > Library**, search for **Gmail API**, and click **Enable**.
+3. Go to **APIs & Services > OAuth consent screen**:
+   - Choose **External** and fill in the required app name and your own email address.
+   - Add your Gmail address(es) under **Test users**.
+   - Click **Publish app** to move it to **In production**. This step prevents Google from expiring
+     your refresh token every 7 days. Because it is your own personal client, you do not need to
+     submit it for Google verification; the "Google hasn't verified this app" warning screen during
+     login is expected (click **Advanced > Go to ...** to continue).
+4. Go to **APIs & Services > Credentials > Create Credentials > OAuth client ID**, choose
+   **Desktop app**, and download the JSON file to your personal computer (never to the server).
+5. On your Mac, sign in with that JSON file (pass the date of your last Takeout export in
+   `--since`, or omit `--since` to start 30 days back):
+   ```bash
+   python3 relay/mac_relay.py gmail-login --client ~/Downloads/client_secret_....json --since YYYY-MM-DD
+   ```
+   A browser window opens for Google sign-in (`gmail.readonly` permission only). Your refresh
+   token is stored in the macOS Keychain (`org.saudade.relay.gmail`), and the client JSON is copied
+   to `~/.config/contacts-relay/google-client.json` (`0600`). To add more Gmail accounts, run
+   `gmail-login` again for each account. To remove an account, run
+   `python3 ~/.config/contacts-relay/mac_relay.py gmail-logout you@example.com`.
+
+The server never gets your Google Cloud client credentials, OAuth access tokens, or refresh tokens:
+it only receives the incremental `.mbox` files written into `sources/relay/gmail/`, appends new
+messages to SQLite without re-indexing the whole archive, and keeps them if you later run a full
+Takeout rebuild.
 
 ## First-time setup (new machine or fresh install)
 

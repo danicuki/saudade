@@ -308,6 +308,390 @@ def _derive(con) -> None:
     con.commit()
 
 
+_DERIVED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS label_kinds (label TEXT PRIMARY KEY, kind TEXT, n INTEGER);
+CREATE TABLE IF NOT EXISTS message_flags (
+    message_id INTEGER PRIMARY KEY,
+    from_me INTEGER,
+    is_sent INTEGER,
+    is_draft INTEGER,
+    is_spam INTEGER,
+    is_trash INTEGER,
+    is_chat INTEGER,
+    is_bulk INTEGER,
+    n_rcpt INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_flags_message ON message_flags(message_id);
+CREATE TABLE IF NOT EXISTS address_stats (
+    address_id INTEGER PRIMARY KEY,
+    n_in INTEGER,
+    n_in_personal INTEGER,
+    n_out INTEGER,
+    n_out_small INTEGER,
+    n_out_direct INTEGER,
+    first_ts INTEGER,
+    last_ts INTEGER,
+    is_machine INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stats_address ON address_stats(address_id);
+"""
+
+
+def _optional_seeds() -> list[str]:
+    from . import settings
+
+    cfg = Path(CONFIG) if CONFIG != _CONFIG_AT_IMPORT else settings.path()
+    if not cfg.is_file():
+        return []
+    try:
+        raw = json.loads(cfg.read_text()).get("me", [])
+    except (OSError, ValueError):
+        return []
+    return [s.strip().lower() for s in raw if isinstance(s, str) and s.strip()]
+
+
+def _update_signature_phones_incremental(con, new_mids: set[int], prev_ingested_at: str | None) -> None:
+    if not prev_ingested_at or not new_mids:
+        return
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'signature_phones'").fetchone():
+        return
+    if db.get_meta(con, "signature_phones_version") != "2":
+        return
+    from . import lexicon, people, settings
+    from .phones import normalize_phone
+
+    region = settings.get("default_region")
+    langs = lexicon.langs("archive")
+    suffix = f"|{region}" + (f"|{','.join(langs)}" if langs != lexicon.LANGS + lexicon.EXTRA else "")
+    if db.get_meta(con, "signature_phones_ingest", "") != f"{prev_ingested_at}{suffix}":
+        return
+    found: dict[tuple[int, str], int] = defaultdict(int)
+    for address_id, body in con.execute(
+        """
+        SELECT a.address_id, m.body FROM messages m
+        JOIN message_flags f ON f.message_id = m.id
+        JOIN message_addresses a ON a.message_id = m.id AND a.role = 'from'
+        WHERE m.id IN (SELECT value FROM json_each(?))
+          AND f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0
+          AND m.body GLOB '*[0-9][0-9][0-9][0-9]*'
+        """,
+        (json.dumps(sorted(new_mids)),),
+    ):
+        for raw in set(people._PHONE_TEXT.findall(people.own_text(body or "", langs)[-1500:])):
+            if phone := normalize_phone(raw, region):
+                found[(address_id, phone)] += 1
+    if found:
+        con.executemany(
+            "INSERT INTO signature_phones(address_id, phone, n) VALUES (?, ?, ?) "
+            "ON CONFLICT(address_id, phone) DO UPDATE SET n = signature_phones.n + excluded.n",
+            [(a, ph, n) for (a, ph), n in found.items()],
+        )
+    now_ingested = db.get_meta(con, "ingested_at") or ""
+    db.set_meta(con, "signature_phones_ingest", f"{now_ingested}{suffix}")
+
+
+def identify_incremental(
+    con=None,
+    *,
+    touched_messages=(),
+    prev_ingested_at: str | None = None,
+) -> dict[str, int]:
+    """Incrementally update `label_kinds`, `me`, `message_flags`, `address_stats`, and email
+    `identities` for newly ingested or label-merged messages without re-scanning the mailbox."""
+    from . import ingest
+
+    own_con = con is None
+    con = con or db.connect()
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "messages" not in tables:
+            return {"messages": 0, "addresses": 0}
+        if ingest.body_new_stale(con):
+            ingest.recut_bodies(con)
+
+        if not con.in_transaction:
+            con.execute("BEGIN")
+        try:
+            db.invalidate_init_cache(con)
+            db.ddl(con, _DERIVED_SCHEMA)
+
+            prev_mine = {
+                r[0] for r in con.execute(f"SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email WHERE {MINE}")
+            }
+            for email in _optional_seeds():
+                con.execute(
+                    "INSERT INTO me(email, source, confirmed) VALUES (?, 'seed', 1) "
+                    "ON CONFLICT(email) DO UPDATE SET confirmed = 1",
+                    (email,),
+                )
+
+            unflagged = {
+                r[0]
+                for r in con.execute(
+                    "SELECT m.id FROM messages m LEFT JOIN message_flags f ON f.message_id = m.id "
+                    "WHERE f.message_id IS NULL"
+                )
+            }
+            explicit_touched = {int(m) for m in (touched_messages or ())}
+            target_mids = unflagged | explicit_touched
+
+            if target_mids:
+                mids_json = json.dumps(sorted(target_mids))
+                touched_labels = [
+                    r[0]
+                    for r in con.execute(
+                        "SELECT DISTINCT label FROM message_labels WHERE message_id IN (SELECT value FROM json_each(?))",
+                        (mids_json,),
+                    )
+                ]
+                if touched_labels:
+                    existing_kinds = dict(con.execute("SELECT label, kind FROM label_kinds"))
+                    counts = con.execute(
+                        "SELECT label, COUNT(*) FROM message_labels WHERE label IN (SELECT value FROM json_each(?)) "
+                        "GROUP BY label",
+                        (json.dumps(touched_labels),),
+                    ).fetchall()
+                    con.executemany(
+                        "INSERT OR REPLACE INTO label_kinds(label, kind, n) VALUES (?, ?, ?)",
+                        [
+                            (
+                                lbl,
+                                existing_kinds[lbl]
+                                if lbl in existing_kinds
+                                else (label_kind(lbl) or label_kind(lbl, ("en",))),
+                                cnt,
+                            )
+                            for lbl, cnt in counts
+                        ],
+                    )
+
+                sent_senders = [
+                    r[0]
+                    for r in con.execute(
+                        """
+                        SELECT DISTINCT a.address_id
+                        FROM message_labels ml
+                        JOIN label_kinds lk ON lk.label = ml.label AND lk.kind = 'sent'
+                        JOIN message_addresses a ON a.message_id = ml.message_id AND a.role = 'from'
+                        WHERE ml.message_id IN (SELECT value FROM json_each(?))
+                        """,
+                        (mids_json,),
+                    )
+                ]
+                if sent_senders:
+                    sent_rows = con.execute(
+                        """
+                        SELECT ad.email, COUNT(DISTINCT a.message_id) AS n
+                        FROM message_addresses a
+                        JOIN message_labels ml ON ml.message_id = a.message_id
+                        JOIN label_kinds lk ON lk.label = ml.label AND lk.kind = 'sent'
+                        JOIN addresses ad ON ad.id = a.address_id
+                        WHERE a.role = 'from' AND a.address_id IN (SELECT value FROM json_each(?))
+                        GROUP BY ad.id HAVING n >= 3
+                        """,
+                        (json.dumps(sent_senders),),
+                    ).fetchall()
+                    if sent_rows:
+                        con.executemany(
+                            "INSERT INTO me(email, source, n_sent) VALUES (?, 'sent', ?) "
+                            "ON CONFLICT(email) DO UPDATE SET n_sent = excluded.n_sent",
+                            sent_rows,
+                        )
+
+            curr_mine = {
+                r[0] for r in con.execute(f"SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email WHERE {MINE}")
+            }
+            changed_mine = curr_mine ^ prev_mine
+            if changed_mine:
+                extra_mids = {
+                    r[0]
+                    for r in con.execute(
+                        "SELECT DISTINCT message_id FROM message_addresses "
+                        "WHERE address_id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(sorted(changed_mine)),),
+                    )
+                }
+                target_mids |= extra_mids
+
+            mine_json = json.dumps(sorted(curr_mine))
+            if target_mids:
+                mids_json = json.dumps(sorted(target_mids))
+                con.execute(
+                    "DELETE FROM message_flags WHERE message_id IN (SELECT value FROM json_each(?))",
+                    (mids_json,),
+                )
+                con.execute(
+                    """
+                    WITH target AS (
+                        SELECT value AS message_id FROM json_each(:mids)
+                    ),
+                    me_ids AS (
+                        SELECT value AS address_id FROM json_each(:mine)
+                    ),
+                    from_me AS (
+                        SELECT DISTINCT a.message_id
+                        FROM message_addresses a
+                        JOIN target t ON t.message_id = a.message_id
+                        WHERE a.role = 'from' AND a.address_id IN (SELECT address_id FROM me_ids)
+                    ),
+                    lab AS (
+                        SELECT ml.message_id,
+                               MAX(lk.kind = 'sent') AS is_sent,
+                               MAX(lk.kind = 'draft') AS is_draft,
+                               MAX(lk.kind = 'spam') AS is_spam,
+                               MAX(lk.kind = 'trash') AS is_trash,
+                               MAX(lk.kind = 'chat') AS is_chat
+                        FROM message_labels ml
+                        JOIN target t ON t.message_id = ml.message_id
+                        JOIN label_kinds lk ON lk.label = ml.label
+                        WHERE lk.kind IS NOT NULL
+                        GROUP BY ml.message_id
+                    ),
+                    rcpt AS (
+                        SELECT a.message_id, COUNT(DISTINCT a.address_id) AS n
+                        FROM message_addresses a
+                        JOIN target t ON t.message_id = a.message_id
+                        WHERE a.role IN ('to', 'cc', 'bcc')
+                          AND a.address_id NOT IN (SELECT address_id FROM me_ids)
+                        GROUP BY a.message_id
+                    )
+                    INSERT INTO message_flags
+                    SELECT m.id AS message_id,
+                           (fm.message_id IS NOT NULL) AS from_me,
+                           COALESCE(lab.is_sent, 0) AS is_sent,
+                           COALESCE(lab.is_draft, 0) AS is_draft,
+                           COALESCE(lab.is_spam, 0) AS is_spam,
+                           COALESCE(lab.is_trash, 0) AS is_trash,
+                           COALESCE(lab.is_chat, 0) AS is_chat,
+                           COALESCE(m.has_unsub = 1 OR m.list_id IS NOT NULL OR m.auto_submitted = 1
+                                    OR m.precedence IN ('bulk', 'junk', 'list'), 0) AS is_bulk,
+                           COALESCE(rcpt.n, 0) AS n_rcpt
+                    FROM messages m
+                    JOIN target t ON t.message_id = m.id
+                    LEFT JOIN from_me fm ON fm.message_id = m.id
+                    LEFT JOIN lab ON lab.message_id = m.id
+                    LEFT JOIN rcpt ON rcpt.message_id = m.id
+                    """,
+                    {"mids": mids_json, "mine": mine_json},
+                )
+
+            target_aids = set(changed_mine) | {
+                r[0]
+                for r in con.execute(
+                    "SELECT ad.id FROM addresses ad LEFT JOIN address_stats s ON s.address_id = ad.id "
+                    "WHERE s.address_id IS NULL"
+                )
+            }
+            if target_mids:
+                target_aids |= {
+                    r[0]
+                    for r in con.execute(
+                        "SELECT DISTINCT address_id FROM message_addresses "
+                        "WHERE message_id IN (SELECT value FROM json_each(?))",
+                        (json.dumps(sorted(target_mids)),),
+                    )
+                }
+
+            to_clear = sorted(target_aids | curr_mine)
+            if to_clear:
+                con.execute(
+                    "DELETE FROM address_stats WHERE address_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(to_clear),),
+                )
+
+            non_mine_aids = sorted(target_aids - curr_mine)
+            if non_mine_aids:
+                aids_json = json.dumps(non_mine_aids)
+                machines = [
+                    aid
+                    for aid, em in con.execute(
+                        "SELECT id, email FROM addresses WHERE id IN (SELECT value FROM json_each(?))",
+                        (aids_json,),
+                    )
+                    if is_machine(em)
+                ]
+                con.execute(
+                    """
+                    WITH target_ad AS (
+                        SELECT value AS address_id FROM json_each(:aids)
+                    ),
+                    mach AS (
+                        SELECT value AS address_id FROM json_each(:machines)
+                    ),
+                    inbound AS (
+                        SELECT a.address_id,
+                               COUNT(DISTINCT a.message_id) AS n_in,
+                               COUNT(DISTINCT CASE WHEN f.is_bulk = 0 THEN a.message_id END) AS n_in_personal,
+                               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
+                        FROM message_addresses a
+                        JOIN target_ad t ON t.address_id = a.address_id
+                        JOIN message_flags f ON f.message_id = a.message_id
+                        JOIN messages m ON m.id = a.message_id
+                        WHERE a.role = 'from' AND f.from_me = 0 AND f.is_spam = 0
+                        GROUP BY a.address_id
+                    ),
+                    outbound AS (
+                        SELECT a.address_id,
+                               COUNT(DISTINCT a.message_id) AS n_out,
+                               COUNT(DISTINCT CASE WHEN f.n_rcpt <= 5 THEN a.message_id END) AS n_out_small,
+                               COUNT(DISTINCT CASE WHEN f.n_rcpt = 1 THEN a.message_id END) AS n_out_direct,
+                               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
+                        FROM message_addresses a
+                        JOIN target_ad t ON t.address_id = a.address_id
+                        JOIN message_flags f ON f.message_id = a.message_id
+                        JOIN messages m ON m.id = a.message_id
+                        WHERE a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.is_spam = 0 AND f.is_draft = 0
+                        GROUP BY a.address_id
+                    )
+                    INSERT INTO address_stats
+                    SELECT ad.id AS address_id,
+                           COALESCE(i.n_in, 0) AS n_in,
+                           COALESCE(i.n_in_personal, 0) AS n_in_personal,
+                           COALESCE(o.n_out, 0) AS n_out,
+                           COALESCE(o.n_out_small, 0) AS n_out_small,
+                           COALESCE(o.n_out_direct, 0) AS n_out_direct,
+                           MIN(COALESCE(i.first_ts, o.first_ts), COALESCE(o.first_ts, i.first_ts)) AS first_ts,
+                           MAX(COALESCE(i.last_ts, o.last_ts), COALESCE(o.last_ts, i.last_ts)) AS last_ts,
+                           (ad.id IN (SELECT address_id FROM mach)) AS is_machine
+                    FROM addresses ad
+                    JOIN target_ad t ON t.address_id = ad.id
+                    LEFT JOIN inbound i ON i.address_id = ad.id
+                    LEFT JOIN outbound o ON o.address_id = ad.id
+                    """,
+                    {"aids": aids_json, "machines": json.dumps(machines)},
+                )
+
+            if curr_mine or non_mine_aids:
+                for (em,) in con.execute(
+                    """
+                    SELECT ad.email FROM addresses ad
+                    LEFT JOIN address_stats s ON s.address_id = ad.id
+                    WHERE ad.id IN (SELECT value FROM json_each(:mine))
+                       OR (ad.id IN (SELECT value FROM json_each(:aids))
+                           AND COALESCE(s.is_machine, 0) = 0
+                           AND (COALESCE(s.n_in_personal, 0) >= 1 OR COALESCE(s.n_out, 0) >= 1))
+                    """,
+                    {"mine": mine_json, "aids": json.dumps(non_mine_aids)},
+                ):
+                    db.identity_id(con, "email", em)
+
+            if not changed_mine and not (explicit_touched - unflagged):
+                _update_signature_phones_incremental(con, unflagged, prev_ingested_at)
+
+            ingested = db.get_meta(con, "ingested_at")
+            if ingested is not None:
+                db.set_meta(con, "identified_at", ingested)
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+
+        return {"messages": len(target_mids), "addresses": len(non_mine_aids)}
+    finally:
+        if own_con:
+            con.close()
+
+
 def identify() -> None:
     con = db.connect()
     if db.get_meta(con, "ingest_state") not in (None, "done"):

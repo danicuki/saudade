@@ -42,7 +42,7 @@ CREATE TABLE messages (
     size INTEGER,
     mbox_offset INTEGER,
     mbox_length INTEGER,
-    mbox_file TEXT,          -- which account's mbox (data/takeout/<conta>.mbox); NULL: all-mail.mbox
+    mbox_file TEXT,          -- which account's mbox (data/takeout/<conta>.mbox or relay/gmail/...); NULL: all-mail.mbox
     parse_error TEXT
 );
 CREATE TABLE addresses (
@@ -71,6 +71,7 @@ CREATE TABLE attachments (
 RAW_INDEXES = """
 CREATE INDEX idx_msg_ts ON messages(ts);
 CREATE INDEX idx_msg_thrid ON messages(gm_thrid);
+CREATE INDEX idx_msg_gm_msgid ON messages(gm_msgid);
 CREATE INDEX idx_msg_message_id ON messages(message_id);
 CREATE INDEX idx_ma_address ON message_addresses(address_id, role, message_id);
 CREATE INDEX idx_ma_message ON message_addresses(message_id, role, address_id);

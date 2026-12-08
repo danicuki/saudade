@@ -71,17 +71,43 @@ and sender), deduplicating only across copies while preserving repeated identica
 within the same copy. If the Signal Android backup key is absent, previously imported rows stay
 and Signal Desktop adds newer history. Signal Desktop arrives in a minimal normalized SQLite
 format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw encrypted database or
-account keys. The relay's SSH key is restricted in `authorized_keys` to
+account keys.
+
+Gmail also supports incremental updates through the same relay (`mac_relay.py gmail-login`). On
+the Mac, an installed-app OAuth 2.0 loopback flow (`127.0.0.1:<free port>`) with PKCE (`S256`) and
+scope `gmail.readonly` stores each account's refresh token in the macOS Keychain
+(`org.saudade.relay.gmail`), copies the desktop client JSON to
+`~/.config/contacts-relay/google-client.json` (`0600`), and tracks per-account sync state
+(`history_id`, `last_date`, `since`) in `~/.config/contacts-relay/gmail.json` (`0600`), saving the
+new checkpoint only after `rsync` succeeds. The first sync (and any run where `users.history.list`
+returns HTTP 404 for an expired `historyId`, falling back to `last_date − 1 day`) pages through
+`users.messages.list` (`q=after:YYYY/MM/DD`), capped at `2,000` messages per run so large
+backfills spread gently across runs; later runs page `users.history.list`
+(`historyTypes=messageAdded`). Raw messages have attachment payloads over 1 MB emptied (keeping
+MIME headers so attachment counts remain accurate) and are written with Takeout-compatible
+`From <decimal_gm_msgid>@xxx …`, `X-GM-THRID`, and `X-Gmail-Labels` headers to
+`sources/relay/gmail/<account_slug>/<timestamp>.mbox`.
+
+The relay's SSH key is restricted in `authorized_keys` to
 `rrsync -wo sources/relay` (write-only into that folder); it uploads `pronto.json` (counts
 only) last, and a systemd user unit (`contacts-relay.path`) triggers `contacts relay receive`
-(imports sources and runs the fast chain under a lock, logging counts to `data/relay.log`).
+(imports sources and runs the fast chain under a lock, logging counts to `data/relay.log`). When a
+`gmail` part arrives, `relay_inbox.receive` runs `ingest.ingest_incremental` and
+`identity.identify_incremental` before the fast chain: new `.mbox` files not yet listed in
+`meta["relay:gmail_files"]` are parsed with `mbox.parse_message` and appended in one transaction,
+skipping messages already present (matched by `gm_msgid` or `Message-ID`) while merging their
+labels into `message_labels`. `identify_incremental` updates `label_kinds`, `me`, `message_flags`,
+`address_stats`, email `identities`, `signature_phones`, and `meta.identified_at` for only the
+newly added or label-merged messages, without renumbering existing messages. A later full
+`contacts ingest` reads Takeout `.mbox` files first and `sources/relay/gmail/**/*.mbox` after them
+(recording `meta["relay:gmail_files"]`), so rebuilding from scratch preserves every relay message.
 
 | Table | Purpose |
 |---|---|
 | `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `twitter`. Never deleted: IDs stay stable. |
 | `cards` + `card_identities` | A contact card from a source: identities that the source itself groups as one person, with name, company, job title, city, birthday. `origin` = source name. |
 | `chat_threads`, `chat_members`, `chat_messages` | Messenger and social threads in one common schema. `source` = platform. |
-| `messages` & related tables | Email (Gmail), indexed from mbox files. `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end; until then readers see the previous mailbox (`meta.ingest_state` = `running`/`done`). |
+| `messages` & related tables | Email (Gmail), indexed from mbox files. Full `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end (`meta.ingest_state` = `running`/`done`); relay arrivals append new messages in one transaction via `ingest.ingest_incremental`. |
 | `social_events` | Weak social signals: likes, comments, mentions, replies, follows, friendships, photo tags, event invites. |
 | `photos` | Local photos per identity (`photos.py`, run at the end of `contacts import`): base64 `PHOTO` fields in address-book `.vcf` files (`http` URIs ignored), `sources/fotos/<kind>/<name>.<ext>` (`linkedin`, `twitter`, `email`, `phone`, …), and `Profile/` folders next to `ChatStorage.sqlite` in `sources/whatsapp/` and `sources/relay/whatsapp/` (matched via `ZWAPROFILEPICTUREITEM.ZPATH` or `<digits>-<timestamp>.<ext>`, resolving `@lid` via `ContactsV2.sqlite` and skipping groups, newsletters, and bots). Validates JPEG/PNG/WEBP headers up to 2 MB, stores content-addressed blobs under `data/fotos/<sha256[:2]>/<sha256>.<ext>`, prunes orphans, and serves authenticated images at `GET /api/people/<uid>/photo`. |
 
@@ -128,10 +154,12 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   listing them. No `matches` candidate or signature rule ever merges someone else into the user,
   and the user's own phone or email listed on another person's card stays attached only to the
   user.
-- Every `contacts ingest` renumbers messages and email addresses: `contacts people` and
+- Every full `contacts ingest` renumbers messages and email addresses: `contacts people` and
   `contacts matches` require `contacts identify` to have run since the last ingest
   (`meta.identified_at == meta.ingested_at`), and the `signature_phones` cache is rebuilt once
-  per ingest.
+  per full ingest. Incremental relay ingests (`ingest.ingest_incremental` +
+  `identity.identify_incremental`) keep existing message and address IDs intact and update
+  `message_flags`, `address_stats`, `signature_phones`, and `meta.identified_at` in place.
 - `match_candidates` holds pairs of people who *might* be the same person, with evidence details
   and the local judge's probability; **Review** shows uncertain pairs to the user (people only:
   any pair with a company on either side is excluded from review and counts).
