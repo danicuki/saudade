@@ -136,13 +136,9 @@ wave 3.
 
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)
 
-WhatsApp Desktop and Signal Desktop already arrive via the macOS relay. Remaining ideas:
+WhatsApp Desktop, Signal Desktop, and incremental Gmail already arrive via the macOS relay.
+Remaining ideas:
 
-- **Incremental Gmail via the relay.** On the Mac, an optional desktop OAuth read-only client
-  fetches messages newer than the last checkpoint and sends an incremental mbox to
-  `sources/relay/gmail/`; `ingest` reads it alongside Takeout without duplicating messages.
-  Requires a user-created Google Cloud desktop OAuth client (token stored in macOS Keychain)
-  and incremental email ingestion so each delivery does not re-index the whole mailbox.
 - **Relays for Linux and Windows computers.** The sender runs only on macOS today. On Linux,
   Signal Desktop keeps its key in the Secret Service (libsecret/KWallet) or in plain config, and
   a scheduler would be a systemd user timer; on Windows, the key is protected by DPAPI and WhatsApp
