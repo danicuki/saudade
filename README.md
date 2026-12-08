@@ -135,7 +135,7 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | Address book (vCard) | `sources/contacts/*.vcf` |
 | Signal (Android backup) | `sources/signal/`, with the 30-digit passphrase in `sources/signal/key.txt` |
 | WhatsApp (iPhone) | `sources/whatsapp/ChatStorage.sqlite` and `ContactsV2.sqlite` |
-| WhatsApp Desktop & Signal Desktop | delivered automatically into `sources/relay/` → see "Relay" below |
+| WhatsApp Desktop & Signal Desktop | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
 | Telegram (JSON export) | `sources/telegram/*.zip` |
 | LinkedIn | `sources/linkedin/*.zip` |
 | LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
@@ -160,16 +160,30 @@ uv run contacts me --review  # only if identify asks: confirm which addresses ar
 uv run contacts update       # run the rest of the pipeline in order
 ```
 
-## Relay: WhatsApp Desktop and Signal Desktop from a Mac
+## Two ways to run: one computer, or your computer plus a server
 
-Instead of exporting manually, a Mac where you use WhatsApp Desktop and Signal Desktop can sync
-their local databases to your Saudade server automatically every few hours. The
-server never receives account passwords, sessions, or encryption keys: the Mac reads WhatsApp's
-SQLite databases (`ChatStorage.sqlite`, `ContactsV2.sqlite`) plus WhatsApp profile photos
-(`Media/Profile`), decrypts Signal Desktop locally via Keychain and `sqlcipher` into a minimal
-SQLite file containing only contacts, groups, and messages (no keys, sessions, or attachments),
-and uploads them over SSH using a dedicated key restricted by `rrsync` to write-only access
-inside `sources/relay/`.
+- **Everything on one computer.** Saudade runs on the same computer that holds your archives.
+  You feed it the exports described above (Takeout, backups, export zips) and run
+  `uv run contacts update`. Nothing else is needed.
+- **Your personal computer plus a server.** Your personal computer keeps the live logins to your
+  platforms (WhatsApp Desktop, Signal Desktop). Saudade runs on another machine, such as a home
+  server or a desktop with a GPU, holding only the data extracted from those apps. A small relay
+  on your personal computer reads the apps' local data every few hours and sends the extracted
+  data to the server. The server never gets your passwords, sessions, or encryption keys, so it
+  cannot read or write anything on your accounts. The relay's own key can only write into one
+  folder on the server (`sources/relay/`). It cannot read anything there or run commands.
+
+### What the relay sends
+
+From WhatsApp Desktop: its two SQLite databases (`ChatStorage.sqlite`, `ContactsV2.sqlite`) and the
+profile photos (`Media/Profile`). From Signal Desktop: the relay decrypts the app's database
+locally (with the key kept in the system keychain) and sends a minimal SQLite file with only
+contacts, groups, and messages: no keys, sessions, or attachments. Everything travels over SSH
+with a dedicated key that `rrsync` restricts to write-only access inside `sources/relay/`.
+
+Today the relay runs on **macOS** (it reads the apps where the Mac versions keep their data and
+schedules itself with `launchd`), and the server side needs **Linux with systemd**. Relays for
+Linux and Windows computers are welcome contributions (see [docs/BACKLOG.md](docs/BACKLOG.md)).
 
 ### 1. On the server (where Saudade runs)
 
@@ -180,9 +194,9 @@ uv run contacts relay install
 This creates `sources/relay/`, installs and enables a user `systemd` watcher
 (`contacts-relay.path` / `contacts-relay.service`) that automatically imports each delivery and
 runs the fast update chain (`contacts update --no-gpu`), and prints the absolute path to
-`sources/relay` (and `rrsync` path) to pass on the Mac.
+`sources/relay` (and `rrsync` path) to pass to the relay on your computer.
 
-### 2. On the Mac
+### 2. On your personal computer (macOS)
 
 ```bash
 brew install sqlcipher rsync
@@ -196,7 +210,7 @@ Placeholders and options:
 
 - `<REPO_URL>` and `<REPO_DIR>`: the Git URL of this repository and the directory created by
   `git clone`.
-- `USER@SERVER`: the SSH login your Mac already uses to connect to the server (used once during
+- `USER@SERVER`: the SSH login your computer already uses to connect to the server (used once during
   `install` to append the restricted `contacts-relay` key to `~/.ssh/authorized_keys` on the
   server).
 - `--dest /ABSOLUTE/PATH/ON/SERVER/sources/relay`: the absolute path of the `sources/relay`
@@ -218,12 +232,12 @@ and at login, copying `~/.config/contacts-relay/mac_relay.py` so it keeps workin
 move the cloned folder.
 
 - **Check status:** run `uv run contacts relay status` on the server (delivery counts are also
-  logged to `data/relay.log`), and inspect `~/Library/Logs/contacts-relay.log` on the Mac (or
-  run `python3 ~/.config/contacts-relay/mac_relay.py check` on the Mac to test local reading
+  logged to `data/relay.log`), and inspect `~/Library/Logs/contacts-relay.log` on your computer
+  (or run `python3 ~/.config/contacts-relay/mac_relay.py check` there to test local reading
   without sending).
-- **Update the relay:** in `<REPO_DIR>` on the Mac, run `git pull` and re-run the same
+- **Update the relay:** in `<REPO_DIR>` on your computer, run `git pull` and re-run the same
   `python3 relay/mac_relay.py install ...` command.
-- **Uninstall:** run `python3 ~/.config/contacts-relay/mac_relay.py uninstall` on the Mac, and
+- **Uninstall:** run `python3 ~/.config/contacts-relay/mac_relay.py uninstall` on your computer, and
   delete the line ending in `contacts-relay` from `~/.ssh/authorized_keys` on the server.
 
 Older history imported from a Signal backup or an iPhone WhatsApp backup merges cleanly with

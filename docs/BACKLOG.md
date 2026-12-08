@@ -140,6 +140,12 @@ WhatsApp Desktop and Signal Desktop already arrive via the macOS relay. Remainin
   `sources/relay/gmail/`; `ingest` reads it alongside Takeout without duplicating messages.
   Requires a user-created Google Cloud desktop OAuth client (token stored in macOS Keychain)
   and incremental email ingestion so each delivery does not re-index the whole mailbox.
+- **Relays for Linux and Windows computers.** The sender runs only on macOS today. On Linux,
+  Signal Desktop keeps its key in the Secret Service (libsecret/KWallet) or in plain config, and
+  a scheduler would be a systemd user timer; on Windows, the key is protected by DPAPI and WhatsApp
+  Desktop stores its data differently. Same output format, same rrsync write-only delivery.
+- **Server side without systemd.** Let `contacts relay install` also set up a launchd agent, so
+  a Mac can be the server too (today the inbox watcher needs Linux with systemd).
 - **What's new.** A screen (or **People** filter) showing people who appeared since the last
   delivery and conversations that moved, so new connections surface without searching.
 
