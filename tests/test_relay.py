@@ -199,6 +199,41 @@ def test_signal_backup_and_desktop_together_count_each_message_once(relay, tmp_p
     assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 11
 
 
+def test_signal_desktop_finds_the_groups_an_older_import_named_by_number(relay, tmp_path):
+    """An older import named Signal groups by the chat's number. With the backup's key put away,
+    Signal Desktop's groups (named by reference) land in those same threads, never in copies, and a
+    group with other messages keeps its own thread."""
+    con = _base()
+    con.executescript(db.CARD_SCHEMA)
+    ana, beto = db.identity_id(con, "signal", ANA), db.identity_id(con, "signal", BETO)
+    turma = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', '11', 'Turma antiga', 1)").lastrowid
+    outro = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('signal', '12', 'Outro grupo', 1)").lastrowid
+    con.executemany("INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+                    " VALUES (?, ?, ?, ?, 'text', ?, 0, 0)", [
+                        (turma, 1_600_000_000, ana, 0, "só no backup"), (turma, 1_700_000_240, beto, 0, "bom dia, turma"),
+                        (turma, 1_700_000_250, ana, 0, "tudo bem?"), (turma, 1_700_000_260, None, 1, "tudo ótimo"),
+                        (outro, 1_700_000_240, ana, 0, "outra conversa"), (outro, 1_700_000_250, ana, 0, "outro assunto"),
+                        (outro, 1_700_000_260, None, 1, "outra resposta")])
+    tables = _signal_tables()
+    tables["messages"] += [
+        {"id": "g2", "conversationId": "c-turma", "type": "incoming", "sent_at": 1_700_000_250_400, "body": "tudo bem?",
+         "sourceServiceId": ANA, "json": "{}"},
+        {"id": "g3", "conversationId": "c-turma", "type": "outgoing", "sent_at": 1_700_000_260_900, "body": "tudo ótimo",
+         "json": "{}"},
+        {"id": "g4", "conversationId": "c-turma", "type": "incoming", "sent_at": 1_800_000_000_000, "body": "novidade",
+         "sourceServiceId": ANA, "json": "{}"}]
+    path = tmp_path / "signal-desktop.sqlite"
+    relay.signal_normalize(tables, path)
+    ref = sources.signal_group_ref(b"\x05" * 32)
+    for _ in range(2):  # a later delivery finds the group by its reference and adds nothing
+        assert sources._signal_desktop_on_top(con, path) is True
+        groups = con.execute("SELECT id, ext_id, title FROM chat_threads WHERE is_group = 1 ORDER BY id").fetchall()
+        assert groups == [(turma, ref, "Turma"), (outro, "12", "Outro grupo")]
+        texts = [t for (t,) in con.execute("SELECT text FROM chat_messages WHERE thread_id = ? ORDER BY ts", (turma,))]
+        assert texts == ["só no backup", "bom dia, turma", "tudo bem?", "tudo ótimo", "novidade"]
+        assert con.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (outro,)).fetchone()[0] == 3
+
+
 def _chatstorage(folder: Path, sessions, messages, book=(), push=()):
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("*.sqlite"):  # a new copy replaces the one there
