@@ -217,10 +217,19 @@ export async function render(el) {
       </div>
     </div>
 
-    ${reconnectCard(d)}
+    <div id="home-reconnect-slot" hidden></div>
     ${todoCard(d, pendingMatches)}
     ${temperatureStrip(p)}
     ${layers(d)}
     ${campaignsCard && sourcesCard ? html`<div class="grid cols-2 home-quiet">${campaignsCard}${sourcesCard}</div>` : html`${campaignsCard}${sourcesCard}`}
   </div>`);
+
+  // "Who to reconnect with" weighs every person, so it arrives after the rest of Home and takes
+  // its place at the top; with nobody to suggest, the placeholder just goes away.
+  const slot = el.querySelector("#home-reconnect-slot");
+  api.get("/api/home/reconnect").then((reconnect) => {
+    if (!slot.isConnected) return;
+    const box = mount(document.createElement("div"), reconnectCard({ reconnect }));
+    slot.replaceWith(...box.childNodes);
+  }).catch(() => slot.remove());
 }

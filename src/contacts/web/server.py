@@ -172,8 +172,14 @@ def get_home(con, query, body):
     out = data.home(con)
     out["matches"] = _optional_count(lambda: actions.match_count(con))
     out["campaigns"] = _optional(lambda: campaigns_list(con))
-    out["reconnect"] = _optional(lambda: reconnect_home(con))
     return out
+
+
+@route("GET", "/api/home/reconnect")
+def get_home_reconnect(con, query, body):
+    """Home's "who to reconnect with". It weighs every person with the campaign rules, so the
+    screen asks for it after the rest of Home has drawn instead of waiting for it."""
+    return _optional(lambda: reconnect_home(con))
 
 
 def _optional_count(fn) -> dict:

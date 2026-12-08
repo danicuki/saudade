@@ -48,6 +48,9 @@ def app(tmp_path_factory):
     browser = cdp.Browser(1280, 900)
     browser.go(f"{base}/?t={srv.key}")   # the address the terminal shows: the key becomes a cookie
     browser.wait("document.querySelector('#view .page')")
+    # Home's "who to reconnect with" arrives after the page; its first run fills the dossier's
+    # interaction cache, so let it land before a test writes to the database directly.
+    browser.wait("!document.querySelector('#home-reconnect-slot')")
     try:
         yield browser, base, srv.key
     finally:
