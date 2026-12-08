@@ -234,7 +234,7 @@ def test_signal_desktop_finds_the_groups_an_older_import_named_by_number(relay, 
         assert con.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (outro,)).fetchone()[0] == 3
 
 
-def _chatstorage(folder: Path, sessions, messages, book=(), push=()):
+def _chatstorage(folder: Path, sessions, messages, book=(), push=(), members=()):
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("*.sqlite"):  # a new copy replaces the one there
         old.unlink()
@@ -247,7 +247,10 @@ def _chatstorage(folder: Path, sessions, messages, book=(), push=()):
             ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER, ZSTANZAID TEXT);
     """)
     wa.executemany("INSERT INTO ZWACHATSESSION VALUES (?, ?, ?)", sessions)
-    wa.executemany("INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, 0, ?, NULL, ?)", messages)
+    # (pk, chat, date, from me, text, id[, group member pk])
+    wa.executemany("INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                   [(*m[:5], m[6] if len(m) > 6 else None, m[5]) for m in messages])
+    wa.executemany("INSERT INTO ZWAGROUPMEMBER VALUES (?, ?, ?)", members)
     wa.executemany("INSERT INTO ZWAPROFILEPUSHNAME VALUES (?, ?)", push)
     wa.commit()
     wa.close()
@@ -291,6 +294,32 @@ def test_whatsapp_phone_and_mac_copies_make_one_history(tmp_path, monkeypatch):
     assert sources.import_whatsapp(con) is True
     assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 3
     assert con.execute("SELECT COUNT(*) FROM chat_messages WHERE text = 'kkk'").fetchone()[0] == 3
+
+
+def test_whatsapp_one_message_under_two_ids_counts_once(tmp_path, monkeypatch):
+    """One message can carry one id in the phone's copy and another in the Mac's, a second or two
+    apart: the same chat, side, sender and text make it one. Another sender, a message without text,
+    or the same words ten seconds later stay separate."""
+    ana, bia, caio = ("551187654321@s.whatsapp.net", "551187650000@s.whatsapp.net",
+                      "551187651111@s.whatsapp.net")
+    group = "123-456@g.us"
+    _chatstorage(tmp_path / "whatsapp", [(1, group, "Turma")],
+                 [(1, 1, 700000000, 0, "parabéns, Rui!", "P1", 1), (2, 1, 700000000, 0, "parabéns, Rui!", "P2", 2),
+                  (3, 1, 700000100, 0, None, "P3", 1)],
+                 members=[(1, 1, ana), (2, 1, bia)])
+    _chatstorage(tmp_path / "relay" / "whatsapp", [(5, group, "Turma")],
+                 [(10, 5, 700000001, 0, "parabéns, Rui!", "M1", 11),   # Ana's, under another id: the same
+                  (11, 5, 700000002, 0, "parabéns, Rui!", "M2", 12),   # Bia's: the same
+                  (12, 5, 700000001, 0, "parabéns, Rui!", "M3", 13),   # Caio's: a third message
+                  (13, 5, 700000101, 0, None, "M4", 11),               # no text: never matched by its words
+                  (14, 5, 700000010, 0, "parabéns, Rui!", "M5", 11)],  # Ana again, ten seconds later
+                 members=[(11, 5, ana), (12, 5, bia), (13, 5, caio)])
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = _base()
+    assert sources.import_whatsapp(con) is True
+    texts = [t for (t,) in con.execute("SELECT text FROM chat_messages ORDER BY ts, id")]
+    assert texts == ["parabéns, Rui!", "parabéns, Rui!", "parabéns, Rui!", "parabéns, Rui!", None, None]
+    assert con.execute("SELECT COUNT(DISTINCT sender_id) FROM chat_messages WHERE text IS NOT NULL").fetchone()[0] == 3
 
 
 def test_whatsapp_desktop_copy_is_consistent_and_counted(relay, tmp_path):
