@@ -239,7 +239,7 @@
   "base ocupada no momento; tente novamente": "the database is busy right now; try again",
 
   "A porta {port} já está em uso. Use --port com outro número.": "Port {port} is already in use. Use --port with another number.",
-  "Contatos em {address}": "Contacts at {address}",
+  "Saudade em {address}": "Saudade at {address}",
   "(só nesta máquina; abra este endereço, com a chave, no navegador; Ctrl+C para sair)": "(on this machine only; open this address, with its key, in the browser; Ctrl+C to quit)",
   "Até logo.": "Goodbye."
 }

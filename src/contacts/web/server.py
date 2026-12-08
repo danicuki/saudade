@@ -1006,7 +1006,7 @@ def serve(port: int = 8765) -> None:
     except OSError:
         raise SystemExit(t("A porta {port} já está em uso. Use --port com outro número.", port=port))
     server.key = stored_key(key_file(db.DB))
-    print(t("Contatos em {address}", address=server.address()) + "\n  "
+    print(t("Saudade em {address}", address=server.address()) + "\n  "
           + t("(só nesta máquina; abra este endereço, com a chave, no navegador; Ctrl+C para sair)"), flush=True)
     try:
         server.serve_forever()
