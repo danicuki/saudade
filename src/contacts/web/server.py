@@ -172,6 +172,7 @@ def get_home(con, query, body):
     out = data.home(con)
     out["matches"] = _optional_count(lambda: actions.match_count(con))
     out["campaigns"] = _optional(lambda: campaigns_list(con))
+    out["reconnect"] = _optional(lambda: reconnect_home(con))
     return out
 
 
@@ -645,6 +646,17 @@ def campaigns_list(con) -> dict:
     from . import campaigns_api
 
     return campaigns_api.list_campaigns(con)
+
+
+def reconnect_home(con, limit: int = 5) -> dict:
+    campaigns = actions.need("campaigns", "reconnect_suggestions")
+    items = campaigns.reconnect_suggestions(con, limit=limit)
+    pids = [p["pid"] for p in items]
+    roles_map = data.roles_by_person(con, pids) if pids else {}
+    for p in items:
+        p["roles"] = roles_map.get(p["pid"], [])
+    _with_roles(con, items)
+    return {"available": True, "items": items}
 
 
 def _mark_uid_photos(con, path: str, result) -> None:

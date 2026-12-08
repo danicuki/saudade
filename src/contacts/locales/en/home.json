@@ -24,9 +24,11 @@
     "other": "{n} of the {of} most present people have no role"
   },
   "Divulgar algo": "Share something",
-  "Revisar duplicatas": "Review duplicates",
+  "Quem vale reencontrar": "Who to reconnect with",
   "quem já foi próximo, sem ex-parceiros nem quem você não quer contatar": "people who were close once, excluding former partners and anyone marked do not contact",
-  "Reconectar": "Reconnect",
+  "campanha com rascunhos": "campaign with drafts",
+  "auge {peak}": "peak {peak}",
+  "Abrir ficha": "Open profile",
   "Com proximidade": "With closeness",
   "conversas que contam para o mapa": "conversations that count for the map",
   "Próximos hoje": "Close today",
@@ -42,8 +44,6 @@
     "other": "{n} pairs may be the same person"
   },
   "Confirme ou separe; a decisão fica guardada e sobrevive a qualquer reprocessamento.": "Confirm or separate; your decision is kept and survives every rebuild.",
-  "Revisão de duplicatas": "Duplicate review",
-  "ainda não disponível nesta base": "not yet available in this database",
   "{n} papel incerto entre as pessoas mais presentes|{n} papéis incertos entre as pessoas mais presentes": {
     "one": "{n} uncertain role among the most present people",
     "other": "{n} uncertain roles among the most present people"
@@ -54,9 +54,6 @@
   "ver todas": "see all",
   "Campanhas em andamento": "Active campaigns",
   "todas": "all",
-  "Divulgação ainda não disponível nesta base.": "Outreach is not yet available in this database.",
-  "Nenhuma campanha. {share} ou {reconnect}.": "No campaigns. {share} or {reconnect}.",
-  "reconectar com quem esfriou": "reconnect with people who cooled off",
   "detalhes": "details",
   "Barras: do primeiro ao último registro de cada fonte. Números: mensagens (ou sinais, nas redes).": "Bars: from the first to the last record of each source. Numbers: messages (or signals, on social networks).",
 

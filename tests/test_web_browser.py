@@ -2774,3 +2774,98 @@ def test_design_system_bundled_fonts_tabular_nums_and_temperature_scale(app):
     show(browser, "#/circulos", "document.querySelector('.circle-card')")
     assert browser.run("document.querySelectorAll('.circle-card .temp-dot').length") >= 1
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_home_reconnect_block_shows_people_respects_dnc_and_opens_person_page(app):
+    """Stage 3 Home leads with 'Quem vale reencontrar', renders compact temperature & layer
+    bars with one primary action, opens the person's page on click, and excludes anyone marked DNC."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+    browser.run("window.__errors = []")
+
+    state = browser.run("""(() => {
+        const ids = [...document.querySelectorAll('#view .page > section.card, #view .page > .home-quiet')]
+            .map(el => el.id || el.className);
+        const rows = [...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => ({
+            uid: r.dataset.reconnect,
+            name: r.querySelector('.reconnect-name')?.textContent.trim(),
+            why: r.querySelector('.reconnect-why')?.textContent.trim(),
+            reachHref: r.querySelector('[data-reconnect-reach]')?.getAttribute('href'),
+            hasAvatar: !!r.querySelector('.avatar'),
+        }));
+        return {
+            ids,
+            rows,
+            primaries: document.querySelectorAll('#view .btn.primary').length,
+            tempStats: document.querySelectorAll('#home-temperature .temp-stat').length,
+            tempSegs: document.querySelectorAll('#home-temperature .temp-bar-strip .temp-seg').length,
+            layerSegs: document.querySelectorAll('#home-layers .layers-bar .layers-seg').length,
+            howCollapsed: document.querySelector('#home-layers details.layers-how')?.open === false,
+        };
+    })()""")
+    assert state["ids"][:4] == ["home-reconnect", "home-todo", "home-temperature", "home-layers"]
+    assert state["primaries"] == 1
+    assert len(state["rows"]) >= 3
+    first = state["rows"][0]
+    assert first["uid"] and first["name"] and first["why"] and first["hasAvatar"] is True
+    assert first["reachHref"] and first["reachHref"].startswith(("mailto:", "https://wa.me/", "https://signal.me/", "https://t.me/"))
+    assert state["tempStats"] == 5 and state["tempSegs"] >= 2
+    assert state["layerSegs"] >= 2 and state["howCollapsed"] is True
+
+    target_uid = first["uid"]
+    try:
+        # One-click action opens the person's page.
+        click(browser, f'#home-reconnect .reconnect-row[data-reconnect="{target_uid}"] [data-reconnect-open]')
+        browser.wait(f"location.hash === '#/p/{target_uid}' && document.querySelector('.dossier-head h1')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == first["name"]
+
+        # Marking "do not contact" immediately excludes them from Home's reconnect suggestions.
+        api(browser, f"/api/person/{target_uid}/dnc", {"value": True})
+        show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+        uids_after_dnc = browser.run("[...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => r.dataset.reconnect)")
+        assert target_uid not in uids_after_dnc
+    finally:
+        api(browser, f"/api/person/{target_uid}/dnc", {"value": False})
+
+    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
+    uids_restored = browser.run("[...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => r.dataset.reconnect)")
+    assert target_uid in uids_restored
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_person_page_action_first_order_and_single_primary_action(app):
+    """Stage 3 Person page follows: header -> How to reach + recent conversations -> Story &
+    Over the years -> Who they are to you -> Identities -> Lists -> Groups/People in common ->
+    How this person was assembled, with one primary action on load."""
+    browser, _, _ = app
+    rows = api(browser, "/api/people?size=80&circle=ranking")["rows"]
+    chosen = None
+    for r in rows:
+        d = api(browser, f"/api/person/{r['uid']}")
+        if (d.get("reach") and d.get("timeline") and d.get("identities")
+                and not d["web"].get("pending_apart") and not d["web"].get("pending_join")
+                and (d.get("groups") or d.get("mutual")) and (d.get("merge") or {}).get("n_identities", 0) > 1):
+            chosen = r["uid"]
+            break
+    assert chosen
+    show(browser, f"#/p/{chosen}", "document.querySelector('.dossier-head h1') && document.querySelector('#recent-wrap .card')")
+    browser.run("window.__errors = []")
+
+    info = browser.run("""(() => {
+        const headings = [...document.querySelectorAll('#view .card-head h2')].map(h => h.textContent.trim());
+        const primaries = [...document.querySelectorAll('#view .btn.primary')].map(b => b.id || b.closest('.card')?.id || b.textContent.trim());
+        const headTop = document.querySelector('#view .dossier-head').getBoundingClientRect().top;
+        const reachTop = document.querySelector('#view #reach-card').getBoundingClientRect().top;
+        return {headings, primaries, headBeforeReach: headTop < reachTop};
+    })()""")
+    assert info["headBeforeReach"] is True
+    assert info["primaries"] == ["reach-card"]
+
+    headings = info["headings"]
+    idx = lambda title: headings.index(title)
+    assert idx("Como chegar") < idx("Nossa história") < idx("Ao longo dos anos")
+    assert idx("Ao longo dos anos") < idx("Quem é para você") < idx("Identidades") < idx("Suas listas")
+    mutual_or_group = min(headings.index(h) for h in ("Grupos em comum", "Pessoas em comum") if h in headings)
+    assert idx("Suas listas") < mutual_or_group < idx("Como esta pessoa foi montada")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

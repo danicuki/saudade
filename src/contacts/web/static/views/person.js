@@ -567,16 +567,18 @@ function askBox() {
   return html`<section class="card"><div class="card-head"><h2>${t("Pergunte sobre esta pessoa")}</h2><span class="hint">${t("no seu arquivo")}</span></div>
     <form id="ask-person-form" class="row" style="flex-wrap:nowrap"><input type="text" id="ask-person-q" maxlength="500" style="flex:1;min-width:0"
       placeholder="${t("Ex.: o que conversamos sobre a viagem?")}" aria-label="${t("Pergunta sobre esta pessoa")}">
-      <button class="btn sm primary" type="submit">${icon("search")}${t("Perguntar")}</button></form></section>`;
+      <button class="btn sm" type="submit">${icon("search")}${t("Perguntar")}</button></form></section>`;
 }
 
 function reach(d) {
   const list = (d.reach || []).filter((r) => r.link);
   if (!list.length && !d.web.shut && !d.web.dnc) return "";
-  return html`<section class="card">
-    <div class="card-head"><h2>${t("Como chegar")}</h2>${outOfContact(d) ? html`<span class="flag bad">${icon("ban")}${outOfContact(d)}</span>` : ""}</div>
-    ${list.length ? html`<div class="reach">${list.slice(0, 8).map((r) => html`<div class="row" style="flex-wrap:nowrap">
-      <a class="btn" style="flex:1;min-width:0" href="${r.link}" target="_blank" rel="noreferrer noopener" title="${renderMsg(r.why) || ""}">
+  const hasPending = Boolean(d.web.pending_apart || (d.web.pending_join || []).length);
+  const blocked = Boolean(outOfContact(d));
+  return html`<section class="card" id="reach-card">
+    <div class="card-head"><h2>${t("Como chegar")}</h2>${blocked ? html`<span class="flag bad">${icon("ban")}${outOfContact(d)}</span>` : ""}</div>
+    ${list.length ? html`<div class="reach">${list.slice(0, 8).map((r, idx) => html`<div class="row" style="flex-wrap:nowrap">
+      <a class="btn${idx === 0 && !blocked && !hasPending ? " primary" : ""}" style="flex:1;min-width:0" href="${r.link}" target="_blank" rel="noreferrer noopener" title="${renderMsg(r.why) || ""}">
         ${icon(r.channel)}<span class="what"><span>${CHANNEL_LABEL[r.channel] || r.channel}</span><small>${r.value}</small></span></a>
       <button class="btn ghost sm" data-copy="${r.value}" title="${t("copiar")}">${icon("copy")}</button></div>`)}</div>
       ${list[0]?.why ? html`<p class="tag-note" style="margin-top:8px">${t("Melhor canal: {why}", { why: renderMsg(list[0].why) })}</p>` : ""}`
@@ -672,7 +674,7 @@ function saidCard(d, draft, extraRoles = new Set(), pickerOpen = false) {
     ${kinBlock(d, draft)}
     <div class="row" style="margin-top:8px;justify-content:space-between">
       ${named(d) ? html`<button class="btn ghost sm" id="reset-roles" title="${t("apaga o que você disse sobre os papéis")}">${t("voltar ao palpite do modelo")}</button>` : html`<span></span>`}
-      <button class="btn ${shown.length ? "primary" : "ghost"} sm" id="save-roles" ${canSave(d, draft) ? "" : "disabled"}>${!Object.keys(draft).length
+      <button class="btn ${!shown.length ? "ghost" : sorted(draft) !== sorted(startingRoles(d)) ? "primary" : ""} sm" id="save-roles" ${canSave(d, draft) ? "" : "disabled"}>${!Object.keys(draft).length
         ? (shown.length ? t("Salvar: nenhum destes") : t("Salvar: nenhum papel"))
         : guessed && sorted(draft) === sorted(startingRoles(d)) ? t("Confirmar papéis") : t("Salvar papéis")}</button>
     </div>
@@ -749,6 +751,7 @@ function topicsAndFacts(d) {
       <ul class="list-plain">${wrong.map((f) => html`<li><span>${FIELD_LABEL[f.field] || f.field}: ${f.value} <span class="src">${SOURCE_LABEL[f.source] || f.source}</span></span>
         <button class="btn ghost sm" data-unwrong="${f.ref}">${t("não está errado")}</button></li>`)}</ul></details>` : ""}
   </section>` : "";
+  if (tCard && fCard) return html`<div class="grid cols-2">${tCard}${fCard}</div>`;
   return html`${tCard}${fCard}`;
 }
 
@@ -816,18 +819,26 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     curve: d.rhythm?.curve,
   });
 
+  const reachCard = reach(d);
+  const askCard = d.is_me ? "" : askBox();
   mount(el, html`<div class="page${isDrawer ? " drawer-page" : ""}">
     ${header(d, isDrawer)}
     ${d.web.partial ? html`<p class="tag-note">${t("Dossiê básico: o módulo do dossiê completo não está disponível agora.")}</p>` : ""}
-    <div class="stack person-edit">
+    <div class="person-reach-grid">
+      ${reachCard}
+      <div class="stack reach-conv"><div id="recent-wrap"></div>${askCard}</div>
+    </div>
+    ${story(d)}
+    ${timeline(d, chart)}
+    ${topicsAndFacts(d)}
+    <div class="person-who-grid">
       <div id="said-wrap">${saidCard(d, draft, extraRoles, pickerOpen)}</div>
-      <div id="lists-wrap">${listsCard(d)}</div>
-      <div id="ident-wrap">${identities(d)}</div>
+      ${actionsCard(d)}
     </div>
-    <div class="grid cols-main">
-      <div class="stack">${story(d)}${timeline(d, chart)}<div id="recent-wrap"></div>${groupsAndMutual(d, close)}${socialAndMerge(d)}</div>
-      <div class="stack" id="side">${reach(d)}${d.is_me ? "" : askBox()}${actionsCard(d)}${topicsAndFacts(d)}</div>
-    </div>
+    <div id="ident-wrap">${identities(d)}</div>
+    <div id="lists-wrap">${listsCard(d)}</div>
+    ${groupsAndMutual(d, close)}
+    ${socialAndMerge(d)}
   </div>`);
   const typed = unsaved.get(uid)?.note;
   const noteEl = $("#note", el);
