@@ -24,7 +24,10 @@ export function coverage(sources) {
     const y = Number(iso.slice(0, 4)) + (Number(iso.slice(5, 7)) - 1) / 12;
     return (100 * (y - lo)) / (hi - lo);
   };
-  return html`<div class="coverage">
+  const last = hi - 1;
+  const mid = Math.round((lo + hi) / 2);
+  const showMid = last - lo >= 6 && mid > lo && mid < last;
+  return html`<div class="coverage-wrap"><div class="coverage">
     ${dated.map((s) => {
       const left = pos(s.first), right = pos(s.last);
       const count = s.messages || s.social_events || 0;
@@ -32,8 +35,8 @@ export function coverage(sources) {
         <span class="track" title="${s.first} → ${s.last}"><span class="span" style="left:${left.toFixed(2)}%;width:${Math.max(1, right - left).toFixed(2)}%"></span></span>
         <span class="n">${compact(count)}</span>`;
     })}
-    <span class="axis"><span>${lo}</span><span>${Math.round((lo + hi) / 2)}</span><span>${hi - 1}</span></span>
-  </div>`;
+    <span class="axis"><span>${lo}</span>${showMid ? html`<span class="axis-mid">${mid}</span>` : ""}${last > lo ? html`<span>${last}</span>` : ""}</span>
+  </div></div>`;
 }
 
 function tile(href, label, value, foot, dot = "") {

@@ -11,6 +11,9 @@ export {
   score, setLocale, storedLang, t, tHtml, tn, tx,
 } from "./i18n.js";
 
+export const BRAND = "Saudade";
+export const pageTitle = (name = "") => (name ? `${name} · ${BRAND}` : BRAND);
+
 // ---------------------------------------------------------------- HTML
 
 function render(v) {

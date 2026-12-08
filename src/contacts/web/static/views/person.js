@@ -3,8 +3,8 @@
 import { attachYearsTooltip, yearsChart } from "../charts.js";
 import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../context.js";
 import {
-  $, ago, api, ApiError, bar, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
-  icon, join, languageName, mount, N_, num, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
+  $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
+  icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
   statusBadge, t, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
@@ -458,7 +458,7 @@ function relChip(r) {
 
 /** The chips of one pair. `key` names the pair for the click handler; the owner's word is "on".
  *  Shared with Review > Relations. */
-export function relPicker(rel, groups, key, open = false) {
+export function relPicker(rel, groups, key, open = false, { quiet = false } = {}) {
   const mine = rel?.band === "dono" ? rel.relation : null;
   const shown = rel?.suggest?.length
     ? [...rel.suggest]
@@ -468,8 +468,12 @@ export function relPicker(rel, groups, key, open = false) {
     data-key="${key}" aria-pressed="${c.relation === mine}" title="${c.relation === mine
       ? t("sua resposta: clique para desfazer")
       : c.hint ? t("{hint} · clique para marcar", { hint: renderMsg(c.hint) }) : t("clique para marcar")}">${c.relation === mine ? icon("check") : ""}${c.label}</button>`;
-  return html`<span class="rel-picker" data-key="${key}">${shown.map(chip)}<button type="button" class="rel-opt more" data-more="${key}"
-      aria-expanded="${open}">${open ? t("menos") : t("mais…")}</button>
+  const inline = quiet ? shown.filter((c) => c.relation === mine) : shown;
+  const closedLabel = quiet ? (mine ? t("trocar…") : t("relação…")) : t("mais…");
+  const openLabel = t("menos");
+  return html`<span class="rel-picker${quiet ? " rel-picker-quiet" : ""}" data-key="${key}">${inline.map(chip)}<button type="button"
+      class="rel-opt more${quiet ? " rel-quiet" : ""}" data-more="${key}" data-open-label="${openLabel}" data-closed-label="${closedLabel}"
+      aria-expanded="${open}">${open ? openLabel : closedLabel}</button>
     <span class="rel-palette" ${open ? "" : "hidden"}>${(groups || []).map((g) => html`<span class="rel-group">${g.group
       ? html`<span class="k">${g.group}</span>` : ""}${(g.items || []).map(chip)}</span>`)}</span></span>`;
 }
@@ -480,10 +484,22 @@ export function relPickerClick(e, current) {
   if (!e.target.closest(".rel-picker")) return null;
   const more = e.target.closest("[data-more]");
   if (more) {
-    const palette = more.parentElement.querySelector(".rel-palette");
+    const picker = more.parentElement;
+    const palette = picker.querySelector(".rel-palette");
     const open = palette.hidden;
+    if (open) {
+      picker.closest(".list-plain")?.querySelectorAll(".rel-picker-quiet .rel-palette:not([hidden])").forEach((other) => {
+        if (other === palette) return;
+        other.hidden = true;
+        const btn = other.parentElement.querySelector("[data-more]");
+        if (btn) {
+          btn.textContent = btn.dataset.closedLabel || t("mais…");
+          btn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
     palette.hidden = !open;
-    more.textContent = open ? t("menos") : t("mais…");
+    more.textContent = open ? (more.dataset.openLabel || t("menos")) : (more.dataset.closedLabel || t("mais…"));
     more.setAttribute("aria-expanded", String(open));
     return { toggled: true };
   }
@@ -499,7 +515,7 @@ function mutualRow(m, close, rels) {
     <span class="who"><a href="#/p/${m.uid}">${m.name || t("(sem nome)")}</a>${m.today != null && m.today >= close ? html` <span class="flag">${t("próximo hoje")}</span>` : ""}
       ${on ? relChip(m.relation) : ""}${on && m.relation?.conflict ? html`<span class="rel-conflict" title="${t("as duas fichas desta pessoa foram juntadas; vale a mais recente")}">${renderMsg(m.relation.conflict)}</span>` : ""}</span>
     <span class="meta">${t("{n} em comum", { n: num(m.n_shared) })}</span>
-    ${on ? relPicker(m.relation, rels.choices, m.uid) : ""}</li>`;
+    ${on ? relPicker(m.relation, rels.choices, m.uid, false, { quiet: true }) : ""}</li>`;
 }
 
 /** Under the name: how this person relates to others, by the owner's word or likely ("cônjuge de …"). */
@@ -774,7 +790,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       history.replaceState(null, "", `#/p/${uid}`);
       window.dispatchEvent(new Event("rehash"));
     }
-    document.title = t("{name} · Contatos", { name: d.name || t("Pessoa") });
+    document.title = pageTitle(d.name || t("Pessoa"));
   }
   // Unsaved roles and note survive a re-render (another save, a toggle) until saved.
   let draft = { ...(unsaved.get(uid)?.roles || startingRoles(d)) };
@@ -1231,5 +1247,5 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       toast(err.message, "bad");
     }
   });
-  return () => { alive = false; cleanups.forEach((f) => f()); if (!isDrawer) document.title = t("Contatos"); };
+  return () => { alive = false; cleanups.forEach((f) => f()); if (!isDrawer) document.title = BRAND; };
 }

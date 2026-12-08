@@ -3,7 +3,7 @@
 // organisations that hold the same people (circles.py). A big one is split into sub-circles (its
 // groups, its teams). The owner renames or hides each one; that is kept.
 import { attachCircleYearsChart, circleYearsChart } from "../charts.js";
-import { $, $$, ago, api, ApiError, bar, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, runningJob, score, t, tHtml, tn, toast } from "../lib.js";
+import { $, $$, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, score, t, tHtml, tn, toast } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 import { avatar, batchBarHtml, batchToastLabel, closeRoleMenu, handleQuickDnc, openRoleMenu, rowActionsHtml } from "./people.js";
 import { copyEmails, downloadCsv } from "./ask.js";
@@ -269,7 +269,7 @@ async function renderOne(el, key, ctx) {
   let chartCleanup = null;
   const selected = new Set();
   let lastCheckedIdx = null;
-  document.title = `${nameOf(c)} · ${t("Contatos")}`;
+  document.title = pageTitle(nameOf(c));
 
   function memberSets() {
     const filtered = selectedYear != null
@@ -647,7 +647,7 @@ async function renderOne(el, key, ctx) {
     try {
       Object.assign(c, await save(c.key, { name: form.elements.name.value }));
       editing = false;
-      document.title = `${nameOf(c)} · ${t("Contatos")}`;
+      document.title = pageTitle(nameOf(c));
       draw();
     } catch (err) { toast(err.message, "bad"); }
   });
@@ -657,7 +657,7 @@ async function renderOne(el, key, ctx) {
     unbindDrawer();
     document.removeEventListener("keydown", onDocKey);
     window.removeEventListener("person-changed", onPersonChanged);
-    document.title = t("Contatos");
+    document.title = BRAND;
   };
 }
 

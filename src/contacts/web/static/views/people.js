@@ -288,7 +288,7 @@ function row(p, isSelected) {
       ${p.hint ? html`<div class="hint">${p.hint}</div>` : ""}${dup}</div></div></td>
     <td><span class="score">${bar(p.today ?? 0, 100)}<b>${score(p.today)}</b></span></td>
     <td class="num">${p.peak != null ? html`<b>${score(p.peak)}</b> <span class="muted">${p.peak_year || ""}</span>` : html`<span class="muted">–</span>`}</td>
-    <td title="${date(p.last)}">${p.last ? ago(p.last) : html`<span class="muted">–</span>`}</td>
+    <td class="col-last" title="${date(p.last)}">${p.last ? ago(p.last) : html`<span class="muted">–</span>`}</td>
     <td><div class="chips">${p.roles.slice(0, 3).map((r) => roleChip(r, { showP: false }))}</div></td>
     <td><div class="channels">${p.channels.slice(0, 6).map(channelIcon)}</div></td>
     <td class="col-act-cell">${p.email_status ? statusBadge(p.email_status) : ""}${rowActionsHtml(p)}</td>
@@ -402,10 +402,10 @@ export async function render(el, _params, ctx) {
   const debouncedSaveScroll = debounce(saveScroll, 100);
 
   function drawFilterControls() {
-    mount($("#saved-views", el), VIEWS.map(([k, label]) => html`<button type="button"
-      class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`));
-    mount($("#circle-chips", el), CIRCLES.map(([k, label]) => html`<button type="button"
-      class="filter-chip ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${t(label)}</button>`));
+    mount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
+      class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`)}`);
+    mount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => html`<button type="button"
+      class="filter-chip ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${t(label)}</button>`)}`);
     const secondary = [
       ["role", t("Papel"), state.role],
       ["channel", t("Canal"), state.channel],

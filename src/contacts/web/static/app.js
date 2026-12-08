@@ -2,7 +2,7 @@
 // language switch, and an in-page error reporter (errors go to the local server's terminal,
 // nowhere else).
 import {
-  $, api, currentLang, html, icon, mount, N_, ROLE_LABEL, setLocale, storedLang, t, tHtml, toast,
+  $, api, BRAND, currentLang, html, icon, mount, N_, pageTitle, ROLE_LABEL, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import * as home from "./views/home.js";
@@ -67,9 +67,9 @@ window.addEventListener("badge", (e) => {
 
 /** The page's fixed text (index.html holds it in Portuguese until the script runs). */
 function drawStatic() {
-  document.title = t("Contatos");
+  if (!started || locked) document.title = BRAND;
   const brand = $(".brand strong");
-  if (brand) brand.textContent = t("Contatos");
+  if (brand) brand.textContent = BRAND;
   const tagline = $(".brand small");
   if (tagline) tagline.textContent = t("privado · só nesta máquina");
   $("nav.side")?.setAttribute("aria-label", t("Seções"));
@@ -177,6 +177,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
     const m = path.match(pattern);
     if (!m) continue;
     drawNav(section);
+    document.title = section === "home" ? BRAND : pageTitle(SCREEN[section] ? t(SCREEN[section]) : "");
     if (!keepScroll) window.scrollTo(0, 0);
     mount(root, html`<div class="loading">${t("Carregando…")}</div>`);
     try {
@@ -199,6 +200,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
     return;
   }
   pendingTyped = null;
+  document.title = BRAND;
   mount(root, html`<div class="empty"><p>${t("Página não encontrada.")}</p><p><a href="#/">${t("Voltar ao início")}</a></p></div>`);
 }
 
@@ -245,9 +247,9 @@ const KINDS = [
   ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
 ];
 const SCREEN = {
-  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), map: N_("Mapa"), circles: N_("Círculos"), ties: N_("Laços"),
-  orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"), sources: N_("Fontes"), ask: N_("Perguntar"),
-  settings: N_("Preferências"),
+  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), map: N_("Mapa"), circles: N_("Círculos"),
+  list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
+  sources: N_("Fontes"), ask: N_("Perguntar"), settings: N_("Preferências"),
 };
 
 function where() {

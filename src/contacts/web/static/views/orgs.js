@@ -1,7 +1,7 @@
 // Companies: organisations, apart from the people. A list (search, order, pages) and one
 // organisation's page: its addresses, the messages each way, your people who work there, and
 // two actions: "é uma pessoa" (back to the people, your word, kept) and "não contatar".
-import { $, ApiError, ago, api, date, debounce, empty, hashQuery, html, icon, mount, N_, num, setHashQuery, t, tn, toast, vocab } from "../lib.js";
+import { $, ApiError, ago, api, BRAND, date, debounce, empty, hashQuery, html, icon, mount, N_, num, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -31,7 +31,7 @@ function row(o) {
       ${o.dnc ? html`<span class="flag bad">${icon("ban")}${t("não contatar")}</span>` : ""}</div>
       <div class="hint">${o.domains.join(", ")}</div></td>
     <td>${messages(o)}</td>
-    <td title="${date(o.last)}">${o.last ? ago(o.last) : html`<span class="muted">–</span>`} <span class="muted">${period(o)}</span></td>
+    <td class="col-last" title="${date(o.last)}">${o.last ? ago(o.last) : html`<span class="muted">–</span>`} <span class="muted">${period(o)}</span></td>
     <td class="num">${o.n_people ? tn(o.n_people, "{n} pessoa", "{n} pessoas") : html`<span class="muted">–</span>`}</td>
     <td><span class="muted small">${o.why}</span></td>
   </tr>`;
@@ -117,6 +117,7 @@ async function one(el, uid) {
     }
     throw err;
   }
+  document.title = pageTitle(o.name || t("Empresas"));
   const isOrg = o.kind !== "pessoa";
   const other = o.kind === "outro";
   const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
@@ -177,6 +178,7 @@ async function one(el, uid) {
       window.dispatchEvent(new Event("reroute"));
     } catch (err) { toast(t("Não gravou ({error})", { error: err.message }), "bad"); }
   });
+  return () => { document.title = BRAND; };
 }
 
 export async function render(el, params) {
