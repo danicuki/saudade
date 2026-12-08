@@ -2,11 +2,72 @@
 
 *Saudade* (sow-DAH-jee) is the Portuguese word for missing someone.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/home-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/home-light.webp">
+  <img alt="Saudade Home screen showing people to reconnect with and pending identity reviews on a synthetic demo archive" src="docs/media/home-light.webp">
+</picture>
+
 Saudade is a private, local-first personal relationship manager (PRM). It builds a map of the
 people in your life from years of email, address-book contacts, Signal, WhatsApp, Telegram,
 LinkedIn, Facebook, and Twitter/X archives: who you were close to, who you drifted away from,
 and how to reach them today, so you can reconnect on purpose. Everything runs on your machine,
 with local models; nothing leaves it unless you turn it on, provider by provider.
+
+## A quick tour
+
+[![Animated tour of Saudade walking through Home, a person's Profile, People filtered to Cooled off, Map, Circles, Ties, Ask, and Review](docs/media/tour.webp)](docs/media/tour.mp4)
+
+*Click the tour to watch the full-resolution [MP4 video](docs/media/tour.mp4). Every name, address, and message shown here comes from the synthetic demo archive.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="People list with closeness meters, peak scores, roles, channels, and email status" src="docs/media/people.webp"><br>
+      <sub><strong>People</strong> — Real people ranked by closeness today versus at their peak (with companies and mailing lists kept apart), so faded friendships surface immediately.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Person profile showing relationship story, multi-year channel timeline, conversation rhythm, topics, and facts" src="docs/media/profile.webp"><br>
+      <sub><strong>Profile</strong> — Years of email and chat stacked on one timeline alongside your relationship story, reply rhythm, topics, and sourced facts you can confirm or correct.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="Concentric closeness map grouping contacts by relationship temperature and main role" src="docs/media/map.webp"><br>
+      <sub><strong>Map</strong> — Concentric temperature bands place close contacts at the warm center and cooled-off ties further out, grouped by role and filterable by topic.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Circle detail screen showing yearly activity, subcircles, and member list with copyable emails" src="docs/media/circles.webp"><br>
+      <sub><strong>Circles</strong> — Social worlds assembled automatically from overlapping group chats, mailing lists, and domains, complete with yearly activity and subcircles.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="Force-directed social graph highlighting one person's strongest ties and where you rank among them" src="docs/media/ties.webp"><br>
+      <sub><strong>Ties</strong> — How the people in your archive connect to one another through shared groups and threads, showing where you stand among someone's strongest ties.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Side-by-side duplicate review comparing LinkedIn and email identities for the same person" src="docs/media/review.webp"><br>
+      <sub><strong>Review</strong> — Uncertain duplicate pairs compared side by side with shared groups and recent messages; your one-click decision survives every rebuild.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img alt="Outreach campaign with suggested recipients, reasons, and editable personal email drafts" src="docs/media/outreach.webp"><br>
+      <sub><strong>Outreach</strong> — Share an article or reconnect one personal note at a time, with tailored drafts you review and open in your own mail client or messenger.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img alt="Ask screen answering a natural-language question with an exact database count and exportable people table" src="docs/media/ask.webp"><br>
+      <sub><strong>Ask</strong> — Ask plain-language questions of your archive; counts, dates, and filtered contact lists come straight from SQLite without leaving your machine.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img alt="Mobile 390 px view of a person's profile showing closeness figures and best channel to reach them" src="docs/media/mobile.webp" width="280"><br>
+      <sub><strong>Responsive down to 390 px</strong> — Full profile header, relationship temperature, and best channel to reach someone on a phone screen over an SSH tunnel.</sub>
+    </td>
+  </tr>
+</table>
 
 - How the system is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - What it does and how newsletter outreach works: [docs/PRODUCT.md](docs/PRODUCT.md)
