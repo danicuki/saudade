@@ -504,6 +504,17 @@ def whatsapp_folders() -> list:
     return [f for f in (SOURCES / "whatsapp", SOURCES / "relay" / "whatsapp") if (f / "ChatStorage.sqlite").is_file()]
 
 
+def _wa_take(index: dict, key: tuple, fits, near: int | None = None):
+    """Remove and return the entry under `key` that `fits` (the closest in time to `near`, if
+    given), or None."""
+    entries = [e for e in index.get(key, ()) if fits(e)]
+    if not entries:
+        return None
+    entry = min(entries, key=lambda e: abs(e[0] - near)) if near is not None else entries[0]
+    index[key].remove(entry)
+    return entry
+
+
 def import_whatsapp(con) -> bool | None:
     import sqlite3
 
@@ -572,10 +583,15 @@ def import_whatsapp(con) -> bool | None:
     thread_of: dict[tuple, tuple[int, int | None]] = {}
     members: set[tuple[int, int]] = set()
     rows = []
-    earlier: Counter[tuple] = Counter()  # messages the copies read so far hold, with how many times
+    # Messages the copies read so far hold, with how many times: by WhatsApp's own id (or, without
+    # one, by what the message is), and by its text, because one message can carry one id in the
+    # phone's copy and another in the Mac's, a second or two apart.
+    earlier: Counter[tuple] = Counter()
+    earlier_text: dict[tuple, list[tuple]] = defaultdict(list)  # (chat, side, kind, sender, text) -> [(ts, mark)]
     counts: Counter[str] = Counter()
     for _folder, src in srcs:
         this_copy: Counter[tuple] = Counter()
+        this_copy_text: dict[tuple, list[tuple]] = defaultdict(list)
         threads: dict[int, tuple[int, int | None]] = {}  # session pk -> (thread id, partner identity)
         for pk, jid, title in src.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM ZWACHATSESSION"):
             if not jid:
@@ -621,17 +637,28 @@ def import_whatsapp(con) -> bool | None:
             # The same message in an earlier copy: by WhatsApp's own id, or by what it is. Only
             # across copies, and as many times as it was there: two alike in one copy are two.
             mark = (thread, "id", stanza) if stanza else (thread, ts, bool(from_me), mtype, text)
+            said = (thread, bool(from_me), mtype, author, text) if text and ts is not None else None
             if earlier[mark] > 0:
                 earlier[mark] -= 1
+                if said:
+                    _wa_take(earlier_text, said, lambda e: e[1] == mark)
+                counts["repetidas"] += 1
+                continue
+            if said and (twin := _wa_take(earlier_text, said, lambda e: abs(e[0] - ts) <= 2, near=ts)) is not None:
+                earlier[twin[1]] -= 1   # the same message under another id: same chat, side, sender and text
                 counts["repetidas"] += 1
                 continue
             this_copy[mark] += 1
+            if said:
+                this_copy_text[said].append((ts, mark))
             kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
             counts["ligações"] += kind == "call"
             sender = None if from_me else (partner if partner is not None else identity(author))
             rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None, int(kind == "media"), 0))
             counts["suas" if from_me else "recebidas"] += 1
         earlier += this_copy
+        for said, entries in this_copy_text.items():
+            earlier_text[said].extend(entries)
     con.executemany("INSERT INTO chat_members VALUES (?, ?)", sorted(members))
     rows.sort(key=lambda r: (r[1] is None, r[1] or 0))
     con.executemany(
