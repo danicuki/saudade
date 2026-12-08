@@ -360,13 +360,15 @@ def find_bounces(con, mbox: Path | None = MBOX) -> tuple[list[tuple], int]:
         )
         if looks_like_bounce(sender, name, subject)
     ]
-    # Each message is read from its own account's mbox (messages.mbox_file, beside `mbox`).
+    # Each message is read from its own account's mbox (messages.mbox_file, beside `mbox` or under sources/relay/).
+    from . import ingest
+
     has_file = any(r[1] == "mbox_file" for r in con.execute("PRAGMA table_info(messages)"))
     handles: dict = {}
 
     def handle_for(name):
         if name not in handles:
-            path = Path(mbox).with_name(name) if (name and mbox) else mbox
+            path = ingest.mbox_path(name, mbox) if name else mbox
             handles[name] = open(path, "rb") if path and Path(path).exists() else None
         return handles[name]
 

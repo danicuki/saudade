@@ -192,6 +192,10 @@ def parse_message(raw: bytes, langs: tuple[str, ...] | None = None) -> dict:
     def first(name: str) -> str | None:
         return header_text(h[name][0]) if name in h else None
 
+    if gm_msgid is None:
+        raw_gm = (first("x-gm-msgid") or "").strip()
+        gm_msgid = raw_gm or None
+
     def msgid(name: str) -> str | None:
         found = _MSGID.search(first(name) or "")
         return found.group(1)[:500] if found else None

@@ -894,3 +894,262 @@ def test_gmail_sync_paging_cap_retries_history_404_fallback_and_checkpoint_after
         assert subjects == ["First", "Second", "Third", "Fifth", "Sixth"]
     finally:
         fake.close()
+
+
+def _mbox_entry(gm: int, labels: str, sender: str, to: str, msgid: str | None, subject: str,
+                body: str = "Texto de exemplo.") -> bytes:
+    mid_header = f"Message-ID: <{msgid}>\n" if msgid else ""
+    return (
+        f"From {gm}@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        f"X-GM-THRID: {gm}\n"
+        f"X-Gmail-Labels: {labels}\n"
+        f"Date: Mon, 05 Mar 2026 10:30:00 +0000\n"
+        f"{mid_header}"
+        f"From: {sender}\n"
+        f"To: {to}\n"
+        f"Subject: {subject}\n\n"
+        f"{body}\n\n"
+    ).encode("utf-8")
+
+
+def _configure_server_env(tmp_path: Path, monkeypatch):
+    from contacts import identity, ingest, paths, sources, sources_facebook, sources_twitter
+    from test_mail_i18n import _InlinePool
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    takeout_dir.mkdir(parents=True)
+    sources_dir.mkdir(parents=True)
+    cfg_path = data_dir / "config.json"
+    cfg_path.write_text(json.dumps({"me": ["owner@mail.example"], "default_region": "BR"}))
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", takeout_dir / "all-mail.mbox")
+    monkeypatch.setattr(paths, "DB", data_dir / "contacts.db")
+    monkeypatch.setattr(paths, "CONFIG", cfg_path)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_path))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", data_dir / "contacts.db")
+    for mod in (ingest, sources, sources_facebook, sources_twitter):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest, "MBOX", takeout_dir / "all-mail.mbox")
+    monkeypatch.setattr(ingest.mp, "Pool", _InlinePool)
+    monkeypatch.setattr(identity, "CONFIG", cfg_path)
+    db.invalidate_init_cache()
+    return data_dir, sources_dir, takeout_dir
+
+
+def test_incremental_gmail_ingest_deduplicates_merges_labels_and_survives_full_reingest(tmp_path, monkeypatch):
+    from contacts import identity, ingest, people
+
+    _, sources_dir, takeout_dir = _configure_server_env(tmp_path, monkeypatch)
+
+    # Initial Takeout archive: M1 (with Message-ID) and M2 (without Message-ID, only gm_msgid).
+    (takeout_dir / "all-mail.mbox").write_bytes(
+        _mbox_entry(1001, "Inbox", "Ana Souza <ana@mail.example>", "owner@mail.example", "m1@mail.example", "oi")
+        + _mbox_entry(1002, "Inbox", "Beto Lima <beto@mail.example>", "owner@mail.example", None, "rascunho antigo")
+    )
+    ingest.ingest(workers=1)
+    identity.identify()
+    people.build_people()
+
+    con = db.connect()
+    orig_ids = dict(con.execute("SELECT subject, id FROM messages").fetchall())
+    assert orig_ids == {"oi": 1, "rascunho antigo": 2}
+    prev_ingested_at = db.get_meta(con, "ingested_at")
+    con.close()
+
+    # Delivery 1: M1 again (different gm_msgid, same Message-ID, new label Important),
+    # M2 again (same gm_msgid, no Message-ID, new label Starred), plus new M3 and M4 with Carla.
+    relay_acct = sources_dir / "relay" / "gmail" / "owner_mail_example"
+    relay_acct.mkdir(parents=True)
+    (relay_acct / "20261208T100000Z.mbox").write_bytes(
+        _mbox_entry(9001, "Inbox,Important", "Ana Souza <ana@mail.example>", "owner@mail.example", "m1@mail.example", "oi")
+        + _mbox_entry(1002, "Starred", "Beto Lima <beto@mail.example>", "owner@mail.example", None, "rascunho antigo")
+        + _mbox_entry(2003, "Inbox", "Carla Dias <carla@mail.example>", "owner@mail.example", "m3@mail.example",
+                      "proposta", body="Oi!\nCarla Dias\nTel +55 11 98765-4321")
+        + _mbox_entry(2004, "Sent", "Owner <owner@mail.example>", "Carla Dias <carla@mail.example>",
+                      "m4@mail.example", "Re: proposta")
+    )
+
+    con = db.connect()
+    res1 = ingest.ingest_incremental(con)
+    assert res1["files"] == 1 and res1["messages"] == 2 and res1["merged"] == 2
+    identity.identify_incremental(con, touched_messages=res1["touched_messages"], prev_ingested_at=prev_ingested_at)
+
+    # Existing message IDs were not renumbered; new ones were appended.
+    assert dict(con.execute("SELECT subject, id FROM messages").fetchall()) == {
+        "oi": 1, "rascunho antigo": 2, "proposta": 3, "Re: proposta": 4,
+    }
+    assert {r[0] for r in con.execute("SELECT label FROM message_labels WHERE message_id = 1")} == {"Inbox", "Important"}
+    assert {r[0] for r in con.execute("SELECT label FROM message_labels WHERE message_id = 2")} == {"Inbox", "Starred"}
+    assert con.execute("SELECT mbox_file FROM messages WHERE id = 3").fetchone() == (
+        "relay/gmail/owner_mail_example/20261208T100000Z.mbox",
+    )
+    assert con.execute("SELECT 1 FROM identities WHERE kind = 'email' AND value = 'carla@mail.example'").fetchone()
+    assert not people.mail_is_stale(con)
+
+    # Incremental flags and address_stats match a full `_derive` row for row.
+    inc_flags = con.execute("SELECT * FROM message_flags ORDER BY message_id").fetchall()
+    inc_stats = con.execute("SELECT * FROM address_stats ORDER BY address_id").fetchall()
+    identity._derive(con)
+    assert inc_flags == con.execute("SELECT * FROM message_flags ORDER BY message_id").fetchall()
+    assert inc_stats == con.execute("SELECT * FROM address_stats ORDER BY address_id").fetchall()
+
+    # Running incremental ingest again ignores already-ingested files.
+    stamp_after_d1 = db.get_meta(con, "ingested_at")
+    res_noop = ingest.ingest_incremental(con)
+    assert res_noop["files"] == 0 and res_noop["messages"] == 0
+    assert db.get_meta(con, "ingested_at") == stamp_after_d1
+
+    # Delivery 2 adds only the new file.
+    (relay_acct / "20261208T140000Z.mbox").write_bytes(
+        _mbox_entry(2005, "Inbox", "Carla Dias <carla@mail.example>", "owner@mail.example", "m5@mail.example", "valeu")
+    )
+    res2 = ingest.ingest_incremental(con)
+    assert res2["files"] == 1 and res2["messages"] == 1
+    identity.identify_incremental(con, touched_messages=res2["touched_messages"], prev_ingested_at=stamp_after_d1)
+    con.close()
+
+    # A later full Takeout re-ingest picks up sources/relay/gmail/ too, losing nothing and
+    # marking those relay files as already ingested so the next incremental run is a no-op.
+    ingest.ingest(workers=1)
+    identity.identify()
+    con = db.connect()
+    try:
+        assert sorted(s for (s,) in con.execute("SELECT subject FROM messages")) == [
+            "Re: proposta", "oi", "proposta", "rascunho antigo", "valeu",
+        ]
+        assert {r[0] for r in con.execute(
+            "SELECT l.label FROM message_labels l JOIN messages m ON m.id = l.message_id WHERE m.subject = 'oi'"
+        )} == {"Inbox", "Important"}
+        assert ingest.ingest_incremental(con)["files"] == 0
+    finally:
+        con.close()
+
+
+def test_relay_receive_and_status_with_gmail_part(relay, tmp_path, monkeypatch, capsys):
+    from contacts import cli, deliverability, identity, ingest, people
+
+    _, sources_dir, takeout_dir = _configure_server_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(deliverability, "MBOX", takeout_dir / "all-mail.mbox")
+
+    (takeout_dir / "all-mail.mbox").write_bytes(
+        _mbox_entry(1001, "Inbox", "Ana Souza <ana@mail.example>", "owner@mail.example", "m1@mail.example", "antiga")
+        + _mbox_entry(1002, "Sent", "Owner <owner@mail.example>", "Ana Souza <ana@mail.example>", "m2@mail.example", "re")
+        + _mbox_entry(1003, "Sent", "Owner <owner@mail.example>", "Velho Amigo <velho@gone.example>", "m3@mail.example", "oi")
+    )
+    ingest.ingest(workers=1)
+    identity.identify()
+    people.build_people()
+
+    # Build a relay mbox using mac_relay.format_mbox_entry: a new correspondent Dani + a hard bounce.
+    e1, _ = relay.format_mbox_entry(
+        {"id": "1900000000000001", "threadId": "1900000000000001", "internalDate": "1733500000000",
+         "labelIds": ["INBOX"]},
+        (
+            b"Date: Fri, 06 Dec 2024 15:46:40 +0000\r\n"
+            b"From: Dani Rocha <dani@mail.example>\r\n"
+            b"To: owner@mail.example\r\n"
+            b"Message-ID: <d1@mail.example>\r\n"
+            b"Subject: Novo contato\r\n\r\n"
+            b"Oi, tudo bem?\r\n"
+        ),
+        {},
+    )
+    e2, _ = relay.format_mbox_entry(
+        {"id": "1900000000000002", "threadId": "1900000000000001", "internalDate": "1733503600000",
+         "labelIds": ["SENT"]},
+        (
+            b"Date: Fri, 06 Dec 2024 16:46:40 +0000\r\n"
+            b"From: Owner <owner@mail.example>\r\n"
+            b"To: Dani Rocha <dani@mail.example>\r\n"
+            b"Message-ID: <d2@mail.example>\r\n"
+            b"Subject: Re: Novo contato\r\n\r\n"
+            b"Tudo otimo, Dani!\r\n"
+        ),
+        {},
+    )
+    e3, _ = relay.format_mbox_entry(
+        {"id": "1900000000000003", "threadId": "1900000000000003", "internalDate": "1733507200000",
+         "labelIds": ["INBOX"]},
+        (
+            b"Date: Fri, 06 Dec 2024 17:46:40 +0000\r\n"
+            b"From: Mail Delivery Subsystem <mailer-daemon@googlemail.example>\r\n"
+            b"To: owner@mail.example\r\n"
+            b"X-Failed-Recipients: velho@gone.example\r\n"
+            b"Message-ID: <b1@mail.example>\r\n"
+            b"Subject: Delivery Status Notification (Failure)\r\n\r\n"
+            b"550 5.1.1 The email account that you tried to reach does not exist: velho@gone.example\r\n"
+        ),
+        {},
+    )
+
+    inbox = sources_dir / "relay"
+    (inbox / "gmail" / "owner_mail_example").mkdir(parents=True)
+    (inbox / "gmail" / "owner_mail_example" / "20261208T160000Z.mbox").write_bytes(e1 + e2 + e3)
+    (inbox / "pronto.json").write_text(json.dumps({
+        "version": 1,
+        "sent_at": 1_733_673_600,
+        "sources": {"gmail": {"ok": True, "accounts": 1, "messages": 3}},
+        "errors": {},
+    }))
+
+    # Run the real `relay_inbox.receive()` (incremental Gmail ingest + identify + fast chain).
+    assert relay_inbox.receive() == 1
+
+    con = db.connect()
+    try:
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 6
+        dani = con.execute(
+            "SELECT p.name, p.n_in_personal, p.n_out FROM people p "
+            "JOIN person_identities pi ON pi.person_id = p.id "
+            "JOIN identities i ON i.id = pi.identity_id "
+            "WHERE i.kind = 'email' AND i.value = 'dani@mail.example'"
+        ).fetchone()
+        assert dani == ("Dani Rocha", 1, 1)
+        # Deliverability read the raw bounce header (`X-Failed-Recipients`) straight from the relay mbox.
+        bounce = con.execute("SELECT kind FROM email_bounces WHERE email = 'velho@gone.example'").fetchone()
+        assert bounce == ("hard",)
+    finally:
+        con.close()
+
+    capsys.readouterr()
+    cli.main(["--lang", "en", "relay", "status"])
+    status_out = capsys.readouterr().out
+    assert "Last delivery:" in status_out
+    assert "gmail: ok, accounts 1, messages 3" in status_out
+    assert "Imported here:" in status_out
+    for forbidden in ("dani@mail.example", "owner@mail.example", "Novo contato"):
+        assert forbidden not in status_out
+
+
+def test_relay_receive_works_when_no_takeout_was_ever_ingested(tmp_path, monkeypatch):
+    _, sources_dir, _ = _configure_server_env(tmp_path, monkeypatch)
+    inbox = sources_dir / "relay"
+    (inbox / "gmail" / "owner_mail_example").mkdir(parents=True)
+    (inbox / "gmail" / "owner_mail_example" / "20261208T180000Z.mbox").write_bytes(
+        _mbox_entry(3001, "Inbox", "Eva Nunes <eva@mail.example>", "owner@mail.example", "e1@mail.example", "ola")
+        + _mbox_entry(3002, "Sent", "Owner <owner@mail.example>", "Eva Nunes <eva@mail.example>", "e2@mail.example", "re")
+    )
+    (inbox / "pronto.json").write_text(json.dumps({
+        "version": 1, "sent_at": 1_733_680_000,
+        "sources": {"gmail": {"ok": True, "accounts": 1, "messages": 2}},
+    }))
+    assert relay_inbox.receive() == 1
+    con = db.connect()
+    try:
+        eva = con.execute(
+            "SELECT p.name, p.n_in_personal, p.n_out FROM people p "
+            "JOIN person_identities pi ON pi.person_id = p.id "
+            "JOIN identities i ON i.id = pi.identity_id "
+            "WHERE i.kind = 'email' AND i.value = 'eva@mail.example'"
+        ).fetchone()
+        assert eva == ("Eva Nunes", 1, 1)
+    finally:
+        con.close()

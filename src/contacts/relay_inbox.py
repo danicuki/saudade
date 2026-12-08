@@ -1,8 +1,8 @@
 """What the relay on the owner's other computer sends (relay/mac_relay.py).
 
-The computer where the apps run (WhatsApp Desktop, Signal Desktop) reads their local databases
+The computer where the apps run (WhatsApp Desktop, Signal Desktop, Gmail OAuth) reads their data
 and sends them here over ssh, with a key that can only write into `sources/relay/` (rrsync,
-write only). This machine never holds a password, session or key of those accounts. The relay
+write only). This machine never holds a password, session, token or key of those accounts. The relay
 sends its files first and `pronto.json` (counts only) last; a systemd path unit watches that file
 and runs `contacts relay receive`, which imports the sources and runs the fast chain.
 
@@ -28,7 +28,11 @@ from .i18n import t
 
 UNIT = "contacts-relay"
 MANIFEST = "pronto.json"
-PARTS = {"whatsapp": ("ChatStorage.sqlite", "ContactsV2.sqlite"), "signal": ("signal-desktop.sqlite",)}
+PARTS = {
+    "whatsapp": ("ChatStorage.sqlite", "ContactsV2.sqlite"),
+    "signal": ("signal-desktop.sqlite",),
+    "gmail": ("**/*.mbox",),
+}
 
 
 def inbox() -> Path:
@@ -101,19 +105,54 @@ def read_manifest(folder: Path | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _part_here(folder: Path, name: str, files: tuple[str, ...]) -> bool:
+    base = folder / name
+    if not base.is_dir():
+        return False
+    if "*" in files[0]:
+        return any(p.is_file() and not p.name.startswith(".") for p in base.glob(files[0]))
+    return (base / files[0]).is_file()
+
+
 def arrived(manifest: dict | None) -> list[str]:
     """The parts the relay says it sent and that are here."""
     if not manifest:
         return []
     sent = manifest.get("sources") or {}
+    folder = inbox()
     return [name for name, files in PARTS.items()
-            if (sent.get(name) or {}).get("ok") and (inbox() / name / files[0]).is_file()]
+            if (sent.get(name) or {}).get("ok") and _part_here(folder, name, files)]
 
 
 def _log(line: str) -> None:
     path = paths.DATA / "relay.log"
     with path.open("a") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M ") + line + "\n")
+
+
+def _ingest_gmail() -> dict:
+    from . import db, identity, ingest
+
+    con = db.connect()
+    try:
+        prev_at = db.get_meta(con, "ingested_at")
+        info = ingest.ingest_incremental(con, folder=inbox() / "gmail")
+        if info["messages"] or info["touched_messages"]:
+            identity.identify_incremental(
+                con,
+                touched_messages=info["touched_messages"],
+                prev_ingested_at=prev_at,
+            )
+        if info["files"]:
+            print(t(
+                "Gmail do sincronizador: {files} arquivo(s), {messages} mensagem(ns) nova(s), {merged} já existente(s).",
+                files=info["files"],
+                messages=info["messages"],
+                merged=info["merged"],
+            ))
+        return info
+    finally:
+        con.close()
 
 
 def receive(run_chain=None) -> int:
@@ -133,10 +172,32 @@ def receive(run_chain=None) -> int:
             print(t("Nada novo do sincronizador."))
             return 0
         print(t("Do sincronizador: {parts}.", parts=", ".join(parts)))
-        (run_chain or _fast_chain)()
+        gmail_info = None
+        if run_chain is None:
+            from . import backup, pipeline
+
+            if Path(db.DB).exists():
+                backup.backup(keep_today=True)
+            if "gmail" in parts:
+                gmail_info = _ingest_gmail()
+            pipeline.run_all(gpu=False, backup=False)
+        else:
+            if "gmail" in parts:
+                gmail_info = _ingest_gmail()
+            run_chain()
         con = db.connect()
-        db.set_meta(con, "relay:last", json.dumps({"at": int(time.time()), "parts": parts,
-                                                    "sent_at": (manifest or {}).get("sent_at")}))
+        last_record = {
+            "at": int(time.time()),
+            "parts": parts,
+            "sent_at": (manifest or {}).get("sent_at"),
+        }
+        if gmail_info is not None:
+            last_record["gmail"] = {
+                "files": gmail_info["files"],
+                "messages": gmail_info["messages"],
+                "merged": gmail_info["merged"],
+            }
+        db.set_meta(con, "relay:last", json.dumps(last_record))
         con.commit()
         con.close()
         _log("importado: " + ", ".join(parts))
@@ -148,9 +209,10 @@ def receive(run_chain=None) -> int:
 def _fast_chain() -> None:
     """Sources, people, matches, e-mails and circles, as the screen's 'Atualizar' does: the
     owner's decisions are copied every time, the whole database once a day."""
-    from . import backup, pipeline
+    from . import backup, db, pipeline
 
-    backup.backup(keep_today=True)
+    if Path(db.DB).exists():
+        backup.backup(keep_today=True)
     pipeline.run_all(gpu=False, backup=False)
 
 
@@ -182,7 +244,7 @@ def status() -> None:
 
 def register(sub) -> list[str]:
     p = sub.add_parser("sincronizador", help=t("recebe o que o sincronizador do outro computador manda "
-                                               "(WhatsApp Desktop, Signal Desktop)"))
+                                               "(WhatsApp Desktop, Signal Desktop, Gmail)"))
     rsub = p.add_subparsers(dest="relay_cmd", required=True)
     i = rsub.add_parser("instalar", help=t("prepara a pasta e o serviço que importa o que chegar, e mostra o "
                                            "que rodar no outro computador"))
