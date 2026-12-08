@@ -11,6 +11,9 @@ workstreams share files, that dependency is noted below; they do not run at the 
 
 ## Screen principles (apply to every item)
 
+Design tokens, typography, components, states, and the relationship-temperature scale live in
+`docs/DESIGN.md`.
+
 1. **No terminal commands in the web UI.** Wherever a screen used to say "run `contacts …`",
    show a button that runs the job locally with progress, or omit the hint.
 2. **Resolved items disappear in place.** Once decided, removed, or marked, the row updates or

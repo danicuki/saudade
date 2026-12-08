@@ -5,7 +5,7 @@ import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../con
 import {
   $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
   icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
-  statusBadge, t, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
+  statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
 
@@ -87,7 +87,7 @@ function header(d, isDrawer = false) {
   return html`<section class="card">
     ${isDrawer ? "" : html`<a class="back" href="${back.hash}">${icon("arrowLeft")}${back.label}</a>`}
     <div class="dossier-head" ${isDrawer ? "" : html`style="margin-top:10px"`}>
-      ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo }, d.name, main, isDrawer ? "lg" : "xl")}
+      ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo, circle, today: c?.today, peak: c?.peak }, d.name, main, isDrawer ? "lg" : "xl")}
       <div class="who">
         <h1>${d.name || t("(sem nome)")}</h1>
         ${d.aliases?.length ? html`<p class="aliases">${t("também: {aliases}", { aliases: d.aliases.join(" · ") })}</p>` : ""}
@@ -95,7 +95,7 @@ function header(d, isDrawer = false) {
         ${whatItems.length ? html`<p class="what">${whatItems}</p>` : ""}
         ${profLinks}
         <div class="chips">
-          ${circle ? html`<span class="chip" title="${CIRCLE_HINT[circle]}"><i class="dot r-none"></i>${CIRCLE_LABEL[circle]}</span>` : ""}
+          ${circle ? tempChip(circle) : ""}
           ${(d.roles || []).map((r) => roleChip(r))}
           ${relationChips(d)}
           ${flags}
@@ -512,7 +512,7 @@ export function relPickerClick(e, current) {
 function mutualRow(m, close, rels) {
   const on = rels?.available;
   return html`<li class="${on ? "mutual" : ""}" data-mutual="${m.uid}">
-    <span class="who"><a href="#/p/${m.uid}">${m.name || t("(sem nome)")}</a>${m.today != null && m.today >= close ? html` <span class="flag">${t("próximo hoje")}</span>` : ""}
+    <span class="who"><a href="#/p/${m.uid}">${m.name || t("(sem nome)")}</a>${m.today != null && m.today >= close ? html` <span class="flag temp-chip temp-proximos">${t("próximo hoje")}</span>` : ""}
       ${on ? relChip(m.relation) : ""}${on && m.relation?.conflict ? html`<span class="rel-conflict" title="${t("as duas fichas desta pessoa foram juntadas; vale a mais recente")}">${renderMsg(m.relation.conflict)}</span>` : ""}</span>
     <span class="meta">${t("{n} em comum", { n: num(m.n_shared) })}</span>
     ${on ? relPicker(m.relation, rels.choices, m.uid, false, { quiet: true }) : ""}</li>`;

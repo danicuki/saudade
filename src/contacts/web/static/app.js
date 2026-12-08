@@ -2,7 +2,7 @@
 // language switch, and an in-page error reporter (errors go to the local server's terminal,
 // nowhere else).
 import {
-  $, api, BRAND, currentLang, html, icon, mount, N_, pageTitle, ROLE_LABEL, setLocale, storedLang, t, tHtml, toast,
+  $, api, BRAND, currentLang, html, icon, mount, N_, pageTitle, ROLE_LABEL, setCircleThresholds, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import * as home from "./views/home.js";
@@ -373,6 +373,7 @@ async function start() {
   const wanted = meta?.lang || storedLang() || (navigator.languages || [navigator.language]).filter(Boolean).join(",");
   await setLocale(wanted || "pt", { remember: Boolean(meta?.lang) });
   ctx.meta = meta || { roles: [], channels: [], topics: [], modules: {}, demo: false };
+  setCircleThresholds(ctx.meta.circles);
   drawStatic();
   drawNav(ctx.active || "home");
   drawFoot();

@@ -2696,3 +2696,81 @@ def test_brand_people_filters_mutual_quiet_picker_and_touch_targets(app):
             assert b["w"] >= 24 and b["h"] >= 24, b
         assert btns[1]["l"] >= btns[0]["r"] + 2
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_design_system_bundled_fonts_tabular_nums_and_temperature_scale(app):
+    """Bundled SIL OFL woff2 fonts load from 'self' with tabular numerals, the Saudade mark renders,
+    and the 5-step relationship temperature scale appears consistently on avatars, People, Person, Map, and Circles."""
+    from contacts import circles, db
+
+    browser, _, _ = app
+    con = db.connect()
+    circles.build(con, name_with_model=False)
+    con.close()
+    browser.run("window.__errors = []")
+
+    # Verify woff2 endpoints serve font/woff2 locally and @font-face loads both families with working tnum.
+    font_check = browser.run("""(async () => {
+        const r1 = await fetch('/static/fonts/PlusJakartaSans-Variable.woff2');
+        const r2 = await fetch('/static/fonts/Lora-Variable.woff2');
+        const iconRes = await fetch('/static/icon.svg');
+        await document.fonts.ready;
+        const probe = (txt) => {
+            const s = document.createElement('span');
+            s.className = 'num';
+            s.style.cssText = 'position:fixed;left:-9999px;font-family:var(--font-sans);font-size:16px';
+            s.textContent = txt;
+            document.body.append(s);
+            const w = s.getBoundingClientRect().width;
+            s.remove();
+            return w;
+        };
+        const w1 = probe('1111');
+        const w8 = probe('8888');
+        const accentProbe = probe('São Paulo · Nápoles · Coração');
+        return {
+            ct1: r1.headers.get('content-type'),
+            ct2: r2.headers.get('content-type'),
+            iconOk: iconRes.ok,
+            hasMarkCore: !!document.querySelector('.brand-mark .mark-core'),
+            sansLoaded: document.fonts.check('14px "Plus Jakarta Sans"'),
+            serifLoaded: document.fonts.check('600 24px "Lora"'),
+            tnumDiff: Math.abs(w8 - w1),
+            accentWidth: accentProbe,
+            railBg: getComputedStyle(document.querySelector('.side')).backgroundColor,
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+        };
+    })()""")
+    assert font_check["ct1"] == "font/woff2" and font_check["ct2"] == "font/woff2"
+    assert font_check["iconOk"] is True and font_check["hasMarkCore"] is True
+    assert font_check["sansLoaded"] is True and font_check["serifLoaded"] is True
+    assert font_check["tnumDiff"] < 0.5
+    assert font_check["accentWidth"] > 50
+    assert font_check["railBg"] != font_check["bodyBg"]
+
+    # People: closeness pills, avatar rings, and Today meters all use the temperature scale.
+    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    people_temp = browser.run("""(() => {
+        const pills = [...document.querySelectorAll('#circle-chips .temp-pill')].map(b => b.dataset.circle);
+        const rings = [...document.querySelectorAll('table.data .avatar[data-temp]')].map(a => a.dataset.temp);
+        const meters = document.querySelectorAll('table.data .meter.temp-meter').length;
+        return {pills, rings: [...new Set(rings)], meters};
+    })()""")
+    assert people_temp["pills"] == ["proximos", "presentes", "passado", "distantes", "fora"]
+    assert "proximos" in people_temp["rings"] and people_temp["meters"] > 0
+
+    # Person header: avatar ring and closeness chip share the person's circle temperature.
+    top_uid = api(browser, "/api/people?size=1&circle=proximos")["rows"][0]["uid"]
+    show(browser, f"#/p/{top_uid}", "document.querySelector('.dossier-head h1')")
+    person_temp = browser.run("""(() => ({
+        avTemp: document.querySelector('.dossier-head .avatar')?.dataset.temp,
+        hasChip: !!document.querySelector('.dossier-head .temp-chip.temp-proximos'),
+    }))()""")
+    assert person_temp == {"avTemp": "proximos", "hasChip": True}
+
+    # Map and Circles carry the same temperature classes.
+    show(browser, "#/mapa", "document.querySelector('.ring-key')")
+    assert browser.run("document.querySelectorAll('.ring-key .temp-dot').length") == 4
+    show(browser, "#/circulos", "document.querySelector('.circle-card')")
+    assert browser.run("document.querySelectorAll('.circle-card .temp-dot').length") >= 1
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

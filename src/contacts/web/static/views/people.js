@@ -2,7 +2,7 @@
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
   $, $$, ago, api, bar, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, mount, N_,
-  num, NX_, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tn, toast,
+  num, NX_, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
@@ -62,13 +62,13 @@ export function photoUrl(photo) {
   return null;
 }
 
-export function avatar(name, role, cls = "", photo = null) {
-  const key = role ? roleKey(role) : "none";
+export function avatar(name, _role, cls = "", photo = null) {
+  const tKey = tempKey(photo);
   const src = photoUrl(photo);
   if (src) {
-    return html`<span class="avatar avatar-photo ${cls}"><span class="avatar-init">${initials(name)}</span><img src="${src}" loading="lazy" decoding="async" alt=""><span class="ring" style="border-color:var(--r-${key})"></span></span>`;
+    return html`<span class="avatar avatar-photo ${cls}" data-temp="${tKey}"><span class="avatar-init">${initials(name)}</span><img src="${src}" loading="lazy" decoding="async" alt=""><span class="ring temp-ring-${tKey}"></span></span>`;
   }
-  return html`<span class="avatar ${cls}"><span class="ring" style="border-color:var(--r-${key})"></span>${initials(name)}</span>`;
+  return html`<span class="avatar ${cls}" data-temp="${tKey}"><span class="ring temp-ring-${tKey}"></span>${initials(name)}</span>`;
 }
 
 // ---------------------------------------------------------------- shared quick actions & role popover (F2)
@@ -286,7 +286,7 @@ function row(p, isSelected) {
     <td><div class="person-cell">${avatar(p.name || p.hint, p.main_role, "", p)}
       <div><div class="name">${p.name || html`<span class="muted">${t("(sem nome)")}</span>`} ${flags}</div>
       ${p.hint ? html`<div class="hint">${p.hint}</div>` : ""}${dup}</div></div></td>
-    <td><span class="score">${bar(p.today ?? 0, 100)}<b>${score(p.today)}</b></span></td>
+    <td><span class="score">${tempBar(p.today, p.peak, p.circle)}<b>${score(p.today)}</b></span></td>
     <td class="num">${p.peak != null ? html`<b>${score(p.peak)}</b> <span class="muted">${p.peak_year || ""}</span>` : html`<span class="muted">–</span>`}</td>
     <td class="col-last" title="${date(p.last)}">${p.last ? ago(p.last) : html`<span class="muted">–</span>`}</td>
     <td><div class="chips">${p.roles.slice(0, 3).map((r) => roleChip(r, { showP: false }))}</div></td>
@@ -404,8 +404,12 @@ export async function render(el, _params, ctx) {
   function drawFilterControls() {
     mount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
       class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`)}`);
-    mount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => html`<button type="button"
-      class="filter-chip ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${t(label)}</button>`)}`);
+    mount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
+      const hasDot = k !== "ranking";
+      const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
+      return html`<button type="button"
+        class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
+    })}`);
     const secondary = [
       ["role", t("Papel"), state.role],
       ["channel", t("Canal"), state.channel],

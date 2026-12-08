@@ -39,10 +39,10 @@ export function coverage(sources) {
   </div></div>`;
 }
 
-function tile(href, label, value, foot, dot = "") {
-  return html`<a class="card tile" href="${href}">
-    <span class="label">${dot ? html`<i class="dot ${dot}"></i>` : ""}${label}</span>
-    <span class="value">${num(value)}</span>
+function tile(href, label, value, foot, temp = "") {
+  return html`<a class="card tile${temp ? ` temp-tile temp-${temp}` : ""}" href="${href}">
+    <span class="label">${temp ? html`<i class="dot temp-dot temp-${temp}"></i>` : ""}${label}</span>
+    <span class="value num">${num(value)}</span>
     <span class="foot">${foot}</span></a>`;
 }
 
@@ -106,10 +106,10 @@ export async function render(el) {
 
     <div class="tiles">
       ${tile("#/pessoas?circle=ranking", t("Com proximidade"), p.ranked, t("conversas que contam para o mapa"))}
-      ${tile("#/pessoas?circle=proximos", t("Próximos hoje"), p.proximos, t("muito presentes na sua vida"), "r-familia")}
-      ${tile("#/pessoas?circle=presentes", tx("círculo", "Presentes"), p.presentes, t("em contato regular"), "r-equipe")}
-      ${tile("#/pessoas?circle=passado", t("Esfriaram"), p.passado, t("já foram próximos, hoje não"), "r-amigo")}
-      ${tile("#/pessoas?circle=distantes", tx("círculo", "Distantes"), p.distantes, t("contato leve ao longo dos anos"), "r-conhecido")}
+      ${tile("#/pessoas?circle=proximos", t("Próximos hoje"), p.proximos, t("muito presentes na sua vida"), "proximos")}
+      ${tile("#/pessoas?circle=presentes", tx("círculo", "Presentes"), p.presentes, t("em contato regular"), "presentes")}
+      ${tile("#/pessoas?circle=passado", t("Esfriaram"), p.passado, t("já foram próximos, hoje não"), "passado")}
+      ${tile("#/pessoas?circle=distantes", tx("círculo", "Distantes"), p.distantes, t("contato leve ao longo dos anos"), "distantes")}
     </div>
 
     <div class="grid cols-main">
