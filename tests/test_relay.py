@@ -1182,3 +1182,52 @@ def test_relay_receive_works_when_no_takeout_was_ever_ingested(tmp_path, monkeyp
         assert eva == ("Eva Nunes", 1, 1)
     finally:
         con.close()
+
+
+def test_gmail_errors_name_googles_reason_and_rate_limit_403_is_retried(relay, monkeypatch):
+    import http.server
+    import threading
+
+    replies = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            code, payload = replies.pop(0)
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}/gmail/v1/users/me"
+    monkeypatch.setattr(relay, "GMAIL_BACKOFF", 0)
+    try:
+        def google_error(reason, message):
+            return {"error": {"code": 403, "message": message, "status": "PERMISSION_DENIED",
+                              "errors": [{"reason": reason, "message": message}]}}
+
+        # A rate-limit 403 is retried like a 429.
+        replies[:] = [(403, google_error("userRateLimitExceeded", "slow down")), (200, {"ok": 1})]
+        assert relay._http_json(base + "/messages/123?format=raw") == {"ok": 1}
+
+        # Any other 403 stops, naming the call and Google's code, never its message text.
+        replies[:] = [(403, google_error("insufficientPermissions", "secret owner@mail.example"))]
+        with pytest.raises(relay.Problem) as err:
+            relay._http_json(base + "/messages/123?format=raw")
+        assert "HTTP 403 messages insufficientPermissions" in str(err.value)
+        assert "owner@mail.example" not in str(err.value) and "123" not in str(err.value)
+
+        # A body that is not a Google error still reports the status code.
+        replies[:] = [(403, {"error": "has spaces, so it is not a code"})]
+        with pytest.raises(relay.Problem) as err:
+            relay._http_json(base + "/labels")
+        assert str(err.value).endswith("(HTTP 403 labels).")
+    finally:
+        srv.shutdown()
+        srv.server_close()
