@@ -72,6 +72,7 @@ with local models; nothing leaves it unless you turn it on, provider by provider
 - How the system is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - What it does and how newsletter outreach works: [docs/PRODUCT.md](docs/PRODUCT.md)
 - How to test, validate, and give feedback: [docs/VALIDATE.md](docs/VALIDATE.md)
+- What happens to your data (also the privacy policy for your Google OAuth client): [docs/PRIVACY.md](docs/PRIVACY.md)
 
 ## Daily use
 
@@ -317,6 +318,9 @@ up a personal read-only OAuth client once on Google Cloud and sign in on your Ma
 2. Go to **APIs & Services > Library**, search for **Gmail API**, and click **Enable**.
 3. Go to **APIs & Services > OAuth consent screen**:
    - Choose **External** and fill in the required app name and your own email address.
+   - Leave **Authorized domains** empty. If Google asks for a privacy policy and terms of
+     service, use `https://github.com/danicuki/saudade/blob/main/docs/PRIVACY.md` and
+     `https://github.com/danicuki/saudade/blob/main/LICENSE` (or your own pages).
    - Add your Gmail address(es) under **Test users**.
    - Click **Publish app** to move it to **In production**. This step prevents Google from expiring
      your refresh token every 7 days. Because it is your own personal client, you do not need to
