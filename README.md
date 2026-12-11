@@ -319,8 +319,8 @@ up a personal read-only OAuth client once on Google Cloud and sign in on your Ma
 3. Go to **APIs & Services > OAuth consent screen**:
    - Choose **External** and fill in the required app name and your own email address.
    - Leave **Authorized domains** empty. If Google asks for a privacy policy and terms of
-     service, use `https://github.com/danicuki/saudade/blob/main/docs/PRIVACY.md` and
-     `https://github.com/danicuki/saudade/blob/main/LICENSE` (or your own pages).
+     service, use the GitHub links to this repository's `docs/PRIVACY.md` and `LICENSE` (or
+     your own pages).
    - Add your Gmail address(es) under **Test users**.
    - Click **Publish app** to move it to **In production**. This step prevents Google from expiring
      your refresh token every 7 days. Because it is your own personal client, you do not need to
