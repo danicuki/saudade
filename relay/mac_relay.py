@@ -78,7 +78,7 @@ GMAIL_AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 GMAIL_TOKEN_URI = "https://oauth2.googleapis.com/token"
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
 GMAIL_CAP = 2000
-GMAIL_PAUSE = 0.05
+GMAIL_PAUSE = 0.25  # about 4 messages a second, well under Gmail's per-user limit
 GMAIL_RETRIES = 4
 GMAIL_BACKOFF = 1.0
 GMAIL_LOGIN_TIMEOUT = 300
@@ -117,6 +117,7 @@ MESSAGES = {
         "wa_ok": "WhatsApp: {chats:,} conversas, {messages:,} mensagens, {photos:,} fotos de perfil.",
         "signal_ok": "Signal: {contacts:,} contatos, {groups:,} grupos, {messages:,} mensagens.",
         "gmail_ok": "Gmail: {accounts:,} conta(s), {messages:,} mensagens novas.",
+        "gmail_limited": "Gmail: o Google pediu uma pausa; o restante vem na próxima entrega.",
         "gmail_waiting": "Gmail: conclua o login no navegador para autorizar a leitura.",
         "gmail_browser_ok": "Login concluído. Pode fechar esta aba.",
         "gmail_browser_err": "Login não concluído. Pode fechar esta aba e tentar de novo no terminal.",
@@ -153,6 +154,7 @@ MESSAGES = {
         "wa_ok": "WhatsApp: {chats:,} chats, {messages:,} messages, {photos:,} profile pictures.",
         "signal_ok": "Signal: {contacts:,} contacts, {groups:,} groups, {messages:,} messages.",
         "gmail_ok": "Gmail: {accounts:,} account(s), {messages:,} new messages.",
+        "gmail_limited": "Gmail: Google asked to slow down; the rest comes with the next delivery.",
         "gmail_waiting": "Gmail: finish signing in in your browser to authorize read-only access.",
         "gmail_browser_ok": "Sign-in complete. You can close this tab.",
         "gmail_browser_err": "Sign-in failed. You can close this tab and try again in the terminal.",
@@ -181,6 +183,10 @@ MESSAGES = {
 
 class Problem(Exception):
     """Something the owner can fix; the message says how."""
+
+
+class RateLimited(Problem):
+    """Google asked us to slow down and kept asking after the retries."""
 
 
 def lang(config: dict | None = None) -> str:
@@ -707,9 +713,11 @@ def _http_json(url: str, *, headers: dict | None = None, form: dict | None = Non
             if exc.code == 404 and allow_404:
                 return None
             why = _google_error_reason(exc)
-            retry = exc.code in (429, 500, 502, 503, 504) or (exc.code == 403 and why in GMAIL_RATE_REASONS)
+            limited = exc.code == 429 or (exc.code == 403 and why in GMAIL_RATE_REASONS)
+            retry = limited or exc.code in (500, 502, 503, 504)
             if retry and attempt < GMAIL_RETRIES:
-                delay = GMAIL_BACKOFF * (2 ** attempt)
+                # A rate limit needs a longer rest than a server hiccup: 5, 10, 20, 40 seconds.
+                delay = GMAIL_BACKOFF * (5 if limited else 1) * (2 ** attempt)
                 if delay > 0 and exc.headers:
                     ra = exc.headers.get("Retry-After")
                     if ra and ra.strip().isdigit():
@@ -718,7 +726,7 @@ def _http_json(url: str, *, headers: dict | None = None, form: dict | None = Non
                     time.sleep(delay)
                 continue
             detail = " ".join(x for x in (f"HTTP {exc.code}", _endpoint_name(url), why) if x)
-            raise Problem(say("gmail_api", config, reason=detail)) from None
+            raise (RateLimited if limited else Problem)(say("gmail_api", config, reason=detail)) from None
         except urllib.error.URLError as exc:
             if attempt < GMAIL_RETRIES:
                 delay = GMAIL_BACKOFF * (2 ** attempt)
@@ -1070,6 +1078,7 @@ def gmail(out: Path, config: dict | None = None, *, checkpoints: dict | None = N
     client = load_google_client(None, config)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     total_messages = 0
+    limited_accounts = 0
     local_files: list[Path] = []
     local_checkpoints: dict[str, dict] = {}
     try:
@@ -1110,8 +1119,14 @@ def gmail(out: Path, config: dict | None = None, *, checkpoints: dict | None = N
                 if idx > 0 and GMAIL_PAUSE > 0:
                     time.sleep(GMAIL_PAUSE)
                 encoded_mid = urllib.parse.quote(mid, safe="")
-                item = _http_json(f"{GMAIL_API}/messages/{encoded_mid}?format=raw",
-                                  headers=auth_header, config=config, allow_404=True)
+                try:
+                    item = _http_json(f"{GMAIL_API}/messages/{encoded_mid}?format=raw",
+                                      headers=auth_header, config=config, allow_404=True)
+                except RateLimited:
+                    # Keep what we already have; the rest waits for the next run.
+                    remaining_ids = batch_ids[idx:] + remaining_ids
+                    limited_accounts += 1
+                    break
                 if item is None:  # deleted between list and get
                     continue
                 raw_b64 = item.get("raw")
@@ -1163,7 +1178,10 @@ def gmail(out: Path, config: dict | None = None, *, checkpoints: dict | None = N
         created_files.extend(local_files)
     if checkpoints is not None:
         checkpoints.update(local_checkpoints)
-    return {"ok": True, "accounts": len(accounts), "messages": total_messages}
+    result = {"ok": True, "accounts": len(accounts), "messages": total_messages}
+    if limited_accounts:
+        result["limited"] = limited_accounts
+    return result
 
 
 # --- sending --------------------------------------------------------------------------------
@@ -1240,6 +1258,8 @@ def run(config: dict) -> int:
         manifest = collect(config, OUT, checkpoints=checkpoints, created_files=created_files)
         for name, info in manifest["sources"].items():
             print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
+            if info.get("limited"):
+                print(say("gmail_limited", config))
         parts = sorted(manifest["sources"])
         if not parts:
             print(say("nothing", config))
