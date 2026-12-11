@@ -647,6 +647,46 @@ def keychain_delete_gmail(address: str, config: dict | None = None) -> bool:
     return done.returncode == 0
 
 
+GMAIL_RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED"}
+
+
+def _google_error_reason(exc) -> str:
+    """Google's short error code (e.g. 'insufficientPermissions', 'accessNotConfigured', 'invalid_grant').
+
+    Only a code made of letters and underscores is kept, so no message text or account data ever
+    reaches the screen or the log.
+    """
+    try:
+        payload = json.loads(exc.read().decode("utf-8") or "{}")
+    except Exception:
+        return ""
+    err = payload.get("error") if isinstance(payload, dict) else None
+    found = []
+    if isinstance(err, str):
+        found.append(err)
+    elif isinstance(err, dict):
+        for item in err.get("errors") or []:
+            if isinstance(item, dict):
+                found.append(item.get("reason"))
+        for item in err.get("details") or []:
+            if isinstance(item, dict):
+                found.append(item.get("reason"))
+        found.append(err.get("status"))
+    for code in found:
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{1,48}", code):
+            return code
+    return ""
+
+
+def _endpoint_name(url: str) -> str:
+    """Which call failed, without ids: 'token', 'profile', 'messages', 'history' or 'labels'."""
+    path = urllib.parse.urlsplit(url).path
+    if "/users/me/" not in path:
+        return "token" if path.endswith("/token") else ""
+    part = path.split("/users/me/", 1)[1].split("/", 1)[0]
+    return part if re.fullmatch(r"[a-z]{1,20}", part) else ""
+
+
 def _http_json(url: str, *, headers: dict | None = None, form: dict | None = None,
                config: dict | None = None, allow_404: bool = False) -> dict | None:
     req_headers = dict(headers or {})
@@ -666,7 +706,9 @@ def _http_json(url: str, *, headers: dict | None = None, form: dict | None = Non
         except urllib.error.HTTPError as exc:
             if exc.code == 404 and allow_404:
                 return None
-            if exc.code in (429, 500, 502, 503, 504) and attempt < GMAIL_RETRIES:
+            why = _google_error_reason(exc)
+            retry = exc.code in (429, 500, 502, 503, 504) or (exc.code == 403 and why in GMAIL_RATE_REASONS)
+            if retry and attempt < GMAIL_RETRIES:
                 delay = GMAIL_BACKOFF * (2 ** attempt)
                 if delay > 0 and exc.headers:
                     ra = exc.headers.get("Retry-After")
@@ -675,7 +717,8 @@ def _http_json(url: str, *, headers: dict | None = None, form: dict | None = Non
                 if delay > 0:
                     time.sleep(delay)
                 continue
-            raise Problem(say("gmail_api", config, reason=f"HTTP {exc.code}")) from None
+            detail = " ".join(x for x in (f"HTTP {exc.code}", _endpoint_name(url), why) if x)
+            raise Problem(say("gmail_api", config, reason=detail)) from None
         except urllib.error.URLError as exc:
             if attempt < GMAIL_RETRIES:
                 delay = GMAIL_BACKOFF * (2 ** attempt)
