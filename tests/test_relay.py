@@ -1231,3 +1231,48 @@ def test_gmail_errors_name_googles_reason_and_rate_limit_403_is_retried(relay, m
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_gmail_rate_limit_mid_batch_keeps_what_was_fetched_and_resumes(relay, tmp_path, monkeypatch, capsys):
+    fake = _FakeGoogleServer()
+    try:
+        conf_dir, _ = _patch_relay_home(relay, monkeypatch, tmp_path, fake.base)
+        relay.write_private(conf_dir / "google-client.json",
+                            json.dumps({"installed": {"client_id": "cid", "token_uri": f"{fake.base}/token"}}))
+        relay.keychain_set_gmail("owner@mail.example", "rtok-1")
+        relay.write_private(conf_dir / "gmail.json", json.dumps({
+            "accounts": {"owner@mail.example": {"since": "2026-11-01", "history_id": None, "last_date": None}}
+        }))
+        relay.write_private(conf_dir / "config.json", json.dumps({
+            "host": "user@server.example", "dest": "/srv/relay", "sources": ["gmail"], "lang": "en"
+        }))
+        fake.refreshes["rtok-1"] = "acc-1"
+        fake.accounts["acc-1"] = {
+            "email": "owner@mail.example", "historyId": "100", "labels": [],
+            "message_pages": [["103", "102", "101"]],
+            "messages": {
+                mid: {"id": mid, "threadId": mid, "internalDate": str(1762041600000 + i * 86400000),
+                      "historyId": str(90 + i), "labelIds": ["INBOX"],
+                      "raw": _raw_mime(f"Note {i}", "ana@mail.example", "owner@mail.example",
+                                       f"m{mid}@mail.example")}
+                for i, mid in enumerate(["101", "102", "103"])
+            },
+        }
+        sent = []
+        monkeypatch.setattr(relay, "send", lambda cfg, out, mf: sent.append(json.loads(json.dumps(mf))))
+
+        # Google keeps refusing message 102 past every retry: 101 is delivered, 102 and 103 wait.
+        fake.transient_errors["/gmail/v1/users/me/messages/102"] = [429] * (relay.GMAIL_RETRIES + 1)
+        assert relay.run(relay.load_config()) == 0
+        assert sent[-1]["sources"]["gmail"] == {"ok": True, "accounts": 1, "messages": 1, "limited": 1}
+        assert "Google asked to slow down" in capsys.readouterr().out
+        state = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert state["pending_ids"] == ["102", "103"] and state["history_id"] is None
+
+        # The next run picks up where it stopped and finishes.
+        assert relay.run(relay.load_config()) == 0
+        assert sent[-1]["sources"]["gmail"] == {"ok": True, "accounts": 1, "messages": 2}
+        state = relay.load_gmail_state()["accounts"]["owner@mail.example"]
+        assert "pending_ids" not in state and state["history_id"] == "100"
+    finally:
+        fake.close()
