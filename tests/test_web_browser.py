@@ -2999,3 +2999,37 @@ def test_list_email_import_and_people_not_in_list_filter(app):
         assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
     finally:
         api(browser, f"/api/lists/{lid}/delete", {})
+
+
+def test_a_new_list_can_be_made_from_email_addresses_in_one_step(app):
+    """The 'Nova lista' form takes pasted addresses (or a file): the list is created with the
+    people who have them already in it, and the import counts show in a toast."""
+    from contacts import db
+
+    browser, _, _ = app
+    con = db.connect()
+    sample = con.execute(
+        "SELECT p.uid, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+        " GROUP BY p.id ORDER BY p.id DESC LIMIT 2"
+    ).fetchall()
+    con.close()
+    assert len(sample) == 2
+    show(browser, "#/listas", "document.querySelector('#new-list-emails')")
+    browser.run("window.__errors = []")
+    browser.run(f"""(() => {{
+        const form = document.querySelector('#new-list');
+        form.elements.name.value = 'Leitores do blog';
+        form.elements.emails.value = {json.dumps(", ".join(a for _, a in sample) + ", ninguem@blog.example")};
+    }})()""")
+    click(browser, "#new-list button[type=submit]")
+    browser.wait("location.hash.startsWith('#/listas/') && document.querySelectorAll('.members li').length === 2")
+    lid = browser.run("location.hash.split('/')[2]")
+    try:
+        assert set(browser.run("[...document.querySelectorAll('.members li')].map(li => li.dataset.uid)")) == {u for u, _ in sample}
+        assert "3 endereços" in browser.run("document.querySelector('#toast').textContent")
+        assert "3 e-mails importados" in browser.run("document.querySelector('#list-count').textContent")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, f"/api/lists/{lid}/delete", {})

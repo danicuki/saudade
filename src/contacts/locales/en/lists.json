@@ -121,5 +121,7 @@
     "one": "{n} already there",
     "other": "{n} already there"
   },
-  "({added}, {kept})": "({added}, {kept})"
+  "({added}, {kept})": "({added}, {kept})",
+  "E-mails de quem faz parte (opcional)": "Email addresses of people in it (optional)",
+  "Com e-mails (por exemplo, os assinantes exportados da sua newsletter), quem tiver algum deles já entra na lista. Depois, em Pessoas, dá para ver quem está fora dela.": "With email addresses (for example, your newsletter's exported subscribers), anyone who has one of them joins the list right away. Then, on People, you can see who is not in it."
 }

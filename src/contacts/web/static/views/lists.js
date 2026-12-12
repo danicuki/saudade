@@ -25,9 +25,18 @@ function newListForm(lists) {
         placeholder="${t("Ex.: Fizeram Vipassana")}"></label>
       <label class="field">${t("Palavras que ajudam a achar (opcional)")}<input type="text" name="words" maxlength="400" autocomplete="off"
         placeholder="${t("Ex.: vipassana, dhamma, goenka")}"></label>
-      <button class="btn ${lists.length ? "" : "primary"}" type="submit">${icon("plus")}${t("Criar lista")}</button>
+      <label class="field">${t("E-mails de quem faz parte (opcional)")}
+        <textarea name="emails" id="new-list-emails" rows="3" placeholder="${t("Ex.: ana@exemplo.com, beto@exemplo.com ou as linhas de um CSV…")}"></textarea></label>
+      <div class="import-controls">
+        <label class="btn sm import-file-label">
+          ${icon("upload")}<span id="new-list-file-name">${t("Escolher .csv ou .txt")}</span>
+          <input type="file" id="new-list-file" accept=".csv,.txt,text/csv,text/plain">
+        </label>
+        <button class="btn ${lists.length ? "" : "primary"}" type="submit">${icon("plus")}${t("Criar lista")}</button>
+      </div>
     </form>
     <p class="tag-note">${t("O sistema sugere quem disse uma dessas palavras nas conversas com você ou está num círculo com ela no nome, os mais próximos primeiro. Sem palavras, vale o nome da lista.")}</p>
+    <p class="tag-note">${t("Com e-mails (por exemplo, os assinantes exportados da sua newsletter), quem tiver algum deles já entra na lista. Depois, em Pessoas, dá para ver quem está fora dela.")}</p>
   </section>`;
 }
 
@@ -51,8 +60,25 @@ async function index(el) {
     e.preventDefault();
     try {
       const made = await api.post("/api/lists", { name: form.elements.name.value, words: form.elements.words.value });
+      const emails = form.elements.emails.value;
+      if (emails.trim()) {
+        const r = await api.post(`/api/lists/${made.id}/addresses`, { text: emails, mode: "add" });
+        toast(importSummaryText(r));
+      }
       location.hash = `#/listas/${made.id}`;
     } catch (err) { toast(err.message, "bad"); }
+  });
+  el.addEventListener("change", (e) => {
+    if (e.target.id !== "new-list-file") return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      $("#new-list-emails", el).value = String(reader.result || "");
+      $("#new-list-file-name", el).textContent = file.name;
+    };
+    reader.onerror = () => toast(t("Não consegui ler o arquivo."), "bad");
+    reader.readAsText(file);
   });
   el.addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-list]");
