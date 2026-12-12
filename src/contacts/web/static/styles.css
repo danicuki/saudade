@@ -548,7 +548,34 @@ table.data td.col-last { white-space: nowrap; font-variant-numeric: tabular-nums
 @media (max-width: 640px) { .avatar.xl { width: 68px; height: 68px; font-size: 22px; } }
 .score { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .score b { font-weight: 600; min-width: 22px; text-align: right; }
-.pager { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-top: 1px solid var(--border); color: var(--text-2); font-size: 12.5px; }
+.pager {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
+  padding: 10px 14px; border-top: 1px solid var(--border); color: var(--text-2); font-size: 12.5px;
+}
+.pager:empty { display: none; }
+.pager-range { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pager-nav { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.pager-pos {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 2px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+input[type=number].pager-input {
+  width: 46px; min-height: 26px; height: 26px; padding: 0 5px; border-radius: 6px;
+  text-align: center; font-size: 12.5px; font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield; appearance: textfield;
+}
+input[type=number].pager-input::-webkit-outer-spin-button,
+input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+@media (max-width: 720px) {
+  .pager-edge-label { display: none; }
+}
+@media (max-width: 640px) {
+  .pager { padding: 9px 12px; gap: 6px 10px; }
+  .pager-step-label { display: none; }
+  .pager-nav { gap: 4px; }
+  .pager-nav .btn.sm { padding: 0 6px; min-width: 28px; }
+  input[type=number].pager-input { width: 40px; padding: 0 4px; }
+}
 .channels { display: flex; gap: 3px; }
 .flag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 7px; border-radius: 9px; background: var(--surface-3); color: var(--text-2); }
 .flag.bad { background: var(--bad-bg); color: var(--bad); }

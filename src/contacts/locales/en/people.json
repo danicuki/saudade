@@ -657,5 +657,14 @@
   "Ex.: vipassana": "E.g.: vipassana",
   "Palavras ditas nas conversas com você": "Words said in conversations with you",
   "Quem escreveu estas palavras nas conversas com você (todas elas; acentos não importam)": "Who wrote these words in conversations with you (all of them; accents do not matter)",
-  "Citou": "Said"
+  "Citou": "Said",
+  "Número da página": "Page number",
+  "Paginação": "Pagination",
+  "Primeira página": "First page",
+  "Primeira": "First",
+  "Página anterior": "Previous page",
+  "página {page} de {pages}": "page {page} of {pages}",
+  "Próxima página": "Next page",
+  "Última página": "Last page",
+  "Última": "Last"
 }

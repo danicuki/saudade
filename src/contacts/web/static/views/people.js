@@ -1,8 +1,8 @@
 // People: saved views, filter chips, "Mais filtros", sortable headers, quick row actions,
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
-  $, $$, ago, api, bar, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, mount, N_,
-  num, NX_, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
+  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, mount, N_,
+  num, NX_, pagerHtml, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
@@ -469,11 +469,7 @@ export async function render(el, _params, ctx) {
       <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${head}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
       <tbody>${rows.map((r) => row(r, selected.has(r.uid)))}</tbody></table>`
       : empty(t("Ninguém com esses filtros."), t("Tente tirar algum filtro ou buscar outro nome.")));
-    const first = (state.page - 1) * SIZE + 1;
-    const last = Math.min(total, first + rows.length - 1);
-    mount($("#pager", el), html`<span>${total ? t("{first}–{last} de {total}", { first: num(first), last: num(Math.max(first, last)), total: num(total) }) : ""}</span>
-      <span class="row"><button class="btn sm" id="prev" ${state.page <= 1 ? "disabled" : ""}>${icon("arrowLeft")}${t("Anterior")}</button>
-      <button class="btn sm" id="next" ${state.page * SIZE >= total ? "disabled" : ""}>${t("Próxima")}${icon("arrowRight")}</button></span>`);
+    mount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
     drawBatchBar();
     refreshDrawerNav();
   }
@@ -583,6 +579,12 @@ export async function render(el, _params, ctx) {
   for (const id of ["role", "channel", "email", "layer", "lang", "list"]) {
     $(`#${id}`, el)?.addEventListener("change", (e) => { state[id] = e.target.value; reload(); });
   }
+  bindPager(el, {
+    getPage: () => state.page,
+    getTotal: () => total,
+    size: SIZE,
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+  });
 
   el.addEventListener("click", (e) => {
     const viewBtn = e.target.closest("[data-view]");
@@ -708,8 +710,6 @@ export async function render(el, _params, ctx) {
       if (state.dir === natural) state.dir = "";
       return reload();
     }
-    if (e.target.closest("#prev")) { state.page -= 1; window.scrollTo(0, 0); return load(); }
-    if (e.target.closest("#next")) { state.page += 1; window.scrollTo(0, 0); return load(); }
     const tr = e.target.closest("tr[data-uid]");
     if (tr && !e.target.closest("a, button, input, select")) {
       if (e.shiftKey) {

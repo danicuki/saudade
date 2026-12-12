@@ -303,6 +303,8 @@ const PATHS = {
   note: '<path d="M5 4h10l4 4v12H5Z"/><path d="M14 4v5h5"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   arrowRight: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
   arrowLeft: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+  firstPage: '<path d="M6 6v12"/><path d="M17 7l-5 5 5 5"/>',
+  lastPage: '<path d="M18 6v12"/><path d="M7 7l5 5-5 5"/>',
   sparkle: '<path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="m6 6 2.5 2.5"/><path d="m15.5 15.5 2.5 2.5"/><path d="m6 18 2.5-2.5"/><path d="m15.5 8.5 2.5-2.5"/>',
   merge: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7"/><path d="M8.3 7c4 1 5 3 7.2 4"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
@@ -472,6 +474,77 @@ export function setHashQuery(path, params, replace = true) {
 /** Show a count next to a section in the navigation (0 hides it). */
 export function setBadge(section, n) {
   window.dispatchEvent(new CustomEvent("badge", { detail: { section, n } }));
+}
+
+// ---------------------------------------------------------------- pager
+
+/** Shared table pager: "{first}–{last} de {total}" plus first, previous, editable "page N of M", next, last. */
+export function pagerHtml({ page, size, total, count }) {
+  if (!total) return "";
+  const pages = Math.max(1, Math.ceil(total / size));
+  const cur = Math.max(1, Math.min(pages, page || 1));
+  const first = (cur - 1) * size + 1;
+  const shown = count != null ? first + count - 1 : cur * size;
+  const last = Math.max(first, Math.min(total, shown));
+  const atStart = cur <= 1;
+  const atEnd = cur >= pages;
+  const input = html`<input type="number" id="page-input" class="pager-input" min="1" max="${pages}" value="${cur}"
+    inputmode="numeric" aria-label="${t("Número da página")}">`;
+  return html`<span class="pager-range">${t("{first}–{last} de {total}", { first: num(first), last: num(last), total: num(total) })}</span>
+    <div class="pager-nav" role="navigation" aria-label="${t("Paginação")}">
+      <button class="btn sm pager-btn pager-edge" type="button" id="first" ${atStart ? "disabled" : ""}
+        title="${t("Primeira página")}" aria-label="${t("Primeira página")}">${icon("firstPage")}<span class="pager-edge-label">${t("Primeira")}</span></button>
+      <button class="btn sm pager-btn" type="button" id="prev" ${atStart ? "disabled" : ""}
+        title="${t("Página anterior")}" aria-label="${t("Página anterior")}">${icon("arrowLeft")}<span class="pager-step-label">${t("Anterior")}</span></button>
+      <span class="pager-pos">${tHtml("página {page} de {pages}", { page: input, pages: num(pages) })}</span>
+      <button class="btn sm pager-btn" type="button" id="next" ${atEnd ? "disabled" : ""}
+        title="${t("Próxima página")}" aria-label="${t("Próxima página")}"><span class="pager-step-label">${t("Próxima")}</span>${icon("arrowRight")}</button>
+      <button class="btn sm pager-btn pager-edge" type="button" id="last" ${atEnd ? "disabled" : ""}
+        title="${t("Última página")}" aria-label="${t("Última página")}"><span class="pager-edge-label">${t("Última")}</span>${icon("lastPage")}</button>
+    </div>`;
+}
+
+/** Delegate first/prev/next/last clicks and page-input Enter/blur/Escape on `root`. */
+export function bindPager(root, { getPage, getTotal, size, onPage }) {
+  const maxPages = () => Math.max(1, Math.ceil((getTotal() || 0) / size));
+  const go = (target) => {
+    const clamped = Math.max(1, Math.min(maxPages(), Math.trunc(target)));
+    if (clamped !== getPage()) onPage(clamped);
+  };
+  const commitInput = (input) => {
+    const rawVal = input.value.trim();
+    if (!rawVal || !Number.isFinite(Number(rawVal))) {
+      input.value = String(getPage());
+      return;
+    }
+    const clamped = Math.max(1, Math.min(maxPages(), Math.trunc(Number(rawVal))));
+    input.value = String(clamped);
+    if (clamped !== getPage()) onPage(clamped);
+  };
+  root.addEventListener("click", (e) => {
+    if (e.target.closest("#first")) return go(1);
+    if (e.target.closest("#prev")) return go(getPage() - 1);
+    if (e.target.closest("#next")) return go(getPage() + 1);
+    if (e.target.closest("#last")) return go(maxPages());
+  });
+  root.addEventListener("keydown", (e) => {
+    const input = e.target instanceof HTMLInputElement && e.target.id === "page-input" ? e.target : null;
+    if (!input) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitInput(input);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = String(getPage());
+      input.blur();
+    }
+  });
+  root.addEventListener("blur", (e) => {
+    const input = e.target instanceof HTMLInputElement && e.target.id === "page-input" ? e.target : null;
+    if (!input || !input.isConnected) return;
+    commitInput(input);
+  }, true);
 }
 
 // ---------------------------------------------------------------- "Calcular agora"

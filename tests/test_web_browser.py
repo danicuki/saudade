@@ -2872,3 +2872,54 @@ def test_person_page_action_first_order_and_single_primary_action(app):
     mutual_or_group = min(headings.index(h) for h in ("Grupos em comum", "Pessoas em comum") if h in headings)
     assert idx("Suas listas") < mutual_or_group < idx("Como esta pessoa foi montada")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_people_pager_first_last_and_page_jump(app):
+    """People pager: first/prev disabled on page 1, last jumps to the final page and disables
+    next/last, #page-input jumps on Enter and clamps out-of-range values on blur/Enter, keeping
+    the page in the URL hash."""
+    import math
+
+    browser, _, _ = app
+    total = api(browser, "/api/people?size=1")["total"]
+    pages = math.ceil(total / 50)
+    assert pages >= 4
+    show(browser, "#/pessoas", "document.querySelector('#pager #page-input')")
+    browser.run("window.__errors = []")
+
+    assert browser.run("document.querySelector('#first').disabled && document.querySelector('#prev').disabled") is True
+    assert browser.run("!document.querySelector('#next').disabled && !document.querySelector('#last').disabled") is True
+    assert browser.run("document.querySelector('#page-input').value") == "1"
+    assert browser.run("document.querySelector('.pager-range').textContent").startswith("1–50 de ")
+
+    # Jump straight to the last page.
+    click(browser, "#last")
+    browser.wait(f"location.hash.includes('page={pages}') && document.querySelector('#last')?.disabled === true")
+    assert browser.run("document.querySelector('#next').disabled && !document.querySelector('#first').disabled") is True
+    assert browser.run("document.querySelector('#page-input').value") == str(pages)
+
+    # Editable page number: Enter jumps to page 3.
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '3';
+        i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()""")
+    browser.wait("location.hash.includes('page=3') && document.querySelector('.pager-range')?.textContent.startsWith('101–150 de ')")
+    assert browser.run("document.querySelector('#page-input').value") == "3"
+
+    # Out-of-range high value clamps to last page on blur; out-of-range low clamps to page 1.
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '999';
+        i.dispatchEvent(new Event('blur'));
+    })()""")
+    browser.wait(f"location.hash.includes('page={pages}') && document.querySelector('#last')?.disabled === true")
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '0';
+        i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()""")
+    browser.wait("!location.hash.includes('page=') && document.querySelector('#first')?.disabled === true")
+    assert browser.run("document.querySelector('#page-input').value") == "1"
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
