@@ -1968,3 +1968,58 @@ def test_people_list_filters_by_language_and_by_words_said(base):
     assert get(base, "/api/people?word=palavraquenaoexiste")["total"] == 0
     everyone = get(base, "/api/people?size=1")["total"]
     assert get(base, "/api/people?word=oi")["total"] <= everyone
+
+
+def test_list_address_import_and_people_list_out_api(base):
+    from contacts import db
+
+    con = db.connect()
+    sample = con.execute(
+        "SELECT p.uid, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+        " GROUP BY p.id ORDER BY p.id LIMIT 3"
+    ).fetchall()
+    con.close()
+    assert len(sample) == 3
+    wanted_uids = {u for u, _ in sample}
+    csv_text = "email,status\n" + "\n".join(f"{addr},active" for _, addr in sample) + "\nforadabase1@blog.example,active\nforadabase2@blog.example,free\n"
+
+    status, _, made = call(base, "/api/lists", {"name": "Assinantes API"})
+    assert status == 200
+    lid = made["id"]
+    try:
+        assert call(base, f"/api/lists/{lid}/addresses", {"text": 123})[0] == 400
+        assert call(base, f"/api/lists/{lid}/addresses", {"text": "", "mode": "bogus"})[0] == 400
+        assert call(base, "/api/lists/999999/addresses", {"text": ""})[0] == 404
+
+        st, _, counts = call(base, f"/api/lists/{lid}/addresses", {"text": csv_text, "mode": "add"})
+        assert st == 200
+        assert counts["read"] == 5 and counts["new"] == 5 and counts["already_there"] == 0
+        assert counts["people_matched"] == 3 and counts["unmatched"] == 2
+        assert "foradabase1@blog.example" not in json.dumps(counts)
+
+        detail = get(base, f"/api/lists/{lid}")
+        assert detail["n"] == 3 and detail["n_addresses"] == 5 and detail["n_matched"] == 3
+        assert {r["uid"] for r in detail["rows"]} == wanted_uids
+
+        everyone = get(base, "/api/people?size=500")
+        in_res = get(base, f"/api/people?list={lid}&size=500")
+        out_res = get(base, f"/api/people?list={lid}&list_out=1&size=500")
+        in_uids = {r["uid"] for r in in_res["rows"]}
+        out_uids = {r["uid"] for r in out_res["rows"]}
+        assert in_res["total"] == 3 and in_uids == wanted_uids
+        assert out_res["total"] == everyone["total"] - 3
+        assert not (in_uids & out_uids) and (in_uids | out_uids) == {r["uid"] for r in everyone["rows"]}
+
+        # Combined with another filter (circle=ranking), list and list_out partition the filtered people.
+        ranked = get(base, "/api/people?circle=ranking&size=500")
+        r_in = get(base, f"/api/people?circle=ranking&list={lid}&size=500")
+        r_out = get(base, f"/api/people?circle=ranking&list={lid}&list_out=1&size=500")
+        assert r_in["total"] + r_out["total"] == ranked["total"]
+        assert ({r["uid"] for r in r_in["rows"]} | {r["uid"] for r in r_out["rows"]}) == {r["uid"] for r in ranked["rows"]}
+
+        st2, _, replaced = call(base, f"/api/lists/{lid}/addresses", {"text": sample[0][1], "mode": "replace"})
+        assert st2 == 200 and replaced["n_addresses"] == 1 and replaced["n"] == 1
+    finally:
+        call(base, f"/api/lists/{lid}/delete", {})

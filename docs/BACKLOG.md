@@ -114,6 +114,10 @@ wave 3.
   exact-name join without requiring global archive rarity; evaluate extending the same
   cross-check to organization domains and short nicknames.
 
+### Campaigns stream (`campaigns.py`, `web/campaigns_api.py`, `views/share.js`)
+
+- A campaign can leave out the members of a chosen list (e.g. people already subscribed).
+
 ### Stream L: lexicon consolidation (`lexicon/*.py`, `languages.py`, `campaigns.py`, `dossier.py`)
 
 - Merge duplicate language-detection word lists (`detect.words`, `detect.short`, and

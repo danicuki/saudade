@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS owner_list_members (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (list_id, anchor)
 );
+CREATE TABLE IF NOT EXISTS owner_list_addresses (
+    list_id INTEGER NOT NULL,
+    address TEXT NOT NULL,       -- normalized email address (normalize_address)
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (list_id, address)
+);
 """
 MAX_NAME = 60
 MAX_WORDS = 10
@@ -80,10 +86,104 @@ def clean_words(words) -> list[str]:
     return list(out.values())[:MAX_WORDS]
 
 
+_EMAIL_RE = re.compile(
+    r"[a-z0-9_][a-z0-9._%+'=-]*@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+)"
+)
+_EXTRACT_RE = re.compile(
+    r"(?:\bmailto:)?" + _EMAIL_RE.pattern,
+    re.IGNORECASE,
+)
+
+
+def normalize_address(raw: str | None) -> str | None:
+    """Canonical email address for list matching, or None if not an email address.
+    Trims, lowercases, drops a leading 'mailto:', and for gmail.com / googlemail.com ignores
+    dots and anything after '+' in the local part and folds googlemail.com into gmail.com."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().strip("<>\"'").strip()
+    if s[:7].lower() == "mailto:":
+        s = s[7:].strip()
+        if "?" in s:
+            s = s.split("?", 1)[0].strip()
+    s = s.lower()
+    if not _EMAIL_RE.fullmatch(s):
+        return None
+    local, domain = s.split("@", 1)
+    if domain in ("gmail.com", "googlemail.com"):
+        local = local.split("+", 1)[0].replace(".", "")
+        domain = "gmail.com"
+    if not local:
+        return None
+    return f"{local}@{domain}"
+
+
+def extract_addresses(text: str | None) -> list[str]:
+    """Every email address in free text (CSV, one per line, comma-separated), normalized and
+    de-duplicated in order."""
+    if not isinstance(text, str) or "@" not in text:
+        return []
+    seen: dict[str, None] = {}
+    for m in _EXTRACT_RE.finditer(text):
+        norm = normalize_address(m.group(0))
+        if norm and norm not in seen:
+            seen[norm] = None
+    return list(seen)
+
+
+def _list_addresses(con, list_id: int) -> set[str]:
+    if not _has(con, "owner_list_addresses"):
+        return set()
+    return {r[0] for r in con.execute("SELECT address FROM owner_list_addresses WHERE list_id = ?", (list_id,))}
+
+
+def _match_addresses(con, addrs: set[str]) -> tuple[set[int], set[str]]:
+    """(person_ids, matched_addresses) among live people for a set of normalized addresses."""
+    if not addrs or not (_has(con, "person_identities") and _has(con, "identities")):
+        return set(), set()
+    people_join = (f" JOIN people p ON p.id = pi.person_id AND p.is_me = 0 AND {kinds.PERSON_ONLY}"
+                   if _has(con, "people") else "")
+    gmail = {a for a in addrs if a.endswith("@gmail.com")}
+    other = addrs - gmail
+    pids: set[int] = set()
+    matched: set[str] = set()
+    if other:
+        for pid, val in con.execute(
+                "SELECT pi.person_id, i.value FROM person_identities pi"
+                f" JOIN identities i ON i.id = pi.identity_id{people_join}"
+                " WHERE i.kind = 'email' AND (lower(trim(i.value)) IN (SELECT value FROM json_each(?))"
+                " OR lower(trim(i.value)) LIKE 'mailto:%')",
+                (json.dumps(sorted(other)),)):
+            norm = normalize_address(val)
+            if norm in other:
+                pids.add(pid)
+                matched.add(norm)
+    if gmail:
+        for pid, val in con.execute(
+                "SELECT pi.person_id, i.value FROM person_identities pi"
+                f" JOIN identities i ON i.id = pi.identity_id{people_join}"
+                " WHERE i.kind = 'email' AND (lower(trim(i.value)) LIKE '%@gmail.com'"
+                " OR lower(trim(i.value)) LIKE '%@googlemail.com'"
+                " OR lower(trim(i.value)) LIKE 'mailto:%')"):
+            norm = normalize_address(val)
+            if norm in gmail:
+                pids.add(pid)
+                matched.add(norm)
+    return pids, matched
+
+
 def _row(con, list_id: int, name: str, words: str, created_at: int) -> dict:
-    said = members(con, list_id)
+    explicit = said(con, list_id).get(list_id, {})
+    addrs = _list_addresses(con, list_id)
+    by_addr, _ = _match_addresses(con, addrs)
     return {"id": list_id, "name": name, "words": json.loads(words or "[]"),
-            "n": sum(said.values()), "n_out": sum(not v for v in said.values()), "created_at": created_at}
+            "n": len(member_ids(con, list_id)), "n_out": sum(not v for v in explicit.values()),
+            "n_addresses": len(addrs), "n_matched": len(by_addr), "created_at": created_at}
+
+
+def exists(con, list_id: int) -> bool:
+    return _has(con, "owner_lists") and bool(
+        con.execute("SELECT 1 FROM owner_lists WHERE id = ?", (list_id,)).fetchone())
 
 
 def get(con, list_id: int) -> dict | None:
@@ -141,8 +241,53 @@ def delete(con, list_id: int) -> bool:
     ensure(con)
     found = con.execute("DELETE FROM owner_lists WHERE id = ?", (list_id,)).rowcount
     con.execute("DELETE FROM owner_list_members WHERE list_id = ?", (list_id,))
+    con.execute("DELETE FROM owner_list_addresses WHERE list_id = ?", (list_id,))
     con.commit()
     return bool(found)
+
+
+def import_addresses(con, list_id: int, text: str, mode: str = "add") -> dict | None:
+    """Pull every email address from `text`, store normalized in `owner_list_addresses`
+    (`mode` = 'add' or 'replace'), and return counts only. None if no such list."""
+    if mode not in ("add", "replace"):
+        raise ValueError(t("Modo inválido: use acrescentar ou substituir."))
+    ensure(con)
+    if con.execute("SELECT 1 FROM owner_lists WHERE id = ?", (list_id,)).fetchone() is None:
+        return None
+    addrs = extract_addresses(text)
+    existing = _list_addresses(con, list_id)
+    incoming = set(addrs)
+    added = [a for a in addrs if a not in existing]
+    already = len(addrs) - len(added)
+    now = int(time.time())
+    if mode == "replace":
+        removed = existing - incoming
+        if removed:
+            con.execute(
+                "DELETE FROM owner_list_addresses WHERE list_id = ? AND address IN (SELECT value FROM json_each(?))",
+                (list_id, json.dumps(sorted(removed))),
+            )
+    if added:
+        con.executemany(
+            "INSERT INTO owner_list_addresses(list_id, address, created_at) VALUES (?, ?, ?)",
+            [(list_id, a, now) for a in added],
+        )
+    if added or (mode == "replace" and existing != incoming):
+        con.execute("UPDATE owner_lists SET updated_at = ? WHERE id = ?", (now, list_id))
+    con.commit()
+    matched_pids, matched_addrs = _match_addresses(con, incoming)
+    all_addrs = _list_addresses(con, list_id)
+    all_pids, _ = _match_addresses(con, all_addrs)
+    return {
+        "read": len(addrs),
+        "new": len(added),
+        "already_there": already,
+        "people_matched": len(matched_pids),
+        "unmatched": len(addrs) - len(matched_addrs),
+        "n_addresses": len(all_addrs),
+        "n_matched": len(all_pids),
+        "n": len(member_ids(con, list_id)),
+    }
 
 
 def said(con, list_id: int | None = None) -> dict[int, dict[int, bool]]:
@@ -161,18 +306,29 @@ def said(con, list_id: int | None = None) -> dict[int, dict[int, bool]]:
 
 
 def members(con, list_id: int) -> dict[int, bool]:
-    """{person id: in?} of one list: True for those in it, False for those turned down."""
-    return said(con, list_id).get(list_id, {})
+    """{person id: in?} of one list: True for those in it (put in by hand or matched by an
+    imported email address), False for those turned down or taken out (your word wins)."""
+    by_addr, _ = _match_addresses(con, _list_addresses(con, list_id))
+    out = {pid: True for pid in by_addr}
+    out.update(said(con, list_id).get(list_id, {}))
+    return out
 
 
 def member_ids(con, list_id: int) -> set[int]:
-    return {pid for pid, inside in members(con, list_id).items() if inside}
+    found = {pid for pid, inside in members(con, list_id).items() if inside}
+    if found and _has(con, "people"):
+        found = {r[0] for r in con.execute(
+            f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"
+            " AND p.id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(found)),))}
+    return found
 
 
 def lists_of(con, pid: int) -> list[dict]:
     """Every list, with this person's place in it (True, False, or None: never said)."""
     every = said(con)
-    return [{"id": x["id"], "name": x["name"], "member": every.get(x["id"], {}).get(pid)} for x in listing(con)]
+    return [{"id": x["id"], "name": x["name"],
+             "member": True if pid in member_ids(con, x["id"]) else every.get(x["id"], {}).get(pid)}
+            for x in listing(con)]
 
 
 def set_member(con, list_id: int, pid: int, member: bool | None) -> dict | None:
@@ -186,7 +342,7 @@ def set_member(con, list_id: int, pid: int, member: bool | None) -> dict | None:
         "SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY identity_id", (pid,))]
     if not own:
         return None
-    before = members(con, list_id).get(pid)
+    before = said(con, list_id).get(list_id, {}).get(pid)
     con.execute("DELETE FROM owner_list_members WHERE list_id = ? AND anchor IN (SELECT value FROM json_each(?))",
                 (list_id, json.dumps(own)))
     if member is not None:

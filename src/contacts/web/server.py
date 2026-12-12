@@ -225,12 +225,13 @@ def _langs() -> list[dict]:
 def get_people(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
+    list_out = query.get("list_out", "") in ("1", "true")
     total, rows = data.people_list(
         con, q=query.get("q", ""), role=query.get("role", ""), channel=query.get("channel", ""),
         circle_key=query.get("circle", ""), email=query.get("email", ""), sort=query.get("sort", "rank"),
         desc=query.get("dir", "desc") != "asc", limit=size, offset=(page - 1) * size, layer=query.get("layer", ""),
         view=query.get("view", ""), lang=query.get("lang", ""), word=query.get("word", "")[:80],
-        lst=query.get("list", ""))
+        lst=query.get("list", ""), list_out=list_out)
     return {"total": total, "page": page, "size": size, "rows": rows}
 
 

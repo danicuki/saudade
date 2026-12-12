@@ -2872,3 +2872,164 @@ def test_person_page_action_first_order_and_single_primary_action(app):
     mutual_or_group = min(headings.index(h) for h in ("Grupos em comum", "Pessoas em comum") if h in headings)
     assert idx("Suas listas") < mutual_or_group < idx("Como esta pessoa foi montada")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_people_pager_first_last_and_page_jump(app):
+    """People pager: first/prev disabled on page 1, last jumps to the final page and disables
+    next/last, #page-input jumps on Enter and clamps out-of-range values on blur/Enter, keeping
+    the page in the URL hash."""
+    import math
+
+    browser, _, _ = app
+    total = api(browser, "/api/people?size=1")["total"]
+    pages = math.ceil(total / 50)
+    assert pages >= 4
+    show(browser, "#/pessoas", "document.querySelector('#pager #page-input')")
+    browser.run("window.__errors = []")
+
+    assert browser.run("document.querySelector('#first').disabled && document.querySelector('#prev').disabled") is True
+    assert browser.run("!document.querySelector('#next').disabled && !document.querySelector('#last').disabled") is True
+    assert browser.run("document.querySelector('#page-input').value") == "1"
+    assert browser.run("document.querySelector('.pager-range').textContent").startswith("1–50 de ")
+
+    # Jump straight to the last page.
+    click(browser, "#last")
+    browser.wait(f"location.hash.includes('page={pages}') && document.querySelector('#last')?.disabled === true")
+    assert browser.run("document.querySelector('#next').disabled && !document.querySelector('#first').disabled") is True
+    assert browser.run("document.querySelector('#page-input').value") == str(pages)
+
+    # Editable page number: Enter jumps to page 3.
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '3';
+        i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()""")
+    browser.wait("location.hash.includes('page=3') && document.querySelector('.pager-range')?.textContent.startsWith('101–150 de ')")
+    assert browser.run("document.querySelector('#page-input').value") == "3"
+
+    # Out-of-range high value clamps to last page on blur; out-of-range low clamps to page 1.
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '999';
+        i.dispatchEvent(new Event('blur'));
+    })()""")
+    browser.wait(f"location.hash.includes('page={pages}') && document.querySelector('#last')?.disabled === true")
+    browser.run("""(() => {
+        const i = document.querySelector('#page-input');
+        i.value = '0';
+        i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()""")
+    browser.wait("!location.hash.includes('page=') && document.querySelector('#first')?.disabled === true")
+    assert browser.run("document.querySelector('#page-input').value") == "1"
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_list_email_import_and_people_not_in_list_filter(app):
+    """Import subscriber emails into a list on its page (showing counts and quiet imported-email
+    count), then filter People by 'Na lista' and 'Fora da lista' (list_out=1 in URL)."""
+    from contacts import db
+
+    browser, _, _ = app
+    con = db.connect()
+    sample = con.execute(
+        "SELECT p.uid, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+        " GROUP BY p.id ORDER BY p.id LIMIT 3"
+    ).fetchall()
+    con.close()
+    assert len(sample) == 3
+    member_uids = {u for u, _ in sample}
+    csv_text = "email,plan\n" + "\n".join(f"{addr},free" for _, addr in sample) + "\nassinante.fora1@blog.example,paid\nassinante.fora2@blog.example,free\n"
+
+    total_all = api(browser, "/api/people?size=1")["total"]
+    made = api(browser, "/api/lists", {"name": "Assinantes do blog"})
+    lid = made["id"]
+    try:
+        show(browser, f"#/listas/{lid}", "document.querySelector('#list-import')")
+        browser.run("window.__errors = []")
+        click(browser, "#list-import")
+        browser.wait("document.querySelector('#import-file')")
+        # Choose a .csv file: FileReader loads its text into #import-text in the browser.
+        browser.run(f"""(() => {{
+            const dt = new DataTransfer();
+            dt.items.add(new File([{json.dumps(csv_text)}], 'assinantes.csv', {{ type: 'text/csv' }}));
+            const input = document.querySelector('#import-file');
+            input.files = dt.files;
+            input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+        browser.wait("document.querySelector('#import-file-name')?.textContent === 'assinantes.csv'"
+                     " && document.querySelector('#import-text')?.value.includes('assinante.fora1@blog.example')")
+        click(browser, "#import-submit")
+        browser.wait("document.querySelector('#import-result') && document.querySelectorAll('.members li').length === 3")
+        summary = browser.run("document.querySelector('#import-result').textContent")
+        assert "5 endereços" in summary and "3 pessoas encontradas" in summary and "2 sem ninguém na base" in summary
+        assert "5 e-mails importados" in browser.run("document.querySelector('#list-count').textContent")
+
+        # Filter People by this list ("Na lista") and then switch to "Fora da lista" (list_out=1).
+        show(browser, "#/pessoas", "document.querySelector('#more-filters') && document.querySelectorAll('#list option').length > 1")
+        click(browser, "#more-filters")
+        browser.wait("!document.querySelector('#more-filters-panel').hidden")
+        browser.run(f"""(() => {{
+            const sel = document.querySelector('#list');
+            sel.value = {json.dumps(str(lid))};
+            sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+        browser.wait(f"location.hash.includes('list={lid}') && document.querySelector('#count')?.textContent === '3 pessoas'")
+        shown_in = set(browser.run("[...document.querySelectorAll('table.data tbody tr[data-uid]')].map(r => r.dataset.uid)"))
+        assert shown_in == member_uids
+
+        click(browser, "#list-out")
+        want_out = total_all - 3
+        browser.wait(f"location.hash.includes('list_out=1') && document.querySelector('#count')?.textContent === '{want_out} pessoas'")
+        chip_text = browser.run("document.querySelector('.active-filter-chip[data-drop-filter=\"list\"]').textContent")
+        assert "Fora da lista" in chip_text and "Assinantes do blog" in chip_text
+        shown_out = browser.run("[...document.querySelectorAll('table.data tbody tr[data-uid]')].map(r => r.dataset.uid)")
+        assert not (set(shown_out) & member_uids)
+
+        # Batch action on "Fora da lista": putting a person into this list removes them from the filtered view in place.
+        picked_uid = shown_out[0]
+        click(browser, f'input.row-check[data-check="{picked_uid}"]')
+        browser.wait("document.querySelector('[data-batch-list]')")
+        click(browser, "[data-batch-list]")
+        browser.wait(f"document.querySelector('[data-pick-list=\"{lid}\"]')")
+        click(browser, f'[data-pick-list="{lid}"]')
+        browser.wait(f"document.querySelector('#count')?.textContent === '{want_out - 1} pessoas'")
+        assert not browser.run(f"!!document.querySelector('table.data tbody tr[data-uid=\"{picked_uid}\"]')")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, f"/api/lists/{lid}/delete", {})
+
+
+def test_a_new_list_can_be_made_from_email_addresses_in_one_step(app):
+    """The 'Nova lista' form takes pasted addresses (or a file): the list is created with the
+    people who have them already in it, and the import counts show in a toast."""
+    from contacts import db
+
+    browser, _, _ = app
+    con = db.connect()
+    sample = con.execute(
+        "SELECT p.uid, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+        " GROUP BY p.id ORDER BY p.id DESC LIMIT 2"
+    ).fetchall()
+    con.close()
+    assert len(sample) == 2
+    show(browser, "#/listas", "document.querySelector('#new-list-emails')")
+    browser.run("window.__errors = []")
+    browser.run(f"""(() => {{
+        const form = document.querySelector('#new-list');
+        form.elements.name.value = 'Leitores do blog';
+        form.elements.emails.value = {json.dumps(", ".join(a for _, a in sample) + ", ninguem@blog.example")};
+    }})()""")
+    click(browser, "#new-list button[type=submit]")
+    browser.wait("location.hash.startsWith('#/listas/') && document.querySelectorAll('.members li').length === 2")
+    lid = browser.run("location.hash.split('/')[2]")
+    try:
+        assert set(browser.run("[...document.querySelectorAll('.members li')].map(li => li.dataset.uid)")) == {u for u, _ in sample}
+        assert "3 endereços" in browser.run("document.querySelector('#toast').textContent")
+        assert "3 e-mails importados" in browser.run("document.querySelector('#list-count').textContent")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, f"/api/lists/{lid}/delete", {})

@@ -58,6 +58,7 @@ OWNER_TABLES = {
     "owner_kind": ("identity_id",),
     "owner_lists": (),
     "owner_list_members": ("anchor",),
+    "owner_list_addresses": (),
 }
 ROOM = 1.2  # free space wanted for the copy, as a multiple of the database and its WAL
 

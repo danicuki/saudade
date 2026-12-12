@@ -1,7 +1,7 @@
 // Companies: organisations, apart from the people. A list (search, order, pages) and one
 // organisation's page: its addresses, the messages each way, your people who work there, and
 // two actions: "é uma pessoa" (back to the people, your word, kept) and "não contatar".
-import { $, ApiError, ago, api, BRAND, date, debounce, empty, hashQuery, html, icon, mount, N_, num, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
+import { $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, mount, N_, num, pagerHtml, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -51,12 +51,14 @@ async function list(el) {
   </div>`);
 
   let seq = 0;
+  let total = 0;
   async function load() {
     const mine = ++seq;
     setHashQuery("/empresas", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
     const d = await api.get("/api/empresas", { ...state, dir, size: SIZE });
     if (mine !== seq || !el.isConnected) return;
+    total = d.total;
     const base = tn(d.all, "{n} empresa ou serviço, {msgs} com mensagens trocadas", "{n} empresas e serviços, {msgs} com mensagens trocadas", {
       msgs: num(d.with_messages),
     });
@@ -75,15 +77,17 @@ async function list(el) {
         state.q ? t("Nada com essa busca.") : t("Nenhuma empresa separada das pessoas."),
         state.q ? t("Tente outro nome ou domínio.") : t("Rode contacts orgs (ou contacts atualizar) para o sistema separar as empresas."),
       ));
-    const first = (d.page - 1) * d.size + 1;
-    const last = Math.min(d.total, d.page * d.size);
-    mount($("#pager"), html`<span>${d.total ? t("{first}–{last} de {total}", { first: num(first), last: num(last), total: num(d.total) }) : ""}</span>
-      <span class="row"><button class="btn sm" id="prev" ${d.page <= 1 ? "disabled" : ""}>${icon("arrowLeft")}${t("Anterior")}</button>
-      <button class="btn sm" id="next" ${last >= d.total ? "disabled" : ""}>${t("Próxima")}${icon("arrowRight")}</button></span>`);
+    mount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
   }
 
   const reload = () => { state.page = 1; load(); };
-  $("#q").addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
+  $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
+  bindPager(el, {
+    getPage: () => state.page,
+    getTotal: () => total,
+    size: SIZE,
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+  });
   el.addEventListener("click", (e) => {
     const sort = e.target.closest("[data-sort]");
     if (sort) {
@@ -94,8 +98,6 @@ async function list(el) {
       if (state.dir === natural) state.dir = "";
       return reload();
     }
-    if (e.target.closest("#prev")) { state.page -= 1; window.scrollTo(0, 0); return load(); }
-    if (e.target.closest("#next")) { state.page += 1; window.scrollTo(0, 0); return load(); }
     const tr = e.target.closest("tr[data-uid]");
     if (tr) location.hash = `#/empresas/${tr.dataset.uid}`;
   });

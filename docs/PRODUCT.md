@@ -50,7 +50,8 @@ send every message.
 | Screen | Purpose |
 |---|---|
 | **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. |
-| **People** | People only. Search and filters (circle, role, channel, working email, conversation text), sorted by closeness today or at peak. |
+| **People** | People only. Search and filters (circle, role, channel, working email, conversation text, in or not in one of your lists), sorted by closeness today or at peak, with page navigation and batch actions. |
+| **Lists** | User-curated groups (`#/listas`), built from conversation/circle suggestions, manual picks, or a pasted/uploaded list of email addresses (such as existing newsletter subscribers, so **People** can show everyone not subscribed yet). |
 | **Companies** | Companies, shops, banks, institutions, and services, kept apart with their own counts: message history, which of your people work there, "It's a person", and "Do not contact". |
 | **Profile** | Everything known about one person, with the source of each fact; edit roles, write notes, or mark "Do not contact". |
 | **Map** | Closeness circles: who is close today and who was close once and cooled off, by role and topic. |
