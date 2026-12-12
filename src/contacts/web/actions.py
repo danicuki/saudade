@@ -1184,9 +1184,9 @@ def _batch_one(con, action, pid, alive, value, when, circle_key, updated, undo,
         updated.append(_row_summary(con, pid, alive))
 
     elif action == "list":
-        lists = need("lists", "set_member", "members")
-        undo.append({"uid": alive, "action": "list", "list_id": value, "before": lists.members(con, value).get(pid)})
-        lists.set_member(con, value, pid, True)
+        lists = need("lists", "set_member")
+        res = lists.set_member(con, value, pid, True)
+        undo.append({"uid": alive, "action": "list", "list_id": value, "before": res["before"] if res else None})
         updated.append({"uid": alive, "list": value})
 
     elif action == "circle_remove":

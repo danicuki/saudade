@@ -11,7 +11,9 @@ ID = r"(?P<list_id>\d{1,9})"
 
 
 def _module():
-    return actions.need("lists", "listing", "get", "create", "update", "delete", "set_member", "suggestions")
+    return actions.need(
+        "lists", "listing", "get", "create", "update", "delete", "set_member", "member_ids", "suggestions", "import_addresses"
+    )
 
 
 def _one(con, list_id: str) -> dict:
@@ -73,11 +75,29 @@ def post_list_member(con, query, body, list_id):
     pid = data.person_id(con, uid)
     if pid is None:
         raise actions.NotFound(uid)
-    found = _module().set_member(con, int(list_id), pid, member)
+    mod = _module()
+    found = mod.set_member(con, int(list_id), pid, member)
     if found is None:
         raise actions.NotFound(list_id)
     live = con.execute("SELECT uid FROM people WHERE id = ?", (pid,)).fetchone()[0]
-    return {**found, "uid": live}
+    return {**found, "uid": live, "in_list": pid in mod.member_ids(con, int(list_id))}
+
+
+@route("POST", rf"/api/lists/{ID}/addresses")
+def post_list_addresses(con, query, body, list_id):
+    """Import email addresses from free text into a list: {"text", "mode"?: "add"|"replace"}
+    -> {"read", "new", "already_there", "people_matched", "unmatched", "n_addresses", "n_matched", "n"}."""
+    text = body.get("text")
+    mode = body.get("mode", "add")
+    if not isinstance(text, str):
+        raise actions.BadRequest(t("Envie o texto com os e-mails."), code="invalid_addresses")
+    try:
+        found = _module().import_addresses(con, int(list_id), text, mode=mode)
+    except ValueError as exc:
+        raise actions.BadRequest(str(exc), code="invalid_mode") from None
+    if found is None:
+        raise actions.NotFound(list_id)
+    return found
 
 
 @route("GET", rf"/api/lists/{ID}/suggestions")

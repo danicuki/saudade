@@ -305,6 +305,7 @@ const PATHS = {
   arrowLeft: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
   firstPage: '<path d="M6 6v12"/><path d="M17 7l-5 5 5 5"/>',
   lastPage: '<path d="M18 6v12"/><path d="M7 7l5 5-5 5"/>',
+  upload: '<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/>',
   sparkle: '<path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="m6 6 2.5 2.5"/><path d="m15.5 15.5 2.5 2.5"/><path d="m6 18 2.5-2.5"/><path d="m15.5 8.5 2.5-2.5"/>',
   merge: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7"/><path d="M8.3 7c4 1 5 3 7.2 4"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',

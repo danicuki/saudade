@@ -376,13 +376,13 @@ def person_langs(con) -> list[str]:
 def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
                 sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                 layer: str = "", view: str = "", lang: str = "", word: str = "",
-                lst: str = "") -> tuple[int, list[dict]]:
+                lst: str = "", list_out: bool = False) -> tuple[int, list[dict]]:
     """One page of people (never organisations: PERSON_ONLY), with the filters of the page;
     `layer` is one of kinds.LAYERS (conversed, one way only, only in groups, only in contacts);
     `view` is one of SAVED_VIEWS (esfriaram, sem_papel, sem_email_ok, duplicatas); `lang`, the
     language you talk in with them (person_language); `word`, words said in your conversations
     with them (people_query.mentioners: every word, accents and case aside); `lst`, one of your
-    lists (lists.py), by its id."""
+    lists (lists.py), by its id (`list_out=True` returns everyone not in that list)."""
     have = tables(con)
     if "people" not in have:  # `contacts people` has not run yet
         return 0, []
@@ -412,8 +412,12 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
             where.append("0")
     if lst:
         from .. import lists
-        where.append("p.id IN (SELECT value FROM json_each(?))")
-        args.append(_ids(lists.member_ids(con, int(lst)) if str(lst).isdigit() else ()))
+        if not str(lst).isdigit() or not lists.exists(con, int(lst)):
+            where.append("0")
+        else:
+            op = "NOT IN" if list_out else "IN"
+            where.append(f"p.id {op} (SELECT value FROM json_each(?))")
+            args.append(_ids(lists.member_ids(con, int(lst))))
     if word.strip():
         from .. import people_query
         terms = people_query.normalize({"mentions": word.split()})["mentions"]

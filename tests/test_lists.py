@@ -107,3 +107,135 @@ def test_the_messages_behind_a_suggestion_show_the_words_around_it(con):
     assert older["mine"] is False and older["channel"] == "whatsapp" and older["snippet"]["word"] == "Vipássana"
     assert older["snippet"]["before"].startswith("…") and len(older["snippet"]["before"]) < 180
     assert lists.evidence(con, 404, 1) is None
+
+
+def test_normalize_address_handles_gmail_googlemail_mailto_and_other_domains():
+    assert lists.normalize_address("  Ana@Acme.Example  ") == "ana@acme.example"
+    assert lists.normalize_address("mailto:Beto@Lima.Example") == "beto@lima.example"
+    assert lists.normalize_address("MAILTO:Beto@Lima.Example?subject=Oi") == "beto@lima.example"
+    assert lists.normalize_address("Pessoa.Um+newsletter@Gmail.COM") == "pessoaum@gmail.com"
+    assert lists.normalize_address("mailto:p.e.s.s.o.a.um+tag123@GoogleMail.com") == "pessoaum@gmail.com"
+    # Non-Gmail domains keep dots and +tags after lowercasing.
+    assert lists.normalize_address("Carla.Dias+sub@Dias.Example") == "carla.dias+sub@dias.example"
+    for invalid in ("", "   ", None, "nao-e-email", "+sotag@gmail.com", "@acme.example"):
+        assert lists.normalize_address(invalid) is None
+
+
+def test_extract_addresses_from_csv_with_header_extra_columns_and_dedup():
+    csv_text = """email,name,created_at,active,notes
+"Ana@Acme.Example","Ana Souza",2026-01-10T12:00:00Z,true,"plano anual"
+Pessoa.Um+sub@gmail.com,Pessoa Um,2026-01-11T08:30:00Z,true,newsletter
+mailto:pessoaum@googlemail.com,Duplicado Gmail,2026-01-12T09:00:00Z,false,mesma conta
+"Beto Lima" <beto@lima.example>,Beto,2026-02-01,true,"também carla.dias+news@dias.example, ANA@acme.example"
+"""
+    assert lists.extract_addresses(csv_text) == [
+        "ana@acme.example",
+        "pessoaum@gmail.com",
+        "beto@lima.example",
+        "carla.dias+news@dias.example",
+    ]
+    assert lists.extract_addresses("sem arroba nenhuma") == []
+
+
+def test_import_counts_add_replace_membership_override_merge_and_deletion(con):
+    lst = lists.create(con, "Assinantes")["id"]
+    ana = pid_of(con, "pana000001")
+    beto = pid_of(con, "pbeto00001")
+    carla = pid_of(con, "pcarla0001")
+    davi = pid_of(con, "pdavi00001")
+    eva = pid_of(con, "peva000001")
+    gil = pid_of(con, "pgil000001")
+
+    csv_batch = (
+        "email,subscribed_at,tier\n"
+        "Ana@acme.example,2026-01-01,free\n"
+        "mailto:BETO@lima.example,2026-01-02,paid\n"
+        "ana@acme.example,2026-01-03,free\n"
+        "leitor1@blog.example,2026-01-04,free\n"
+        "leitor2@blog.example,2026-01-05,free\n"
+    )
+    r1 = lists.import_addresses(con, lst, csv_batch)
+    assert r1 == {
+        "read": 4, "new": 4, "already_there": 0, "people_matched": 2, "unmatched": 2,
+        "n_addresses": 4, "n_matched": 2, "n": 2,
+    }
+    assert lists.member_ids(con, lst) == {ana, beto}
+    info = lists.get(con, lst)
+    assert info["n"] == 2 and info["n_addresses"] == 4 and info["n_matched"] == 2
+    assert lists.lists_of(con, ana) == [{"id": lst, "name": "Assinantes", "member": True}]
+
+    # Export backup carries owner_list_addresses so imported addresses survive rebuilds/restores.
+    exported = backup.export(con)["tables"]
+    assert "owner_list_addresses" in exported and len(exported["owner_list_addresses"]["rows"]) == 4
+
+    # Add mode keeps existing addresses and counts duplicates vs new ones.
+    r2 = lists.import_addresses(con, lst, "beto@lima.example, carla@dias.example, leitor3@blog.example", mode="add")
+    assert r2["read"] == 3 and r2["new"] == 2 and r2["already_there"] == 1
+    assert r2["people_matched"] == 2 and r2["unmatched"] == 1 and r2["n_addresses"] == 6 and r2["n"] == 3
+    assert lists.member_ids(con, lst) == {ana, beto, carla}
+
+    # Owner's "taken out" (member=0) stays final and overrides an address match.
+    out_res = lists.set_member(con, lst, beto, False)
+    assert out_res["before"] is None
+    assert lists.member_ids(con, lst) == {ana, carla}
+    assert lists.get(con, lst)["n"] == 2
+    assert lists.lists_of(con, beto) == [{"id": lst, "name": "Assinantes", "member": False}]
+    # Undoing (member=None) restores address-based membership; setting False again keeps him out across re-imports.
+    lists.set_member(con, lst, beto, None)
+    assert beto in lists.member_ids(con, lst)
+    lists.set_member(con, lst, beto, False)
+    lists.import_addresses(con, lst, "beto@lima.example", mode="add")
+    assert beto not in lists.member_ids(con, lst)
+
+    # A merged person with a matching address on any identity (normalized Gmail too) matches,
+    # and someone who acquires an already-imported email on a later rebuild joins automatically.
+    con.execute("INSERT INTO identities VALUES (50, 'email', 'Eva.Nunes+revista@googlemail.com')")
+    con.execute("INSERT INTO person_identities VALUES (?, 50)", (eva,))
+    con.execute("INSERT INTO identities VALUES (51, 'email', 'leitor1@blog.example')")
+    con.execute("INSERT INTO person_identities VALUES (?, 51)", (gil,))
+    con.commit()
+    assert gil in lists.member_ids(con, lst)   # joined automatically when rebuild linked leitor1@blog.example
+    r3 = lists.import_addresses(con, lst, "evanunes@gmail.com", mode="add")
+    assert r3["people_matched"] == 1 and eva in lists.member_ids(con, lst)
+
+    # Replace mode replaces the stored addresses; empty text in replace mode removes all of them.
+    r4 = lists.import_addresses(con, lst, "davi@corvelo.example", mode="replace")
+    assert r4["read"] == 1 and r4["n_addresses"] == 1 and lists.member_ids(con, lst) == {davi}
+    r5 = lists.import_addresses(con, lst, "", mode="replace")
+    assert r5["read"] == 0 and r5["n_addresses"] == 0 and lists.member_ids(con, lst) == set()
+
+    # Invalid mode raises ValueError; unknown list returns None; deleting a list deletes its addresses.
+    with pytest.raises(ValueError):
+        lists.import_addresses(con, lst, "ana@acme.example", mode="invalid")
+    assert lists.import_addresses(con, 99999, "ana@acme.example") is None
+    lists.import_addresses(con, lst, "ana@acme.example, leitor1@blog.example", mode="replace")
+    assert con.execute("SELECT COUNT(*) FROM owner_list_addresses WHERE list_id = ?", (lst,)).fetchone()[0] == 2
+    assert lists.delete(con, lst) is True
+    assert con.execute("SELECT COUNT(*) FROM owner_list_addresses WHERE list_id = ?", (lst,)).fetchone()[0] == 0
+
+
+def test_people_list_with_list_out_returns_complement_within_other_filters(con):
+    from contacts.web import data
+
+    lst = lists.create(con, "Assinantes do blog")["id"]
+    lists.import_addresses(con, lst, "ana@acme.example\nbeto@lima.example\nsemcadastro@blog.example")
+    lists.set_member(con, lst, pid_of(con, "peva000001"), True)    # manual member without email
+    lists.set_member(con, lst, pid_of(con, "pbeto00001"), False)   # taken out overrides address match
+
+    all_total, all_rows = data.people_list(con, limit=100)
+    in_total, in_rows = data.people_list(con, lst=str(lst), list_out=False, limit=100)
+    out_total, out_rows = data.people_list(con, lst=str(lst), list_out=True, limit=100)
+    in_uids = {r["uid"] for r in in_rows}
+    out_uids = {r["uid"] for r in out_rows}
+    assert in_uids == {"pana000001", "peva000001"}
+    assert in_total == 2 and out_total == all_total - 2
+    assert not (in_uids & out_uids) and (in_uids | out_uids) == {r["uid"] for r in all_rows}
+
+    # Within another filter (channel='email'), list and list_out remain exact complements.
+    mail_total, mail_rows = data.people_list(con, channel="email", limit=100)
+    mail_in_n, mail_in = data.people_list(con, channel="email", lst=str(lst), list_out=False, limit=100)
+    mail_out_n, mail_out = data.people_list(con, channel="email", lst=str(lst), list_out=True, limit=100)
+    assert mail_in_n == 1 and {r["uid"] for r in mail_in} == {"pana000001"}
+    assert mail_out_n == mail_total - 1
+    assert {r["uid"] for r in mail_in} | {r["uid"] for r in mail_out} == {r["uid"] for r in mail_rows}
+    assert data.people_list(con, lst="9999", list_out=True)[0] == 0

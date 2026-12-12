@@ -115,6 +115,29 @@ function memberRow(p) {
   </li>`;
 }
 
+function listSubtitle(d) {
+  const people = tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista");
+  if (!d.n_addresses) return people;
+  return `${people} · ${tn(d.n_addresses, "{n} e-mail importado", "{n} e-mails importados")}`;
+}
+
+function importSummaryText(r) {
+  if (!r) return "";
+  if (!r.read) {
+    return r.mode === "replace"
+      ? t("Endereços importados removidos da lista.")
+      : t("Nenhum e-mail encontrado no texto.");
+  }
+  const addrs = tn(r.read, "{n} endereço", "{n} endereços");
+  const matched = tn(r.people_matched, "{n} pessoa encontrada", "{n} pessoas encontradas");
+  const unmatched = t("{n} sem ninguém na base", { n: num(r.unmatched) });
+  const main = t("{addrs}: {matched}, {unmatched}.", { addrs, matched, unmatched });
+  if (!r.already_there) return main;
+  const added = tn(r.new, "{n} novo", "{n} novos");
+  const kept = tn(r.already_there, "{n} já estava", "{n} já estavam");
+  return `${main} ${t("({added}, {kept})", { added, kept })}`;
+}
+
 async function one(el, id, ctx) {
   let d;
   let s = { total: 0, words: [], items: [] };
@@ -129,6 +152,12 @@ async function one(el, id, ctx) {
     throw err;
   }
   let editing = false;
+  let importing = false;
+  let importMode = "add";
+  let importBusy = false;
+  let importDraft = "";
+  let importFileName = "";
+  let importResult = null;
   let loadingSuggestions = true;
   const inFlight = new Set();   // answered, not yet saved: a refill must not bring them back
   const opened = new Map();     // uid -> the messages behind that suggestion, shown under it
@@ -139,9 +168,38 @@ async function one(el, id, ctx) {
     mount(el, html`<div class="page">
       <a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
       <div class="page-head"><div><h1>${d.name}</h1>
-        <p class="sub" id="list-count">${tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista")}</p></div>
-        <div class="actions"><button class="btn ghost sm" type="button" id="list-edit">${icon("edit")}${t("Editar")}</button>
-          <button class="btn ghost sm" type="button" id="list-delete">${icon("x")}${t("Apagar")}</button></div></div>
+        <p class="sub" id="list-count">${listSubtitle(d)}</p></div>
+        <div class="actions">
+          <button class="btn ghost sm ${importing ? "on" : ""}" type="button" id="list-import">${icon("at")}${t("Importar e-mails")}</button>
+          <button class="btn ghost sm ${editing ? "on" : ""}" type="button" id="list-edit">${icon("edit")}${t("Editar")}</button>
+          <button class="btn ghost sm" type="button" id="list-delete">${icon("x")}${t("Apagar")}</button>
+        </div></div>
+      ${importing ? html`<section class="card" id="import-panel">
+        <form id="import-form" class="import-form">
+          <div class="card-head">
+            <h2>${t("Importar e-mails")}</h2>
+            ${d.n_addresses ? html`<span class="hint">${tn(d.n_addresses, "{n} e-mail na lista ({matched} na base)", "{n} e-mails na lista ({matched} na base)", { matched: num(d.n_matched || 0) })}</span>` : ""}
+          </div>
+          <p class="tag-note">${t("Cole uma lista de e-mails ou escolha um arquivo .csv ou .txt (por exemplo, os assinantes exportados da sua newsletter). Quem tiver algum desses e-mails entra na lista.")}</p>
+          <textarea name="text" id="import-text" rows="5" placeholder="${t("Ex.: ana@exemplo.com, beto@exemplo.com ou as linhas de um CSV…")}"
+            aria-label="${t("E-mails para importar")}">${importDraft}</textarea>
+          <div class="import-controls">
+            <label class="btn sm import-file-label">
+              ${icon("upload")}<span id="import-file-name">${importFileName || t("Escolher .csv ou .txt")}</span>
+              <input type="file" id="import-file" accept=".csv,.txt,text/csv,text/plain">
+            </label>
+            <div class="seg" role="group" aria-label="${t("Modo de importação")}">
+              <button type="button" class="${importMode === "add" ? "on" : ""}" data-import-mode="add" aria-pressed="${importMode === "add"}">${t("Acrescentar")}</button>
+              <button type="button" class="${importMode === "replace" ? "on" : ""}" data-import-mode="replace" aria-pressed="${importMode === "replace"}">${t("Substituir todos")}</button>
+            </div>
+            <span class="row import-submit-row">
+              <button class="btn primary sm" type="submit" id="import-submit" ${importBusy ? "disabled" : ""}>${t("Importar")}</button>
+              <button class="btn sm" type="button" id="list-import-cancel">${t("Fechar")}</button>
+            </span>
+          </div>
+          ${importResult ? html`<p class="import-result" id="import-result" role="status">${importSummaryText(importResult)}</p>` : ""}
+        </form>
+      </section>` : ""}
       ${editing ? html`<section class="card"><form id="list-form" class="list-form">
         <label class="field">${t("Nome")}<input type="text" name="name" maxlength="60" required value="${d.name}" autocomplete="off"></label>
         <label class="field">${t("Palavras que ajudam a achar")}<input type="text" name="words" maxlength="400" value="${d.words.join(", ")}"
@@ -183,7 +241,7 @@ async function one(el, id, ctx) {
       ${d.rows.length ? html`<ul class="list-plain members">${d.rows.map(memberRow)}</ul>`
         : html`<p class="muted small">${t("Ninguém ainda: responda as sugestões ou adicione pelo nome.")}</p>`}`);
     const count = $("#list-count", el);
-    if (count) count.textContent = tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista");
+    if (count) count.textContent = listSubtitle(d);
   }
 
   async function loadSuggestions() {
@@ -293,8 +351,35 @@ async function one(el, id, ctx) {
 
   el.addEventListener("input", (e) => {
     if (e.target.id === "add-q") search(e.target.value);
+    else if (e.target.id === "import-text") importDraft = e.target.value;
+  });
+  el.addEventListener("change", (e) => {
+    if (e.target.id !== "import-file") return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      importDraft = String(reader.result || "");
+      importFileName = file.name;
+      const area = $("#import-text", el);
+      if (area) area.value = importDraft;
+      const label = $("#import-file-name", el);
+      if (label) label.textContent = importFileName;
+    };
+    reader.onerror = () => toast(t("Não consegui ler o arquivo."), "bad");
+    reader.readAsText(file);
   });
   el.addEventListener("click", async (e) => {
+    const modeBtn = e.target.closest("[data-import-mode]");
+    if (modeBtn) {
+      importMode = modeBtn.dataset.importMode;
+      el.querySelectorAll("[data-import-mode]").forEach((b) => {
+        const on = b.dataset.importMode === importMode;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+      return;
+    }
     const evBtn = e.target.closest("[data-evidence]");
     if (evBtn) return toggleEvidence(evBtn.dataset.evidence);
     const yes = e.target.closest("[data-yes]");
@@ -322,7 +407,21 @@ async function one(el, id, ctx) {
       try { await say(out.dataset.out, false, r?.name); } catch (err) { toast(err.message, "bad"); await reloadList(); }
       return;
     }
-    if (e.target.closest("#list-edit")) { editing = !editing; draw(); $("#list-form input", el)?.focus(); return; }
+    if (e.target.closest("#list-import")) {
+      importing = !importing;
+      if (importing) editing = false;
+      draw();
+      if (importing) $("#import-text", el)?.focus();
+      return;
+    }
+    if (e.target.closest("#list-import-cancel")) { importing = false; draw(); return; }
+    if (e.target.closest("#list-edit")) {
+      editing = !editing;
+      if (editing) importing = false;
+      draw();
+      if (editing) $("#list-form input", el)?.focus();
+      return;
+    }
     if (e.target.closest("#list-edit-cancel")) { editing = false; draw(); return; }
     if (e.target.closest("#list-delete")) {
       if (!window.confirm(t("Apagar a lista “{name}”? As pessoas continuam no sistema; só a lista some.", { name: d.name }))) return;
@@ -340,6 +439,35 @@ async function one(el, id, ctx) {
     }
   });
   el.addEventListener("submit", async (e) => {
+    const importForm = e.target.closest("#import-form");
+    if (importForm) {
+      e.preventDefault();
+      if (importBusy) return;
+      importDraft = importForm.elements.text.value;
+      importBusy = true;
+      const btn = $("#import-submit", el);
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api.post(`/api/lists/${id}/addresses`, { text: importDraft, mode: importMode });
+        importResult = { ...r, mode: importMode };
+        if (r.read > 0 || importMode === "replace") {
+          importDraft = "";
+          importFileName = "";
+        }
+        d.n = r.n;
+        d.n_addresses = r.n_addresses;
+        d.n_matched = r.n_matched;
+        importBusy = false;
+        draw();
+        await Promise.all([reloadList(), loadSuggestions()]);
+        if (el.isConnected) draw();
+      } catch (err) {
+        importBusy = false;
+        if (btn) btn.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
     const form = e.target.closest("#list-form");
     if (!form) return;
     e.preventDefault();

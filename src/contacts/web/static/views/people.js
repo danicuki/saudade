@@ -307,6 +307,7 @@ function listParams(state) {
     lang: state.lang,
     word: state.word,
     list: state.list,
+    list_out: state.list && state.list_out ? "1" : "",
     sort: state.sort === "rank" ? "" : state.sort,
     dir: state.dir,
     page: state.page > 1 ? state.page : "",
@@ -341,6 +342,7 @@ export async function render(el, _params, ctx) {
     lang: q.get("lang") || "",
     word: q.get("word") || "",
     list: q.get("list") || "",
+    list_out: q.get("list") && q.get("list_out") === "1" ? "1" : "",
     sort: q.get("sort") || "rank",
     dir: q.get("dir") || "",
     page: Number(q.get("page") || 1),
@@ -359,6 +361,7 @@ export async function render(el, _params, ctx) {
     list: {},
   };
   let moreOpen = false;
+  let listModeOut = Boolean(state.list_out);
 
   mount(el, html`<div class="page">
     <div class="page-head"><div><h1>${t("Pessoas")}</h1><p class="sub" id="count">&nbsp;</p></div>
@@ -376,7 +379,16 @@ export async function render(el, _params, ctx) {
         <label class="field">${t("E-mail")}<select id="email" aria-label="${t("E-mail")}">${options([["", t("Qualquer e-mail")], ...statuses], state.email)}</select></label>
         ${layers.length ? html`<label class="field">${t("Conversa")}<select id="layer" aria-label="${t("Conversa")}">${options([["", t("Qualquer conversa")], ...layers], state.layer)}</select></label>` : ""}
         ${langs.length ? html`<label class="field">${t("Língua")}<select id="lang" aria-label="${t("Língua em que vocês conversam")}">${options([["", t("Qualquer língua")], ...langs], state.lang)}</select></label>` : ""}
-        <label class="field" id="list-field" hidden>${t("Lista")}<select id="list" aria-label="${t("Uma das suas listas")}"></select></label>
+        <div class="field list-filter-field" id="list-field" hidden>
+          <label for="list">${t("Lista")}</label>
+          <div class="list-filter-row">
+            <select id="list" aria-label="${t("Uma das suas listas")}"></select>
+            <div class="seg list-mode-seg" role="group" aria-label="${t("Filtro da lista")}">
+              <button type="button" id="list-in" data-list-mode="in" class="${!listModeOut ? "on" : ""}" aria-pressed="${!listModeOut}">${t("Na lista")}</button>
+              <button type="button" id="list-out" data-list-mode="out" class="${listModeOut ? "on" : ""}" aria-pressed="${listModeOut}">${t("Fora da lista")}</button>
+            </div>
+          </div>
+        </div>
         <label class="field">${t("Citou nas conversas")}<input type="search" id="word" value="${state.word}" placeholder="${t("Ex.: vipassana")}" autocomplete="off"
           aria-label="${t("Palavras ditas nas conversas com você")}" title="${t("Quem escreveu estas palavras nas conversas com você (todas elas; acentos não importam)")}"></label>
       </div>
@@ -417,8 +429,16 @@ export async function render(el, _params, ctx) {
       ["layer", t("Conversa"), state.layer],
       ["lang", t("Língua"), state.lang],
       ["word", t("Citou"), state.word],
-      ["list", t("Lista"), state.list],
+      ["list", state.list_out ? t("Fora da lista") : t("Lista"), state.list],
     ].filter(([, , v]) => Boolean(v));
+    const inBtn = $("#list-in", el);
+    const outBtn = $("#list-out", el);
+    if (inBtn && outBtn) {
+      inBtn.classList.toggle("on", !listModeOut);
+      inBtn.setAttribute("aria-pressed", String(!listModeOut));
+      outBtn.classList.toggle("on", listModeOut);
+      outBtn.setAttribute("aria-pressed", String(listModeOut));
+    }
     const moreBtn = $("#more-filters", el);
     const moreLabel = $("#more-filters-label", el);
     if (moreLabel) moreLabel.textContent = secondary.length ? t("Mais filtros · {n}", { n: num(secondary.length) }) : t("Mais filtros");
@@ -480,7 +500,7 @@ export async function render(el, _params, ctx) {
     const p = activeDrawerUid() || hashQuery().get("p") || "";
     setHashQuery("/pessoas", { ...listParams(state), p });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const data = await api.get("/api/people", { ...state, dir, size: SIZE });
+    const data = await api.get("/api/people", { ...state, list_out: state.list && state.list_out ? "1" : "", dir, size: SIZE });
     if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
     rows = data.rows;
     total = data.total;
@@ -497,6 +517,9 @@ export async function render(el, _params, ctx) {
       if (!r.count) return;
       const byUid = new Map(r.updated.map((u) => [u.uid, u]));
       const gone = new Set();
+      if (payload.action === "list" && state.list && state.list_out && String(payload.value) === String(state.list)) {
+        for (const u of r.updated) gone.add(u.uid);
+      }
       for (const item of payload.action === "list" ? [] : rows) {
         const u = byUid.get(item.uid);
         if (!u) continue;
@@ -576,9 +599,15 @@ export async function render(el, _params, ctx) {
     $("#list-field", el).hidden = false;
     drawFilterControls();
   }).catch(() => {});
-  for (const id of ["role", "channel", "email", "layer", "lang", "list"]) {
+  for (const id of ["role", "channel", "email", "layer", "lang"]) {
     $(`#${id}`, el)?.addEventListener("change", (e) => { state[id] = e.target.value; reload(); });
   }
+  $("#list", el)?.addEventListener("change", (e) => {
+    state.list = e.target.value;
+    state.list_out = state.list && listModeOut ? "1" : "";
+    if (!state.list) listModeOut = false;
+    reload();
+  });
   bindPager(el, {
     getPage: () => state.page,
     getTotal: () => total,
@@ -587,6 +616,18 @@ export async function render(el, _params, ctx) {
   });
 
   el.addEventListener("click", (e) => {
+    const modeBtn = e.target.closest("[data-list-mode]");
+    if (modeBtn) {
+      listModeOut = modeBtn.dataset.listMode === "out";
+      const nextOut = state.list && listModeOut ? "1" : "";
+      if (nextOut !== state.list_out) {
+        state.list_out = nextOut;
+        reload();
+      } else {
+        drawFilterControls();
+      }
+      return;
+    }
     const viewBtn = e.target.closest("[data-view]");
     if (viewBtn) {
       const v = viewBtn.dataset.view;
@@ -610,13 +651,15 @@ export async function render(el, _params, ctx) {
     if (drop) {
       const k = drop.dataset.dropFilter;
       state[k] = "";
+      if (k === "list") { state.list_out = ""; listModeOut = false; }
       const sel = $(`#${k}`, el);
       if (sel) sel.value = "";
       reload();
       return;
     }
     if (e.target.closest("#clear")) {
-      Object.assign(state, { q: "", view: "", circle: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", sort: "rank", dir: "", page: 1 });
+      Object.assign(state, { q: "", view: "", circle: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
+      listModeOut = false;
       for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) { const f = $(`#${id}`, el); if (f) f.value = ""; }
       reload();
       return;

@@ -889,14 +889,14 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   const putInList = async (listId, member, name) => {
     const r = await api.post(`/api/lists/${listId}/member`, { uid, member });
     const l = (d.web.lists || []).find((x) => x.id === listId);
-    if (l) l.member = member;
+    if (l) l.member = r.in_list ?? member;
     drawLists();
     toast(member ? t("Na lista “{name}”.", { name }) : t("Fora da lista “{name}”.", { name }), "", {
       label: t("Desfazer"),
       run: async () => {
         try {
-          await api.post(`/api/lists/${listId}/member`, { uid, member: r.before });
-          if (l) l.member = r.before;
+          const back = await api.post(`/api/lists/${listId}/member`, { uid, member: r.before });
+          if (l) l.member = back.in_list ?? r.before;
           drawLists();
         } catch (err) { toast(err.message, "bad"); }
       },

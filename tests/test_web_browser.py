@@ -2923,3 +2923,79 @@ def test_people_pager_first_last_and_page_jump(app):
     assert browser.run("document.querySelector('#page-input').value") == "1"
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
+
+def test_list_email_import_and_people_not_in_list_filter(app):
+    """Import subscriber emails into a list on its page (showing counts and quiet imported-email
+    count), then filter People by 'Na lista' and 'Fora da lista' (list_out=1 in URL)."""
+    from contacts import db
+
+    browser, _, _ = app
+    con = db.connect()
+    sample = con.execute(
+        "SELECT p.uid, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+        " GROUP BY p.id ORDER BY p.id LIMIT 3"
+    ).fetchall()
+    con.close()
+    assert len(sample) == 3
+    member_uids = {u for u, _ in sample}
+    csv_text = "email,plan\n" + "\n".join(f"{addr},free" for _, addr in sample) + "\nassinante.fora1@blog.example,paid\nassinante.fora2@blog.example,free\n"
+
+    total_all = api(browser, "/api/people?size=1")["total"]
+    made = api(browser, "/api/lists", {"name": "Assinantes do blog"})
+    lid = made["id"]
+    try:
+        show(browser, f"#/listas/{lid}", "document.querySelector('#list-import')")
+        browser.run("window.__errors = []")
+        click(browser, "#list-import")
+        browser.wait("document.querySelector('#import-file')")
+        # Choose a .csv file: FileReader loads its text into #import-text in the browser.
+        browser.run(f"""(() => {{
+            const dt = new DataTransfer();
+            dt.items.add(new File([{json.dumps(csv_text)}], 'assinantes.csv', {{ type: 'text/csv' }}));
+            const input = document.querySelector('#import-file');
+            input.files = dt.files;
+            input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+        browser.wait("document.querySelector('#import-file-name')?.textContent === 'assinantes.csv'"
+                     " && document.querySelector('#import-text')?.value.includes('assinante.fora1@blog.example')")
+        click(browser, "#import-submit")
+        browser.wait("document.querySelector('#import-result') && document.querySelectorAll('.members li').length === 3")
+        summary = browser.run("document.querySelector('#import-result').textContent")
+        assert "5 endereços" in summary and "3 pessoas encontradas" in summary and "2 sem ninguém na base" in summary
+        assert "5 e-mails importados" in browser.run("document.querySelector('#list-count').textContent")
+
+        # Filter People by this list ("Na lista") and then switch to "Fora da lista" (list_out=1).
+        show(browser, "#/pessoas", "document.querySelector('#more-filters') && document.querySelectorAll('#list option').length > 1")
+        click(browser, "#more-filters")
+        browser.wait("!document.querySelector('#more-filters-panel').hidden")
+        browser.run(f"""(() => {{
+            const sel = document.querySelector('#list');
+            sel.value = {json.dumps(str(lid))};
+            sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+        browser.wait(f"location.hash.includes('list={lid}') && document.querySelector('#count')?.textContent === '3 pessoas'")
+        shown_in = set(browser.run("[...document.querySelectorAll('table.data tbody tr[data-uid]')].map(r => r.dataset.uid)"))
+        assert shown_in == member_uids
+
+        click(browser, "#list-out")
+        want_out = total_all - 3
+        browser.wait(f"location.hash.includes('list_out=1') && document.querySelector('#count')?.textContent === '{want_out} pessoas'")
+        chip_text = browser.run("document.querySelector('.active-filter-chip[data-drop-filter=\"list\"]').textContent")
+        assert "Fora da lista" in chip_text and "Assinantes do blog" in chip_text
+        shown_out = browser.run("[...document.querySelectorAll('table.data tbody tr[data-uid]')].map(r => r.dataset.uid)")
+        assert not (set(shown_out) & member_uids)
+
+        # Batch action on "Fora da lista": putting a person into this list removes them from the filtered view in place.
+        picked_uid = shown_out[0]
+        click(browser, f'input.row-check[data-check="{picked_uid}"]')
+        browser.wait("document.querySelector('[data-batch-list]')")
+        click(browser, "[data-batch-list]")
+        browser.wait(f"document.querySelector('[data-pick-list=\"{lid}\"]')")
+        click(browser, f'[data-pick-list="{lid}"]')
+        browser.wait(f"document.querySelector('#count')?.textContent === '{want_out - 1} pessoas'")
+        assert not browser.run(f"!!document.querySelector('table.data tbody tr[data-uid=\"{picked_uid}\"]')")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, f"/api/lists/{lid}/delete", {})

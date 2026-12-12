@@ -80,5 +80,46 @@
     "one": "and {n} more message, older",
     "other": "and {n} more messages, older"
   },
-  "ver as mensagens": "see the messages"
+  "ver as mensagens": "see the messages",
+  "Modo inválido: use acrescentar ou substituir.": "Invalid mode: use add or replace.",
+  "Envie o texto com os e-mails.": "Send the text with the email addresses.",
+  "Importar e-mails": "Import emails",
+  "{n} e-mail importado|{n} e-mails importados": {
+    "one": "{n} imported email",
+    "other": "{n} imported emails"
+  },
+  "{n} e-mail na lista ({matched} na base)|{n} e-mails na lista ({matched} na base)": {
+    "one": "{n} email on the list ({matched} in database)",
+    "other": "{n} emails on the list ({matched} in database)"
+  },
+  "Cole uma lista de e-mails ou escolha um arquivo .csv ou .txt (por exemplo, os assinantes exportados da sua newsletter). Quem tiver algum desses e-mails entra na lista.": "Paste a list of email addresses or choose a .csv or .txt file (for example, subscribers exported from your newsletter). Anyone with one of those emails joins the list.",
+  "Ex.: ana@exemplo.com, beto@exemplo.com ou as linhas de um CSV…": "E.g.: ana@example.com, beto@example.com, or lines from a CSV…",
+  "E-mails para importar": "Emails to import",
+  "Escolher .csv ou .txt": "Choose .csv or .txt",
+  "Não consegui ler o arquivo.": "Couldn't read the file.",
+  "Modo de importação": "Import mode",
+  "Acrescentar": "Add",
+  "Substituir todos": "Replace all",
+  "Importar": "Import",
+  "Endereços importados removidos da lista.": "Imported addresses removed from the list.",
+  "Nenhum e-mail encontrado no texto.": "No email addresses found in the text.",
+  "{n} endereço|{n} endereços": {
+    "one": "{n} address",
+    "other": "{n} addresses"
+  },
+  "{n} pessoa encontrada|{n} pessoas encontradas": {
+    "one": "{n} person found",
+    "other": "{n} people found"
+  },
+  "{n} sem ninguém na base": "{n} matching nobody in the database",
+  "{addrs}: {matched}, {unmatched}.": "{addrs}: {matched}, {unmatched}.",
+  "{n} novo|{n} novos": {
+    "one": "{n} new",
+    "other": "{n} new"
+  },
+  "{n} já estava|{n} já estavam": {
+    "one": "{n} already there",
+    "other": "{n} already there"
+  },
+  "({added}, {kept})": "({added}, {kept})"
 }

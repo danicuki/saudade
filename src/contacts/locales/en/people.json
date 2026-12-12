@@ -666,5 +666,7 @@
   "página {page} de {pages}": "page {page} of {pages}",
   "Próxima página": "Next page",
   "Última página": "Last page",
-  "Última": "Last"
+  "Última": "Last",
+  "Filtro da lista": "List filter",
+  "Fora da lista": "Not on the list"
 }
