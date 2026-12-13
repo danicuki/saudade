@@ -447,11 +447,11 @@
     "other": "Namesakes · {groups} ({n} pairs)"
   },
   "Homônimos · {groups}": "Namesakes · {groups}",
-  "os pares mais prováveis numa lista, para confirmar de uma vez": "the most likely pairs in one list, to confirm at once",
+  "os pares em que o sistema está quase certo, numa lista para confirmar de uma vez": "the pairs the system is almost sure about, in one list to confirm at once",
   "Em lote · {n}": "In bulk · {n}",
-  "Nenhum par muito provável esperando.": "No very likely pair waiting.",
+  "Nenhum par em que o sistema esteja quase certo.": "No pair the system is almost sure about.",
   "Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez.": "Pairs the system is almost sure about appear here for you to confirm at once.",
-  "{shown} de {total} pares muito prováveis, do mais provável para o menos. Todos começam marcados como a mesma pessoa: mude só os que estiverem errados e grave.": "{shown} of {total} very likely pairs, most likely first. All start marked as the same person: change only the wrong ones and save.",
+  "{shown} de {total} pares em que o sistema está quase certo, os mais certos primeiro. Cada um começa com a resposta do sistema: mude só os que estiverem errados e grave.": "{shown} of {total} pairs the system is almost sure about, surest first. Each starts with the system's answer: change only the wrong ones and save.",
   "decisão": "decision",
   "Mesma": "Same",
   "Diferentes": "Different",
@@ -466,7 +466,7 @@
     "other": "{n} as different people"
   },
   "Carregando os próximos…": "Loading the next ones…",
-  "Carregando os pares mais prováveis…": "Loading the most likely pairs…",
+  "Carregando os pares em lote…": "Loading the pairs in bulk…",
   "<strong>{today}</strong> decidido hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "<strong>{today}</strong> decididos hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "atalhos de teclado": "keyboard shortcuts",

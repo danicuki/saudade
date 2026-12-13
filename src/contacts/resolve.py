@@ -1504,16 +1504,22 @@ def queue_count(con, include_unlikely: bool = False, include_distant: bool | Non
                             include_distant=include_distant))
 
 
-LIKELY_BATCH = 0.85   # pairs at least this likely are offered as a list, to confirm many at once
+LIKELY_BATCH = 0.75     # pairs at least this likely are offered in a list, marked "same person"
+UNLIKELY_BATCH = 0.15   # and pairs at most this likely, marked "different people"
 
 
 def likely_pairs(con, limit: int = 30, include_distant: bool | None = None) -> tuple[list[dict], int]:
-    """The queue's most likely pairs, most likely first, for confirming in bulk ("Em lote"):
-    (the first `limit`, how many there are). Pairs that carry what one person has only one of,
-    or that would join one side to two people, are left to be seen one at a time."""
+    """The queue's surest pairs, surest first, for deciding in bulk ("Em lote"): (the first
+    `limit`, how many there are). Each item carries `start`, the answer its row starts with:
+    "same" from LIKELY_BATCH up, "diff" from UNLIKELY_BATCH down. Pairs that carry what one
+    person has only one of, or that would join one side to two people, are left to be seen
+    one at a time."""
     items = [c for c in _queue_items(con, include_distant=include_distant)
-             if c["p"] >= LIKELY_BATCH and not c["features"].get("conflict") and not c["features"].get("ambiguous")]
-    items.sort(key=lambda c: -c["p"])
+             if (c["p"] >= LIKELY_BATCH or c["p"] <= UNLIKELY_BATCH)
+             and not c["features"].get("conflict") and not c["features"].get("ambiguous")]
+    for c in items:
+        c["start"] = "same" if c["p"] >= LIKELY_BATCH else "diff"
+    items.sort(key=lambda c: -abs(c["p"] - 0.5))
     return items[:limit], len(items)
 
 

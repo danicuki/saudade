@@ -206,37 +206,45 @@ def test_homonym_piles_mode_sorts_and_saves_with_undo(app):
     assert errors == []
 
 
-def test_likely_pairs_are_confirmed_in_bulk_with_exceptions_and_undo(app):
+def test_sure_pairs_are_decided_in_bulk_with_exceptions_and_undo(app):
     from contacts import db
 
     browser, _, _ = app
     likely = api(browser, "/api/review/likely?limit=30")
-    assert likely["total"] >= 3 and all(it["p"] >= 0.85 for it in likely["items"])
-    assert [it["p"] for it in likely["items"]] == sorted((it["p"] for it in likely["items"]), reverse=True)
-    show(browser, "#/", "document.querySelector('#view .page')")
-    # The URL opens the mode; every row starts as "same person".
-    show(browser, "#/revisar/duplicatas?modo=lote", "document.querySelector('.likely-row')")
     rows = likely["items"]
+    assert likely["total"] >= 3
+    assert [abs(it["p"] - 0.5) for it in rows] == sorted((abs(it["p"] - 0.5) for it in rows), reverse=True)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    # The URL opens the mode; every row starts with the system's answer.
+    show(browser, "#/revisar/duplicatas?modo=lote", "document.querySelector('.likely-row')")
     assert browser.run("document.querySelectorAll('.likely-row').length") == len(rows)
     assert browser.run("document.querySelector('[data-mode=\"lote\"]').getAttribute('aria-pressed')") == "true"
-    first, second = rows[0]["id"], rows[1]["id"]
-    # The owner flips one to "different", skips another, and saves the page.
-    click(browser, f'[data-likely-id="{first}"][data-likely="diff"]')
-    browser.wait("document.querySelector('.likely-row.is-diff')")
-    click(browser, f'[data-likely-id="{second}"][data-likely="skip"]')
+    for it in rows:
+        on = browser.run(f"document.querySelector('[data-likely-id=\"{it['id']}\"][aria-pressed=\"true\"]').dataset.likely")
+        assert on == it["start"]
+    first, second = rows[0], rows[1]
+    flipped = "diff" if first["start"] == "same" else "same"
+    # The owner flips one, skips another, and saves the page.
+    click(browser, f'[data-likely-id="{first["id"]}"][data-likely="{flipped}"]')
+    browser.wait(f"document.querySelector('[data-likely-id=\"{first['id']}\"][data-likely=\"{flipped}\"]').getAttribute('aria-pressed') === 'true'")
+    click(browser, f'[data-likely-id="{second["id"]}"][data-likely="skip"]')
     browser.wait("document.querySelector('.likely-row.is-skip')")
-    n_same = len(rows) - 2
-    assert f"({n_same} mesma pessoa, 1 diferentes)" in browser.run("document.querySelector('[data-likely-save]').textContent")
+    want = {it["id"]: it["start"] for it in rows[2:]}
+    want[first["id"]] = flipped
+    n_same = sum(1 for v in want.values() if v == "same")
+    label = browser.run("document.querySelector('[data-likely-save]').textContent")
+    assert f"({n_same} mesma pessoa, {len(want) - n_same} diferentes)" in label
     click(browser, "[data-likely-save]")
-    browser.wait("document.querySelector('#toast.show button') !== null && document.querySelector('.likely-row, #body .empty')")
+    gone = f"!document.querySelector('[data-likely-id=\"{first['id']}\"]')"
+    browser.wait(f"document.querySelector('#toast.show button') !== null && document.querySelector('.likely-row, #body .empty') && {gone}")
     con = db.connect()
     status = lambda cid: con.execute("SELECT status FROM match_candidates WHERE id = ?", (cid,)).fetchone()[0]  # noqa: E731
-    assert status(first) == "rejected" and status(second) == "pending"
-    assert all(status(it["id"]) == "confirmed" for it in rows[2:])
+    assert status(second["id"]) == "pending"
+    assert all(status(cid) == ("confirmed" if v == "same" else "rejected") for cid, v in want.items())
     # Undo gives every pair of the page its earlier state back.
     click(browser, "#toast button")
-    browser.wait(f"document.querySelectorAll('.likely-row').length === {len(rows)}")
-    assert status(first) == "pending" and all(status(it["id"]) == "pending" for it in rows[2:])
+    browser.wait(f"document.querySelector('[data-likely-id=\"{first['id']}\"]') && document.querySelectorAll('.likely-row').length === {len(rows)}")
+    assert all(status(cid) == "pending" for cid in want)
     con.close()
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []

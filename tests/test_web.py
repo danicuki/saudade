@@ -585,7 +585,8 @@ def test_identity_match_decision(base):
 def test_likely_pairs_list_and_bulk_decisions(base):
     likely = get(base, "/api/review/likely?limit=5")
     assert likely["available"] and likely["total"] >= len(likely["items"]) > 0
-    assert all(it["p"] >= 0.85 for it in likely["items"])
+    assert all((it["p"] >= 0.75 and it["start"] == "same") or (it["p"] <= 0.15 and it["start"] == "diff")
+               for it in likely["items"])
     assert get(base, "/api/review/matches?limit=1")["likely"] == likely["total"]
     # Nothing, too much, or a malformed item is refused before anything is written.
     assert call(base, "/api/review/matches/batch", {"decisions": []})[0] == 400

@@ -149,7 +149,7 @@ async function matches(body, query = {}) {
     if (!sg && !hg && !lk && mode === "pares") return "";
     return html`<div class="row review-modes" role="group" aria-label="${t("modo de revisão")}">
       <button type="button" class="btn sm ${mode === "pares" ? "on" : ""}" data-mode="pares" aria-pressed="${mode === "pares"}">${t("Pares · {n}", { n: num(data.pending) })}</button>
-      ${lk > 0 || mode === "lote" ? html`<button type="button" class="btn sm ${mode === "lote" ? "on" : ""}" data-mode="lote" aria-pressed="${mode === "lote"}" title="${t("os pares mais prováveis numa lista, para confirmar de uma vez")}">${t("Em lote · {n}", { n: num(Math.max(0, lk)) })}</button>` : ""}
+      ${lk > 0 || mode === "lote" ? html`<button type="button" class="btn sm ${mode === "lote" ? "on" : ""}" data-mode="lote" aria-pressed="${mode === "lote"}" title="${t("os pares em que o sistema está quase certo, numa lista para confirmar de uma vez")}">${t("Em lote · {n}", { n: num(Math.max(0, lk)) })}</button>` : ""}
       ${sg > 0 || mode === "estrelas" ? html`<button type="button" class="btn sm ${mode === "estrelas" ? "on" : ""}" data-mode="estrelas" aria-pressed="${mode === "estrelas"}">${sp > 0
         ? tn(sp, "Quem é esta? · {groups} ({n} par)", "Quem é esta? · {groups} ({n} pares)", { groups: num(Math.max(0, sg)) })
         : t("Quem é esta? · {groups}", { groups: num(Math.max(0, sg)) })}</button>` : ""}
@@ -371,12 +371,13 @@ async function matches(body, query = {}) {
     fillGlances(body, grp.profiles.map((p) => p.uid));
   }
 
-  // "Em lote": the most likely pairs in a list, each already marked "same"; the owner flips the
-  // few that are wrong and saves the page at once.
+  // "Em lote": the surest pairs in a list, each already marked with the system's answer (very
+  // likely: same person; very unlikely: different people); the owner flips the few that are
+  // wrong and saves the page at once.
   function likelyLine(sd) {
     const cards = sd.cards || [];
-    const where = [...new Set([...cards.map((c) => SOURCE_LABEL[c.origin] || c.origin),
-      ...(sd.identities || []).map((i) => CHANNEL_LABEL[i.kind] || i.kind)])].slice(0, 4).join(", ");
+    const keys = new Set([...cards.map((c) => c.origin), ...(sd.identities || []).map((i) => i.kind)]);
+    const where = [...new Set([...keys].map((k) => SOURCE_LABEL[k] || CHANNEL_LABEL[k] || k))].slice(0, 4).join(", ");
     const job = cards.find((c) => c.org || c.title);
     const [from, to] = [(sd.first || "").slice(0, 4), (sd.last || "").slice(0, 4)];
     const years = !from ? t("sem conversa") : from === to || !to ? from : `${from}–${to}`;
@@ -391,7 +392,7 @@ async function matches(body, query = {}) {
     const items = likelyData?.items || [];
     if (!items.length) {
       mount(body, html`<div class="stack">${applyBar(data.waiting)}${sessionBar(false)}${modeBar()}
-        ${empty(t("Nenhum par muito provável esperando."), t("Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez."))}</div>`);
+        ${empty(t("Nenhum par em que o sistema esteja quase certo."), t("Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez."))}</div>`);
       return;
     }
     const count = (what) => items.filter((it) => likelyChoice.get(it.id) === what).length;
@@ -401,7 +402,7 @@ async function matches(body, query = {}) {
       ${applyBar(data.waiting)}
       ${sessionBar(false)}
       ${modeBar()}
-      <p class="muted">${t("{shown} de {total} pares muito prováveis, do mais provável para o menos. Todos começam marcados como a mesma pessoa: mude só os que estiverem errados e grave.", { shown: num(items.length), total: num(likelyData.total) })}</p>
+      <p class="muted">${t("{shown} de {total} pares em que o sistema está quase certo, os mais certos primeiro. Cada um começa com a resposta do sistema: mude só os que estiverem errados e grave.", { shown: num(items.length), total: num(likelyData.total) })}</p>
       <ol class="likely-list">${items.map((it) => html`<li class="likely-row ${likelyChoice.get(it.id) === "diff" ? "is-diff" : likelyChoice.get(it.id) === "skip" ? "is-skip" : ""}">
         ${likelyLine(it.a)}
         <div class="likely-p num" title="${t("chance de ser a mesma")}">${pct(it.p)}</div>
@@ -418,7 +419,7 @@ async function matches(body, query = {}) {
 
   async function loadLikely() {
     likelyData = await api.get("/api/review/likely", { limit: 30 });
-    likelyChoice = new Map(likelyData.items.map((it) => [it.id, "same"]));
+    likelyChoice = new Map(likelyData.items.map((it) => [it.id, it.start === "diff" ? "diff" : "same"]));
   }
 
   async function decideLikely() {
@@ -470,7 +471,7 @@ async function matches(body, query = {}) {
       hi = 0;
       initPiles(homData.items[0]);
     } else if (mode === "lote" && !likelyData) {
-      mount(body, html`<div class="loading">${t("Carregando os pares mais prováveis…")}</div>`);
+      mount(body, html`<div class="loading">${t("Carregando os pares em lote…")}</div>`);
       await loadLikely();
     } else if (mode === "pares" && stalePairs) {
       mount(body, html`<div class="loading">${t("Atualizando pares…")}</div>`);

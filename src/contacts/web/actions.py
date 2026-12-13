@@ -821,7 +821,8 @@ def matches(con, limit: int = 20, par: int | None = None) -> dict:
 
 
 def likely(con, limit: int = 30) -> dict:
-    """The most likely pending pairs, as a list to confirm many at once, each side small."""
+    """The surest pending pairs (very likely or very unlikely), as a list to decide many at
+    once, each side small and each row with the answer it starts with (`start`)."""
     resolve = need("resolve", "likely_pairs", "decide")
     items, total = resolve.likely_pairs(con, limit)
     picked = _picked_photos(con, [item[s]["person_id"] for item in items for s in ("a", "b")])
