@@ -289,6 +289,47 @@ def test_judge_is_local_resumable_and_moves_status(base, monkeypatch):
         resolve.judge("gemma4:31b-cloud", con=con)
 
 
+def test_judge_also_reads_decided_pairs_by_their_identities_and_keeps_the_verdicts(monkeypatch):
+    """The calibration learns from the owner's verdicts: the judge reads decided pairs too, by
+    their two identities (a confirmed pair is one person now), and never changes the verdict."""
+    from contacts import evaluate
+
+    b = Base()
+    b.person(3, "eu@x.com", mail=True, me=True)
+    b.person(1, "ana.souza@acme.com.br", mail=True)
+    b.person(2, "+5511987654321", cards=[{"origin": "whatsapp", "nickname": "Ana Souza"}])
+    b.mail("ana.souza@acme.com.br", "Ana Souza", ["eu@x.com"])
+    b.person(4, "bruno.lima@acme.com.br", mail=True)
+    b.person(5, "+5511912345678", cards=[{"origin": "whatsapp", "nickname": "Bruno Lima"}])
+    b.mail("bruno.lima@acme.com.br", "Bruno Lima", ["eu@x.com"])
+    b.con.commit()
+    resolve.generate(b.con)
+    con = b.con
+    ana, bruno = _pair(con, 1, 2), _pair(con, 4, 5)
+    assert ana and bruno
+    resolve.decide(con, None, True, ana["idents"])
+    resolve.decide(con, None, False, bruno["idents"])
+    # Ana's two identities are one person now, as after the next rebuild.
+    con.execute("UPDATE person_identities SET person_id = 1 WHERE person_id = 2")
+    con.commit()
+    asked = []
+
+    def fake_noul(model, state, question, num_ctx=0):
+        asked.append(state)
+        return 0.9 if "Ana" in state else 0.1
+
+    monkeypatch.setattr(evaluate, "noul", fake_noul)
+    counts = resolve.judge(con=con, limit=100)
+    assert counts["decided"] == 2 and len(asked) >= 2
+    rows = {tuple(sorted(r[:2])): r[2:] for r in con.execute(
+        "SELECT ident_a, ident_b, status, p_judge FROM match_candidates")}
+    assert rows[tuple(sorted(ana["idents"]))] == ("confirmed", 0.9)
+    assert rows[tuple(sorted(bruno["idents"]))] == ("rejected", 0.1)
+    ana_state = next(state for state in asked if "Ana" in state)
+    assert "endereços de e-mail: ana.souza@acme.com.br" in ana_state and "WhatsApp" in ana_state
+    assert resolve.judge(con=con, limit=100)["judged"] == 0   # resumable: nothing changed
+
+
 def test_guard_refuses_unions_across_forbidden_pairs():
     guard = resolve.Guard({frozenset((1, 2))})
     parent = {}
@@ -908,8 +949,8 @@ def test_pair_facts_and_pair_state_stay_byte_for_byte_identical_even_in_english(
         'PESSOA A\n'
         '- nomes: "Ana Souza" (nome no e-mail)\n'
         '- contas: 1 e-mail\n'
-        '- domínios de e-mail: acme.com.br\n'
-        '- atividade: e-mail 2017–2018 (10 mensagens)\n'
+        '- endereços de e-mail: ana.souza@acme.com.br\n'
+        '- atividade: e-mail 2017–2017 (1 mensagens)\n'
         '- algumas linhas que a pessoa escreveu:\n'
         '  [2017 e-mail] oi\n\n'
         'PESSOA B\n'
@@ -932,8 +973,8 @@ def test_pair_facts_and_pair_state_stay_byte_for_byte_identical_even_in_english(
         'PESSOA B\n'
         '- nomes: "Wolfgang Mozartino" (nome no e-mail)\n'
         '- contas: 1 e-mail\n'
-        '- domínios de e-mail: musica.com\n'
-        '- atividade: e-mail 2017–2018 (10 mensagens)\n'
+        '- endereços de e-mail: wolf@musica.com\n'
+        '- atividade: e-mail 2017–2017 (1 mensagens)\n'
         '- algumas linhas que a pessoa escreveu:\n'
         '  [2017 e-mail] oi\n\n'
         'FATOS SOBRE O PAR:\n'
@@ -947,8 +988,8 @@ def test_pair_facts_and_pair_state_stay_byte_for_byte_identical_even_in_english(
         with i18n.using(lang):
             for feat, expected_facts in samples:
                 assert resolve.pair_facts(feat) == expected_facts
-            assert resolve.pair_state(b.con, 1, 2, pair_1_2["features"]) == expected_state_1_2
-            assert resolve.pair_state(b.con, 4, 5, pair_4_5["features"]) == expected_state_4_5
+            assert resolve.pair_state(b.con, *pair_1_2["idents"], pair_1_2["features"]) == expected_state_1_2
+            assert resolve.pair_state(b.con, *pair_4_5["idents"], pair_4_5["features"]) == expected_state_4_5
     b.con.close()
 
 
