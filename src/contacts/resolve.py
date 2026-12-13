@@ -2811,8 +2811,8 @@ def pair_state(con, ident_a: int, ident_b: int, features: dict) -> str:
 
 
 def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
-    """Ask the local model about pending pairs (most likely first), then about the pairs the
-    owner already decided, which the calibration learns from: the dossier reads each pair's
+    """Ask the local model about the pairs the owner already decided, which the calibration
+    learns from, then about pending pairs (most likely first): the dossier reads each pair's
     two identities, not the people they are in now, so an answer means the same before and
     after his verdict. Resumable: a pair whose dossier and model are unchanged is not asked
     again. Only a pending pair's status follows the answer."""
@@ -2827,7 +2827,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
     rows = con.execute(
         "SELECT id, ident_a, ident_b, features, prior, p_judge, input_hash, status FROM match_candidates"
         " WHERE (status = 'pending' AND prior >= ?) OR status IN ('confirmed', 'rejected')"
-        " ORDER BY status != 'pending', prior DESC", (JUDGE_MIN,)).fetchall()
+        " ORDER BY status = 'pending', prior DESC", (JUDGE_MIN,)).fetchall()
     counts: Counter = Counter()
     started = time.monotonic()
     for cid, ia, ib, features, prior, p_old, old_hash, status in rows:
