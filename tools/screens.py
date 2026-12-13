@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCREENS = ("inicio", "pessoas", "gaveta", "dossie", "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
+SCREENS = ("inicio", "pessoas", "gaveta", "dossie", "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar", "rev-lote",
            "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
 
@@ -80,7 +80,7 @@ def main() -> None:
                   "mapa": "#/mapa", "circulos": "#/circulos", "circulo": f"#/circulos/{circle}", "lacos": "#/lacos",
                   "listas": "#/listas", "lista": f"#/listas/{made['id']}",
                   "empresas": "#/empresas", "revisar": "#/revisar", "rev-papeis": "#/revisar/papeis",
-                  "rev-juncoes": "#/revisar/juncoes", "rev-relacoes": "#/revisar/relacoes",
+                  "rev-lote": "#/revisar/duplicatas?modo=lote", "rev-juncoes": "#/revisar/juncoes", "rev-relacoes": "#/revisar/relacoes",
                   "divulgar": "#/divulgar", "perguntar": "#/perguntar",
                   "fontes": "#/fontes", "prefs": "#/preferencias"}
         for name in SCREENS:

@@ -814,9 +814,65 @@ def matches(con, limit: int = 20, par: int | None = None) -> dict:
     return {
         "available": True, "items": items, "pending": match_count(con),
         "waiting": decisions_waiting(con), "decided_today": _decided_today(con),
+        "likely": resolve.likely_pairs(con, 0)[1] if hasattr(resolve, "likely_pairs") else 0,
         "stars": {"groups": len(stars_list), "pairs": sum(s["n_pairs"] for s in stars_list)},
         "homonyms": {"groups": len(hom_list), "pairs": sum(g["n_pairs"] for g in hom_list)},
     }
+
+
+def likely(con, limit: int = 30) -> dict:
+    """The most likely pending pairs, as a list to confirm many at once, each side small."""
+    resolve = need("resolve", "likely_pairs", "decide")
+    items, total = resolve.likely_pairs(con, limit)
+    picked = _picked_photos(con, [item[s]["person_id"] for item in items for s in ("a", "b")])
+    for item in items:
+        for side in ("a", "b"):
+            spid = item[side]["person_id"]
+            item[side] = {**item[side], **mini(con, spid, picked_photo=picked.get(spid))}
+            item[side].pop("person_id", None)
+        item.pop("features", None)
+    return {"available": True, "items": items, "total": total, "pending": match_count(con),
+            "waiting": decisions_waiting(con), "decided_today": _decided_today(con)}
+
+
+MAX_MATCH_BATCH = 200   # pair decisions saved in one request
+
+
+def decide_matches(con, decisions) -> dict:
+    """The owner on many candidate pairs at once ("Em lote"): [{id, same}]. Stored at once and
+    applied at the next rebuild, like one pair; the answer carries `undo` for all of them."""
+    resolve = need("resolve", "review_queue", "decide")
+    if not isinstance(decisions, list) or not decisions or len(decisions) > MAX_MATCH_BATCH:
+        raise BadRequest(t("nenhuma decisão"), code="no_decisions")
+    clean = []
+    for item in decisions:
+        if (not isinstance(item, dict) or not isinstance(item.get("id"), int) or isinstance(item.get("id"), bool)
+                or not isinstance(item.get("same"), bool)):
+            raise BadRequest(t("decisão inválida"), code="invalid_decision")
+        idents = item.get("idents")
+        pair = (tuple(idents) if isinstance(idents, list) and len(idents) == 2
+                and all(isinstance(i, int) and not isinstance(i, bool) for i in idents) and idents[0] != idents[1] else None)
+        clean.append((item["id"], item["same"], pair))
+    rows = {}
+    if "match_candidates" in data.tables(con):
+        rows = {cid: (ia, ib) for cid, ia, ib in con.execute(
+            "SELECT c.id, c.ident_a, c.ident_b FROM match_candidates c JOIN json_each(?) j ON c.id = j.value",
+            (json.dumps([cid for cid, _, pair in clean if pair is None]),))}
+    pairs = {}
+    for cid, _, pair in clean:
+        row = pair or rows.get(cid)
+        if row is None:
+            raise NotFound(cid)
+        pairs[cid] = row
+    undo = _decisions_before(con, sorted({(min(row), max(row)) for row in pairs.values()}))
+    for cid, same, pair in clean:
+        resolve.decide(con, cid, same, pair)
+    con.commit()
+    clean = [(cid, same) for cid, same, _ in clean]
+    n_same = sum(1 for _, same in clean if same)
+    return {"ok": True, "same": n_same, "different": len(clean) - n_same, "pending": match_count(con),
+            "message": t(PENDING), "undo": _undo(undo), "waiting": decisions_waiting(con),
+            "decided_today": _decided_today(con)}
 
 
 def stars(con, limit: int = 20) -> dict:

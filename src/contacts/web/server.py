@@ -535,6 +535,16 @@ def get_matches(con, query, body):
     return actions.matches(con, _int(query, "limit", 20, 1, 200), par=par)
 
 
+@route("GET", "/api/review/likely")
+def get_likely(con, query, body):
+    return actions.likely(con, _int(query, "limit", 30, 1, 100))
+
+
+@route("POST", "/api/review/matches/batch")
+def post_matches_batch(con, query, body):
+    return actions.decide_matches(con, body.get("decisions"))
+
+
 @route("POST", r"/api/review/matches/(?P<cid>\d{1,12})")
 def post_match(con, query, body, cid):
     return actions.decide_match(con, int(cid), body.get("same"), body.get("idents"))

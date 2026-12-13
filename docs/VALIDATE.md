@@ -47,7 +47,8 @@ across rebuilds.
    Then open **Review** → **Same person?** and decide around 20 pairs (`S`, `D`, or skip).
    Each side shows shared groups, mailing lists, and latest messages so you can tell who is
    who. People closest to you appear first; pairs the calibrated model thinks are different
-   sit at the end. Decisions are saved immediately; to rebuild people right away, click
+   sit at the end. **In bulk** lists the most likely pairs at once: all start as "same
+   person"; flip the wrong ones to **Different** (or **Skip**) and save the page. Decisions are saved immediately; to rebuild people right away, click
    **Apply my decisions now** at the top of the screen (shows how many decisions are waiting;
    takes about 1 minute) or run `uv run contacts update`.
 4. **Uncertain roles (10 min).** **Review** → **Uncertain roles**: the people whose answers

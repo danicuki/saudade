@@ -206,6 +206,42 @@ def test_homonym_piles_mode_sorts_and_saves_with_undo(app):
     assert errors == []
 
 
+def test_likely_pairs_are_confirmed_in_bulk_with_exceptions_and_undo(app):
+    from contacts import db
+
+    browser, _, _ = app
+    likely = api(browser, "/api/review/likely?limit=30")
+    assert likely["total"] >= 3 and all(it["p"] >= 0.85 for it in likely["items"])
+    assert [it["p"] for it in likely["items"]] == sorted((it["p"] for it in likely["items"]), reverse=True)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    # The URL opens the mode; every row starts as "same person".
+    show(browser, "#/revisar/duplicatas?modo=lote", "document.querySelector('.likely-row')")
+    rows = likely["items"]
+    assert browser.run("document.querySelectorAll('.likely-row').length") == len(rows)
+    assert browser.run("document.querySelector('[data-mode=\"lote\"]').getAttribute('aria-pressed')") == "true"
+    first, second = rows[0]["id"], rows[1]["id"]
+    # The owner flips one to "different", skips another, and saves the page.
+    click(browser, f'[data-likely-id="{first}"][data-likely="diff"]')
+    browser.wait("document.querySelector('.likely-row.is-diff')")
+    click(browser, f'[data-likely-id="{second}"][data-likely="skip"]')
+    browser.wait("document.querySelector('.likely-row.is-skip')")
+    n_same = len(rows) - 2
+    assert f"({n_same} mesma pessoa, 1 diferentes)" in browser.run("document.querySelector('[data-likely-save]').textContent")
+    click(browser, "[data-likely-save]")
+    browser.wait("document.querySelector('#toast.show button') !== null && document.querySelector('.likely-row, #body .empty')")
+    con = db.connect()
+    status = lambda cid: con.execute("SELECT status FROM match_candidates WHERE id = ?", (cid,)).fetchone()[0]  # noqa: E731
+    assert status(first) == "rejected" and status(second) == "pending"
+    assert all(status(it["id"]) == "confirmed" for it in rows[2:])
+    # Undo gives every pair of the page its earlier state back.
+    click(browser, "#toast button")
+    browser.wait(f"document.querySelectorAll('.likely-row').length === {len(rows)}")
+    assert status(first) == "pending" and all(status(it["id"]) == "pending" for it in rows[2:])
+    con.close()
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
 def test_confirming_a_role_card_drops_the_roles_left_at_no(app):
     browser, _, _ = app
     show(browser, "#/revisar/papeis", "document.querySelector('.role-card')")

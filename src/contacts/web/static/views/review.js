@@ -121,7 +121,8 @@ async function matches(body, query = {}) {
   const par = hashQuery().get("par") || "";
   let data = await api.get("/api/review/matches", { limit: 40, ...(par ? { par } : {}) });
   if (data.available === false) return mount(body, unavailable(t("A revisão de duplicatas")));
-  let mode = query.modo === "estrelas" ? "estrelas" : query.modo === "homonimos" ? "homonimos" : "pares";
+  const asked = hashQuery().get("modo") || query.modo;   // #/revisar/duplicatas?modo=lote opens a mode
+  let mode = ["estrelas", "homonimos", "lote"].includes(asked) ? asked : "pares";
   let i = 0, done = 0;
   let busy = false;  // a decision is being saved: no second decision on the same pair, no skipping ahead
   let starsData = null, si = 0;
@@ -129,6 +130,8 @@ async function matches(body, query = {}) {
   let homData = null, hi = 0;
   let piles = new Map(); // homonym identity_id -> 1-based pile number
   let stalePairs = false;
+  let likelyData = null;
+  let likelyChoice = new Map(); // candidate id -> "same" | "diff" | "skip"
 
   const setTabCount = (n) => {
     if (n == null) return;
@@ -142,9 +145,11 @@ async function matches(body, query = {}) {
     const sp = starsData ? starsData.items.slice(si).reduce((a, x) => a + x.n_pairs, 0) : (data.stars?.pairs || 0);
     const hg = homData ? homData.items.length - hi : (data.homonyms?.groups || 0);
     const hp = homData ? homData.items.slice(hi).reduce((a, x) => a + x.n_pairs, 0) : (data.homonyms?.pairs || 0);
-    if (!sg && !hg && mode === "pares") return "";
+    const lk = likelyData ? likelyData.total : (data.likely || 0);
+    if (!sg && !hg && !lk && mode === "pares") return "";
     return html`<div class="row review-modes" role="group" aria-label="${t("modo de revisão")}">
       <button type="button" class="btn sm ${mode === "pares" ? "on" : ""}" data-mode="pares" aria-pressed="${mode === "pares"}">${t("Pares · {n}", { n: num(data.pending) })}</button>
+      ${lk > 0 || mode === "lote" ? html`<button type="button" class="btn sm ${mode === "lote" ? "on" : ""}" data-mode="lote" aria-pressed="${mode === "lote"}" title="${t("os pares mais prováveis numa lista, para confirmar de uma vez")}">${t("Em lote · {n}", { n: num(Math.max(0, lk)) })}</button>` : ""}
       ${sg > 0 || mode === "estrelas" ? html`<button type="button" class="btn sm ${mode === "estrelas" ? "on" : ""}" data-mode="estrelas" aria-pressed="${mode === "estrelas"}">${sp > 0
         ? tn(sp, "Quem é esta? · {groups} ({n} par)", "Quem é esta? · {groups} ({n} pares)", { groups: num(Math.max(0, sg)) })
         : t("Quem é esta? · {groups}", { groups: num(Math.max(0, sg)) })}</button>` : ""}
@@ -366,7 +371,86 @@ async function matches(body, query = {}) {
     fillGlances(body, grp.profiles.map((p) => p.uid));
   }
 
+  // "Em lote": the most likely pairs in a list, each already marked "same"; the owner flips the
+  // few that are wrong and saves the page at once.
+  function likelyLine(sd) {
+    const cards = sd.cards || [];
+    const where = [...new Set([...cards.map((c) => SOURCE_LABEL[c.origin] || c.origin),
+      ...(sd.identities || []).map((i) => CHANNEL_LABEL[i.kind] || i.kind)])].slice(0, 4).join(", ");
+    const job = cards.find((c) => c.org || c.title);
+    const [from, to] = [(sd.first || "").slice(0, 4), (sd.last || "").slice(0, 4)];
+    const years = !from ? t("sem conversa") : from === to || !to ? from : `${from}–${to}`;
+    return html`<div class="likely-side">
+      <div class="likely-name">${personAvatar(sd, sd.name, null)}<a href="#/p/${sd.uid}" target="_blank" rel="noopener">${sd.name || t("(sem nome)")}</a></div>
+      <div class="muted small">${where}${where ? " · " : ""}${years}</div>
+      ${job ? html`<div class="muted small">${[job.org, job.title].filter(Boolean).join(" · ")}</div>` : ""}
+    </div>`;
+  }
+
+  function showLikely() {
+    const items = likelyData?.items || [];
+    if (!items.length) {
+      mount(body, html`<div class="stack">${applyBar(data.waiting)}${sessionBar(false)}${modeBar()}
+        ${empty(t("Nenhum par muito provável esperando."), t("Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez."))}</div>`);
+      return;
+    }
+    const count = (what) => items.filter((it) => likelyChoice.get(it.id) === what).length;
+    const sameN = count("same"), diffN = count("diff");
+    const seg = (it, what, label) => html`<button type="button" class="btn sm ${likelyChoice.get(it.id) === what ? "on" : "ghost"}" data-likely-id="${it.id}" data-likely="${what}" aria-pressed="${likelyChoice.get(it.id) === what}">${label}</button>`;
+    mount(body, html`<div class="stack">
+      ${applyBar(data.waiting)}
+      ${sessionBar(false)}
+      ${modeBar()}
+      <p class="muted">${t("{shown} de {total} pares muito prováveis, do mais provável para o menos. Todos começam marcados como a mesma pessoa: mude só os que estiverem errados e grave.", { shown: num(items.length), total: num(likelyData.total) })}</p>
+      <ol class="likely-list">${items.map((it) => html`<li class="likely-row ${likelyChoice.get(it.id) === "diff" ? "is-diff" : likelyChoice.get(it.id) === "skip" ? "is-skip" : ""}">
+        ${likelyLine(it.a)}
+        <div class="likely-p num" title="${t("chance de ser a mesma")}">${pct(it.p)}</div>
+        ${likelyLine(it.b)}
+        <div class="row likely-pick" role="group" aria-label="${t("decisão")}">
+          ${seg(it, "same", t("Mesma"))}${seg(it, "diff", t("Diferentes"))}${seg(it, "skip", t("Pular"))}
+        </div>
+      </li>`)}</ol>
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" class="btn primary lg" data-likely-save ${sameN + diffN ? "" : "disabled"}>${icon("check")}${t("Gravar ({same} mesma pessoa, {diff} diferentes)", { same: num(sameN), diff: num(diffN) })}</button>
+      </div>
+    </div>`);
+  }
+
+  async function loadLikely() {
+    likelyData = await api.get("/api/review/likely", { limit: 30 });
+    likelyChoice = new Map(likelyData.items.map((it) => [it.id, "same"]));
+  }
+
+  async function decideLikely() {
+    if (busy || !likelyData) return;
+    const decisions = likelyData.items
+      .filter((it) => likelyChoice.get(it.id) !== "skip")
+      .map((it) => ({ id: it.id, same: likelyChoice.get(it.id) === "same", idents: [it.a.identity_id, it.b.identity_id] }));
+    if (!decisions.length) return;
+    lock(true);
+    try {
+      const r = await api.post("/api/review/matches/batch", { decisions });
+      done += decisions.length;
+      if (r.pending != null) { data.pending = r.pending; setTabCount(r.pending); }
+      if (r.waiting != null) data.waiting = r.waiting;
+      if (r.decided_today != null) data.decided_today = r.decided_today;
+      stalePairs = true; starsData = null; homData = null;
+      toast(t("Gravado: {same} e {diff}.", {
+        same: tn(r.same, "{n} par como a mesma pessoa", "{n} pares como a mesma pessoa"),
+        diff: tn(r.different, "{n} como pessoas diferentes", "{n} como pessoas diferentes"),
+      }), "", r.undo?.length ? { label: t("Desfazer"), run: () => undoLast(r.undo, "lote", 0) } : null);
+      mount(body, html`<div class="loading">${t("Carregando os próximos…")}</div>`);
+      await loadLikely();
+    } catch (err) {
+      lock(false);
+      return toast(err.message, "bad");
+    }
+    busy = false;
+    show();
+  }
+
   function show() {
+    if (mode === "lote") return showLikely();
     if (mode === "estrelas") return showStar();
     if (mode === "homonimos") return showHomonym();
     return showPair();
@@ -385,6 +469,9 @@ async function matches(body, query = {}) {
       homData = await api.get("/api/review/homonyms", { limit: 30 });
       hi = 0;
       initPiles(homData.items[0]);
+    } else if (mode === "lote" && !likelyData) {
+      mount(body, html`<div class="loading">${t("Carregando os pares mais prováveis…")}</div>`);
+      await loadLikely();
     } else if (mode === "pares" && stalePairs) {
       mount(body, html`<div class="loading">${t("Atualizando pares…")}</div>`);
       data = await api.get("/api/review/matches", { limit: 40 });
@@ -396,7 +483,7 @@ async function matches(body, query = {}) {
 
   const lock = (on) => {
     busy = on;
-    body.querySelectorAll(".verdict button, [data-star-pick], [data-star-toggle], [data-star-confirm], [data-hom-save]").forEach((b) => { b.disabled = on; });
+    body.querySelectorAll(".verdict button, [data-star-pick], [data-star-toggle], [data-star-confirm], [data-hom-save], [data-likely], [data-likely-save]").forEach((b) => { b.disabled = on; });
   };
 
   async function decide(same) {
@@ -410,7 +497,7 @@ async function matches(body, query = {}) {
       if (r.pending != null) { data.pending = r.pending; setTabCount(r.pending); }
       if (r.waiting != null) data.waiting = r.waiting;
       if (r.decided_today != null) data.decided_today = r.decided_today;
-      starsData = null; homData = null;
+      starsData = null; homData = null; likelyData = null;
       const at = i;   // the last decision can be taken back: the pair comes back on screen
       const message = renderMsg(r.message) || t("Gravado.");
       toast(same ? t("Mesma pessoa. {message}", { message }) : t("Pessoas diferentes. {message}", { message }), "",
@@ -438,7 +525,7 @@ async function matches(body, query = {}) {
       if (r.pending != null) { data.pending = r.pending; setTabCount(r.pending); }
       if (r.waiting != null) data.waiting = r.waiting;
       if (r.decided_today != null) data.decided_today = r.decided_today;
-      stalePairs = true; homData = null;
+      stalePairs = true; homData = null; likelyData = null;
       const at = si;
       const msg = chosen == null
         ? tn(r.rejected, "Nenhum destes: {n} par rejeitado.", "Nenhum destes: {n} pares rejeitados.")
@@ -473,7 +560,7 @@ async function matches(body, query = {}) {
       if (r.pending != null) { data.pending = r.pending; setTabCount(r.pending); }
       if (r.waiting != null) data.waiting = r.waiting;
       if (r.decided_today != null) data.decided_today = r.decided_today;
-      stalePairs = true; starsData = null;
+      stalePairs = true; starsData = null; likelyData = null;
       const at = hi;
       toast(t("Pilhas gravadas ({same}, {diff}).", {
         same: tn(r.same_pairs, "{n} par igual", "{n} pares iguais"),
@@ -499,6 +586,7 @@ async function matches(body, query = {}) {
       done = Math.max(0, done - pairs.length);
       mode = fromMode;
       if (fromMode === "pares") i = at;
+      else if (fromMode === "lote") await loadLikely();
       else if (fromMode === "estrelas") { si = at; starPicked.clear(); }
       else if (fromMode === "homonimos") { hi = at; initPiles(homData?.items?.[hi]); }
       busy = false;
@@ -578,6 +666,9 @@ async function matches(body, query = {}) {
     }
     if (e.target.closest("[data-hom-skip]")) { hi += 1; initPiles(homData?.items?.[hi]); return showHomonym(); }
     if (e.target.closest("[data-hom-save]")) return decideHomonym();
+    const lp = e.target.closest("[data-likely-id]");
+    if (lp && !busy) { likelyChoice.set(Number(lp.dataset.likelyId), lp.dataset.likely); return showLikely(); }
+    if (e.target.closest("[data-likely-save]")) return decideLikely();
   });
   const keys = (e) => {
     if (mode !== "pares") return;

@@ -447,6 +447,26 @@
     "other": "Namesakes · {groups} ({n} pairs)"
   },
   "Homônimos · {groups}": "Namesakes · {groups}",
+  "os pares mais prováveis numa lista, para confirmar de uma vez": "the most likely pairs in one list, to confirm at once",
+  "Em lote · {n}": "In bulk · {n}",
+  "Nenhum par muito provável esperando.": "No very likely pair waiting.",
+  "Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez.": "Pairs the system is almost sure about appear here for you to confirm at once.",
+  "{shown} de {total} pares muito prováveis, do mais provável para o menos. Todos começam marcados como a mesma pessoa: mude só os que estiverem errados e grave.": "{shown} of {total} very likely pairs, most likely first. All start marked as the same person: change only the wrong ones and save.",
+  "decisão": "decision",
+  "Mesma": "Same",
+  "Diferentes": "Different",
+  "Gravar ({same} mesma pessoa, {diff} diferentes)": "Save ({same} same person, {diff} different)",
+  "Gravado: {same} e {diff}.": "Saved: {same} and {diff}.",
+  "{n} par como a mesma pessoa|{n} pares como a mesma pessoa": {
+    "one": "{n} pair as the same person",
+    "other": "{n} pairs as the same person"
+  },
+  "{n} como pessoas diferentes|{n} como pessoas diferentes": {
+    "one": "{n} as different people",
+    "other": "{n} as different people"
+  },
+  "Carregando os próximos…": "Loading the next ones…",
+  "Carregando os pares mais prováveis…": "Loading the most likely pairs…",
   "<strong>{today}</strong> decidido hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "<strong>{today}</strong> decididos hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "atalhos de teclado": "keyboard shortcuts",
