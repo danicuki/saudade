@@ -206,6 +206,50 @@ def test_homonym_piles_mode_sorts_and_saves_with_undo(app):
     assert errors == []
 
 
+def test_sure_pairs_are_decided_in_bulk_with_exceptions_and_undo(app):
+    from contacts import db
+
+    browser, _, _ = app
+    likely = api(browser, "/api/review/likely?limit=30")
+    rows = likely["items"]
+    assert likely["total"] >= 3
+    assert [abs(it["p"] - 0.5) for it in rows] == sorted((abs(it["p"] - 0.5) for it in rows), reverse=True)
+    show(browser, "#/", "document.querySelector('#view .page')")
+    # The URL opens the mode; every row starts with the system's answer.
+    show(browser, "#/revisar/duplicatas?modo=lote", "document.querySelector('.likely-row')")
+    assert browser.run("document.querySelectorAll('.likely-row').length") == len(rows)
+    assert browser.run("document.querySelector('[data-mode=\"lote\"]').getAttribute('aria-pressed')") == "true"
+    for it in rows:
+        on = browser.run(f"document.querySelector('[data-likely-id=\"{it['id']}\"][aria-pressed=\"true\"]').dataset.likely")
+        assert on == it["start"]
+    first, second = rows[0], rows[1]
+    flipped = "diff" if first["start"] == "same" else "same"
+    # The owner flips one, skips another, and saves the page.
+    click(browser, f'[data-likely-id="{first["id"]}"][data-likely="{flipped}"]')
+    browser.wait(f"document.querySelector('[data-likely-id=\"{first['id']}\"][data-likely=\"{flipped}\"]').getAttribute('aria-pressed') === 'true'")
+    click(browser, f'[data-likely-id="{second["id"]}"][data-likely="skip"]')
+    browser.wait("document.querySelector('.likely-row.is-skip')")
+    want = {it["id"]: it["start"] for it in rows[2:]}
+    want[first["id"]] = flipped
+    n_same = sum(1 for v in want.values() if v == "same")
+    label = browser.run("document.querySelector('[data-likely-save]').textContent")
+    assert f"({n_same} mesma pessoa, {len(want) - n_same} diferentes)" in label
+    click(browser, "[data-likely-save]")
+    gone = f"!document.querySelector('[data-likely-id=\"{first['id']}\"]')"
+    browser.wait(f"document.querySelector('#toast.show button') !== null && document.querySelector('.likely-row, #body .empty') && {gone}")
+    con = db.connect()
+    status = lambda cid: con.execute("SELECT status FROM match_candidates WHERE id = ?", (cid,)).fetchone()[0]  # noqa: E731
+    assert status(second["id"]) == "pending"
+    assert all(status(cid) == ("confirmed" if v == "same" else "rejected") for cid, v in want.items())
+    # Undo gives every pair of the page its earlier state back.
+    click(browser, "#toast button")
+    browser.wait(f"document.querySelector('[data-likely-id=\"{first['id']}\"]') && document.querySelectorAll('.likely-row').length === {len(rows)}")
+    assert all(status(cid) == "pending" for cid in want)
+    con.close()
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
 def test_confirming_a_role_card_drops_the_roles_left_at_no(app):
     browser, _, _ = app
     show(browser, "#/revisar/papeis", "document.querySelector('.role-card')")

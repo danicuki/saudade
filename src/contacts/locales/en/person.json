@@ -149,6 +149,7 @@
   "é a mesma pessoa": "that's the same person",
   "você não pode ser juntado a outra pessoa por aqui": "you cannot be merged into another person here",
   "nada a desfazer": "nothing to undo",
+  "nenhuma decisão": "no decisions",
   "decisão inválida": "invalid decision",
   "evidência inválida": "invalid evidence",
   "same deve ser true ou false": "same must be true or false",
@@ -362,6 +363,14 @@
   "mesmo país": "same country",
   "nome inteiro no e-mail": "full name in email",
   "iniciais no e-mail": "initials in email",
+  "os dois lados escrevem para você": "both sides write to you",
+  "você escreve para os dois lados": "you write to both sides",
+  "as duas épocas se sobrepõem": "the two periods overlap",
+  "uma época termina antes da outra começar": "one period ends before the other begins",
+  "aparecem juntos nos mesmos e-mails": "they appear together in the same emails",
+  "estão juntos nos mesmos grupos": "they are together in the same groups",
+  "um lado é do LinkedIn": "one side is from LinkedIn",
+  "um lado está na sua agenda": "one side is in your address book",
   "calibrado nas suas decisões: {signals}": "calibrated on your decisions: {signals}",
   "calibrado como diferentes: {signals}": "calibrated as different: {signals}"
 }

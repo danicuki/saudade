@@ -447,6 +447,26 @@
     "other": "Namesakes · {groups} ({n} pairs)"
   },
   "Homônimos · {groups}": "Namesakes · {groups}",
+  "os pares em que o sistema está quase certo, numa lista para confirmar de uma vez": "the pairs the system is almost sure about, in one list to confirm at once",
+  "Em lote · {n}": "In bulk · {n}",
+  "Nenhum par em que o sistema esteja quase certo.": "No pair the system is almost sure about.",
+  "Os pares em que o sistema está quase certo aparecem aqui para você confirmar de uma vez.": "Pairs the system is almost sure about appear here for you to confirm at once.",
+  "{shown} de {total} pares em que o sistema está quase certo, os mais certos primeiro. Cada um começa com a resposta do sistema: mude só os que estiverem errados e grave.": "{shown} of {total} pairs the system is almost sure about, surest first. Each starts with the system's answer: change only the wrong ones and save.",
+  "decisão": "decision",
+  "Mesma": "Same",
+  "Diferentes": "Different",
+  "Gravar ({same} mesma pessoa, {diff} diferentes)": "Save ({same} same person, {diff} different)",
+  "Gravado: {same} e {diff}.": "Saved: {same} and {diff}.",
+  "{n} par como a mesma pessoa|{n} pares como a mesma pessoa": {
+    "one": "{n} pair as the same person",
+    "other": "{n} pairs as the same person"
+  },
+  "{n} como pessoas diferentes|{n} como pessoas diferentes": {
+    "one": "{n} as different people",
+    "other": "{n} as different people"
+  },
+  "Carregando os próximos…": "Loading the next ones…",
+  "Carregando os pares em lote…": "Loading the pairs in bulk…",
   "<strong>{today}</strong> decidido hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "<strong>{today}</strong> decididos hoje · faltam <strong>{left}</strong>": "<strong>{today}</strong> decided today · <strong>{left}</strong> left",
   "atalhos de teclado": "keyboard shortcuts",

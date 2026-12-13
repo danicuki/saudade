@@ -60,10 +60,10 @@ from .people import (_PHONE_TEXT, EXCLUSIVE_KINDS, STALE_MAIL, Exclusive, _list_
                      mail_is_stale, own_text, person_name, rarity_class, signature_phones, via_reply_names)
 
 MODEL = "qwen3.8:latest"
-VERSION = 1           # bump when the judge's question or dossier changes, so pairs are judged again
+VERSION = 2           # bump when the judge's question or dossier changes, so pairs are judged again
 CTX = 8192
 STORE_MIN = 0.20      # pairs less likely than this are not kept
-JUDGE_MIN = 0.40      # the judge looks at pending pairs from here up
+JUDGE_MIN = STORE_MIN  # the judge reads every pending pair: its answer is what the calibration leans on most
 AUTO = 0.92           # combined probability for a pair to merge by itself (with a rare name or written evidence)
 # Written evidence whose names do not agree (clash, profile_clash, unknown) is almost always a
 # third party's contact passed on ("o número da Fulana é…"), not the writer's own address; and
@@ -1504,6 +1504,25 @@ def queue_count(con, include_unlikely: bool = False, include_distant: bool | Non
                             include_distant=include_distant))
 
 
+LIKELY_BATCH = 0.75     # pairs at least this likely are offered in a list, marked "same person"
+UNLIKELY_BATCH = 0.15   # and pairs at most this likely, marked "different people"
+
+
+def likely_pairs(con, limit: int = 30, include_distant: bool | None = None) -> tuple[list[dict], int]:
+    """The queue's surest pairs, surest first, for deciding in bulk ("Em lote"): (the first
+    `limit`, how many there are). Each item carries `start`, the answer its row starts with:
+    "same" from LIKELY_BATCH up, "diff" from UNLIKELY_BATCH down. Pairs that carry what one
+    person has only one of, or that would join one side to two people, are left to be seen
+    one at a time."""
+    items = [c for c in _queue_items(con, include_distant=include_distant)
+             if (c["p"] >= LIKELY_BATCH or c["p"] <= UNLIKELY_BATCH)
+             and not c["features"].get("conflict") and not c["features"].get("ambiguous")]
+    for c in items:
+        c["start"] = "same" if c["p"] >= LIKELY_BATCH else "diff"
+    items.sort(key=lambda c: -abs(c["p"] - 0.5))
+    return items[:limit], len(items)
+
+
 def review_queue(con, limit: int = 50, statuses: tuple[str, ...] = ("pending",),
                  include_unlikely: bool = False, include_distant: bool | None = None) -> list[dict]:
     """Candidates for the owner, with both sides as they are now. Order: first the pairs
@@ -2232,8 +2251,10 @@ def decide_merge(con, ident_a: int, ident_b: int, same: bool) -> dict:
 
 QUESTION = (
     "A PESSOA A e a PESSOA B são a mesma pessoa no mundo real (a mesma pessoa usando outro e-mail, outro número, "
-    "outra conta ou um apelido)? Pessoas diferentes com nomes parecidos, parentes (pai e filho, irmãos) ou colegas "
-    "da mesma empresa NÃO são a mesma pessoa."
+    "outra conta ou um apelido)? Pese o que combina (nome completo igual e raro, empresa, cargo, endereço de e-mail "
+    "com o nome, épocas que se encaixam) contra o que separa (nomes do meio diferentes, empresas ou países que não "
+    "combinam na mesma época, as duas aparecendo juntas na mesma conversa). Parentes (pai e filho, irmãos) ou colegas "
+    "da mesma empresa com nomes parecidos NÃO são a mesma pessoa."
 )
 _CHANNEL = {"email": "e-mail", "whatsapp": "WhatsApp", "signal": "Signal", "telegram": "Telegram",
             "linkedin": "LinkedIn", "facebook": "Facebook", "twitter": "Twitter", "instagram": "Instagram",
@@ -2256,15 +2277,33 @@ def _spread(rows: list, k: int) -> list:
     return [rows[int(i * step)] for i in range(k)]
 
 
-def side_text(con, person_id: int, label: str) -> str:
-    """A short dossier of one side, for the local judge only: names, kinds of identity
-    (never their values), years per channel, organisations, a few lines they wrote."""
+def anchor_side(con, iid: int) -> list[int]:
+    """One side of a pair as the judge reads it: the pair's identity and the identities that
+    share an address-book entry with it. Not the whole current person: once the owner says
+    "same person" the two sides are one person, and the judge's answers on decided pairs teach
+    the calibration (`resolve_calib`) what its answers on waiting pairs mean."""
+    found = {iid}
+    if _has(con, "card_identities"):
+        found.update(i for (i,) in con.execute(
+            "SELECT DISTINCT b.identity_id FROM card_identities a JOIN card_identities b ON b.card_id = a.card_id"
+            " WHERE a.identity_id = ?", (iid,)))
+    return sorted(found)
+
+
+_SINCE = re.compile(r"(Conexão no LinkedIn|Amizade no Facebook) desde (\d{4})")
+
+
+def side_text(con, ids: list[int], label: str) -> str:
+    """A short dossier of one side (`anchor_side`), for the local judge only: names, kinds of
+    identity, e-mail addresses (never phone numbers), since when they are a LinkedIn or
+    Facebook contact, years per channel, organisations, a few lines they wrote."""
+    marks = ",".join("?" * len(ids))
     lines = [f"PESSOA {label}"]
-    names = []
-    for origin, name, nickname, org, title in con.execute(
-        "SELECT c.origin, c.name, c.nickname, c.org, c.title FROM person_cards pc JOIN cards c ON c.id = pc.card_id"
-        " WHERE pc.person_id = ?", (person_id,)
-    ):
+    names, since = [], []
+    for origin, name, nickname, org, title, note in con.execute(
+        f"SELECT DISTINCT c.origin, c.name, c.nickname, c.org, c.title, c.note FROM card_identities ci"
+        f" JOIN cards c ON c.id = ci.card_id WHERE ci.identity_id IN ({marks})", ids
+    ) if _has(con, "card_identities") else ():
         where = _CHANNEL.get(origin, origin)
         if name:
             names.append(f'"{person_name(name)}" ({where})')
@@ -2272,74 +2311,65 @@ def side_text(con, person_id: int, label: str) -> str:
             names.append(f'"{nickname}" (nome que a própria pessoa escolheu no {where})')
         if org or title:
             lines.append(f"- empresa/cargo ({where}): {' / '.join(x for x in (org, title) if x)}")
-    for (name,) in con.execute(
-        "SELECT a.name FROM person_identities pi JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
-        " JOIN addresses ad ON ad.email = i.value JOIN message_addresses a ON a.address_id = ad.id"
-        " WHERE pi.person_id = ? AND a.name IS NOT NULL AND a.name != '' GROUP BY a.name ORDER BY COUNT(*) DESC LIMIT 3",
-        (person_id,),
-    ):
-        names.append(f'"{person_name(name)}" (nome no e-mail)')
-    if not names:
-        via_names, _ = via_reply_names(con)
-        for (aid,) in con.execute(
-            "SELECT ad.id FROM person_identities pi JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
-            " JOIN addresses ad ON ad.email = i.value WHERE pi.person_id = ?",
-            (person_id,),
-        ):
-            if aid in via_names:
-                names.append(f'"{via_names[aid][0]}" (nome no e-mail)')
-    lines.append("- nomes: " + ("; ".join(dict.fromkeys(names)) or "nenhum (só número ou endereço)"))
-    kinds = Counter()
-    domains, countries = set(), set()
-    for kind, value in con.execute(
-        "SELECT i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id WHERE pi.person_id = ?",
-        (person_id,),
-    ):
+        if note and (m := _SINCE.match(note)):
+            since.append(f"- {'conexão no LinkedIn' if m.group(1).startswith('Conexão') else 'amizade no Facebook'}"
+                         f" desde {m.group(2)}")
+    kinds, emails, countries = Counter(), [], set()
+    for kind, value in con.execute(f"SELECT kind, value FROM identities WHERE id IN ({marks})", ids):
         kinds[kind] += 1
         if kind == "email":
-            domains.add(value.partition("@")[2])
+            emails.append(value)
         elif kind == "phone" and (region := _region(value)):
             countries.add(region)
+    emarks = ",".join("?" * len(emails))
+    if emails:
+        for (name,) in con.execute(
+            f"SELECT a.name FROM addresses ad JOIN message_addresses a ON a.address_id = ad.id"
+            f" WHERE ad.email IN ({emarks}) AND a.name IS NOT NULL AND a.name != ''"
+            f" GROUP BY a.name ORDER BY COUNT(*) DESC LIMIT 3", emails,
+        ):
+            names.append(f'"{person_name(name)}" (nome no e-mail)')
+    lines.append("- nomes: " + ("; ".join(dict.fromkeys(names)) or "nenhum (só número ou endereço)"))
     lines.append("- contas: " + ", ".join(f"{n} {_CHANNEL.get(k, k) if k != 'phone' else 'telefone'}"
                                           for k, n in sorted(kinds.items()))
                  + (f" (telefone de: {', '.join(sorted(countries))})" if countries else ""))
-    if domains:
-        lines.append("- domínios de e-mail: " + ", ".join(sorted(domains)[:5]))
+    if emails:
+        lines.append("- endereços de e-mail: " + ", ".join(sorted(emails)[:4]))
+    lines.extend(dict.fromkeys(since))
     active = []
-    first, last, n_in, n_out = con.execute(
-        "SELECT first_ts, last_ts, n_in_personal, n_out FROM people WHERE id = ?", (person_id,)).fetchone()
-    if (n_in or 0) + (n_out or 0):
-        active.append(f"e-mail {_year(first)}–{_year(last)} ({(n_in or 0) + (n_out or 0)} mensagens)")
+    if emails:
+        first, last, n = con.execute(
+            f"SELECT MIN(m.ts), MAX(m.ts), COUNT(DISTINCT m.id) FROM addresses ad"
+            f" JOIN message_addresses a ON a.address_id = ad.id"
+            f" JOIN message_flags f ON f.message_id = a.message_id AND f.is_bulk = 0 AND f.is_spam = 0"
+            f" JOIN messages m ON m.id = a.message_id WHERE ad.email IN ({emarks})", emails).fetchone()
+        if n:
+            active.append(f"e-mail {_year(first)}–{_year(last)} ({n} mensagens)")
     for source, is_group, first, last, n in con.execute(
-        """
-        SELECT t.source, t.is_group, MIN(m.ts), MAX(m.ts), COUNT(*) FROM person_identities pi
-        JOIN chat_members cm ON cm.identity_id = pi.identity_id JOIN chat_threads t ON t.id = cm.thread_id
-        JOIN chat_messages m ON m.thread_id = t.id AND (t.is_group = 0 OR m.sender_id = pi.identity_id)
-        WHERE pi.person_id = ? GROUP BY 1, 2
-        """,
-        (person_id,),
+        f"""
+        SELECT t.source, t.is_group, MIN(m.ts), MAX(m.ts), COUNT(*) FROM chat_members cm
+        JOIN chat_threads t ON t.id = cm.thread_id
+        JOIN chat_messages m ON m.thread_id = t.id AND (t.is_group = 0 OR m.sender_id = cm.identity_id)
+        WHERE cm.identity_id IN ({marks}) GROUP BY 1, 2
+        """, ids,
     ):
         what = "mensagens dela em grupos" if is_group else "mensagens na conversa individual"
         active.append(f"{_CHANNEL.get(source, source)} {_year(first)}–{_year(last)} ({n} {what})")
     lines.append("- atividade: " + ("; ".join(active) or "nenhuma conversa registrada"))
     said = [(ts, f"[{_year(ts)} chat] {_clip(text)}") for ts, text in con.execute(
-        """
-        SELECT m.ts, m.text FROM person_identities pi JOIN chat_members cm ON cm.identity_id = pi.identity_id
-        JOIN chat_threads t ON t.id = cm.thread_id AND t.is_group = 0
+        f"""
+        SELECT m.ts, m.text FROM chat_members cm JOIN chat_threads t ON t.id = cm.thread_id AND t.is_group = 0
         JOIN chat_messages m ON m.thread_id = t.id AND m.from_me = 0
-        WHERE pi.person_id = ? AND m.kind = 'text' AND length(m.text) BETWEEN 15 AND 400 ORDER BY m.ts
-        """,
-        (person_id,),
+        WHERE cm.identity_id IN ({marks}) AND m.kind = 'text' AND length(m.text) BETWEEN 15 AND 400 ORDER BY m.ts
+        """, ids,
     )]
     mails = con.execute(
-        """
-        SELECT m.id, m.ts FROM person_identities pi JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'
-        JOIN addresses ad ON ad.email = i.value JOIN message_addresses a ON a.address_id = ad.id AND a.role = 'from'
+        f"""
+        SELECT m.id, m.ts FROM addresses ad JOIN message_addresses a ON a.address_id = ad.id AND a.role = 'from'
         JOIN message_flags f ON f.message_id = a.message_id AND f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0
-        JOIN messages m ON m.id = a.message_id WHERE pi.person_id = ? ORDER BY m.ts
-        """,
-        (person_id,),
-    ).fetchall()
+        JOIN messages m ON m.id = a.message_id WHERE ad.email IN ({emarks}) ORDER BY m.ts
+        """, emails,
+    ).fetchall() if emails else []
     for message_id, ts in _spread(mails, 3):
         body = con.execute("SELECT body FROM messages WHERE id = ?", (message_id,)).fetchone()[0]
         mine = [x.strip() for x in own_text(body or "").split("\n") if x.strip()]
@@ -2722,7 +2752,7 @@ def pair_fact_msgs(f: dict, *, side_a: dict | None = None, side_b: dict | None =
     return out
 
 
-def written_lines(con, writer: int, iid: int, other: str, limit: int = 2) -> list[str]:
+def written_lines(con, writer: list[int], iid: int, other: str, limit: int = 2) -> list[str]:
     """Where the writer wrote the other side's contact, with the contact itself masked:
     "meu email é ..." and "o email do contador é ..." are what tell the two apart."""
     from .phones import normalize_phone
@@ -2744,42 +2774,48 @@ def written_lines(con, writer: int, iid: int, other: str, limit: int = 2) -> lis
     found = []
     for ts, text in con.execute(
         """
-        SELECT m.ts, m.text FROM person_identities pi JOIN chat_members cm ON cm.identity_id = pi.identity_id
+        SELECT m.ts, m.text FROM chat_members cm
         JOIN chat_threads t ON t.id = cm.thread_id AND t.is_group = 0
         JOIN chat_messages m ON m.thread_id = t.id AND m.from_me = 0
-        WHERE pi.person_id = ? AND m.text LIKE ? ORDER BY m.ts
-        """,
-        (writer, pattern),
+        WHERE cm.identity_id IN ({marks}) AND m.text LIKE ? ORDER BY m.ts
+        """.format(marks=",".join("?" * len(writer))),
+        (*writer, pattern),
     ):
         if line := masked(text):
             found.append(f"[{_year(ts)} chat] {line}")
     for ts, body in con.execute(
         """
-        SELECT m.ts, m.body FROM person_identities pi JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'
+        SELECT m.ts, m.body FROM identities i
         JOIN addresses ad ON ad.email = i.value JOIN message_addresses a ON a.address_id = ad.id AND a.role = 'from'
-        JOIN messages m ON m.id = a.message_id WHERE pi.person_id = ? AND m.body LIKE ? ORDER BY m.ts LIMIT 50
-        """,
-        (writer, pattern),
+        JOIN messages m ON m.id = a.message_id
+        WHERE i.kind = 'email' AND i.id IN ({marks}) AND m.body LIKE ? ORDER BY m.ts LIMIT 50
+        """.format(marks=",".join("?" * len(writer))),
+        (*writer, pattern),
     ):
         if line := masked(own_text(body or "")):
             found.append(f"[{_year(ts)} e-mail] {line}")
     return _spread(found, limit)
 
 
-def pair_state(con, person_a: int, person_b: int, features: dict) -> str:
+def pair_state(con, ident_a: int, ident_b: int, features: dict) -> str:
+    """What the judge reads about one pair: both sides (`anchor_side`) and the facts."""
+    side_a, side_b = anchor_side(con, ident_a), anchor_side(con, ident_b)
     facts = pair_facts(features)
     if (w := features.get("written")) and "ident" in w:
-        writer, label, other = (person_a, "A", "B") if w["writer"] == "a" else (person_b, "B", "A")
+        writer, label, other = (side_a, "A", "B") if w["writer"] == "a" else (side_b, "B", "A")
         facts += [f"Onde {label} escreveu o contato de {other}: {line}"
                   for line in written_lines(con, writer, w["ident"], other)]
     return ("Duas fichas do arquivo de EU que talvez sejam da mesma pessoa.\n\n"
-            + side_text(con, person_a, "A") + "\n\n" + side_text(con, person_b, "B")
+            + side_text(con, side_a, "A") + "\n\n" + side_text(con, side_b, "B")
             + ("\n\nFATOS SOBRE O PAR:\n" + "\n".join("- " + x for x in facts) if facts else ""))
 
 
 def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
-    """Ask the local model about pending pairs (most likely first). Resumable: a pair whose
-    dossier and model are unchanged is not asked again."""
+    """Ask the local model about pending pairs (most likely first), then about the pairs the
+    owner already decided, which the calibration learns from: the dossier reads each pair's
+    two identities, not the people they are in now, so an answer means the same before and
+    after his verdict. Resumable: a pair whose dossier and model are unchanged is not asked
+    again. Only a pending pair's status follows the answer."""
     from .evaluate import noul
 
     if "cloud" in model.lower():
@@ -2789,27 +2825,30 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
     ensure_schema(con)
     kinds.ensure(con)
     rows = con.execute(
-        "SELECT id, ident_a, ident_b, features, prior, p_judge, input_hash FROM match_candidates"
-        " WHERE status = 'pending' AND prior >= ? ORDER BY prior DESC", (JUDGE_MIN,)).fetchall()
+        "SELECT id, ident_a, ident_b, features, prior, p_judge, input_hash, status FROM match_candidates"
+        " WHERE (status = 'pending' AND prior >= ?) OR status IN ('confirmed', 'rejected')"
+        " ORDER BY status != 'pending', prior DESC", (JUDGE_MIN,)).fetchall()
     counts: Counter = Counter()
     started = time.monotonic()
-    for cid, ia, ib, features, prior, p_old, old_hash in rows:
+    for cid, ia, ib, features, prior, p_old, old_hash, status in rows:
         if counts["judged"] >= limit:
             break
-        found = []
-        for iid in (ia, ib):
-            row = con.execute(
-                "SELECT p.id, p.kind FROM person_identities pi JOIN people p ON p.id = pi.person_id"
-                " WHERE pi.identity_id = ? ORDER BY p.id LIMIT 1", (iid,)).fetchone()
-            found.append(row)
-        if None in found or found[0][0] == found[1][0]:
-            counts["gone"] += 1
-            continue
-        if any(r[1] != kinds.PESSOA for r in found):
-            counts["org"] += 1
-            continue
+        pending = status == "pending"
+        if pending:
+            found = []
+            for iid in (ia, ib):
+                row = con.execute(
+                    "SELECT p.id, p.kind FROM person_identities pi JOIN people p ON p.id = pi.person_id"
+                    " WHERE pi.identity_id = ? ORDER BY p.id LIMIT 1", (iid,)).fetchone()
+                found.append(row)
+            if None in found or found[0][0] == found[1][0]:
+                counts["gone"] += 1
+                continue
+            if any(r[1] != kinds.PESSOA for r in found):
+                counts["org"] += 1
+                continue
         f = json.loads(features)
-        state = pair_state(con, found[0][0], found[1][0], f)
+        state = pair_state(con, ia, ib, f)
         digest = hashlib.sha256(f"{VERSION}|{model}|{state}".encode()).hexdigest()[:16]
         if digest == old_hash and p_old is not None:
             counts["unchanged"] += 1
@@ -2823,11 +2862,13 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
             if counts["failed"] <= 3:
                 print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
             continue
-        status = "auto" if auto_ok(f, prior, p) else "pending"
+        if pending:
+            status = "auto" if auto_ok(f, prior, p) else "pending"
         con.execute("UPDATE match_candidates SET p_judge = ?, model = ?, input_hash = ?, status = ? WHERE id = ?",
                     (p, model, digest, status, cid))
         con.commit()
         counts["judged"] += 1
+        counts["decided"] += not pending
         counts["auto"] += status == "auto"
         counts["yes"] += p >= 0.5
         if counts["judged"] % 10 == 0:

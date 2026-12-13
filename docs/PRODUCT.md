@@ -55,7 +55,7 @@ send every message.
 | **Companies** | Companies, shops, banks, institutions, and services, kept apart with their own counts: message history, which of your people work there, "It's a person", and "Do not contact". |
 | **Profile** | Everything known about one person, with the source of each fact; edit roles, write notes, or mark "Do not contact". |
 | **Map** | Closeness circles: who is close today and who was close once and cooled off, by role and topic. |
-| **Review** | Side-by-side pairs that might be the same person for you to decide; uncertain roles to confirm. |
+| **Review** | Side-by-side pairs that might be the same person for you to decide (or, for the most likely ones, a list to confirm in bulk); uncertain roles to confirm. |
 | **Outreach** | One campaign per article, video, or book: who gets it, why, a draft for each message, and buttons to open in email or WhatsApp (pre-filled), copy, and mark as sent. |
 | **Sources** | What was imported from each platform and covering which dates. |
 

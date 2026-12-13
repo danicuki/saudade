@@ -789,6 +789,23 @@ dl.facts dd { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: 
 @media (max-width: 640px) {
   .star-candidates, .homonym-grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* "Em lote": one row per likely pair, A | chance | B | decision; stacked on narrow screens. */
+.likely-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.likely-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px minmax(0, 1fr) auto; gap: 8px 14px; align-items: center;
+  padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.likely-row.is-diff { border-color: var(--bad); }
+.likely-row.is-skip { opacity: .6; }
+.likely-side { min-width: 0; }
+.likely-name { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+.likely-name a { color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.likely-p { text-align: center; font-weight: 600; }
+.likely-pick { gap: 4px; flex-wrap: nowrap; }
+@media (max-width: 720px) {
+  .likely-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .likely-row .likely-p { grid-column: 2; grid-row: 1; }
+  .likely-row .likely-p + .likely-side { grid-column: 1 / -1; }
+  .likely-pick { grid-column: 1 / -1; }
+}
 .session-bar { padding: 8px 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
 .session-progress strong { color: var(--text); }
 .shortcut-legend { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }

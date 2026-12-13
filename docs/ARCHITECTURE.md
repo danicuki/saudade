@@ -163,6 +163,18 @@ Shared cleanup helper: `db.clear_social(con, source)`.
 - `match_candidates` holds pairs of people who *might* be the same person, with evidence details
   and the local judge's probability; **Review** shows uncertain pairs to the user (people only:
   any pair with a company on either side is excluded from review and counts).
+- The local judge reads each pair by its two identities and the address-book entries that
+  carry them (names, e-mail addresses, LinkedIn or Facebook contact since, years per channel,
+  a few lines written), never by the people they are in now, so it also reads the pairs the
+  user already decided and its answer means the same before and after a verdict.
+- `resolve_calib.py` learns from the user's verdicts (shallow boosted trees over the stored
+  features, the judge's answer, and what each side does: who writes to whom, when, in which
+  e-mails and groups). Its cutoffs are measured out of fold on decided pairs weighted to look
+  like the pairs still waiting. Pairs below the low cutoff leave the queue as "probably
+  different"; pairs above the high cutoff merge by themselves when the user turns on
+  `review_calib_auto_merge`, and are listed in **The system merged** with undo. Pairs at
+  least `resolve.LIKELY_BATCH` likely are also offered in **Review → In bulk**, a list where
+  every row starts as "same person" and the user flips only the wrong ones.
 
 #### Person or company (`kinds.py`)
 

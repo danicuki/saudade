@@ -247,3 +247,76 @@ def test_calibration_doubted_auto_merges_rise_to_top_of_merged_review(tmp_path):
     assert items[1]["calib_doubt"] is False
     assert items[2]["calib_doubt"] is True
     con.close()
+
+
+def test_side_context_reads_each_side_from_its_own_entry_even_after_a_merge(tmp_path):
+    """A confirmed pair is one person now: each side is still measured on its anchor and the
+    entry it shares, so decided and pending pairs are described the same way."""
+    from contacts import identity
+
+    con = _make_db(tmp_path)
+    con.executescript(identity._DERIVED_SCHEMA)
+    email = db.identity_id(con, "email", "ana.souza@empresa.example")
+    other = db.identity_id(con, "email", "souza.ana@outra.example")
+    db.add_card(con, "linkedin", "linkedin", [("linkedin", "ana-souza", "", "")], name="Ana Souza")
+    linkedin = db.identity_id(con, "linkedin", "ana-souza")
+    phone_card = db.add_card(con, "agenda", "agenda", [("phone", "+5511900000001", "", ""),
+                                                       ("email", "souza.ana@outra.example", "", "")], name="Ana Souza")
+    # One person now (the owner said so): both pairs' sides must not be read from it.
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (1, 'u1', 'Ana Souza', 0, 'pessoa')")
+    for iid in (email, other, linkedin):
+        con.execute("INSERT INTO person_identities VALUES (1, ?)", (iid,))
+    # Mail: Ana wrote twice from her work address; the owner wrote once to each address,
+    # and once to both in the same message.
+    ids = {}
+    for email_value in ("ana.souza@empresa.example", "souza.ana@outra.example", "eu@exemplo.example"):
+        ids[email_value] = con.execute("INSERT INTO addresses(email, domain) VALUES (?, ?)",
+                                       (email_value, email_value.split("@")[1])).lastrowid
+    def mail(mid, ts, from_me, sender, rcpts):
+        con.execute("INSERT INTO messages(id, ts) VALUES (?, ?)", (mid, ts))
+        con.execute("INSERT INTO message_flags(message_id, from_me, is_bulk, is_spam, n_rcpt) VALUES (?, ?, 0, 0, ?)",
+                    (mid, from_me, len(rcpts)))
+        con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', '')", (mid, ids[sender]))
+        for r in rcpts:
+            con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', '')", (mid, ids[r]))
+    year = 365 * 86400
+    mail(1, 10 * year, 0, "ana.souza@empresa.example", ["eu@exemplo.example"])
+    mail(2, 11 * year, 0, "ana.souza@empresa.example", ["eu@exemplo.example"])
+    mail(3, 12 * year, 1, "eu@exemplo.example", ["ana.souza@empresa.example"])
+    mail(4, 20 * year, 1, "eu@exemplo.example", ["souza.ana@outra.example"])
+    mail(5, 21 * year, 1, "eu@exemplo.example", ["ana.souza@empresa.example", "souza.ana@outra.example"])
+    con.commit()
+
+    records = [{"id": 1, "ident_a": min(email, linkedin), "ident_b": max(email, linkedin)},
+               {"id": 2, "ident_a": min(email, other), "ident_b": max(email, other)}]
+    ctx = resolve_calib._side_context(con, records)
+    named = {k: dict(zip(resolve_calib._SIDE_NAMES, v)) for k, v in ctx.items()}
+    # e-mail with LinkedIn: one side writes, the other is silent; the LinkedIn side is seen.
+    assert named[1]["one_silent"] == 1 and named[1]["both_active"] == 0 and named[1]["linkedin_side"] == 1
+    # two addresses: the second side is its agenda entry (phone + address), they met in one message,
+    # the owner wrote to both, and the corporate domains differ.
+    two = named[2]
+    assert two["agenda_side"] == 1 and two["log_same_email"] > 0 and two["log_owner_wrote_min"] > 0
+    assert two["both_email"] == 1 and two["corp_domains_differ"] == 1
+    assert two["log_side_size"] > 0 and phone_card
+    con.close()
+
+
+def test_cutoffs_are_measured_on_pairs_that_look_like_the_waiting_ones():
+    import numpy as np
+
+    # 30 decided pairs at 0.95: 28 right. The two wrong ones look like what waits (heavy weight).
+    oof = np.full(30, 0.95)
+    y = np.ones(30, dtype=int)
+    y[:2] = 0
+    plain = resolve_calib._measure_cutoffs(oof, y, 0.95, 0.90, min_support=10)
+    assert plain[1] == 0.95   # 93% right as decided
+    w = np.ones(30)
+    w[:2] = 8.0
+    weighted = resolve_calib._measure_cutoffs(oof, y, 0.95, 0.90, min_support=10, weights=w)
+    assert weighted[1] is None   # 28 / 44 in weight: not good enough for what waits
+    # Scores rounded as stored still clear a cutoff drawn from them (0.99527 -> 0.9953).
+    oof = np.r_[np.full(20, 0.99527), np.full(20, 0.00473)]
+    y = np.r_[np.ones(20, dtype=int), np.zeros(20, dtype=int)]
+    low, high, _ = resolve_calib._measure_cutoffs(oof, y, 0.95, 0.98, min_support=10)
+    assert low == 0.0047 and high == 0.9953

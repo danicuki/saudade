@@ -582,6 +582,26 @@ def test_identity_match_decision(base):
     assert call(base, "/api/review/matches/999999", {"same": True})[0] == 404
 
 
+def test_likely_pairs_list_and_bulk_decisions(base):
+    likely = get(base, "/api/review/likely?limit=5")
+    assert likely["available"] and likely["total"] >= len(likely["items"]) > 0
+    assert all((it["p"] >= 0.75 and it["start"] == "same") or (it["p"] <= 0.15 and it["start"] == "diff")
+               for it in likely["items"])
+    assert get(base, "/api/review/matches?limit=1")["likely"] == likely["total"]
+    # Nothing, too much, or a malformed item is refused before anything is written.
+    assert call(base, "/api/review/matches/batch", {"decisions": []})[0] == 400
+    assert call(base, "/api/review/matches/batch", {"decisions": [{"id": 1, "same": True}] * 201})[0] == 400
+    one, *rest = likely["items"]
+    assert call(base, "/api/review/matches/batch", {"decisions": [{"id": one["id"], "same": "sim"}]})[0] == 400
+    assert call(base, "/api/review/matches/batch", {"decisions": [{"id": 999999, "same": True}]})[0] == 404
+    decisions = [{"id": one["id"], "same": False}] + [{"id": it["id"], "same": True} for it in rest]
+    status, _, r = call(base, "/api/review/matches/batch", {"decisions": decisions})
+    assert status == 200 and r["same"] == len(rest) and r["different"] == 1 and len(r["undo"]) == len(decisions)
+    assert get(base, "/api/review/likely?limit=5")["total"] < likely["total"]
+    status, _, back = call(base, "/api/review/undo", {"pairs": r["undo"]})
+    assert status == 200 and get(base, "/api/review/likely?limit=5")["total"] == likely["total"]
+
+
 def test_campaign_flow_with_a_stub_model(base, monkeypatch):
     from contacts import campaigns
 
