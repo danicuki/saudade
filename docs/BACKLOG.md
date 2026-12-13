@@ -113,6 +113,10 @@ wave 3.
   promoting unique full names across completing communities directly into `people.py`'s
   exact-name join without requiring global archive rarity; evaluate extending the same
   cross-check to organization domains and short nicknames.
+- Tighten the "rare name" branch of `resolve.auto_ok`: on pairs the user reviewed, it is
+  right about 85% of the time, even when the judge is very sure (relatives who share a rare
+  full name). Let the calibration (`resolve_calib`) veto it, or send pairs where the
+  calibration is low back to the queue, and measure how many merges that reopens first.
 
 ### Campaigns stream (`campaigns.py`, `web/campaigns_api.py`, `views/share.js`)
 
