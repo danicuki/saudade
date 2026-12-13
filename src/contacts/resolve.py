@@ -63,7 +63,7 @@ MODEL = "qwen3.8:latest"
 VERSION = 1           # bump when the judge's question or dossier changes, so pairs are judged again
 CTX = 8192
 STORE_MIN = 0.20      # pairs less likely than this are not kept
-JUDGE_MIN = 0.40      # the judge looks at pending pairs from here up
+JUDGE_MIN = STORE_MIN  # the judge reads every pending pair: its answer is what the calibration leans on most
 AUTO = 0.92           # combined probability for a pair to merge by itself (with a rare name or written evidence)
 # Written evidence whose names do not agree (clash, profile_clash, unknown) is almost always a
 # third party's contact passed on ("o número da Fulana é…"), not the writer's own address; and
@@ -1502,6 +1502,19 @@ def queue_count(con, include_unlikely: bool = False, include_distant: bool | Non
         return 0
     return len(_queue_items(con, statuses=("pending",), include_unlikely=include_unlikely,
                             include_distant=include_distant))
+
+
+LIKELY_BATCH = 0.85   # pairs at least this likely are offered as a list, to confirm many at once
+
+
+def likely_pairs(con, limit: int = 30, include_distant: bool | None = None) -> tuple[list[dict], int]:
+    """The queue's most likely pairs, most likely first, for confirming in bulk ("Em lote"):
+    (the first `limit`, how many there are). Pairs that carry what one person has only one of,
+    or that would join one side to two people, are left to be seen one at a time."""
+    items = [c for c in _queue_items(con, include_distant=include_distant)
+             if c["p"] >= LIKELY_BATCH and not c["features"].get("conflict") and not c["features"].get("ambiguous")]
+    items.sort(key=lambda c: -c["p"])
+    return items[:limit], len(items)
 
 
 def review_queue(con, limit: int = 50, statuses: tuple[str, ...] = ("pending",),

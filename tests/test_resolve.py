@@ -182,7 +182,7 @@ def test_candidates_evidence_and_priors(base):
     assert mozart["status"] == "auto"
 
     son = _pair(con, 6, 7)
-    assert son is None or (son["features"].get("suffix_clash") and son["prior"] < resolve.JUDGE_MIN)
+    assert son is None or (son["features"].get("suffix_clash") and son["prior"] < 0.40)  # weak: father and son
 
     # Written contact whose names clash (accountant) is not stored as a candidate pair.
     assert _pair(con, 8, 9) is None

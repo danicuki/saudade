@@ -4,22 +4,32 @@ The hand-tuned prior in resolve.py is a starting point: on a real archive, some 
 (two e-mails with the same common name) are almost always different people, while others
 (a social profile and a phone number with the same full name) are almost always one person.
 
-This module learns a small L2-regularised logistic regression on the structured features
-already stored in `match_candidates.features`, plus the sorted pair of identity kinds
-(`email+email`, `linkedin+phone`, ...), trained exclusively on the owner's `link_decisions`.
+This module learns shallow boosted trees, trained exclusively on the owner's `link_decisions`,
+on three kinds of signal:
+- the structured features already stored in `match_candidates.features` (names, rarity,
+  written contacts, mutual contacts, the local judge's answer...);
+- what each side does (`_side_context`): whether both write to the owner, whether the owner
+  writes to both, whether their periods overlap, whether they appear in the same e-mails or
+  groups (two people), free or corporate mail, a LinkedIn or address-book entry on a side.
+  A side is the pair's anchor identity plus the identities sharing an address-book entry with
+  it, so a confirmed pair (one person now) is described like a pending one;
+- the sorted pair of identity kinds (`email+email`, `linkedin+phone`, ...).
 
 Safety and honesty rules:
 - With few decisions, nothing changes: training requires at least MIN_TOTAL decided pairs
   (with at least MIN_CLASS positives and MIN_CLASS negatives), and each pair only receives a
   calibrated probability when both its evidence kind and its identity-kind pair have at least
   MIN_SLICE owner decisions.
-- Thresholds are measured on out-of-fold cross-validation predictions, never guessed:
-  * `low_cutoff`: highest p <= 0.40 whose OOF negative predictive value reaches the configured
-    precision (default 95%) with at least MIN_CUTOFF_SUPPORT OOF examples. Pairs below it leave
-    the queue as "provavelmente diferentes".
-  * `high_cutoff`: lowest p >= 0.70 whose OOF positive predictive value reaches the configured
-    precision (default 98%) with at least MIN_CUTOFF_SUPPORT OOF examples. Pairs above it
-    qualify for automatic merging ONLY when the owner turns on `review_calib_auto_merge`
+- Thresholds are measured on repeated out-of-fold cross-validation predictions, never
+  guessed, and on decided pairs weighted by how much they resemble the pairs still waiting
+  (`_shift_weights`): the owner decides what the queue shows first, so his decisions as they
+  are would overstate how right the model is on the rest.
+  * `low_cutoff`: highest p <= 0.40 whose weighted negative predictive value reaches the
+    configured precision (default 95%) with at least MIN_CUTOFF_SUPPORT examples. Pairs below
+    it leave the queue as "provavelmente diferentes".
+  * `high_cutoff`: lowest p >= 0.70 whose weighted positive predictive value reaches the
+    configured precision (default 98%) with at least MIN_CUTOFF_SUPPORT examples. Pairs above
+    it qualify for automatic merging ONLY when the owner turns on `review_calib_auto_merge`
     (off by default), and always appear in "O sistema juntou" with a reason and undo.
 - Incremental by input hash: if the owner's decisions, settings, and candidate set did not
   change, training is skipped.
@@ -38,7 +48,7 @@ import numpy as np
 from . import db, i18n, settings
 from .i18n import N_
 
-VERSION = "1"
+VERSION = "2"
 MIN_TOTAL = 30
 MIN_CLASS = 10
 MIN_SLICE = 5
@@ -47,6 +57,13 @@ FOLDS = 5
 C = 0.5
 MAX_LOW_CUTOFF = 0.40
 MIN_HIGH_CUTOFF = 0.70
+REPEATS = 3   # repeated cross-validation for the out-of-fold predictions
+# Signals whose direction is known: more of them never makes "same person" less likely (+1)
+# or more likely (-1). Keeps the boosted trees from reading noise backwards on few decisions.
+_MONOTONE = {
+    "prior_logit": 1, "judge_logit": 1, "written_strong": 1,
+    "names_clash": -1, "suffix_clash": -1, "conflict": -1, "log_same_email": -1, "log_same_group": -1,
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS match_calibration (
@@ -109,6 +126,14 @@ _FEATURE_PT = {
     "country_match": N_("mesmo país"),
     "local_full": N_("nome inteiro no e-mail"),
     "local_initial": N_("iniciais no e-mail"),
+    "both_active": N_("os dois lados escrevem para você"),
+    "log_owner_wrote_min": N_("você escreve para os dois lados"),
+    "overlap_years": N_("as duas épocas se sobrepõem"),
+    "gap_years": N_("uma época termina antes da outra começar"),
+    "log_same_email": N_("aparecem juntos nos mesmos e-mails"),
+    "log_same_group": N_("estão juntos nos mesmos grupos"),
+    "linkedin_side": N_("um lado é do LinkedIn"),
+    "agenda_side": N_("um lado está na sua agenda"),
 }
 _FEATURE_MSGIDS = frozenset(_FEATURE_PT.values())
 _KIND_MSGIDS = frozenset({N_("e-mail"), N_("telefone")})
@@ -219,33 +244,232 @@ def _extract_base(f: dict, prior: float, p_judge: float | None) -> list[float]:
     ]
 
 
-def _vectorize(records: list[dict], kind_pairs: list[str]) -> tuple[np.ndarray, list[str]]:
+_SIDE_NAMES = (
+    "both_active", "one_silent", "log_wrote_min", "log_owner_wrote_min", "overlap_years", "gap_years",
+    "log_same_email", "log_same_group", "both_email", "free_mail", "corp_domains_differ",
+    "linkedin_side", "agenda_side", "log_side_size",
+)
+_YEAR = 365.25 * 86400
+
+
+def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
+    """What each side of a pair does, by candidate id (`_SIDE_NAMES`).
+
+    A side is the pair's anchor identity plus the identities that share an address-book entry
+    with it. The current people cannot be used: once the owner says "same person", the two
+    sides are one person and cannot be told apart, and a side measured at merge time is
+    smaller than a whole person, which would teach the model that small means "same". The
+    anchor's entry is the same for a decided pair and a pending one."""
+    out: dict[int, list[float]] = {}
+    if not records or not _has(con, "identities"):
+        return out
+    from . import resolve
+
+    card_of: dict[int, set[int]] = {}
+    members: dict[int, set[int]] = {}
+    if _has(con, "card_identities"):
+        for cid, iid in con.execute("SELECT card_id, identity_id FROM card_identities"):
+            card_of.setdefault(iid, set()).add(cid)
+            members.setdefault(cid, set()).add(iid)
+
+    def side_of(iid: int) -> set[int]:
+        found = {iid}
+        for cid in card_of.get(iid, ()):
+            found |= members[cid]
+        return found
+
+    sides = {r["id"]: (side_of(r["ident_a"]), side_of(r["ident_b"])) for r in records}
+    wanted = set().union(*(a | b for a, b in sides.values()))
+    marks = ",".join("?" * len(wanted))
+    ident = {iid: (kind, value) for iid, kind, value in con.execute(
+        f"SELECT id, kind, value FROM identities WHERE id IN ({marks})", tuple(wanted))}
+    origins: dict[int, set[str]] = {}
+    if _has(con, "cards"):
+        for iid, origin in con.execute(
+                f"SELECT ci.identity_id, c.origin FROM card_identities ci JOIN cards c ON c.id = ci.card_id"
+                f" WHERE ci.identity_id IN ({marks})", tuple(wanted)):
+            origins.setdefault(iid, set()).add(origin)
+
+    # email: messages they wrote (personal), messages the owner wrote to them, and when
+    address_of: dict[int, int] = {}
+    wrote: dict[int, int] = {}
+    owner_wrote: dict[int, int] = {}
+    span: dict[int, list[int]] = {}
+    emails = {value: iid for iid, (kind, value) in ident.items() if kind == "email"}
+    have_mail = all(_has(con, t) for t in ("addresses", "message_addresses", "message_flags", "messages"))
+    if emails and have_mail:
+        rows = con.execute(f"SELECT id, email FROM addresses WHERE email IN ({','.join('?' * len(emails))})",
+                           tuple(emails)).fetchall()
+        address_of = {emails[email]: aid for aid, email in rows}
+        by_address = {aid: iid for iid, aid in address_of.items()}
+        if by_address:
+            amarks = ",".join("?" * len(by_address))
+            for aid, mine, n, first, last in con.execute(
+                    f"SELECT a.address_id, f.from_me, COUNT(*), MIN(m.ts), MAX(m.ts) FROM message_addresses a"
+                    f" JOIN message_flags f ON f.message_id = a.message_id AND f.is_bulk = 0 AND f.is_spam = 0"
+                    f" JOIN messages m ON m.id = a.message_id"
+                    f" WHERE a.address_id IN ({amarks})"
+                    f" AND ((f.from_me = 0 AND a.role = 'from') OR (f.from_me = 1 AND a.role IN ('to', 'cc')))"
+                    f" GROUP BY a.address_id, f.from_me", tuple(by_address)):
+                iid = by_address[aid]
+                (owner_wrote if mine else wrote)[iid] = n
+                if first:
+                    old = span.get(iid)
+                    span[iid] = [min(old[0], first), max(old[1], last)] if old else [first, last]
+    # chats: one-to-one messages (both ways) and the groups each identity is in
+    chat_one: dict[int, int] = {}
+    groups: dict[int, set[int]] = {}
+    if all(_has(con, t) for t in ("chat_members", "chat_threads", "chat_messages")):
+        for iid, tid, is_group, n, first, last in con.execute(
+                f"SELECT cm.identity_id, t.id, t.is_group, COUNT(m.id), MIN(m.ts), MAX(m.ts) FROM chat_members cm"
+                f" JOIN chat_threads t ON t.id = cm.thread_id"
+                f" LEFT JOIN chat_messages m ON m.thread_id = t.id AND t.is_group = 0"
+                f" WHERE cm.identity_id IN ({marks}) GROUP BY cm.identity_id, t.id", tuple(wanted)):
+            if is_group:
+                groups.setdefault(iid, set()).add(tid)
+                continue
+            chat_one[iid] = chat_one.get(iid, 0) + n
+            if first:
+                old = span.get(iid)
+                span[iid] = [min(old[0], first), max(old[1], last)] if old else [first, last]
+
+    def summary(ids: set[int]) -> dict:
+        s = {"wrote": 0, "owner": 0, "first": None, "last": None, "addresses": set(), "groups": set(),
+             "free": 0, "corp": set(), "email": 0, "origins": set()}
+        for iid in ids:
+            kind, value = ident.get(iid, ("", ""))
+            if kind == "email":
+                s["email"] += 1
+                domain = value.rpartition("@")[2]
+                if domain.split(".")[0] in resolve._FREE_MAIL:
+                    s["free"] += 1
+                elif domain:
+                    s["corp"].add(domain)
+            if iid in address_of:
+                s["addresses"].add(address_of[iid])
+            s["wrote"] += wrote.get(iid, 0) + chat_one.get(iid, 0)
+            s["owner"] += owner_wrote.get(iid, 0) + chat_one.get(iid, 0)
+            s["groups"] |= groups.get(iid, set())
+            s["origins"] |= origins.get(iid, set())
+            if iid in span:
+                first, last = span[iid]
+                s["first"] = first if s["first"] is None else min(s["first"], first)
+                s["last"] = last if s["last"] is None else max(s["last"], last)
+        return s
+
+    for cid, (ids_a, ids_b) in sides.items():
+        a, b = summary(ids_a), summary(ids_b)
+        overlap = gap = 0.0
+        if a["first"] is not None and b["first"] is not None:
+            lo, hi = max(a["first"], b["first"]), min(a["last"], b["last"])
+            overlap, gap = max(0.0, (hi - lo) / _YEAR), max(0.0, (lo - hi) / _YEAR)
+        same_email = 0
+        if a["addresses"] and b["addresses"] and have_mail:
+            qa, qb = sorted(a["addresses"]), sorted(b["addresses"])
+            same_email = con.execute(
+                f"SELECT COUNT(DISTINCT x.message_id) FROM message_addresses x JOIN message_addresses y"
+                f" ON y.message_id = x.message_id WHERE x.address_id IN ({','.join('?' * len(qa))})"
+                f" AND y.address_id IN ({','.join('?' * len(qb))})", (*qa, *qb)).fetchone()[0]
+        active_a, active_b = a["wrote"] > 0, b["wrote"] > 0
+        out[cid] = [
+            float(active_a and active_b),
+            float(active_a != active_b),
+            math.log1p(min(a["wrote"], b["wrote"])),
+            math.log1p(min(a["owner"], b["owner"])),
+            min(20.0, overlap),
+            min(20.0, gap),
+            math.log1p(same_email),
+            math.log1p(len(a["groups"] & b["groups"])),
+            float(a["email"] > 0 and b["email"] > 0),
+            float(a["free"] + b["free"] > 0),
+            float(bool(a["corp"]) and bool(b["corp"]) and not a["corp"] & b["corp"]),
+            float("linkedin" in a["origins"] | b["origins"]),
+            float("agenda" in a["origins"] | b["origins"]),
+            math.log1p(max(len(ids_a), len(ids_b))),
+        ]
+    return out
+
+
+def _vectorize(records: list[dict], kind_pairs: list[str],
+               context: dict[int, list[float]] | None = None) -> tuple[np.ndarray, list[str]]:
     kp_index = {kp: i for i, kp in enumerate(kind_pairs)}
-    names = list(_BASE_NAMES) + [f"kp:{kp}" for kp in kind_pairs] + ["kp:other"]
+    names = list(_BASE_NAMES) + list(_SIDE_NAMES) + [f"kp:{kp}" for kp in kind_pairs] + ["kp:other"]
     X = np.zeros((len(records), len(names)), dtype=float)
-    base_len = len(_BASE_NAMES)
+    base_len, side_len = len(_BASE_NAMES), len(_SIDE_NAMES)
+    context = context or {}
     for row_i, rec in enumerate(records):
         X[row_i, :base_len] = _extract_base(rec["features"], rec["prior"], rec["p_judge"])
+        if (ctx := context.get(rec["id"])) is not None:
+            X[row_i, base_len:base_len + side_len] = ctx
         idx = kp_index.get(rec["kind_pair"])
-        X[row_i, base_len + (idx if idx is not None else len(kind_pairs))] = 1.0
+        X[row_i, base_len + side_len + (idx if idx is not None else len(kind_pairs))] = 1.0
     return X, names
 
 
+def _shift_weights(X_decided: np.ndarray, X_waiting: np.ndarray) -> np.ndarray:
+    """How much each decided pair looks like the pairs still waiting (mean 1).
+
+    The owner decides the pairs the queue shows first (the closest people, the most uncertain),
+    so his decisions are not a sample of what waits. Precision measured on them as they are
+    would speak for the pairs already decided. A classifier that tells decided from waiting
+    gives each decided pair the weight p / (1 - p), so cutoffs are measured on decided pairs
+    that resemble the waiting ones."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    n = len(X_decided)
+    if len(X_waiting) < MIN_CLASS or n < MIN_CLASS:
+        return np.ones(n)
+    Z = np.vstack([X_decided, X_waiting])
+    d = np.r_[np.zeros(n), np.ones(len(X_waiting))]
+    p = np.zeros(len(Z))
+    for tr, va in StratifiedKFold(n_splits=FOLDS, shuffle=True, random_state=0).split(Z, d):
+        model = make_pipeline(StandardScaler(), LogisticRegression(C=0.3, max_iter=3000))
+        p[va] = model.fit(Z[tr], d[tr]).predict_proba(Z[va])[:, 1]
+    p = np.clip(p[:n], 0.02, 0.98)
+    w = p / (1.0 - p)
+    return np.clip(w / w.mean(), 0.05, 10.0)
+
+
+def _make_model(names: list[str]):
+    """Shallow boosted trees: the owner's verdicts depend on combinations (a usual name is fine
+    between a LinkedIn profile and a phone, not between two addresses), which a linear model
+    cannot express."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    return HistGradientBoostingClassifier(
+        max_depth=3, learning_rate=0.05, max_iter=200, l2_regularization=1.0,
+        monotonic_cst=[_MONOTONE.get(n, 0) for n in names], random_state=0)
+
+
 def _measure_cutoffs(oof: np.ndarray, y: np.ndarray, low_target: float, high_target: float,
-                     min_support: int = MIN_CUTOFF_SUPPORT) -> tuple[float | None, float | None, dict]:
-    """Choose low and high probability cutoffs directly from out-of-fold CV precision."""
+                     min_support: int = MIN_CUTOFF_SUPPORT,
+                     weights: np.ndarray | None = None) -> tuple[float | None, float | None, dict]:
+    """Choose low and high probability cutoffs directly from out-of-fold CV precision, each
+    pair weighted by how much it looks like the pairs still waiting (`_shift_weights`). A
+    cutoff needs `min_support` decided pairs beyond it, and half as many in effective weight."""
+    w = np.ones(len(y)) if weights is None else weights
+    oof = np.round(oof, 4)  # the grid and the masks on the same rounding as the scores stored
+
+    def enough(mask) -> bool:
+        if int(mask.sum()) < min_support:
+            return False
+        ws = w[mask]
+        return float(ws.sum() ** 2 / (ws ** 2).sum()) >= min_support / 2
+
     low_cutoff: float | None = None
     low_stats: dict = {}
     grid_low = sorted({round(float(v), 4) for v in oof if v <= MAX_LOW_CUTOFF})
     for t in reversed(grid_low):
         mask = oof <= t
-        n = int(mask.sum())
-        if n < min_support:
+        if not enough(mask):
             continue
-        npv = float((y[mask] == 0).mean())
+        npv = float(np.average(y[mask] == 0, weights=w[mask]))
         if npv >= low_target:
             low_cutoff = t
-            low_stats = {"n": n, "npv": round(npv, 4)}
+            low_stats = {"n": int(mask.sum()), "npv": round(npv, 4), "npv_raw": round(float((y[mask] == 0).mean()), 4)}
             break
 
     high_cutoff: float | None = None
@@ -253,13 +477,12 @@ def _measure_cutoffs(oof: np.ndarray, y: np.ndarray, low_target: float, high_tar
     grid_high = sorted({round(float(v), 4) for v in oof if v >= MIN_HIGH_CUTOFF})
     for t in grid_high:
         mask = oof >= t
-        n = int(mask.sum())
-        if n < min_support:
+        if not enough(mask):
             continue
-        ppv = float((y[mask] == 1).mean())
+        ppv = float(np.average(y[mask] == 1, weights=w[mask]))
         if ppv >= high_target:
             high_cutoff = t
-            high_stats = {"n": n, "ppv": round(ppv, 4)}
+            high_stats = {"n": int(mask.sum()), "ppv": round(ppv, 4), "ppv_raw": round(float((y[mask] == 1).mean()), 4)}
             break
 
     if low_cutoff is not None and high_cutoff is not None and low_cutoff >= high_cutoff:
@@ -395,16 +618,17 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
     kp_counts = Counter(r["kind_pair"] for r in decided)
     known_kp = sorted(kp for kp, n in kp_counts.items() if n >= min_slice)
 
-    X_train, feat_names = _vectorize(decided, known_kp)
-
-    def make_model():
-        return make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=1000))
+    waiting = [r for r in to_score if r["status"] == "pending"]
+    context = _side_context(con, decided + to_score)
+    X_train, feat_names = _vectorize(decided, known_kp, context)
+    X_waiting, _ = _vectorize(waiting, known_kp, context)
 
     k = min(FOLDS, n_pos, n_neg)
     oof = np.zeros(len(decided), dtype=float)
-    for tr, va in StratifiedKFold(n_splits=k, shuffle=True, random_state=0).split(X_train, y):
-        m = make_model().fit(X_train[tr], y[tr])
-        oof[va] = m.predict_proba(X_train[va])[:, 1]
+    for seed in range(REPEATS):  # repeated CV: cutoffs from one split depend on luck
+        for tr, va in StratifiedKFold(n_splits=k, shuffle=True, random_state=seed).split(X_train, y):
+            m = _make_model(feat_names).fit(X_train[tr], y[tr])
+            oof[va] += m.predict_proba(X_train[va])[:, 1] / REPEATS
 
     # Optional Platt calibration on OOF predictions, kept only when it improves Brier score.
     raw_brier = float(brier_score_loss(y, oof))
@@ -416,15 +640,17 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
     brier = platt_brier if use_platt else raw_brier
     auc = float(roc_auc_score(y, oof_cal))
 
+    weights = _shift_weights(X_train, X_waiting)
     low_cutoff, high_cutoff, cut_stats = _measure_cutoffs(
-        oof_cal, y, low_prec / 100.0, high_prec / 100.0, min_support=min_support
+        oof_cal, y, low_prec / 100.0, high_prec / 100.0, min_support=min_support, weights=weights
     )
-    full_model = make_model().fit(X_train, y)
+    full_model = _make_model(feat_names).fit(X_train, y)
+    explainer = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000)).fit(X_train, y)
 
     eligible = [r for r in to_score if ev_counts[r["evidence"]] >= min_slice and kp_counts[r["kind_pair"]] >= min_slice]
     scored_rows = []
     if eligible:
-        X_pred, _ = _vectorize(eligible, known_kp)
+        X_pred, _ = _vectorize(eligible, known_kp, context)
         raw_p = full_model.predict_proba(X_pred)[:, 1]
         probs = platt.predict_proba(_logit_arr(raw_p))[:, 1] if use_platt else raw_p
         for rec, p_val, x_row in zip(eligible, probs, X_pred):
@@ -436,7 +662,7 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
             else:
                 band = "mid"
             kp_label = resolve._kind_pair_label(rec["kind_pair"])
-            reason = _explain(full_model, x_row, feat_names, kp_label, positive=p_float >= 0.5)
+            reason = _explain(explainer, x_row, feat_names, kp_label, positive=p_float >= 0.5)
             scored_rows.append((rec["id"], p_float, band, reason, now))
 
     metrics = {
