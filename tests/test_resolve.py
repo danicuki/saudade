@@ -296,12 +296,12 @@ def test_judge_also_reads_decided_pairs_by_their_identities_and_keeps_the_verdic
 
     b = Base()
     b.person(3, "eu@x.com", mail=True, me=True)
-    b.person(1, "ana.souza@acme.com.br", mail=True)
-    b.person(2, "+5511987654321", cards=[{"origin": "whatsapp", "nickname": "Ana Souza"}])
-    b.mail("ana.souza@acme.com.br", "Ana Souza", ["eu@x.com"])
-    b.person(4, "bruno.lima@acme.com.br", mail=True)
-    b.person(5, "+5511912345678", cards=[{"origin": "whatsapp", "nickname": "Bruno Lima"}])
-    b.mail("bruno.lima@acme.com.br", "Bruno Lima", ["eu@x.com"])
+    b.person(1, "quiteria.farfalla@acme.example", mail=True)
+    b.person(2, "+5511987654321", cards=[{"origin": "whatsapp", "nickname": "Quitéria Farfalla"}])
+    b.mail("quiteria.farfalla@acme.example", "Quitéria Farfalla", ["eu@x.com"])
+    b.person(4, "zebedeu.ventosa@acme.example", mail=True)
+    b.person(5, "+5511912345678", cards=[{"origin": "whatsapp", "nickname": "Zebedeu Ventosa"}])
+    b.mail("zebedeu.ventosa@acme.example", "Zebedeu Ventosa", ["eu@x.com"])
     b.con.commit()
     resolve.generate(b.con)
     con = b.con
@@ -316,7 +316,7 @@ def test_judge_also_reads_decided_pairs_by_their_identities_and_keeps_the_verdic
 
     def fake_noul(model, state, question, num_ctx=0):
         asked.append(state)
-        return 0.9 if "Ana" in state else 0.1
+        return 0.9 if "Quitéria" in state else 0.1
 
     monkeypatch.setattr(evaluate, "noul", fake_noul)
     counts = resolve.judge(con=con, limit=100)
@@ -325,8 +325,8 @@ def test_judge_also_reads_decided_pairs_by_their_identities_and_keeps_the_verdic
         "SELECT ident_a, ident_b, status, p_judge FROM match_candidates")}
     assert rows[tuple(sorted(ana["idents"]))] == ("confirmed", 0.9)
     assert rows[tuple(sorted(bruno["idents"]))] == ("rejected", 0.1)
-    ana_state = next(state for state in asked if "Ana" in state)
-    assert "endereços de e-mail: ana.souza@acme.com.br" in ana_state and "WhatsApp" in ana_state
+    ana_state = next(state for state in asked if "Quitéria" in state)
+    assert "endereços de e-mail: quiteria.farfalla@acme.example" in ana_state and "WhatsApp" in ana_state
     assert resolve.judge(con=con, limit=100)["judged"] == 0   # resumable: nothing changed
 
 
