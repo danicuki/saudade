@@ -102,12 +102,16 @@ def build(con, pid: int) -> dict | None:
                                            (data._ids(i[0] if key == "identity_id" else i[2] for i in idents),)):
                 status[k] = (s, r, rl)
     owner_verdicts = {}
-    if "email_owner" in have:
-        emails = [v.lower() for _, k, v in idents if k == "email"]
-        if emails:
-            owner_verdicts = {e.lower(): v for e, v in con.execute(
-                "SELECT email, verdict FROM email_owner WHERE email IN (SELECT value FROM json_each(?))",
-                (data._ids(emails),))}
+    emails_lower = [v.lower() for _, k, v in idents if k == "email"]
+    if "email_owner" in have and emails_lower:
+        owner_verdicts = {e.lower(): v for e, v in con.execute(
+            "SELECT email, verdict FROM email_owner WHERE email IN (SELECT value FROM json_each(?))",
+            (data._ids(emails_lower),))}
+    owner_added: set[str] = set()
+    if "owner_identities" in have and emails_lower:
+        owner_added = {e.lower() for (e,) in con.execute(
+            "SELECT value FROM owner_identities WHERE kind = 'email' AND value IN (SELECT value FROM json_each(?))",
+            (data._ids(emails_lower),))}
     owner_reasons, owner_reason_set, owner_status, translate_reason = _email_helpers()
     identities, reach = [], []
     left = set(settings.get("apps_left"))   # apps the user no longer uses: never a way in
@@ -124,19 +128,25 @@ def build(con, pid: int) -> dict | None:
             sources = sorted({source, *sources})
             first, last = data.day(f), data.day(l)
         by_owner = False
+        added_by_owner = False
         if kind == "email":
+            added_by_owner = value.lower() in owner_added
             ov = owner_verdicts.get(value.lower())
             if ov in owner_reasons:
                 s, why, by_owner = owner_status[ov], t(owner_reasons[ov]), True
-            else:
-                s, raw_why, rl = status.get(iid) or status.get(value) or ("unknown", None, None)
+            elif (iid in status) or (value in status):
+                s, raw_why, rl = status.get(iid) or status.get(value)
                 by_owner = rl == "owner" or raw_why in owner_reason_set
                 why = translate_reason(raw_why)
+            elif added_by_owner:
+                s, why = "unknown", t("adicionado por você")
+            else:
+                s, why = "unknown", None
         else:
             s, why = "unknown", None
         identities.append({"kind": kind, "value": value, "sources": sources, "first": first, "last": last,
                            "n_in": n_in or 0, "n_out": n_out or 0, "status": s if kind == "email" else None,
-                           "status_reason": why, "status_by_owner": by_owner})
+                           "status_reason": why, "status_by_owner": by_owner, "added_by_owner": added_by_owner})
         link = _link(kind, value)  # no Facebook links: an exported Facebook identity is a display name
         if link and s != "dead" and kind not in left:
             score = 0.2 + (0.4 if n_in and n_out else 0) + (0.3 if (last or "") >= "2022" else 0)

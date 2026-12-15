@@ -114,6 +114,8 @@ OWNER_VERDICT = {   # the owner's word beats any evidence, and survives every re
     "ok": ("active", "owner", "você confirmou que é o e-mail certo"),
     "morto": ("dead", "owner", "você disse que este e-mail não funciona mais"),
 }
+OWNER_ADDED_RULE = "owner_added"
+OWNER_ADDED_REASON = "adicionado por você"
 
 
 def owner_verdicts(con) -> dict[str, str]:
@@ -122,36 +124,78 @@ def owner_verdicts(con) -> dict[str, str]:
     return dict(con.execute("SELECT email, verdict FROM email_owner"))
 
 
-def _recompute_one(con, email: str) -> tuple[str, str, str] | None:
+def owner_added_emails(con) -> set[str]:
+    if not _has(con, "owner_identities"):
+        return set()
+    return {e.lower() for (e,) in con.execute("SELECT value FROM owner_identities WHERE kind = 'email'")}
+
+
+def _recompute_one(con, email: str, *, create: bool = False) -> tuple[str, str, str] | None:
     """Recompute one address's email_status row from stored evidence (when the owner takes back
-    his verdict, so the UI immediately leaves the 'você ...' owner state)."""
+    his verdict or adds an email by hand, so the UI immediately reflects the stored evidence)."""
     if not _has(con, "email_status"):
         return None
+    email = (email or "").strip().lower()
     row = con.execute(
-        "SELECT last_inbound, last_outbound, checked_at FROM email_status WHERE email = ?", (email,),
+        "SELECT last_inbound, last_outbound, last_bounce, checked_at FROM email_status WHERE email = ?", (email,),
     ).fetchone()
-    if row is None:
+    if row is None and not create:
         return None
-    last_in, last_out, checked_at = row
+    now = int(time.time())
+    if row is None:
+        last_in = last_out = last_bounce = None
+        if all(_has(con, tbl) for tbl in ("messages", "addresses", "message_addresses", "message_flags")):
+            r_in = con.execute(
+                "SELECT MAX(m.ts) FROM addresses ad JOIN message_addresses a ON a.address_id = ad.id"
+                " JOIN message_flags f ON f.message_id = a.message_id JOIN messages m ON m.id = a.message_id"
+                " WHERE ad.email = ? AND m.ts IS NOT NULL AND f.is_spam = 0"
+                " AND a.role = 'from' AND f.from_me = 0", (email,),
+            ).fetchone()
+            r_out = con.execute(
+                "SELECT MAX(m.ts) FROM addresses ad JOIN message_addresses a ON a.address_id = ad.id"
+                " JOIN message_flags f ON f.message_id = a.message_id JOIN messages m ON m.id = a.message_id"
+                " WHERE ad.email = ? AND m.ts IS NOT NULL AND f.is_spam = 0"
+                " AND a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.is_draft = 0", (email,),
+            ).fetchone()
+            last_in = r_in[0] if r_in else None
+            last_out = r_out[0] if r_out else None
+        checked_at = now
+    else:
+        last_in, last_out, last_bounce, checked_at = row
     bounces = con.execute("SELECT ts, kind, code FROM email_bounces WHERE email = ?", (email,)).fetchall() \
         if _has(con, "email_bounces") else []
-    kept_since = _kept_since(
-        ts for (ts,) in con.execute("SELECT ts FROM email_bounces WHERE ts IS NOT NULL")
-    ) if _has(con, "email_bounces") else None
-    domain = ascii_domain(email.rsplit("@", 1)[1]) if "@" in email else None
-    dns_row = con.execute(
-        "SELECT has_mx, has_a, null_mx, rcode FROM domain_dns WHERE domain = ?", (domain,),
-    ).fetchone() if domain and _has(con, "domain_dns") else None
-    purge = f"a {who} apaga contas paradas" if domain and (who := known_purger(domain)) else None
-    status, rule, reason = verdict(
-        last_in=last_in, last_out=last_out, bounces=bounces,
-        domain="invalid" if domain is None else domain_state(dns_row),
-        purge=purge, newer=None, now=checked_at or int(time.time()), kept_since=kept_since,
-    )
-    con.execute(
-        "UPDATE email_status SET status = ?, rule = ?, reason = ? WHERE email = ?",
-        (status, rule, reason, email),
-    )
+    if row is None and bounces:
+        last_bounce = max((ts for ts, kind, _ in bounces if kind in ("hard", "full") and ts), default=None)
+    said = owner_verdicts(con).get(email)
+    if said in OWNER_VERDICT:
+        status, rule, reason = OWNER_VERDICT[said]
+    else:
+        kept_since = _kept_since(
+            ts for (ts,) in con.execute("SELECT ts FROM email_bounces WHERE ts IS NOT NULL")
+        ) if _has(con, "email_bounces") else None
+        domain = ascii_domain(email.rsplit("@", 1)[1]) if "@" in email else None
+        dns_row = con.execute(
+            "SELECT has_mx, has_a, null_mx, rcode FROM domain_dns WHERE domain = ?", (domain,),
+        ).fetchone() if domain and _has(con, "domain_dns") else None
+        purge = f"a {who} apaga contas paradas" if domain and (who := known_purger(domain)) else None
+        status, rule, reason = verdict(
+            last_in=last_in, last_out=last_out, bounces=bounces,
+            domain="invalid" if domain is None else domain_state(dns_row),
+            purge=purge, newer=None, now=checked_at or now, kept_since=kept_since,
+        )
+        if status == "unknown" and rule in ("no_history", "dns_error") and email in owner_added_emails(con):
+            rule, reason = OWNER_ADDED_RULE, OWNER_ADDED_REASON
+    if row is None:
+        con.execute(
+            "INSERT INTO email_status(email, status, rule, reason, last_inbound, last_outbound, last_bounce, checked_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (email, status, rule, reason, last_in, last_out, last_bounce, checked_at),
+        )
+    else:
+        con.execute(
+            "UPDATE email_status SET status = ?, rule = ?, reason = ? WHERE email = ?",
+            (status, rule, reason, email),
+        )
     return status, rule, reason
 
 
@@ -193,6 +237,7 @@ RULES = {
     "ok": "domínio funciona, sem erro, sinal nos últimos 10 anos", "no_history": "nunca trocaram e-mail",
     "unanswered": "você escreveu sem resposta antes de a caixa guardar os erros",
     "old": "último sinal há mais de 10 anos", "dns_error": "DNS não respondeu (ou não foi consultado)",
+    "owner_added": "adicionado por você",
 }
 
 # --- recognising a delivery-failure notice ------------------------------------
@@ -774,9 +819,15 @@ def refresh(con, resolver=resolve, mbox: Path | None = MBOX, today: date | None 
 
     rows = []
     said = owner_verdicts(con)
+    added = owner_added_emails(con)
     for address in sorted(emails):
         newer = max((ts for ts, other in alive.get(person_of.get(address), ()) if other != address), default=None)
-        status, rule, reason = OWNER_VERDICT[said[address]] if said.get(address) in OWNER_VERDICT else judge(address, newer)
+        if said.get(address) in OWNER_VERDICT:
+            status, rule, reason = OWNER_VERDICT[said[address]]
+        else:
+            status, rule, reason = judge(address, newer)
+            if address in added and status == "unknown" and rule in ("no_history", "dns_error"):
+                rule, reason = OWNER_ADDED_RULE, OWNER_ADDED_REASON
         last_bounce = max((ts for ts, kind, _ in bounces.get(address, ()) if kind in ("hard", "full") and ts),
                           default=None)
         rows.append((address, status, rule, reason, last_in.get(address), last_out.get(address), last_bounce, now))
@@ -801,11 +852,16 @@ def refresh(con, resolver=resolve, mbox: Path | None = MBOX, today: date | None 
 
 def status_of(con, address: str) -> tuple[str, str]:
     """(status, reason) of one address; ('unknown', ...) when it was never checked."""
+    addr = address.strip().lower()
     if _has(con, "email_status"):
-        row = con.execute("SELECT status, reason FROM email_status WHERE email = ?",
-                          (address.strip().lower(),)).fetchone()
+        row = con.execute("SELECT status, reason FROM email_status WHERE email = ?", (addr,)).fetchone()
         if row:
             return row[0], row[1]
+    said = owner_verdicts(con).get(addr)
+    if said in OWNER_VERDICT:
+        return OWNER_VERDICT[said][0], OWNER_VERDICT[said][2]
+    if addr in owner_added_emails(con):
+        return "unknown", OWNER_ADDED_REASON
     return "unknown", "ainda não verificado (rode `contacts emails`)"
 
 

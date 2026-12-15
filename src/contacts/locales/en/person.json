@@ -372,5 +372,22 @@
   "um lado é do LinkedIn": "one side is from LinkedIn",
   "um lado está na sua agenda": "one side is in your address book",
   "calibrado nas suas decisões: {signals}": "calibrated on your decisions: {signals}",
-  "calibrado como diferentes: {signals}": "calibrated as different: {signals}"
+  "calibrado como diferentes: {signals}": "calibrated as different: {signals}",
+  "os seus próprios e-mails ficam em Preferências": "your own email addresses are managed in Preferences",
+  "este endereço não parece um e-mail": "that does not look like an email address",
+  "este e-mail é seu": "that email address is yours",
+  "este endereço é uma lista de e-mails, não uma pessoa": "that address is a mailing list, not a person",
+  "este e-mail já está nesta pessoa": "this email is already on this person",
+  "este e-mail já está em outra ficha ({name})": "this email is already on another profile ({name})",
+  "só é possível remover um e-mail que você adicionou; para os outros, use Separar": "only emails you added can be removed; use Split for others",
+  "adicionado por você": "added by you",
+  "Adicionar e-mail": "Add email",
+  "associar um e-mail a esta pessoa": "attach an email address to this person",
+  "nome@exemplo.com": "name@example.com",
+  "Novo endereço de e-mail": "New email address",
+  "E-mail adicionado": "Email added",
+  "E-mail removido": "Email removed",
+  "remover este e-mail que você adicionou": "remove this email you added",
+  "Abrir": "Open",
+  "remover": "remove"
 }

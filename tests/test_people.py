@@ -1002,3 +1002,74 @@ def test_a_big_list_is_not_brought_in_by_a_few_names_of_a_small_group(tmp_path, 
     assert admitted("pequena", 10) == 10
     assert admitted("grande", 80) == 0
     box.con.close()
+
+
+def test_owner_added_email_survives_rebuild_split_guard_and_backup(box):
+    from contacts import backup, deliverability
+    from contacts.web import actions
+
+    box.address("eu@exemplo.example", "Alex Prado", mine=1)
+    # 1. Phone-only person (no messages, no emails).
+    box.card("whatsapp", "Clara Sem Email", "phone:+5511988881111")
+    # 2. Person with two phones on one card (will be split).
+    box.card("agenda", "Bruno Dois Numeros", "phone:+5511988882222", "phone:+5511988883333")
+    # 3. Third person for Guard "different people" check.
+    box.card("agenda", "Marta Guard", "phone:+5511988884444")
+    box.address("outra.guard@exemplo.example", "Diego Outro")
+    con = box.build()
+
+    clara_ph = box.ident("phone", "+5511988881111")
+    bruno_p1 = box.ident("phone", "+5511988882222")
+    bruno_p2 = box.ident("phone", "+5511988883333")
+    marta_ph = box.ident("phone", "+5511988884444")
+    diego_em = box.ident("email", "outra.guard@exemplo.example")
+
+    clara_uid = con.execute("SELECT uid FROM people WHERE id = ?", (box.person(clara_ph),)).fetchone()[0]
+    bruno_uid = con.execute("SELECT uid FROM people WHERE id = ?", (box.person(bruno_p1),)).fetchone()[0]
+
+    # Add an email with zero messages to Clara, and another to Bruno (anchored to bruno_p1).
+    actions.add_email(con, clara_uid, "clara.nova@exemplo.example")
+    actions.add_email(con, bruno_uid, "bruno.ancora@exemplo.example")
+    clara_em = box.ident("email", "clara.nova@exemplo.example")
+    bruno_em = box.ident("email", "bruno.ancora@exemplo.example")
+
+    # Backup exports owner_identities with anchor as [kind, value].
+    assert backup.OWNER_TABLES["owner_identities"] == ("anchor",)
+    exported = backup.export(con)["tables"]["owner_identities"]
+    assert exported["identity_columns"] == ["anchor"]
+    rows_by_val = {r[1]: r for r in exported["rows"]}
+    assert rows_by_val["clara.nova@exemplo.example"][2] == ["phone", "+5511988881111"]
+    assert rows_by_val["bruno.ancora@exemplo.example"][2] == ["phone", "+5511988882222"]
+
+    # Split bruno_p1 from bruno_p2, and insert an owner_identities row that Guard must refuse.
+    con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 0)", (min(bruno_p1, bruno_p2), max(bruno_p1, bruno_p2)))
+    con.execute("INSERT INTO owner_identities VALUES ('email', 'outra.guard@exemplo.example', ?, 1)", (marta_ph,))
+    con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 0)", (min(marta_ph, diego_em), max(marta_ph, diego_em)))
+    con.commit()
+
+    # Rebuild: Clara still has her zero-message email; Bruno's email follows bruno_p1; Guard keeps Marta and Diego apart.
+    con = box.build()
+    assert clara_em in box.idents(box.person(clara_ph))
+    assert con.execute("SELECT n_emails FROM people WHERE id = ?", (box.person(clara_ph),)).fetchone()[0] == 1
+    assert bruno_em in box.idents(box.person(bruno_p1))
+    assert bruno_em not in box.idents(box.person(bruno_p2))
+    assert box.person(bruno_p1) != box.person(bruno_p2)
+    assert box.person(marta_ph) != box.person(diego_em)
+    assert diego_em not in box.idents(box.person(marta_ph))
+
+    # Deliverability marks the zero-message owner-added address as unknown ("adicionado por você"), never dead/stale.
+    deliverability.refresh(con, mbox=None)
+    st, rule, reason = con.execute(
+        "SELECT status, rule, reason FROM email_status WHERE email = 'clara.nova@exemplo.example'"
+    ).fetchone()
+    assert (st, rule, reason) == ("unknown", "owner_added", "adicionado por você")
+
+    # Restore backup rows into owner_identities (round-trip via [kind, value]) and rebuild again.
+    con.execute("DELETE FROM owner_identities")
+    for kind, value, anchor_pair, created_at in exported["rows"]:
+        anchor_id = db.identity_id(con, anchor_pair[0], anchor_pair[1])
+        con.execute("INSERT INTO owner_identities VALUES (?, ?, ?, ?)", (kind, value, anchor_id, created_at))
+    con.commit()
+    con = box.build()
+    assert clara_em in box.idents(box.person(clara_ph))
+    assert bruno_em in box.idents(box.person(bruno_p1))
