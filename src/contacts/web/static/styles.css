@@ -251,7 +251,7 @@ main { padding: 26px 32px 64px; min-width: 0; outline: none; }
 .btn.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
 .btn .icon { width: 15px; height: 15px; }
 
-input[type=text], input[type=search], input[type=url], select, textarea {
+input[type=text], input[type=search], input[type=url], input[type=email], select, textarea {
   font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong);
   border-radius: 8px; padding: 6px 10px; min-height: 32px;
 }
