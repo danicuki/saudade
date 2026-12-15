@@ -71,9 +71,10 @@ _OWNER_EMAIL_REASON_SET = frozenset(OWNER_EMAIL_REASONS.values())
 _OWNER_EMAIL_STATUS = {"ok": "active", "morto": "dead"}
 
 _STATIC_EMAIL_REASONS = frozenset({
-    # deliverability.OWNER_VERDICT
+    # deliverability.OWNER_VERDICT / owner_identities
     N_("você confirmou que é o e-mail certo"),
     N_("você disse que este e-mail não funciona mais"),
+    N_("adicionado por você"),
     # deliverability.RULES (and demo.py)
     N_("erro permanente de entrega"),
     N_("domínio não existe mais"),
@@ -510,6 +511,17 @@ class _Person:
             self.con, f"SELECT email, verdict FROM email_owner WHERE email IN ({_marks(lowered)})", lowered)}
 
     @cached_property
+    def owner_added_emails(self) -> set[str]:
+        if not self.emails or "owner_identities" not in self.tables:
+            return set()
+        lowered = [e.lower() for e in self.emails]
+        return {e.lower() for (e,) in _optional(
+            self.con,
+            f"SELECT value FROM owner_identities WHERE kind = 'email' AND value IN ({_marks(lowered)})",
+            lowered,
+        )}
+
+    @cached_property
     def _email_status_rows(self) -> dict[str, tuple[str, str | None, str | None]]:
         """email -> (status, raw_reason, rule), reading rule when the column exists."""
         if not self.emails or "email_status" not in self.tables:
@@ -534,6 +546,8 @@ class _Person:
             elif email in self._email_status_rows:
                 s, raw_reason, _ = self._email_status_rows[email]
                 out[email] = (s, translate_email_reason(raw_reason))
+            elif email.lower() in self.owner_added_emails:
+                out[email] = ("unknown", t("adicionado por você"))
         return out
 
     def _email_by_owner(self, email: str) -> bool:
@@ -589,6 +603,7 @@ class _Person:
                 "kind": kind, "value": value, "sources": sorted(sources), "first": _day(first), "last": _day(last),
                 "n_in": n_in or 0, "n_out": n_out or 0, "status": status or "unknown", "status_reason": reason,
                 "status_by_owner": by_owner,
+                "added_by_owner": kind == "email" and value.lower() in self.owner_added_emails,
             })
         out.sort(key=lambda d: (d["last"] or "", d["n_in"] + d["n_out"]), reverse=True)
         return out

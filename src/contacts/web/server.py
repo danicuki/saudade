@@ -408,6 +408,16 @@ def post_email_verdict(con, query, body, uid):
     return actions.email_verdict(con, uid, body.get("email"), body.get("verdict"))
 
 
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/add-email")
+def post_add_email(con, query, body, uid):
+    return actions.add_email(con, uid, body.get("email"))
+
+
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/remove-email")
+def post_remove_email(con, query, body, uid):
+    return actions.remove_email(con, uid, body.get("email"))
+
+
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/this-is-me")
 def post_this_is_me(con, query, body, uid):
     return actions.this_is_me(con, uid)
@@ -908,7 +918,12 @@ class Handler(BaseHTTPRequestHandler):
         except actions.NotFound:
             self._error(HTTPStatus.NOT_FOUND, "not_found", t("não encontrado"))
         except actions.BadRequest as exc:
-            self._error(HTTPStatus.BAD_REQUEST, getattr(exc, "code", None) or "bad_request", str(exc))
+            self._error(
+                HTTPStatus.BAD_REQUEST,
+                getattr(exc, "code", None) or "bad_request",
+                str(exc),
+                **(getattr(exc, "extra", None) or {}),
+            )
         except sqlite3.OperationalError as exc:
             msg = str(exc).lower()
             if "locked" in msg or "busy" in msg:

@@ -3077,3 +3077,77 @@ def test_a_new_list_can_be_made_from_email_addresses_in_one_step(app):
         assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
     finally:
         api(browser, f"/api/lists/{lid}/delete", {})
+
+
+def test_owner_adds_and_removes_email_in_dossier(app):
+    """On a profile (including one with no email), the owner can open the inline form, see
+    inline validation errors (including the other person's name + Open/Merge buttons), add an
+    email, see it marked 'adicionado por você', and remove it again."""
+    from contacts import db
+
+    browser, _, _ = app
+    con = db.connect()
+    try:
+        no_mail = con.execute(
+            "SELECT p.uid FROM people p"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND COALESCE(p.n_emails, 0) = 0"
+            " AND EXISTS (SELECT 1 FROM person_identities pi WHERE pi.person_id = p.id)"
+            " ORDER BY p.id LIMIT 1"
+        ).fetchone()
+        other = con.execute(
+            "SELECT p.uid, p.name, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+            " JOIN identities i ON i.id = pi.identity_id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email' AND p.name != ''"
+            " ORDER BY p.id LIMIT 1"
+        ).fetchone()
+    finally:
+        con.close()
+    assert no_mail and other
+    uid = no_mail[0]
+    other_uid, other_name, other_email = other
+    new_email = "manual.browser@exemplo.example"
+
+    show(browser, f"#/p/{uid}", "document.querySelector('#add-email-open')")
+    browser.run("window.__errors = []")
+
+    # Open inline form and cancel with Escape.
+    click(browser, "#add-email-open")
+    browser.wait("document.querySelector('#add-email-input')")
+    browser.run(
+        "document.querySelector('#add-email-input').dispatchEvent("
+        "new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+    )
+    browser.wait("!document.querySelector('#add-email-form') && document.querySelector('#add-email-open')")
+
+    # Open again, submit another person's email -> inline error shows their name plus Open and Merge buttons.
+    click(browser, "#add-email-open")
+    browser.wait("document.querySelector('#add-email-input')")
+    browser.run(f"""(() => {{
+        const inp = document.querySelector('#add-email-input');
+        inp.value = {json.dumps(other_email)};
+        inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }})()""")
+    click(browser, "#add-email-save")
+    browser.wait("document.querySelector('.add-email-error')")
+    err_text = browser.run("document.querySelector('.add-email-error').textContent")
+    assert other_name in err_text
+    assert browser.run(f"!!document.querySelector('.add-email-error a[href=\"#/p/{other_uid}\"]')")
+    assert browser.run(f"!!document.querySelector('.add-email-error button[data-join=\"{other_uid}\"]')")
+    assert browser.run("document.querySelector('#add-email-input').value") == other_email
+
+    # Type a new email and submit -> appears marked "adicionado por você" with a remove button.
+    browser.run(f"""(() => {{
+        const inp = document.querySelector('#add-email-input');
+        inp.value = {json.dumps(new_email)};
+        inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }})()""")
+    click(browser, "#add-email-save")
+    browser.wait(f"document.querySelector('[data-remove-email={json.dumps(new_email)}]')")
+    ident_text = browser.run("document.querySelector('#ident-wrap').textContent")
+    assert new_email in ident_text and "adicionado por você" in ident_text
+
+    # Remove it -> disappears from the card.
+    click(browser, f'[data-remove-email="{new_email}"]')
+    browser.wait(f"document.querySelector('#ident-wrap') && !document.querySelector('[data-remove-email={json.dumps(new_email)}]')")
+    assert new_email not in browser.run("document.querySelector('#ident-wrap').textContent")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

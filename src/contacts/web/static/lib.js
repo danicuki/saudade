@@ -42,7 +42,12 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 /** A request the server refused: `message` to show, `code` to act on ("unknown_route", "busy"...). */
 export class ApiError extends Error {
-  constructor(status, message, code = "") { super(message); this.status = status; this.code = code; }
+  constructor(status, message, code = "", data = null) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
 }
 
 async function request(method, path, body, signal = null, lang = true) {
@@ -58,7 +63,7 @@ async function request(method, path, body, signal = null, lang = true) {
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }
   if (res.status === 401) window.dispatchEvent(new Event("needkey"));
-  if (!res.ok) throw new ApiError(res.status, (data && data.error) || t("erro {status}", { status: res.status }), (data && data.code) || "");
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || t("erro {status}", { status: res.status }), (data && data.code) || "", data);
   return data;
 }
 
