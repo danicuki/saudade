@@ -115,6 +115,15 @@ CREATE TABLE IF NOT EXISTS link_decisions (
     same INTEGER NOT NULL,       -- 1 = same person, 0 = different people
     PRIMARY KEY (a, b)
 );
+-- Identities added by hand by the owner (e.g. an email address for a phone-only person).
+-- Anchored to an identity the person already held, so it survives rebuilds and follows splits.
+CREATE TABLE IF NOT EXISTS owner_identities (
+    kind TEXT NOT NULL,          -- email (phone in the future)
+    value TEXT NOT NULL,         -- canonical value (same normalization as identities.value)
+    anchor INTEGER NOT NULL,     -- identity id the person held when the owner added this
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, value)
+);
 """
 
 # Filled by `contacts import`; each importer replaces only its own origin.

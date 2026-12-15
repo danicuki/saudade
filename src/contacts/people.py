@@ -1,7 +1,9 @@
 """Turn identities (email addresses, phone numbers, address-book entries) into people.
 
 Evidence, strongest first:
-- owner: the owner said two identities are one person (`link_decisions`);
+- owner: the owner said two identities are one person (`link_decisions`) or added an
+  identity by hand to a person (`owner_identities`, anchored to an identity they already
+  held so it follows splits and enters the person even with no messages);
 - card: an address-book entry lists the identities together;
 - signature, written: the person wrote their own number or address (see `resolve`);
 - name: the same full name on different email addresses or entries, when the name is
@@ -1457,6 +1459,50 @@ def build_people() -> None:
               if (n := email_ident.get(email_of[a])) is not None and n != m}
     guard = resolve.Guard(pairs)
 
+    # Identities added by the owner by hand (`owner_identities`): each acts as a virtual
+    # address-book entry `[anchor, identity]` with owner evidence, passing through Guard like
+    # any real card so "different people" decisions stay respected and splits follow `anchor`.
+    owner_cards: set[int] = set()
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'owner_identities'").fetchone():
+        pending_owner = con.execute("SELECT kind, value, anchor FROM owner_identities").fetchall()
+        if pending_owner:
+            live_idents = set(ident_cards) | {
+                email_ident[email_of[a]] for a in universe if email_of[a] in email_ident
+            }
+            anchor_ids = sorted({a for _, _, a in pending_owner})
+            for iid_row, k_row, v_row in con.execute(
+                "SELECT id, kind, value FROM identities WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(anchor_ids),),
+            ):
+                ident.setdefault(iid_row, (k_row, v_row))
+            next_owner_cid = max(cards, default=0)
+            added_rows: set[tuple[str, str]] = set()
+            changed = True
+            while changed:
+                changed = False
+                for kind, value, anchor_iid in pending_owner:
+                    if (kind, value) in added_rows or anchor_iid not in live_idents:
+                        continue
+                    if anchor_iid not in ident or anchor_iid in mine_ids:
+                        continue
+                    if kind == "email" and address_of.get(value) in lists:
+                        continue
+                    iid = db.identity_id(con, kind, value)
+                    if iid == anchor_iid or iid in mine_ids:
+                        continue
+                    if kind == "email":
+                        email_ident[value] = iid
+                    ident.setdefault(iid, (kind, value))
+                    next_owner_cid += 1
+                    cards[next_owner_cid] = ""
+                    card_idents[next_owner_cid] = [anchor_iid, iid]
+                    ident_cards[anchor_iid].append(next_owner_cid)
+                    ident_cards[iid].append(next_owner_cid)
+                    owner_cards.add(next_owner_cid)
+                    live_idents.add(iid)
+                    added_rows.add((kind, value))
+                    changed = True
+
     # An entry listing both sides of a pair the owner kept apart (a family card, a shared
     # line) cannot say who either is: each clashing identity gets a stand-in entry of its own.
     real_card: dict[int, int] = {}
@@ -1547,9 +1593,13 @@ def build_people() -> None:
                 n_contested += 1
                 continue
             for cid in () if contested else cids:  # an address that is no person: as an email outside the mailbox
-                if not groups.union(("a", aid), ("c", cid), "card", (iid, iid)):
+                ev = "owner" if real_card.get(cid, cid) in owner_cards else "card"
+                if not groups.union(("a", aid), ("c", cid), ev, (iid, iid)):
                     dropped[cid].add(iid)
-        active = [c for c in cids if iid not in dropped.get(c, ())]
+        active = sorted(
+            (c for c in cids if iid not in dropped.get(c, ())),
+            key=lambda c: real_card.get(c, c) in owner_cards,
+        )
         if len(active) > 1:  # two or more entries share a phone/email
             by_norm: defaultdict[str, list[int]] = defaultdict(list)
             for c in active:
@@ -1557,7 +1607,13 @@ def build_people() -> None:
             distinct = [n for n in by_norm if n]
             if len(distinct) <= 1 or all(_compatible(a, b) for a, b in combinations(distinct, 2)):
                 for other in active[1:]:
-                    groups.union(("c", active[0]), ("c", other), "card", (iid, iid))
+                    ev = "owner" if (
+                        real_card.get(active[0], active[0]) in owner_cards
+                        or real_card.get(other, other) in owner_cards
+                    ) else "card"
+                    if not groups.union(("c", active[0]), ("c", other), ev, (iid, iid)):
+                        if real_card.get(other, other) in owner_cards:
+                            dropped[other].add(iid)
             else:
                 # Contested identity: never let an unnamed or ambiguous short card bridge
                 # two cards with mutually incompatible names.
@@ -1791,7 +1847,11 @@ def build_people() -> None:
     lent = set(real_card) | set(real_card.values())
     people, person_idents, person_cards, merges = [], [], [], []
     seeds: dict[int, str] = {}
-    for pid, (root, members) in enumerate(components.items(), start=1):
+    pid = 0
+    for root, members in components.items():
+        if owner_cards and all(kind == "c" and real_card.get(x, x) in owner_cards for kind, x in members):
+            continue
+        pid += 1
         addrs = [x for kind, x in members if kind == "a"]
         cids = [x for kind, x in members if kind == "c"]
         is_me = any(kind == "me" for kind, _ in members)
@@ -1813,7 +1873,7 @@ def build_people() -> None:
             or max((person_name(cards[c]) for c in cids), key=len, default="")
         )
         merged_by = None if len(members) == 1 else groups.evidence(root)
-        real = sorted({real_card.get(c, c) for c in cids})
+        real = sorted({rc for c in cids if (rc := real_card.get(c, c)) not in owner_cards})
         if not idents:  # only entries with a name: a uid from what they say, not from the build order
             seeds[pid] = "card:" + min((card_seed.get(c, "") for c in real), default="")
         people.append((
