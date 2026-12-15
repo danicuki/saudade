@@ -106,6 +106,7 @@ wave 3.
 
 ### People stream (`people.py`, `resolve.py`)
 
+- Adding phone numbers (and other non-email identities) by hand on a person's profile, reusing `owner_identities(kind, value, anchor, created_at)`.
 - Automatically undo merges that joined a person with a company service address.
 - Completing communities (`people.py`, `resolve.py`): tune `CONTEXT_MIN_SHARED` and
   `CONTEXT_MIN_LIFT`; include `context` signals (including `context_name`) in
