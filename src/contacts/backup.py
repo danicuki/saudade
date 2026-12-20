@@ -36,6 +36,7 @@ OWNER_TABLES = {
     "email_owner": (),
     "me": (),
     "me_identities": ("identity_id",),
+    "owner_identities": ("anchor",),
     "link_decisions": ("a", "b"),
     "profile_overrides": ("anchor",),
     "do_not_contact": ("identity_id",),

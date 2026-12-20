@@ -356,7 +356,10 @@ def test_safe_storage_key_decrypts_as_electron_writes_it(relay):
 
 
 def test_signal_read_takes_only_the_tables_it_needs(relay, tmp_path, monkeypatch):
-    """With the plain sqlite3 shell standing in for sqlcipher (it ignores the key pragma)."""
+    """With the plain sqlite3 shell standing in for sqlcipher.
+
+    The key pragma is dropped before it reaches the shell: macOS ships a sqlite3 that honours it
+    and would then fail to read the plain test database."""
     folder = tmp_path / "Signal"
     (folder / "sql").mkdir(parents=True)
     app = sqlite3.connect(folder / "sql" / "db.sqlite")
@@ -372,7 +375,10 @@ def test_signal_read_takes_only_the_tables_it_needs(relay, tmp_path, monkeypatch
     """)
     app.commit()
     app.close()
-    monkeypatch.setattr(relay, "sqlcipher_path", lambda: "sqlite3")
+    stand_in = tmp_path / "sqlite3-no-key"
+    stand_in.write_text('#!/bin/sh\ngrep -v "^PRAGMA key" | exec sqlite3 "$@"\n')
+    stand_in.chmod(0o755)
+    monkeypatch.setattr(relay, "sqlcipher_path", lambda: str(stand_in))
     work = tmp_path / "work"
     work.mkdir()
     tables = relay.signal_read(folder, "ab" * 32, work)

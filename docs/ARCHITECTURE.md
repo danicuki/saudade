@@ -145,10 +145,14 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   with different phones) and distinct from the user's own name. `people.merged_by` records the
   weakest evidence tier used.
 - `link_decisions(a, b, same)` stores the user's word by identity: `same=1` forces a merge,
-  `same=0` forbids any union that would put the two together. In the web UI, **Same person**,
-  **Different people**, **Split**, and **Merge** save immediately and take effect on the next
-  people rebuild (`contacts people`, `contacts update`, or **Apply my decisions now**); the last
-  decision can be undone.
+  `same=0` forbids any union that would put the two together. `owner_identities(kind, value,
+  anchor, created_at)` stores identities added by hand by the user (currently `email`), anchored
+  to an existing identity of that person so they enter the person even with no messages, follow
+  `anchor` across splits, respect `Guard` ("different people"), and take effect immediately in
+  `person_identities` before the next rebuild. In the web UI, **Same person**, **Different
+  people**, **Split**, and **Merge** save immediately and take effect on the next people rebuild
+  (`contacts people`, `contacts update`, or **Apply my decisions now**); the last decision can be
+  undone.
 - The user record (`is_me`) comprises only the user's confirmed or Sent-derived email addresses
   (`identity.MINE`; addresses matching by name alone wait for `contacts me --review`) and cards
   listing them. No `matches` candidate or signature rule ever merges someone else into the user,
@@ -608,6 +612,8 @@ before every click while keeping the day's first full `.db` copy intact.
 | Table | Contents |
 |---|---|
 | `me` | Email addresses confirmed (or rejected) as belonging to the user |
+| `me_identities` | Non-email identities claimed as belonging to the user ("This is me") |
+| `owner_identities` | Identities (currently email addresses) added by hand to a person, anchored to an existing identity |
 | `link_decisions` | Same person / different people decisions |
 | `profile_overrides` | User-assigned roles, primary relation, closeness override, and personal notes |
 | `do_not_contact` | Do-not-contact marks |

@@ -372,14 +372,41 @@ export function messagesPreview(r, max = 8, clip = 240) {
     : html`<p class="muted small">${t("Nenhuma mensagem com texto.")}</p>`;
 }
 
-function identities(d, picking = null, joining = false) {
+function addEmailPanel(state) {
+  const err = state.error;
+  const other = err?.other;
+  return html`<form class="add-email-panel" id="add-email-form" novalidate>
+    <div class="add-email-row">
+      <input type="email" id="add-email-input" name="email" placeholder="${t("nome@exemplo.com")}"
+        autocomplete="off" inputmode="email" aria-label="${t("Novo endereço de e-mail")}"
+        value="${state.value || ""}" ${state.saving ? "disabled" : ""}>
+      <span class="add-email-btns">
+        <button class="btn primary sm" type="submit" id="add-email-save" ${state.saving ? "disabled" : ""}>${t("Salvar")}</button>
+        <button class="btn sm" type="button" id="add-email-cancel" ${state.saving ? "disabled" : ""}>${t("Cancelar")}</button>
+      </span>
+    </div>
+    ${err ? html`<div class="add-email-error" role="alert">
+      <span class="add-email-error-msg">${icon("alert")}<span>${err.message}</span></span>
+      ${other?.uid ? html`<span class="add-email-error-actions">
+        <a class="btn sm" href="#/p/${other.uid}">${t("Abrir")}</a>
+        <button class="btn sm" type="button" data-join="${other.uid}">${icon("merge")}${t("Juntar")}</button>
+      </span>` : ""}
+    </div>` : ""}
+  </form>`;
+}
+
+function identities(d, picking = null, joining = false, addingEmail = null) {
   const list = d.identities || [];
   const hasPending = Boolean(d.web.pending_apart || (d.web.pending_join || []).length);
-  if (!list.length && !joining && !hasPending) return "";
-  const showJoin = !d.is_me && !picking && !joining;
-  const showSplit = canSplit(d) && !picking && !joining;
-  const actions = showJoin || showSplit ? html`<span class="row card-head-actions">${showJoin ? html`<button class="btn ghost sm" id="join-open" title="${t("esta pessoa aparece também em outra ficha?")}">${icon("merge")}${t("Juntar com…")}</button>
-      <button class="btn ghost sm" id="this-is-me" title="${t("estes e-mails, telefones e contas são seus")}">${icon("people")}${t("Isto sou eu")}</button>` : ""}${showSplit ? html`<button class="btn ghost sm" id="split-open" title="${t("alguma destas não é desta pessoa?")}">${icon("x")}${t("Separar")}</button>` : ""}</span>` : "";
+  if (!list.length && !joining && !addingEmail && !hasPending) return "";
+  const showAddEmail = !d.is_me && list.length > 0 && !picking && !joining && !addingEmail;
+  const showJoin = !d.is_me && !picking && !joining && !addingEmail;
+  const showSplit = canSplit(d) && !picking && !joining && !addingEmail;
+  const actions = showAddEmail || showJoin || showSplit ? html`<span class="row card-head-actions">${showAddEmail
+    ? html`<button class="btn ghost sm" type="button" id="add-email-open" title="${t("associar um e-mail a esta pessoa")}">${icon("plus")}${t("Adicionar e-mail")}</button>` : ""}${showJoin
+    ? html`<button class="btn ghost sm" id="join-open" title="${t("esta pessoa aparece também em outra ficha?")}">${icon("merge")}${t("Juntar com…")}</button>
+      <button class="btn ghost sm" id="this-is-me" title="${t("estes e-mails, telefones e contas são seus")}">${icon("people")}${t("Isto sou eu")}</button>` : ""}${showSplit
+    ? html`<button class="btn ghost sm" id="split-open" title="${t("alguma destas não é desta pessoa?")}">${icon("x")}${t("Separar")}</button>` : ""}</span>` : "";
   const head = html`<div class="card-head card-head-split"><div class="card-head-title"><h2>${t("Identidades")}</h2>
     <span class="hint">${tn(list.length, "{n} forma de chegar ou de ser reconhecido", "{n} formas de chegar ou de ser reconhecido")}</span></div>${actions}</div>`;
   const pickNote = picking ? html`<p class="tag-note split-note">${tHtml("Marque as identidades que <b>não</b> são desta pessoa. A separação fica gravada por identidade e vale ao aplicar as decisões (ou na próxima atualização); depois disso vale em toda reconstrução.")}</p>` : "";
@@ -389,10 +416,12 @@ function identities(d, picking = null, joining = false) {
         ? tn(picking.size, "Separar {n} identidade", "Separar {n} identidades") : t("Separar as marcadas")}</button></div>` : "";
   const key = (i) => `${i.kind}\u0000${i.value}`;
   return html`<section class="card">
-    ${head}${pendingNote(d)}${pickNote}${joining ? joinPanel() : ""}
+    ${head}${pendingNote(d)}${pickNote}${joining ? joinPanel() : ""}${addingEmail ? addEmailPanel(addingEmail) : ""}
     ${list.length ? list.map((i) => {
       const reason = renderMsg(i.status_reason);
       const byOwner = Boolean(i.status_by_owner);
+      const addedByOwner = Boolean(i.added_by_owner);
+      const showReason = reason && i.kind === "email" && !(addedByOwner && reason === t("adicionado por você"));
       return html`<div class="ident ${picking?.has(key(i)) ? "picked" : ""}">
       ${picking ? html`<input type="checkbox" class="pick" data-kind="${i.kind}" data-value="${i.value}" ${picking.has(key(i)) ? "checked" : ""}
           aria-label="${t("não é desta pessoa: {value}", { value: i.value })}">`
@@ -403,12 +432,14 @@ function identities(d, picking = null, joining = false) {
         ${i.kind === "email" && !picking ? (byOwner
           ? html`<button class="btn ghost sm" data-email-verdict="" data-email="${i.value}" title="${reason}">${t("desfazer")}</button>`
           : html`<button class="btn ghost sm" data-email-verdict="ok" data-email="${i.value}" title="${t("é o e-mail desta pessoa e funciona")}">${icon("check")}${t("confirmar")}</button>
-             <button class="btn ghost sm" data-email-verdict="morto" data-email="${i.value}" title="${t("não funciona mais")}">${t("não funciona")}</button>`) : ""}</span>
+             <button class="btn ghost sm" data-email-verdict="morto" data-email="${i.value}" title="${t("não funciona mais")}">${t("não funciona")}</button>`) : ""}
+        ${i.kind === "email" && !picking && addedByOwner
+          ? html`<button class="btn ghost sm" type="button" data-remove-email="${i.value}" title="${t("remover este e-mail que você adicionou")}">${icon("x")}${t("remover")}</button>` : ""}</span>
       <button class="btn ghost sm ident-copy" data-copy="${i.value}" title="${t("copiar")}">${icon("copy")}</button>
-      <span class="meta">${(i.sources || []).map((s) => html`<span class="src">${SOURCE_LABEL[s] || s}</span> `)}
+      <span class="meta">${addedByOwner ? html`<span class="src owner">${t("adicionado por você")}</span> ` : ""}${(i.sources || []).map((s) => html`<span class="src">${SOURCE_LABEL[s] || s}</span> `)}
         ${i.first ? ` ${i.first.slice(0, 4)}–${(i.last || "").slice(0, 4)}` : ""}
         ${i.n_in || i.n_out ? ` · ${t("{inCount} deles, {outCount} seus", { inCount: num(i.n_in), outCount: num(i.n_out) })}` : ""}
-        ${reason && i.kind === "email" ? ` · ${reason}` : ""}</span>
+        ${showReason ? ` · ${reason}` : ""}</span>
     </div>`;
     }) : html`<p class="muted">${t("Nenhuma.")}</p>`}
     ${pickBar}
@@ -801,6 +832,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   let pickerOpen = false;
   let picking = null;  // the identities marked to split off, while choosing them
   let joining = false;  // looking for the other entry of this same person
+  let addingEmail = null;  // inline form state: {value, error, saving}
   const close = ctx?.meta?.circles?.close ?? 20;
   let alive = true;
 
@@ -861,7 +893,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     const nextNote = $("#note", el);
     if (nextNote) nextNote.value = note;
   };
-  const refreshIdentities = () => mount($("#ident-wrap", el), identities(d, picking, joining));
+  const refreshIdentities = () => mount($("#ident-wrap", el), identities(d, picking, joining, addingEmail));
   const keepRoles = () => {
     if (sorted(draft) === sorted(startingRoles(d))) forget(uid, "roles");
     else pending(uid).roles = { ...draft };
@@ -930,8 +962,46 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     if (q.length < 3) return toast(t("Escreva a pergunta"), "bad");
     location.hash = `#/perguntar?${new URLSearchParams({ uid, q, go: "1" })}`;
   });
+  el.addEventListener("submit", async (e) => {
+    if (e.target.id !== "add-email-form" || !addingEmail || addingEmail.saving) return;
+    e.preventDefault();
+    const value = ($("#add-email-input", el)?.value ?? addingEmail.value ?? "").trim();
+    addingEmail = { value, error: null, saving: true };
+    refreshIdentities();
+    try {
+      await api.post(`/api/person/${uid}/add-email`, { email: value });
+      addingEmail = null;
+      toast(t("E-mail adicionado"));
+      notifyChange({ email_changed: true });
+      reloadSelf();
+    } catch (err) {
+      addingEmail = {
+        value,
+        saving: false,
+        error: { message: err.message, code: err.code || "", other: err.data?.other || null },
+      };
+      refreshIdentities();
+      $("#add-email-input", el)?.focus();
+    }
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && addingEmail && e.target.closest("#add-email-form")) {
+      e.preventDefault();
+      addingEmail = null;
+      refreshIdentities();
+      $("#add-email-open", el)?.focus();
+    }
+  });
   el.addEventListener("input", (e) => {
     if (e.target.id === "join-q") return search(e.target.value);
+    if (e.target.id === "add-email-input" && addingEmail) {
+      addingEmail.value = e.target.value;
+      if (addingEmail.error) {
+        addingEmail.error = null;
+        $(".add-email-error", el)?.remove();
+      }
+      return;
+    }
     if (e.target.id !== "note") return;
     const saved = d.web.owner_said?.note || "";
     if (e.target.value === saved) forget(uid, "note");
@@ -1017,9 +1087,22 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       }
       return;
     }
+    if (e.target.closest("#add-email-open")) {
+      addingEmail = { value: "", error: null, saving: false };
+      picking = null;
+      joining = false;
+      refreshIdentities();
+      return $("#add-email-input", el)?.focus();
+    }
+    if (e.target.closest("#add-email-cancel")) {
+      addingEmail = null;
+      refreshIdentities();
+      return $("#add-email-open", el)?.focus();
+    }
     if (e.target.closest("#split-open, [data-split-open]")) {
       picking = new Set();
       joining = false;
+      addingEmail = null;
       refreshIdentities();
       return $("#ident-wrap", el)?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -1030,6 +1113,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     if (e.target.closest("#join-open")) {
       joining = true;
       picking = null;
+      addingEmail = null;
       refreshIdentities();
       return $("#join-q", el)?.focus();
     }
@@ -1090,6 +1174,29 @@ export async function render(el, [routeUid], ctx, opts = {}) {
         await api.post(`/api/person/${uid}/email`, { email: ev.dataset.email, verdict });
         toast(verdict === "ok" ? t("Confirmado: é o e-mail dela e funciona") : verdict === "morto" ? t("Marcado: não funciona mais")
           : t("Desfeito: as evidências voltaram a decidir"));
+        notifyChange({ email_changed: true });
+        return reloadSelf();
+      }
+      const rem = e.target.closest("[data-remove-email]");
+      if (rem) {
+        const address = rem.dataset.removeEmail;
+        rem.disabled = true;
+        try {
+          await api.post(`/api/person/${uid}/remove-email`, { email: address });
+        } finally { rem.disabled = false; }
+        toast(t("E-mail removido"), "", {
+          label: t("Desfazer"),
+          run: async () => {
+            try {
+              await api.post(`/api/person/${uid}/add-email`, { email: address });
+              toast(t("Desfeito"));
+              notifyChange({ email_changed: true });
+              reloadSelf();
+            } catch (err) {
+              toast(err.message, "bad");
+            }
+          },
+        });
         notifyChange({ email_changed: true });
         return reloadSelf();
       }
@@ -1176,6 +1283,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
         const r = await api.post(`/api/person/${uid}/join`, { other: join.dataset.join })
           .finally(() => { join.disabled = false; });
         joining = false;
+        addingEmail = null;
         const other = join.dataset.join;
         return applyAfterUndo(r, [uid, other], {}, isDrawer ? reloadSelf : null);
       }

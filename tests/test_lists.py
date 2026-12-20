@@ -239,3 +239,24 @@ def test_people_list_with_list_out_returns_complement_within_other_filters(con):
     assert mail_out_n == mail_total - 1
     assert {r["uid"] for r in mail_in} | {r["uid"] for r in mail_out} == {r["uid"] for r in mail_rows}
     assert data.people_list(con, lst="9999", list_out=True)[0] == 0
+
+
+def test_list_by_email_includes_person_after_owner_adds_email(con):
+    from contacts import db
+    from contacts.web import actions
+
+    # Person 55 (phone only, no email yet)
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (55, 'pcel000001', 'Lúcia WhatsApp', 0, 'pessoa')")
+    ph = db.identity_id(con, "phone", "+5511977770005")
+    con.execute("INSERT INTO person_identities VALUES (55, ?)", (ph,))
+    con.commit()
+
+    lid = lists.create(con, "Assinantes novos")["id"]
+    lists.import_addresses(con, lid, "lucia.manual@exemplo.example")
+    assert 55 not in lists.member_ids(con, lid)
+
+    actions.add_email(con, "pcel000001", "lucia.manual@exemplo.example")
+    assert 55 in lists.member_ids(con, lid)
+
+    actions.remove_email(con, "pcel000001", "lucia.manual@exemplo.example")
+    assert 55 not in lists.member_ids(con, lid)

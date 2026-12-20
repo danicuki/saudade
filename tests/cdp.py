@@ -19,8 +19,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+# On macOS the browsers live in app bundles, not on PATH.
+MAC_APPS = ("/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
 def chromium() -> str | None:
-    return next((p for p in (shutil.which(n) for n in ("chromium", "chromium-browser", "google-chrome")) if p), None)
+    found = (shutil.which(n) for n in ("chromium", "chromium-browser", "google-chrome"))
+    return next((p for p in found if p), None) or next((p for p in MAC_APPS if os.access(p, os.X_OK)), None)
 
 
 class Socket:
@@ -92,7 +98,9 @@ class Browser:
         self.proc = subprocess.Popen(
             [exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--no-first-run",
              "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
-             "--disable-background-networking", f"--window-size={width},{height}", "about:blank"],
+             "--disable-background-networking", f"--window-size={width},{height}",
+             # Never touch the system keychain: on macOS it can block on a permission prompt.
+             "--use-mock-keychain", "--password-store=basic", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(self.profile) / "DevToolsActivePort"
         for _ in range(200):

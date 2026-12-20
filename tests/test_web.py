@@ -2043,3 +2043,128 @@ def test_list_address_import_and_people_list_out_api(base):
         assert st2 == 200 and replaced["n_addresses"] == 1 and replaced["n"] == 1
     finally:
         call(base, f"/api/lists/{lid}/delete", {})
+
+
+def test_owner_add_and_remove_email_api(base):
+    from contacts import db, deliverability
+
+    con = db.connect()
+    try:
+        owner_row = con.execute("SELECT uid FROM people WHERE is_me = 1 LIMIT 1").fetchone()
+        owner_email_row = con.execute("SELECT email FROM me WHERE confirmed IS NOT 0 LIMIT 1").fetchone()
+        no_mail = con.execute(
+            "SELECT p.uid, p.id FROM people p"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND COALESCE(p.n_emails, 0) = 0"
+            " AND EXISTS (SELECT 1 FROM person_identities pi WHERE pi.person_id = p.id)"
+            " ORDER BY p.id LIMIT 1"
+        ).fetchone()
+        with_mail = con.execute(
+            "SELECT p.uid, p.name, i.value FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+            " JOIN identities i ON i.id = pi.identity_id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND i.kind = 'email'"
+            " ORDER BY p.id LIMIT 2"
+        ).fetchall()
+        con.execute("CREATE TABLE IF NOT EXISTS email_lists (address_id INTEGER PRIMARY KEY, email TEXT, why TEXT)")
+        con.execute("INSERT OR REPLACE INTO email_lists VALUES (999999, 'turma@listas.example', 'nome de lista')")
+        con.commit()
+    finally:
+        con.close()
+
+    assert owner_row and owner_email_row and no_mail and len(with_mail) == 2
+    uid_me, owner_email = owner_row[0], owner_email_row[0]
+    uid_target, pid_target = no_mail
+    uid_other, name_other, email_other = with_mail[0]
+    uid_with_mail, _, existing_email = with_mail[1]
+    added = "nova.manual@exemplo.example"
+
+    try:
+        # Validation failures, each with its own code.
+        st, _, err = call(base, f"/api/person/{uid_target}/add-email", {"email": "nao-e-email"})
+        assert st == 400 and err["code"] == "invalid_email"
+
+        st, _, err = call(base, f"/api/person/{uid_target}/add-email", {"email": owner_email})
+        assert st == 400 and err["code"] == "owner_email"
+
+        st, _, err = call(base, f"/api/person/{uid_target}/add-email", {"email": "turma@listas.example"})
+        assert st == 400 and err["code"] == "email_list"
+
+        st, _, err = call(base, f"/api/person/{uid_target}/add-email", {"email": email_other})
+        assert st == 400 and err["code"] == "email_on_other_person"
+        assert err["other"] == {"uid": uid_other, "name": name_other or ""}
+
+        st, _, err = call(base, f"/api/person/{uid_me}/add-email", {"email": added})
+        assert st == 400 and err["code"] == "is_owner"
+
+        st, _, err = call(base, f"/api/person/{uid_with_mail}/add-email", {"email": existing_email})
+        assert st == 400 and err["code"] == "already_on_person"
+
+        # English error message when X-Contatos-Lang: en is sent.
+        st_en, _, err_en = call(base, f"/api/person/{uid_target}/add-email", {"email": "bad"}, lang="en")
+        assert st_en == 400 and err_en["code"] == "invalid_email"
+        assert "email" in err_en["error"].lower()
+
+        # Add with uppercase, spaces and mailto: -> stored canonical and immediately visible.
+        st, _, res = call(base, f"/api/person/{uid_target}/add-email", {"email": f"  MAILTO:{added.upper()}  "})
+        assert st == 200 and res["ok"] is True and res["email"] == added and res["status"] == "unknown"
+
+        # Duplicate add on the same person is refused without modifying state.
+        st, _, err = call(base, f"/api/person/{uid_target}/add-email", {"email": added})
+        assert st == 400 and err["code"] == "already_on_person"
+
+        # Immediately in person_identities, dossier, deliverability, and People search.
+        con = db.connect()
+        try:
+            assert con.execute(
+                "SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+                " WHERE pi.person_id = ? AND i.kind = 'email' AND i.value = ?",
+                (pid_target, added),
+            ).fetchone()
+            assert deliverability.best_email(con, pid_target) == (added, "unknown")
+        finally:
+            con.close()
+
+        dos = get(base, f"/api/person/{uid_target}")
+        entry = next(i for i in dos["identities"] if i["kind"] == "email" and i["value"] == added)
+        assert entry["added_by_owner"] is True
+        assert entry["status"] == "unknown"
+        assert entry["status_reason"] == "adicionado por você"
+        assert entry["status_by_owner"] is False
+        assert any(r["channel"] == "email" and r["value"] == added for r in dos["reach"])
+
+        dos_en = call(base, f"/api/person/{uid_target}", lang="en")[2]
+        entry_en = next(i for i in dos_en["identities"] if i["kind"] == "email" and i["value"] == added)
+        assert entry_en["status_reason"] == "added by you"
+
+        found = get(base, f"/api/people?q={added}")
+        assert found["total"] == 1 and found["rows"][0]["uid"] == uid_target
+        assert found["rows"][0]["email_status"] == "unknown"
+
+        # Confirm / undo verdicts still work on owner-added emails.
+        st, _, _ = call(base, f"/api/person/{uid_target}/email", {"email": added, "verdict": "ok"})
+        assert st == 200
+        entry_ok = next(i for i in get(base, f"/api/person/{uid_target}")["identities"] if i["value"] == added)
+        assert entry_ok["status"] == "active" and entry_ok["status_by_owner"] is True and entry_ok["added_by_owner"] is True
+
+        st, _, _ = call(base, f"/api/person/{uid_target}/email", {"email": added, "verdict": None})
+        assert st == 200
+        entry_back = next(i for i in get(base, f"/api/person/{uid_target}")["identities"] if i["value"] == added)
+        assert entry_back["status"] == "unknown" and entry_back["status_reason"] == "adicionado por você"
+
+        # Removing an email that was NOT added by the owner is refused.
+        st, _, err = call(base, f"/api/person/{uid_with_mail}/remove-email", {"email": existing_email})
+        assert st == 400 and err["code"] == "not_owner_added"
+
+        # Removing the owner-added email deletes both durable and live rows.
+        st, _, rem = call(base, f"/api/person/{uid_target}/remove-email", {"email": added})
+        assert st == 200 and rem["ok"] is True and rem["email"] == added
+        assert not any(i["value"] == added for i in get(base, f"/api/person/{uid_target}")["identities"])
+        assert get(base, f"/api/people?q={added}")["total"] == 0
+    finally:
+        con = db.connect()
+        try:
+            con.execute("DELETE FROM email_lists WHERE address_id = 999999")
+            con.execute("DELETE FROM owner_identities WHERE kind = 'email' AND value = ?", (added,))
+            con.execute("DELETE FROM email_owner WHERE email = ?", (added,))
+            con.commit()
+        finally:
+            con.close()

@@ -25,6 +25,7 @@ people`), which the page never starts itself: it says so, and offers to undo.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from .. import i18n, kinds
@@ -63,9 +64,10 @@ class NotFound(Exception):
 
 
 class BadRequest(Exception):
-    def __init__(self, message: str = "", code: str = "bad_request"):
+    def __init__(self, message: str = "", code: str = "bad_request", **extra):
         super().__init__(message)
         self.code = code
+        self.extra = extra
 
 
 class Unavailable(Exception):
@@ -1059,6 +1061,173 @@ def messages_preview(con, uid: str, n: int = 8) -> dict:
     recognise who this is (shown only on his local page; nothing leaves the machine)."""
     pid = _pid(con, uid)
     return context.preview(con, pid, n)
+
+
+_EMAIL_LOCAL = re.compile(r"^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$")
+
+
+def clean_email(raw) -> str | None:
+    """Canonical email address (lowercase, trimmed, no 'mailto:'), or None if invalid."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().strip("<>\"'").strip()
+    if s[:7].lower() == "mailto:":
+        s = s[7:].strip()
+        if "?" in s:
+            s = s.split("?", 1)[0].strip()
+    s = s.lower()
+    if not s or len(s) > 254 or any(c.isspace() for c in s) or s.count("@") != 1:
+        return None
+    local, domain = s.split("@", 1)
+    if not local or len(local) > 64 or not _EMAIL_LOCAL.fullmatch(local):
+        return None
+    if domain.startswith(".") or domain.endswith("."):
+        return None
+    from .. import deliverability
+
+    if not deliverability.ascii_domain(domain):
+        return None
+    return f"{local}@{domain}"
+
+
+def add_email(con, uid: str, raw_email) -> dict:
+    """Associate a hand-typed email address with this person: stored durably in
+    `owner_identities` (anchored to an existing identity, preferring an exclusive one) and
+    linked right away in `person_identities` so the profile, search, lists and campaigns see it
+    without waiting for a rebuild."""
+    from .. import db, deliverability, identity
+
+    pid = _pid(con, uid)
+    if con.execute("SELECT is_me FROM people WHERE id = ?", (pid,)).fetchone()[0]:
+        raise BadRequest(t("os seus próprios e-mails ficam em Preferências"), code="is_owner")
+    email = clean_email(raw_email)
+    if not email:
+        raise BadRequest(t("este endereço não parece um e-mail"), code="invalid_email")
+    have = data.tables(con)
+    is_owner_email = (
+        ("me" in have and bool(con.execute(
+            f"SELECT 1 FROM me WHERE lower(email) = ? AND ({identity.MINE}) LIMIT 1", (email,)
+        ).fetchone()))
+        or ("me_identities" in have and bool(con.execute(
+            "SELECT 1 FROM me_identities m JOIN identities i ON i.id = m.identity_id"
+            " WHERE i.kind = 'email' AND lower(i.value) = ? LIMIT 1", (email,)
+        ).fetchone()))
+        or bool(con.execute(
+            "SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+            " JOIN people p ON p.id = pi.person_id"
+            " WHERE p.is_me = 1 AND i.kind = 'email' AND lower(i.value) = ? LIMIT 1", (email,)
+        ).fetchone())
+    )
+    if is_owner_email:
+        raise BadRequest(t("este e-mail é seu"), code="owner_email")
+    if "email_lists" in have and con.execute(
+        "SELECT 1 FROM email_lists WHERE lower(email) = ? LIMIT 1", (email,)
+    ).fetchone():
+        raise BadRequest(t("este endereço é uma lista de e-mails, não uma pessoa"), code="email_list")
+    if con.execute(
+        "SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        " WHERE pi.person_id = ? AND i.kind = 'email' AND lower(i.value) = ? LIMIT 1",
+        (pid, email),
+    ).fetchone():
+        raise BadRequest(t("este e-mail já está nesta pessoa"), code="already_on_person")
+    other = con.execute(
+        "SELECT p.uid, p.name FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        " JOIN people p ON p.id = pi.person_id"
+        " WHERE i.kind = 'email' AND lower(i.value) = ? AND pi.person_id != ? ORDER BY p.id LIMIT 1",
+        (email, pid),
+    ).fetchone()
+    if other:
+        other_uid, other_name = other[0], other[1] or ""
+        raise BadRequest(
+            t("este e-mail já está em outra ficha ({name})", name=other_name or t("(sem nome)")),
+            code="email_on_other_person",
+            other={"uid": other_uid, "name": other_name},
+        )
+    owner_added_ids: set[int] = set()
+    if "owner_identities" in have:
+        owner_added_ids = {r[0] for r in con.execute(
+            "SELECT i.id FROM owner_identities o JOIN identities i ON i.kind = o.kind AND i.value = o.value"
+        )}
+    own = own_identities(con, pid)
+    all_ids = [r[0] for r in con.execute(
+        "SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY identity_id", (pid,)
+    )]
+    if not all_ids:
+        raise BadRequest(t("pessoa sem identidades"), code="no_identities")
+    anchor = (
+        next((i for i in own if i not in owner_added_ids), None)
+        or (own[0] if own else None)
+        or next((i for i in all_ids if i not in owner_added_ids), None)
+        or all_ids[0]
+    )
+    db.ddl(
+        con,
+        "CREATE TABLE IF NOT EXISTS owner_identities ("
+        "kind TEXT NOT NULL, value TEXT NOT NULL, anchor INTEGER NOT NULL, created_at INTEGER NOT NULL,"
+        " PRIMARY KEY (kind, value));",
+    )
+    now = int(time.time())
+    iid = db.identity_id(con, "email", email)
+    con.execute(
+        "INSERT OR REPLACE INTO owner_identities(kind, value, anchor, created_at) VALUES ('email', ?, ?, ?)",
+        (email, anchor, now),
+    )
+    if not con.execute(
+        "SELECT 1 FROM person_identities WHERE person_id = ? AND identity_id = ?", (pid, iid)
+    ).fetchone():
+        con.execute("INSERT INTO person_identities(person_id, identity_id) VALUES (?, ?)", (pid, iid))
+    con.execute(
+        "UPDATE people SET n_emails = (SELECT COUNT(DISTINCT pi.identity_id) FROM person_identities pi"
+        " JOIN identities i ON i.id = pi.identity_id WHERE pi.person_id = people.id AND i.kind = 'email')"
+        " WHERE id = ?",
+        (pid,),
+    )
+    recomputed = deliverability._recompute_one(con, email, create=True)
+    con.commit()
+    return {"ok": True, "email": email, "status": recomputed[0] if recomputed else "unknown"}
+
+
+def remove_email(con, uid: str, raw_email) -> dict:
+    """Remove an email address the owner added by hand to this person (both the durable
+    `owner_identities` row and the live `person_identities` link). Addresses that came from
+    the archive or address book stay under `split_identities`."""
+    pid = _pid(con, uid)
+    email = clean_email(raw_email)
+    if not email:
+        raise BadRequest(t("este endereço não parece um e-mail"), code="invalid_email")
+    row = con.execute(
+        "SELECT i.id FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        " WHERE pi.person_id = ? AND i.kind = 'email' AND lower(i.value) = ? LIMIT 1",
+        (pid, email),
+    ).fetchone()
+    if not row:
+        raise BadRequest(t("esse e-mail não é desta pessoa"), code="email_not_owned")
+    iid = row[0]
+    have = data.tables(con)
+    if "owner_identities" not in have or not con.execute(
+        "SELECT 1 FROM owner_identities WHERE kind = 'email' AND value = ?", (email,)
+    ).fetchone():
+        raise BadRequest(
+            t("só é possível remover um e-mail que você adicionou; para os outros, use Separar"),
+            code="not_owner_added",
+        )
+    con.execute("DELETE FROM owner_identities WHERE kind = 'email' AND value = ?", (email,))
+    con.execute("DELETE FROM person_identities WHERE person_id = ? AND identity_id = ?", (pid, iid))
+    remaining = own_identities(con, pid) or [r[0] for r in con.execute(
+        "SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY identity_id", (pid,)
+    )]
+    if remaining:
+        con.execute("UPDATE owner_identities SET anchor = ? WHERE anchor = ?", (remaining[0], iid))
+    con.execute(
+        "UPDATE people SET n_emails = (SELECT COUNT(DISTINCT pi.identity_id) FROM person_identities pi"
+        " JOIN identities i ON i.id = pi.identity_id WHERE pi.person_id = people.id AND i.kind = 'email')"
+        " WHERE id = ?",
+        (pid,),
+    )
+    if "email_status" in have:
+        con.execute("DELETE FROM email_status WHERE email = ? AND rule = 'owner_added'", (email,))
+    con.commit()
+    return {"ok": True, "email": email}
 
 
 def email_verdict(con, uid: str, email: str, verdict) -> dict:
