@@ -1098,3 +1098,23 @@ def test_a_pair_merged_by_the_calibration_is_joined_unless_it_clashes(box):
     assert pid == box.person(phone)
     assert con.execute("SELECT merged_by FROM people WHERE id = ?", (pid,)).fetchone()[0] == "calib"
     assert box.person(one) != box.person(two)
+
+
+def test_same_person_on_a_number_two_entries_share_joins_them_even_when_names_do_not_fit(box):
+    """A number on two entries whose names do not fit (a family line) keeps them apart, each
+    with the number. When the owner says "same person" on that number, the next rebuild joins
+    them, and the profile stops showing a join that never comes."""
+    from contacts.web import actions
+
+    box.card("agenda", "Quitéria Farfalla", "phone:+5511970999101", "email:qf@acme.example")
+    box.card("whatsapp", "Zebedeu Ventosa", "phone:+5511970999101", "email:zv@acme.example")
+    con = box.build()
+    shared = box.ident("phone", "+5511970999101")
+    q, z = box.ident("email", "qf@acme.example"), box.ident("email", "zv@acme.example")
+    assert box.person(q) != box.person(z) and len(box.people_of(shared)) == 2
+
+    con.execute("INSERT INTO link_decisions VALUES (?, ?, 1)", (shared, shared))
+    assert actions.pending_decisions(con, box.person(q))["pending_join"]
+    con = box.build()
+    assert box.person(q) == box.person(z) == box.person(shared)
+    assert actions.pending_decisions(con, box.person(q))["pending_join"] == []
