@@ -71,7 +71,7 @@ def _compatible(a: str, b: str) -> bool:
 
 
 MAX_NODES = 60  # a union by inferred evidence never builds a person from more nodes than this
-EVIDENCE = ("owner", "card", "signature", "written", "name", "approx", "judge")  # strongest to weakest
+EVIDENCE = ("owner", "card", "signature", "written", "name", "approx", "calib", "judge")  # strongest to weakest
 WEAK = EVIDENCE.index("name")  # from here on a union can be vetoed (see Exclusive)
 
 # How rare a full name is: the expected number of people carrying it by chance, from how

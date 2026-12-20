@@ -1042,11 +1042,11 @@ def decide_match(con, candidate_id: int, same, idents=None) -> dict:
 
 
 def confirm_joins(con, uid: str) -> dict:
-    """The owner says the weak joins of this person (same name, near name, the model's guess)
+    """The owner says the weak joins of this person (same name, near name, the calibration's or the model's guess)
     are right: each becomes his own word, as if he had joined them himself."""
     resolve = need("resolve", "person_links", "decide_merge")
     pid = _pid(con, uid)
-    weak = [l for l in resolve.person_links(con, pid) if l["evidence"] in ("name", "approx", "judge")]
+    weak = [l for l in resolve.person_links(con, pid) if l["evidence"] in ("name", "approx", "calib", "judge")]
     for link in weak:
         resolve.decide_merge(con, link["ident_a"], link["ident_b"], True)
     return {"confirmed": len(weak), "message": t("Confirmado: é uma pessoa só") if weak else t("Nada a confirmar")}

@@ -1073,3 +1073,28 @@ def test_owner_added_email_survives_rebuild_split_guard_and_backup(box):
     con = box.build()
     assert clara_em in box.idents(box.person(clara_ph))
     assert bruno_em in box.idents(box.person(bruno_p1))
+
+
+def test_a_pair_merged_by_the_calibration_is_joined_unless_it_clashes(box):
+    """`review_calib_auto_merge` marks pairs as 'auto' with evidence 'calib': the rebuild joins
+    them, as weak evidence, so two accounts that one person cannot both have stay apart."""
+    from contacts import campaigns, resolve
+
+    assert set(resolve.STRENGTH) <= set(people.EVIDENCE)   # every link resolve hands over can be joined
+    assert set(campaigns.WEAK_JOIN) == set(people.EVIDENCE[people.WEAK:])
+    mail = box.address("quiteria.farfalla@acme.example", "Quitéria Farfalla")
+    phone = box.ident("phone", "+5511970999001")
+    box.card("agenda", "Quitéria F. Ventosa", "phone:+5511970999001")
+    one, two = box.ident("linkedin", "zebedeu-a"), box.ident("linkedin", "zebedeu-b")
+    box.card("linkedin", "Zebedeu Ventosa", "linkedin:zebedeu-a")
+    box.card("linkedin", "Zebedeu Farfalla", "linkedin:zebedeu-b")
+    resolve.ensure_schema(box.con)
+    for a, b in ((mail, phone), (one, two)):
+        box.con.execute("INSERT INTO match_candidates(uid_a, uid_b, ident_a, ident_b, features, prior, status, created_at)"
+                        " VALUES (?, ?, ?, ?, ?, 0.7, 'auto', 0)",
+                        (f"u{a}", f"u{b}", min(a, b), max(a, b), json.dumps({"calib_auto": True})))
+    con = box.build()
+    pid = box.person(mail)
+    assert pid == box.person(phone)
+    assert con.execute("SELECT merged_by FROM people WHERE id = ?", (pid,)).fetchone()[0] == "calib"
+    assert box.person(one) != box.person(two)

@@ -9,7 +9,7 @@ import {
 } from "../lib.js";
 import { avatar } from "./people.js";
 
-const WEAK = ["name", "approx", "judge"];  // merges the owner may want to undo
+const WEAK = ["name", "approx", "calib", "judge"];  // merges the owner may want to undo
 // What the owner typed and did not save yet, per person: {note, roles}. A save of something
 // else re-renders the page, and this keeps his words across it. In memory only.
 const unsaved = new Map();
@@ -560,6 +560,7 @@ const MERGE_HOW = vocab({
   written: N_("a pessoa escreveu o próprio contato"),
   name: N_("mesmo nome completo"),
   approx: N_("nome parecido, telefone de um lado e e-mail do outro"),
+  calib: N_("calibração nas suas decisões"),
   judge: N_("o modelo local comparou os dois"),
   owner: N_("você confirmou"),
   signature: N_("telefone escrito na assinatura dos e-mails"),

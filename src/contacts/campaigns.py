@@ -819,7 +819,7 @@ def _proven_email(con, pid: int | None, channel: str | None, address: str | None
     return None
 
 
-WEAK_JOIN = ("name", "approx", "judge")   # people.merged_by: a join the owner should look at
+WEAK_JOIN = ("name", "approx", "calib", "judge")   # people.merged_by: a join the owner should look at
 
 
 def entries(con, campaign_id: int, tier: str | None = None) -> list[dict]:
