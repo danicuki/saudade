@@ -1453,6 +1453,9 @@ def build_people() -> None:
         db.identity_id(con, "email", email_of[aid])
     email_ident = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'email'"))
     applied = con.execute("SELECT a, b, same FROM link_decisions").fetchall()  # what this build follows
+    # "Same person" on one identity both sides hold (a number two entries share): the owner
+    # says the entries that carry it are one person, even when their names do not fit.
+    shared_same = {a for a, b, same in applied if a == b and same}
     pairs = set(resolve.forbidden(con))
     mine_ids = {email_ident[email_of[a]] for a in me if email_of[a] in email_ident} | me_idents
     pairs |= {frozenset((m, n)) for m in mine_ids for a in not_mine
@@ -1584,16 +1587,18 @@ def build_people() -> None:
     n_contested = 0
     for iid, cids in ident_cards.items():
         kind, value = ident[iid]
+        owner_said = iid in shared_same
         if kind == "email" and value in address_of:  # the entry names an address from the mailbox
             aid = address_of[value]
-            contested = aid not in me and any(not _compatible(cards[x], cards[y]) for x, y in combinations(cids, 2))
+            contested = (aid not in me and not owner_said
+                         and any(not _compatible(cards[x], cards[y]) for x, y in combinations(cids, 2)))
             if contested and aid in universe:
                 for cid in cids:
                     dropped[cid].add(iid)
                 n_contested += 1
                 continue
             for cid in () if contested else cids:  # an address that is no person: as an email outside the mailbox
-                ev = "owner" if real_card.get(cid, cid) in owner_cards else "card"
+                ev = "owner" if owner_said or real_card.get(cid, cid) in owner_cards else "card"
                 if not groups.union(("a", aid), ("c", cid), ev, (iid, iid)):
                     dropped[cid].add(iid)
         active = sorted(
@@ -1605,10 +1610,11 @@ def build_people() -> None:
             for c in active:
                 by_norm[norm_name(cards[c])].append(c)
             distinct = [n for n in by_norm if n]
-            if len(distinct) <= 1 or all(_compatible(a, b) for a, b in combinations(distinct, 2)):
+            if owner_said or len(distinct) <= 1 or all(_compatible(a, b) for a, b in combinations(distinct, 2)):
                 for other in active[1:]:
                     ev = "owner" if (
-                        real_card.get(active[0], active[0]) in owner_cards
+                        owner_said
+                        or real_card.get(active[0], active[0]) in owner_cards
                         or real_card.get(other, other) in owner_cards
                     ) else "card"
                     if not groups.union(("c", active[0]), ("c", other), ev, (iid, iid)):
