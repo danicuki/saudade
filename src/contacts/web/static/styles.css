@@ -72,7 +72,7 @@
   --r-colega: #128b9e; --r-negocios: #8a5e36;
   /* Channels: stacked in this order, so neighbours stay distinguishable */
   --c-email: #2474c7; --c-whatsapp: #df6430; --c-signal: #199e6e; --c-telegram: #d49000; --c-linkedin: #d95f8c;
-  --c-facebook: #1f8239; --c-twitter: #4258b8; --c-calls: #d64242; --c-other: #9c958c;
+  --c-facebook: #1f8239; --c-twitter: #4258b8; --c-icq: #8a4fbf; --c-calls: #d64242; --c-other: #9c958c;
   /* Circles in the graph of ties (categorical, the most present first) */
   --k-1: #2474c7; --k-2: #df6430; --k-3: #199e6e; --k-4: #d49000; --k-5: #d95f8c; --k-6: #4258b8; --k-7: #128b9e; --k-8: #8a5e36;
   font-family: var(--font-sans);
@@ -125,7 +125,7 @@
     --r-academico: #2cb585; --r-prestador: #db9614; --r-conhecido: #807a72; --r-nao_pessoa: #a19b93; --r-none: #4a4540;
     --r-colega: #35bad0; --r-negocios: #bb8f64;
     --c-email: #4992eb; --c-whatsapp: #e46a38; --c-signal: #2cb585; --c-telegram: #db9614; --c-linkedin: #df6593;
-    --c-facebook: #2ea84b; --c-twitter: #6b84e8; --c-calls: #ea6c6c; --c-other: #807a72;
+    --c-facebook: #2ea84b; --c-twitter: #6b84e8; --c-icq: #a77ad6; --c-calls: #ea6c6c; --c-other: #807a72;
     --k-1: #4992eb; --k-2: #e46a38; --k-3: #2cb585; --k-4: #db9614; --k-5: #df6593; --k-6: #6b84e8; --k-7: #35bad0; --k-8: #bb8f64;
   }
 }
@@ -611,7 +611,7 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 .chart-wrap .seg-email { fill: var(--c-email); } .chart-wrap .seg-whatsapp { fill: var(--c-whatsapp); }
 .chart-wrap .seg-signal { fill: var(--c-signal); } .chart-wrap .seg-telegram { fill: var(--c-telegram); }
 .chart-wrap .seg-linkedin { fill: var(--c-linkedin); } .chart-wrap .seg-facebook { fill: var(--c-facebook); }
-.chart-wrap .seg-twitter { fill: var(--c-twitter); } .chart-wrap .seg-calls { fill: var(--c-calls); }
+.chart-wrap .seg-twitter { fill: var(--c-twitter); } .chart-wrap .seg-icq { fill: var(--c-icq); } .chart-wrap .seg-calls { fill: var(--c-calls); }
 .chart-wrap .seg-other { fill: var(--c-other); }
 .chart-wrap .hit { fill: transparent; }
 .chart-wrap .hit:hover { fill: var(--surface-3); opacity: .5; }
@@ -629,7 +629,7 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 .curve-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .k-email { background: var(--c-email); } .k-whatsapp { background: var(--c-whatsapp); } .k-signal { background: var(--c-signal); }
 .k-telegram { background: var(--c-telegram); } .k-linkedin { background: var(--c-linkedin); } .k-facebook { background: var(--c-facebook); }
-.k-twitter { background: var(--c-twitter); } .k-calls { background: var(--c-calls); } .k-other { background: var(--c-other); }
+.k-twitter { background: var(--c-twitter); } .k-icq { background: var(--c-icq); } .k-calls { background: var(--c-calls); } .k-other { background: var(--c-other); }
 
 .rhythm-strip {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));

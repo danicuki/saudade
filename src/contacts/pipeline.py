@@ -29,7 +29,7 @@ from . import i18n
 from .i18n import N_, t
 
 FAST = [
-    ("import", N_("fontes (agenda, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter)")),
+    ("import", N_("fontes (agenda, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter, ICQ)")),
     ("people", N_("pessoas")),
     ("matches", N_("candidatos a mesma pessoa")),
     ("people", N_("pessoas, com as ligações novas")),

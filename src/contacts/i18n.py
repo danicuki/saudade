@@ -267,7 +267,7 @@ LABELS: dict[str, dict[str, str]] = {
     "channel": {
         "email": N_("e-mail"), "phone": N_("telefone"), "calls": N_("ligações"), "sms": "SMS/iMessage",
         "gmail": "Gmail", "whatsapp": "WhatsApp", "signal": "Signal", "telegram": "Telegram", "linkedin": "LinkedIn",
-        "facebook": "Facebook", "twitter": "Twitter/X", "instagram": "Instagram",
+        "facebook": "Facebook", "twitter": "Twitter/X", "instagram": "Instagram", "icq": "ICQ",
     },
     "email_status": {
         "active": N_("ativo"), "valid": N_("válido"), "unknown": N_("incerto"), "stale": N_("velho"),

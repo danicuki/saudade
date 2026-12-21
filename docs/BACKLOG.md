@@ -129,6 +129,10 @@ wave 3.
   `dossier.STOPWORDS`) into one, and move `NOTICE_STEMS`, `MEETING_STEMS`, `MACHINE_SUBJECT`
   (`languages.py`) plus `HEDGED_BY_LANG`, `FORBIDDEN_BY_LANG`, and extra `sensitive.*`
   patterns for `en`/`it`/`es` (`campaigns.py`) into `lexicon/*.py` under `output` scope.
+- **ICQ in questions.** "Com quem eu falava no ICQ?" does not narrow to ICQ yet: `icq` is not
+  in `people_query.MESSENGERS`, `MESSENGER_WORDS` or the `channel.words` lexicon. Adding it
+  changes the `canal` enum the local model sees, so the Portuguese prompt changes too: re-run the
+  question battery (`tests/test_ask_battery.py`) and keep the change to that enum only.
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
@@ -156,6 +160,9 @@ Remaining ideas:
   a Mac can be the server too (today the inbox watcher needs Linux with systemd).
 - **What's new.** A screen (or **People** filter) showing people who appeared since the last
   delivery and conversations that moved, so new connections surface without searching.
+- **Newer ICQ clients.** `sources_icq.py` reads ICQ 99a–2003a (`.idx` + `.dat`). ICQ Lite and
+  ICQ 5–8 kept history in other formats (`Messages.mdb`, `.qdb`, SQLite); read them the same
+  way when someone has such a copy.
 
 ## Parked ideas (out of current focus — do not start)
 

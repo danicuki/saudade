@@ -33,7 +33,7 @@ from .i18n import N_, t, tn, tx
 from .identity import norm_name
 from .people import own_text, person_name
 
-CHANNELS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter")
+CHANNELS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq")
 CHARS_PER_WORD = 6
 MESSAGE_CAP_CHARS = 6000      # a pasted document is not 6,000 words of conversation
 HALF_LIFE_DAYS = 730          # as in closeness: a channel unused for two years is worth half

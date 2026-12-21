@@ -117,7 +117,7 @@
   "pergunta ao modelo local sobre os pares em dúvida entre pessoas próximas de você (usa a GPU); mostra só números": "ask the local model about uncertain pairs among people close to you (uses the GPU); numbers only",
   "quantos pares, os mais próximos primeiro (padrão: 40)": "how many pairs, closest first (default: 40)",
   "calcula a língua principal da conversa com cada pessoa (só números)": "compute the main conversation language with each person (numbers only)",
-  "fontes (agenda, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter)": "sources (address book, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter)",
+  "fontes (agenda, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter, ICQ)": "sources (address book, Signal, WhatsApp, LinkedIn, Telegram, Facebook, Twitter, ICQ)",
   "candidatos a mesma pessoa": "same-person candidates",
   "pessoas, com as ligações novas": "people, with the new links",
   "validade dos e-mails": "email deliverability",

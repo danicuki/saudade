@@ -17,7 +17,7 @@ from .. import settings
 from ..i18n import t
 from . import data
 
-TIMELINE_KEYS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "calls")
+TIMELINE_KEYS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq", "calls")
 MUTUAL_MAX = 30   # a group with more members is an audience, not a circle (dossier.MUTUAL_MAX_RCPT)
 
 
