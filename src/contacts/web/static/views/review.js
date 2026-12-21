@@ -16,6 +16,7 @@ const EVIDENCE = vocab({
   names: N_("nomes parecidos"),
   first_only: N_("só primeiro nome"),
   local_part: N_("nome no e-mail"),
+  handle: N_("@ do X igual ao endereço"),
   judge: N_("o modelo local comparou"),
   context: N_("contexto em comum"),
   mutual: N_("contatos em comum"),

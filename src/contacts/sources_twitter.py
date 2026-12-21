@@ -14,6 +14,12 @@ The archive is a zip of `data/<name>.js` files, each a JavaScript assignment
   goes to the card's nickname. The display name is self-chosen and is kept as the
   card's name only when the owner himself named the account in a tweet (or retweeted
   it), so strangers cannot join people by name.
+- The archive names nobody the owner only wrote to in DMs: those accounts are a bare
+  number. What their public profiles say can be put beside it, one JSON object per line in
+  sources/twitter/recentes/profiles.jsonl (`id`, `handle`, `name`, `bio`, `location`,
+  `website`, `category`, `on`). It fills the card of an account the owner dealt with (the
+  name only when the archive has none), and twitter_profiles; it never makes a card. Whoever
+  collects that file is a tool of the owner's own: this project does not visit X.
 - Direct messages, one-to-one and in groups, become chat threads and messages. A
   conversation read twice (two archives in the folder, a file and its -partN copy) is
   imported once.
@@ -55,6 +61,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -115,6 +122,17 @@ CREATE TABLE twitter_clients (       -- one row per app that posted the owner's 
     bot INTEGER NOT NULL,
     reason TEXT                      -- config | automation | heuristic | human (owner cleared it) | NULL
 );
+DROP TABLE IF EXISTS twitter_profiles;
+CREATE TABLE twitter_profiles (      -- what the public profile said (recentes/profiles.jsonl)
+    identity_id INTEGER PRIMARY KEY,
+    handle TEXT NOT NULL,
+    name TEXT,                       -- as the person writes it
+    bio TEXT,
+    location TEXT,
+    website TEXT,                    -- as shown: host and path, without the scheme
+    category TEXT,                   -- the profession or kind of page they chose
+    seen_on TEXT                     -- ISO date of the reading
+);
 """
 
 
@@ -140,6 +158,51 @@ def load_archive(paths) -> dict[str, list]:
                     taken.add(inner)
                     data[FILES[m.group(1)]].extend(read_js(z.read(member)))
     return data
+
+
+_NAME_TAIL = re.compile(r"\s(?:[|/~»–—-]|//)\s.*$|\s*[|•·●▪].*$|,\s.*$")
+
+
+def display_name(raw: str | None) -> str:
+    """A self-written display name -> the name in it: fancy letters made plain, emoji and
+    whatever follows a separator ("Ana Souza | dev", "Ana Souza - em férias") dropped. '' when
+    nothing readable is left: the card then shows the @."""
+    text = unicodedata.normalize("NFKC", raw or "")
+    text = "".join(" " if unicodedata.category(c) in ("So", "Sk", "Cs", "Co", "Cn", "Cf", "Mn", "Me") else c
+                   for c in unicodedata.normalize("NFC", text))
+    text = " ".join(text.split())
+    return _NAME_TAIL.sub("", text).strip(" .,;:!*_\"'")
+
+
+def load_profiles(folder) -> dict[str, dict]:
+    """Public profiles by account id (recentes/profiles.jsonl), the last reading of each."""
+    out: dict[str, dict] = {}
+    path = folder / "profiles.jsonl"
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue   # a line cut short by an interrupted collector
+        if not isinstance(row, dict):
+            continue
+        account, handle = _account(row.get("id")), str(row.get("handle") or "").strip().lstrip("@")
+        if account and re.fullmatch(r"\w{1,15}", handle):
+            out[account] = {"handle": handle, **{k: " ".join(str(row.get(k) or "").split())
+                                                for k in ("name", "bio", "location", "website", "category", "on")}}
+    return out
+
+
+def handles(con, identity_ids) -> dict[int, str]:
+    """The @handle of each X account among these identities, where one is known."""
+    ids = list(identity_ids)
+    if not ids or not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'card_identities'").fetchone():
+        return {}
+    return dict(con.execute(
+        "SELECT ci.identity_id, k.nickname FROM cards k JOIN card_identities ci ON ci.card_id = k.id"
+        " WHERE k.origin = 'twitter' AND k.nickname != '' AND ci.identity_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(ids),)))
 
 
 def client_name(source: str | None) -> str:
@@ -629,11 +692,24 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
     db.ddl(con, SCHEMA)
     source = paths[-1].name
     iid: dict[str, int] = {}
+    profiles = load_profiles(SOURCES / "twitter" / "recentes")
+    n_unnamed = n_profiled = 0
     for account in sorted(accounts, key=int):
         a = accounts[account]
-        if account in met:
-            db.add_card(con, "twitter", source, [("twitter", account, "", "")], name=a["name"], nickname=a["handle"])
         iid[account] = db.identity_id(con, "twitter", account)
+        if account not in met:
+            continue
+        n_unnamed += not a["handle"] and not a["name"]
+        p = profiles.get(account)
+        if p:
+            n_profiled += 1
+            con.execute("INSERT INTO twitter_profiles VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (iid[account], p["handle"], p["name"], p["bio"], p["location"], p["website"], p["category"],
+                         p["on"]))
+        p = p or {"handle": "", "name": "", "location": ""}
+        db.add_card(con, "twitter", source, [("twitter", account, "", "")],
+                    name=a["name"] or display_name(p["name"]), nickname=p["handle"] or a["handle"],
+                    city=p["location"] or None)
     if owner:
         db.set_meta(con, "twitter_owner_id", owner)
 
@@ -717,7 +793,7 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
     auto_kind = Counter((e[1], e[4]) for e in events if e[5])
     stats = {
         "owner_found": owner is not None, "accounts": len(accounts), "cards": len(met),
-        "named": sum(1 for a in met if accounts[a]["name"]),
+        "named": sum(1 for a in met if accounts[a]["name"]), "unnamed": n_unnamed, "profiled": n_profiled,
         "threads": counts["conversas"], "groups": counts["grupos"],
         "dm_mine": sum(r[3] for r in rows), "dm_in": sum(1 - r[3] for r in rows), "dm_bot": len(bot_rows),
         "dm_to_bot": sum(len(s[2]) for s in split), "dm_templates": len(set(bot.values())),
@@ -758,6 +834,9 @@ def report(s: dict) -> None:
           f"{s['groups']:,} grupos, {s['dm_mine']:,} mensagens suas e {s['dm_in']:,} recebidas; "
           f"{s['dm_bot']:,} mensagens suas automáticas ({s['dm_templates']:,} modelo(s)) e {s['dm_to_bot']:,} "
           f"respostas a elas ficaram de fora.")
+    if s["profiled"] or s["unnamed"]:
+        print(f"Twitter: {s['unnamed']:,} contas vieram do arquivo só com o número; {s['profiled']:,} fichas "
+              "completadas com o perfil público (sources/twitter/recentes/profiles.jsonl).")
     print(f"Twitter: {s['tweets']:,} tweets ({s['deleted']:,} apagados), {s['auto_tweets']:,} automáticos "
           f"({_pct(s['auto_tweets'], s['tweets'])}); {s['likes']:,} curtidas (sem autor no arquivo, não importadas).")
     print(f"Twitter: seguindo {s['following']:,}, seguidores {s['followers']:,}, mútuos {s['mutual']:,}, "

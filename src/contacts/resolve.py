@@ -110,6 +110,7 @@ POINTS = {
     "other_middle": -1.0,     # same first and last name, other middle names: often siblings
     "local_full": 1.5,        # ana.souza@ for Ana Souza
     "local_initial": 0.8,     # asouza@ for Ana Souza
+    "handle_match": 2.5,      # the @ on X is the other side's address, or its site is their domain
     "rare_name": 2.0,
     "uncommon_name": 0.7,
     "common_name": -1.0,
@@ -165,6 +166,12 @@ _FREE_MAIL = {"gmail", "googlemail", "hotmail", "outlook", "live", "msn", "yahoo
 _EMAIL_TEXT = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
 # An ICQ number as people wrote it in a signature or a chat: "ICQ: 12345678", "ICQ# 123-456-789".
 _ICQ_TEXT = re.compile(r"\bicq\b\W{0,3}(?:#|n[º°o.]*|uin|number|n[uú]mero)?\W{0,6}(\d[\d .-]{3,12}\d)\b", re.I)
+# A profile link as people sign with it. A link to a post (x.com/user/status/...) is content, not a signature.
+_X_LINK = re.compile(r"(?:twitter|(?<![\w.-])x)\.com/(?:#!/)?@?(\w{1,15})(?![\w/])", re.I)
+_LINKEDIN_LINK = re.compile(r"linkedin\.com/in/([\w%.-]*[\w%])(?!…)", re.I)
+_SITE_TEXT = re.compile(r"(?<![\w@.-])((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])", re.I)
+SIGNATURE_TAIL = 800    # characters at the end of a sender's own text: where a signature lives
+HANDLE_MIN = 6          # a shorter @handle ("ana", "jose1") is nobody in particular
 _CC = {"uk": "GB"}
 
 
@@ -178,6 +185,11 @@ def tokens(raw: str | None) -> tuple[tuple[str, ...], str]:
     while len(words) > 1 and words[-1] in _SUFFIX:
         suffix = words.pop()
     return tuple(words), suffix
+
+
+def flat(value: str | None) -> str:
+    """An account name down to its letters and digits: "ana.souza_80" and "AnaSouza80" are one."""
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
 
 
 def _same_token(x: str, y: str) -> bool:
@@ -246,6 +258,9 @@ class Person:
     contacts: set[int] = field(default_factory=set)        # people seen with them in groups and emails
     accounts: dict[str, set[int]] = field(default_factory=dict)  # what one person has one of (people.Exclusive)
     spans: list[tuple] = field(default_factory=list)       # (app, first ts, last ts, identity): one-to-one chats
+    handles: set[str] = field(default_factory=set)         # @names on X, flattened
+    slugs: set[str] = field(default_factory=set)           # LinkedIn addresses, flattened, without the random tail
+    sites: set[str] = field(default_factory=set)           # domains the person's X profile points to
 
     @property
     def full(self) -> list[tuple[str, ...]]:
@@ -291,6 +306,8 @@ def load(con) -> dict[int, Person]:
             p.countries.add(region)
         elif kind in EXCLUSIVE_KINDS:
             p.accounts.setdefault(kind, set()).add(iid)
+            if kind == "linkedin" and len(slug := flat(re.sub(r"-[0-9a-f]{6,}$", "", value))) >= HANDLE_MIN:
+                p.slugs.add(slug)
     spans = chat_spans(con)
     for p in people.values():
         p.spans = [(app, first, last, iid) for iid in p.idents for app, first, last in spans.get(iid, ())]
@@ -317,6 +334,15 @@ def load(con) -> dict[int, Person]:
             _add_name(p, nickname, "profile")
             if org and len(norm_name(org)) >= 3:
                 p.orgs.add(norm_name(org))
+            if origin == "twitter" and len(flat(nickname)) >= HANDLE_MIN:
+                p.handles.add(flat(nickname))
+    if _has(con, "twitter_profiles"):
+        for pid, bio, website in con.execute(
+            "SELECT pi.person_id, x.bio, x.website FROM twitter_profiles x"
+            " JOIN person_identities pi ON pi.identity_id = x.identity_id"
+        ):
+            hosts = {h.lower().removeprefix("www.") for h in _SITE_TEXT.findall(f"{bio or ''} {website or ''}")}
+            people[pid].sites |= hosts
 
     address_person = dict(con.execute(
         "SELECT ad.id, pi.person_id FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
@@ -491,15 +517,25 @@ def _region_default() -> str:
 
 
 def mentions(con) -> Counter:
-    """(writer identity, written identity, 'chat'|'email') -> times: emails, phone and ICQ
-    numbers that someone other than the owner wrote in a one-to-one chat or in their own email text."""
+    """(writer identity, written identity, 'chat'|'email'|'link'|'profile') -> times: emails, phone and
+    ICQ numbers that someone other than the owner wrote in a one-to-one chat or in their own email
+    text; the X or LinkedIn profile they sign their emails with ('link'); and whatever of these their
+    own public X profile shows ('profile')."""
     from .phones import normalize_phone
 
     emails = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'email'"))
     phones = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'phone'"))
     icqs = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'icq'"))
+    slugs = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'linkedin'"))
+    handles = {nick.lower(): iid for nick, iid in con.execute(
+        "SELECT k.nickname, ci.identity_id FROM cards k JOIN card_identities ci ON ci.card_id = k.id"
+        " WHERE k.origin = 'twitter' AND k.nickname != ''")} if _has(con, "card_identities") else {}
     region = _region_default()
     found: Counter = Counter()
+
+    def links(text: str) -> set[int]:
+        return ({handles[h] for h in map(str.lower, _X_LINK.findall(text)) if h in handles}
+                | {slugs[v] for v in map(str.lower, _LINKEDIN_LINK.findall(text)) if v in slugs})
 
     def scan(text: str, with_phones: bool = True) -> set[int]:
         out = set()
@@ -532,13 +568,23 @@ def mentions(con) -> Counter:
         SELECT a.address_id, m.body FROM messages m
         JOIN message_flags f ON f.message_id = m.id
         JOIN message_addresses a ON a.message_id = m.id AND a.role = 'from'
-        WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 AND (m.body LIKE '%@%' OR m.body LIKE '%icq%')
+        WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 AND (m.body LIKE '%@%' OR m.body LIKE '%icq%'
+          OR m.body LIKE '%twitter.com/%' OR m.body LIKE '%x.com/%' OR m.body LIKE '%linkedin.com/in/%')
         """
     ):
         writer = address_ident.get(address_id)
         if writer is not None:
-            for iid in scan(own_text(body or ""), with_phones=False):  # phones: people.py's signature scan
+            own = own_text(body or "")
+            for iid in scan(own, with_phones=False):  # phones: people.py's signature scan
                 found[(writer, iid, "email")] += 1
+            for iid in links(own[-SIGNATURE_TAIL:]):
+                found[(writer, iid, "link")] += 1
+    if _has(con, "twitter_profiles"):
+        for writer, bio, website in con.execute("SELECT identity_id, bio, website FROM twitter_profiles"):
+            text = f"{bio or ''} {website or ''}"
+            for iid in scan(text) | links(text):
+                if iid != writer:
+                    found[(writer, iid, "profile")] += 1
     # Reply-To: someone whose mails all say "answer me at this other address" wrote their own
     # contact in the header. Only personal mail, and only addresses a single sender points to
     # (a list or a shared support address gathers many senders).
@@ -708,6 +754,7 @@ class Matcher:
                                 pair["_names"] = {pid: name, other: theirs}
         self._first_names()
         self._local_parts()
+        self._handles()
         self._communities()
 
     def _first_names(self) -> None:
@@ -750,6 +797,46 @@ class Matcher:
                         pair["relation"] = "local_part"
                         pair["local_form"] = how
                         pair["_local_name"] = name
+
+    def _handles(self) -> None:
+        """An X account next to the one other person whose email address or LinkedIn address is
+        the same as its @ ("ana_souza80" and ana.souza80@), or whose own domain is the site on
+        its profile. A company's account is not the employee who writes from its domain: an @
+        that is the domain's name links nobody, and a site needs the names to agree."""
+        from . import orgs
+
+        holders: defaultdict[tuple[str, str], set[int]] = defaultdict(set)
+        extra_desk = orgs._extra("org_desk_addresses")
+        for pid, p in self.people.items():
+            for local in p.locals:
+                if len(flat(local)) >= HANDLE_MIN and not orgs.desk_address(local, extra_desk):
+                    holders[("email", flat(local))].add(pid)
+            for slug in p.slugs:
+                holders[("linkedin", slug)].add(pid)
+            for domain in p.domains:
+                if domain.split(".")[0] not in _FREE_MAIL:
+                    holders[("site", domain)].add(pid)
+        handle_count = Counter(h for p in self.people.values() for h in p.handles)
+        for pid, p in self.people.items():
+            if p.is_me:
+                continue
+            keys = [(how, h) for h in p.handles if handle_count[h] == 1 for how in ("email", "linkedin")]
+            keys += [("site", s) for s in p.sites]
+            for how, key in keys:
+                hits = holders.get((how, key), set())
+                if len(hits) != 1 or pid in hits:
+                    continue   # nobody, several people, or already known
+                (other,) = hits
+                theirs = self.people[other]
+                if how == "site":
+                    if name_check(p, theirs) != "agree":
+                        continue
+                elif any(flat(d.split(".")[0]) == key for d in theirs.domains):
+                    continue
+                if (pair := self._pair(pid, other)) is not None:
+                    match = pair.setdefault("handle", {"by": []})
+                    match["by"] = sorted({*match["by"], how})
+                    pair["_handle_of"] = pid
 
     def _communities(self) -> None:
         """Members of a chat group matched against full names in the email lists and large
@@ -958,7 +1045,10 @@ class Matcher:
                 pts["written_repeated"] = POINTS["written_repeated"]
         if rel == "other_middle":
             f["names"] = "other_middle"  # a clash of middle names, weighed by the relation itself
-        if f["names"] == "agree" and written:
+        if match := f.get("handle"):
+            f["handle"] = {**match, "side": "a" if pair["_handle_of"] == a else "b"}
+            pts["handle_match"] = POINTS["handle_match"]
+        if f["names"] == "agree" and (written or match):
             pts["names_agree"] = POINTS["names_agree"]
         if f["names"] == "clash":
             pts["names_clash"] = POINTS["names_clash"]
@@ -1060,7 +1150,7 @@ class Matcher:
             if conflict in CONFLICT_POINTS:
                 pts[CONFLICT_POINTS[conflict]] = POINTS[CONFLICT_POINTS[conflict]]
         f["evidence"] = ("written" if written else "name" if rel in ("same", "contained", "other_middle")
-                         else rel or "other")
+                         else rel or ("handle" if match else "other"))
         f["points"] = pts
         return f
 
@@ -1085,7 +1175,9 @@ def auto_ok(features: dict, prior: float, p_judge: float | None) -> bool:
     names). Repetition does not stand in for the judge when a side has no name or in chats:
     "my email is ..." and "the accountant's email is ..." look the same until someone reads
     them. Never when the two carry what one person has only one of, nor when one side would
-    also join someone who conflicts with the other: those wait for the owner."""
+    also join someone who conflicts with the other: those wait for the owner. An account whose
+    @ is the other side's address counts when the full names agree and are not common ones, or
+    when what agrees is less (a first name) and the judge is confident."""
     if combined(prior, p_judge) < AUTO or (p_judge is not None and p_judge < 0.5):
         return False
     if features.get("names") in ("clash", "profile_clash") or features.get("suffix_clash"):
@@ -1101,7 +1193,11 @@ def auto_ok(features: dict, prior: float, p_judge: float | None) -> bool:
         if ("parallel" not in (features.get("same_app") or {}).values()
                 and "parallel_chats" not in (features.get("points") or {})):
             return True
-    return features.get("rarity", {}).get("class") == "rare" and features.get("relation") in ("same", "contained")
+    rarity, same_name = features.get("rarity", {}).get("class"), features.get("relation") in ("same", "contained")
+    if features.get("handle") and features.get("names") == "agree" and (
+            (same_name and rarity != "common") or (p_judge or 0) >= 0.8):
+        return True
+    return rarity == "rare" and same_name
 
 
 # --- storing --------------------------------------------------------------------------------
@@ -1953,6 +2049,11 @@ def _side(con, ids: list[int], person_id: int) -> dict:
     idents = [{"id": i, "kind": k, "value": v} for i, k, v in con.execute(
         "SELECT id, kind, value FROM identities WHERE id IN (SELECT value FROM json_each(?)) ORDER BY kind, value",
         (packed,))]
+    from .sources_twitter import handles
+
+    for i in idents:
+        if i["kind"] == "twitter" and (handle := handles(con, [i["id"]]).get(i["id"])):
+            i["handle"] = handle
     cards = []
     profile_names = []
     if _has(con, "cards"):
@@ -2319,6 +2420,12 @@ def side_text(con, ids: list[int], label: str) -> str:
         if note and (m := _SINCE.match(note)):
             since.append(f"- {'conexão no LinkedIn' if m.group(1).startswith('Conexão') else 'amizade no Facebook'}"
                          f" desde {m.group(2)}")
+    if _has(con, "twitter_profiles"):
+        for handle, bio, place, site in con.execute(
+                f"SELECT handle, bio, location, website FROM twitter_profiles WHERE identity_id IN ({marks})", ids):
+            said = "; ".join(x for x in (f"sobre: {_clip(bio, 200)}" if bio else "", f"lugar: {place}" if place else "",
+                                         f"site: {site}" if site else "") if x)
+            lines.append(f"- perfil público no Twitter: @{handle}" + (f" ({said})" if said else ""))
     kinds, emails, countries = Counter(), [], set()
     for kind, value in con.execute(f"SELECT kind, value FROM identities WHERE id IN ({marks})", ids):
         kinds[kind] += 1
@@ -2396,6 +2503,13 @@ CONFLICT_FACTS = {
 }
 
 
+HANDLE_FACTS = {
+    "email": "O @ de {who} no Twitter é igual ao começo do endereço de e-mail de {other}.",
+    "linkedin": "O @ de {who} no Twitter é igual ao endereço do perfil de {other} no LinkedIn.",
+    "site": "O site no perfil de {who} no Twitter é o domínio do e-mail de {other}.",
+}
+
+
 def _context_sides(ctx: dict) -> tuple[str, str]:
     return ("B", "A") if ctx.get("chat") == "b" else ("A", "B")
 
@@ -2405,8 +2519,16 @@ def pair_facts(f: dict) -> list[str]:
     if w := f.get("written"):
         who, other = ("A", "B") if w["writer"] == "a" else ("B", "A")
         where = " e ".join({"chat": "numa conversa individual", "email": "no texto dos próprios e-mails"}[c]
-                           for c in w["channels"])
-        facts.append(f"{who} escreveu {where} um e-mail ou telefone que pertence a {other} ({w['n']} vez(es)).")
+                           for c in w["channels"] if c in ("chat", "email"))
+        if where:
+            facts.append(f"{who} escreveu {where} um e-mail ou telefone que pertence a {other} ({w['n']} vez(es)).")
+        if "link" in w["channels"]:
+            facts.append(f"{who} assina os próprios e-mails com o link do perfil de {other}.")
+        if "profile" in w["channels"]:
+            facts.append(f"O perfil público de {who} no Twitter mostra um contato que pertence a {other}.")
+    if h := f.get("handle"):
+        who, other = ("A", "B") if h["side"] == "a" else ("B", "A")
+        facts += [HANDLE_FACTS[how].format(who=who, other=other) for how in h["by"]]
     if f.get("mutual"):
         facts.append(f"A e B têm {f['mutual']} contato(s) em comum (pessoas que aparecem com os dois em grupos ou e-mails).")
     if f.get("shared_groups"):
@@ -2655,13 +2777,27 @@ def pair_fact_msgs(f: dict, *, side_a: dict | None = None, side_b: dict | None =
                 "{who} escreveu no texto dos próprios e-mails um e-mail ou telefone que pertence a {other} ({n} vezes).",
                 who=who, other=other,
             ))
-        else:
+        elif "chat" in ch:
             out.append(i18n.msgn(
                 n,
                 "{who} escreveu numa conversa individual um e-mail ou telefone que pertence a {other} ({n} vez).",
                 "{who} escreveu numa conversa individual um e-mail ou telefone que pertence a {other} ({n} vezes).",
                 who=who, other=other,
             ))
+
+        if "link" in ch:
+            out.append(i18n.msg("{who} assina os próprios e-mails com o link do perfil de {other}.", who=who, other=other))
+        if "profile" in ch:
+            out.append(i18n.msg("O perfil público de {who} no X mostra um contato que pertence a {other}.",
+                                who=who, other=other))
+    if h := f.get("handle"):
+        who, other = ("A", "B") if h["side"] == "a" else ("B", "A")
+        if "email" in h["by"]:
+            out.append(i18n.msg("O @ de {who} no X é igual ao começo do endereço de e-mail de {other}.", who=who, other=other))
+        if "linkedin" in h["by"]:
+            out.append(i18n.msg("O @ de {who} no X é igual ao endereço do perfil de {other} no LinkedIn.", who=who, other=other))
+        if "site" in h["by"]:
+            out.append(i18n.msg("O site no perfil de {who} no X é o domínio do e-mail de {other}.", who=who, other=other))
 
     if f.get("mutual"):
         out.append(i18n.msgn(
@@ -2764,9 +2900,14 @@ def written_lines(con, writer: list[int], iid: int, other: str, limit: int = 2) 
 
     kind, value = con.execute("SELECT kind, value FROM identities WHERE id = ?", (iid,)).fetchone()
     mask, region = f"[contato de {other}]", _region_default()
+    if kind == "twitter":   # the link carries the @, not the account number
+        from .sources_twitter import handles
+
+        value = handles(con, [iid]).get(iid, value)
+    verbatim = kind in ("email", "twitter", "linkedin")
 
     def masked(text: str) -> str | None:
-        if kind == "email":
+        if verbatim:
             hit = re.search(re.escape(value), text, re.I)
         else:
             hit = next((m for m in _PHONE_TEXT.finditer(text) if normalize_phone(m.group(0), region) == value), None)
@@ -2775,7 +2916,7 @@ def written_lines(con, writer: list[int], iid: int, other: str, limit: int = 2) 
         start = max(0, hit.start() - 140)
         return ("…" if start else "") + _clip(text[start:hit.start()] + mask + text[hit.end():hit.end() + 140], 300)
 
-    pattern = f"%{value if kind == 'email' else value[-4:]}%"
+    pattern = f"%{value if verbatim else value[-4:]}%"
     found = []
     for ts, text in con.execute(
         """
@@ -2897,6 +3038,7 @@ _EVIDENCE_PT = {
     "name": "mesmo nome / parecido",
     "first_only": "só primeiro nome",
     "local_part": "nome no e-mail",
+    "handle": "@ igual ao endereço",
     "other": "outro",
 }
 _WRITTEN_NAMES_PT = {
@@ -3147,8 +3289,8 @@ def queue_xray(con, include_distant: bool | None = None) -> dict:
             })
         return out
 
-    ev_order = [k for k in ("written", "name", "first_only", "local_part", "other") if k in by_evidence] + [
-        k for k in sorted(by_evidence) if k not in ("written", "name", "first_only", "local_part", "other")]
+    ev_order = [k for k in ("written", "name", "first_only", "local_part", "handle", "other") if k in by_evidence] + [
+        k for k in sorted(by_evidence) if k not in ("written", "name", "first_only", "local_part", "handle", "other")]
     wn_order = [k for k in ("agree", "unknown", "profile_clash", "clash") if k in by_written_names] + [
         k for k in sorted(by_written_names) if k not in ("agree", "unknown", "profile_clash", "clash")]
     kp_order = sorted(by_kind_pair, key=lambda k: (-by_kind_pair[k]["pending"], -(by_kind_pair[k]["same"] + by_kind_pair[k]["diff"]), k))
@@ -3328,7 +3470,7 @@ def run(args) -> None:
         con.close()
         total = sum(n for key, n in counts.items() if isinstance(key, tuple) and key[0] == "status")
         evidence = {"written": "escritos", "name": "nome", "first_only": "só o primeiro nome",
-                    "local_part": "nome no endereço de e-mail"}
+                    "local_part": "nome no endereço de e-mail", "handle": "@ do X igual ao endereço"}
         print(f"Candidatos: {total:,} pares (" + ", ".join(
             f"{label}: {counts[('evidence', key)]:,}" for key, label in evidence.items()) + ").")
         bands = ["<25%", "25-50%", "50-75%", f"75-{AUTO:.0%}", f">={AUTO:.0%}"]

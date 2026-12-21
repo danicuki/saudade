@@ -7,7 +7,7 @@ from test_interactions import (
     DAY, I_ANA_FACEBOOK, I_ANA_PHONE, I_ANA_WORK, I_BETO, I_BETO_TELEGRAM, I_DORA, I_LOJA, I_ME, NOW, synthetic_db,
 )
 
-from contacts import dossier, feedback
+from contacts import db, dossier, feedback
 
 CONTRACT_KEYS = {
     "uid", "person_id", "name", "aliases", "is_me", "is_org", "kind", "identities", "facts", "closeness", "timeline",
@@ -49,6 +49,28 @@ def test_identities_with_sources_use_and_status():
     assert (phone["n_in"], phone["n_out"], phone["status"]) == (3, 3, "active")
     assert by_value["0000-ana"]["status"] == "unknown"       # last used two years ago
     assert d["identities"][0]["value"] == "+5511987654321"   # most recently used first
+
+
+def test_an_x_account_shows_its_handle_and_what_its_public_profile_says():
+    con = synthetic_db()
+    con.execute("INSERT INTO people(id, uid, name) VALUES (60, 'plia000001', 'Lia Montenegro')")
+    lia = db.identity_id(con, "twitter", "900")
+    con.execute("INSERT INTO person_identities VALUES (60, ?)", (lia,))
+    card = db.add_card(con, "twitter", "x", [("twitter", "900", "", "")], name="Lia Montenegro",
+                       nickname="liamontenegro", city="Vila Exemplo")
+    con.execute("INSERT INTO person_cards VALUES (60, ?)", (card,))
+    con.execute("CREATE TABLE twitter_profiles (identity_id, handle, name, bio, location, website, category, seen_on)")
+    con.execute("INSERT INTO twitter_profiles VALUES (?, 'liamontenegro', 'Lia', 'Faço pão e código', 'Vila Exemplo',"
+                " 'lia.example', 'Baker', '2026-01-02')", (lia,))
+    d = dossier.build(con, 60, now=NOW)
+    assert [(i["value"], i["handle"]) for i in d["identities"]] == [("900", "liamontenegro")]
+    assert _facts(d, "bio") == [("Faço pão e código", "twitter")] and _facts(d, "title") == [("Baker", "twitter")]
+    assert _facts(d, "location") == [("Vila Exemplo", "twitter")]
+    site = next(f for f in d["facts"] if f["field"] == "website")
+    assert (site["value"], site["url"], site["when"]) == ("https://lia.example", "https://lia.example", "2026-01-02")
+    way = next(r for r in d["reach"] if r["channel"] == "twitter")
+    assert (way["value"], way["link"]) == ("@liamontenegro", "https://x.com/i/user/900")
+    assert "handle" not in dossier.by_uid(con, "pana000001", now=NOW)["identities"][0]
 
 
 def test_email_status_when_the_table_exists():

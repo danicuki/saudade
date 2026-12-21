@@ -584,6 +584,13 @@ class _Person:
 
     # -- identities ------------------------------------------------------------------
 
+    @cached_property
+    def handles(self) -> dict[int, str]:
+        """The @ of each X account, whose identity is only a number."""
+        from . import sources_twitter
+
+        return sources_twitter.handles(self.con, [i for i, kind, _ in self.idents if kind == "twitter"])
+
     def identities(self) -> list[dict]:
         out = []
         for iid, kind, value in self.idents:
@@ -604,6 +611,7 @@ class _Person:
                 "n_in": n_in or 0, "n_out": n_out or 0, "status": status or "unknown", "status_reason": reason,
                 "status_by_owner": by_owner,
                 "added_by_owner": kind == "email" and value.lower() in self.owner_added_emails,
+                **({"handle": self.handles[iid]} if iid in self.handles else {}),
             })
         out.sort(key=lambda d: (d["last"] or "", d["n_in"] + d["n_out"]), reverse=True)
         return out
@@ -699,6 +707,16 @@ class _Person:
                 add("birthday", _birthday(birthday), origin, confidence)
                 if origin in ("agenda", "signal") and note:
                     add("bio", note[:300], origin, confidence)
+        if "twitter_profiles" in self.tables and self.ids:
+            for handle, bio, website, category, seen_on in self.con.execute(
+                f"SELECT handle, bio, website, category, seen_on FROM twitter_profiles WHERE identity_id IN ({self.in_ids})",
+                self.ids,
+            ):
+                page = f"https://x.com/{handle}"
+                add("bio", (bio or "")[:300], "twitter", 0.7, seen_on, page)
+                add("title", category, "twitter", 0.5, seen_on, page)
+                if website and "…" not in website:
+                    add("website", f"https://{website}", "twitter", 0.7, seen_on, f"https://{website}")
         for email in self.emails:
             domain = email.rpartition("@")[2]
             if domain and not _free_mail(domain):
@@ -1131,9 +1149,13 @@ class _Person:
         out: dict[str, dict] = {}
         left = set(settings.get("apps_left"))
 
+        at = {value: f"@{self.handles[iid]}" for iid, _, value in self.idents if iid in self.handles}
+
         def offer(channel, value, score, why, link):
             if channel in left:
                 return
+            if channel == "twitter":   # the @ people know; the link keeps the number, which never changes
+                value = at.get(value, value)
             if channel not in out or score > out[channel]["score"]:
                 out[channel] = {"channel": channel, "value": value, "score": round(score, 2), "why": why, "link": link}
 

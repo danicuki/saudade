@@ -48,7 +48,7 @@ import numpy as np
 from . import db, i18n, settings
 from .i18n import N_
 
-VERSION = "2"
+VERSION = "3"
 MIN_TOTAL = 30
 MIN_CLASS = 10
 MIN_SLICE = 5
@@ -99,7 +99,7 @@ _BASE_NAMES = (
     "rarity_rare", "rarity_uncommon", "rarity_usual", "rarity_common",
     "complementary", "parallel_chats", "sequence", "same_org_domain", "same_org_name",
     "country_match", "country_clash", "suffix_clash", "conflict", "ambiguous",
-    "local_full", "local_initial",
+    "local_full", "local_initial", "handle_match", "written_link", "written_profile",
 )
 
 _FEATURE_PT = {
@@ -126,6 +126,9 @@ _FEATURE_PT = {
     "country_match": N_("mesmo país"),
     "local_full": N_("nome inteiro no e-mail"),
     "local_initial": N_("iniciais no e-mail"),
+    "handle_match": N_("@ do X igual ao endereço"),
+    "written_link": N_("perfil na assinatura dos e-mails"),
+    "written_profile": N_("contato no perfil público"),
     "both_active": N_("os dois lados escrevem para você"),
     "log_owner_wrote_min": N_("você escreve para os dois lados"),
     "overlap_years": N_("as duas épocas se sobrepõem"),
@@ -241,6 +244,9 @@ def _extract_base(f: dict, prior: float, p_judge: float | None) -> list[float]:
         1.0 if f.get("ambiguous") else 0.0,
         1.0 if lform == "full" else 0.0,
         1.0 if lform == "initial" else 0.0,
+        1.0 if f.get("handle") else 0.0,
+        1.0 if "link" in channels else 0.0,
+        1.0 if "profile" in channels else 0.0,
     ]
 
 
