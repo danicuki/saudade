@@ -38,7 +38,7 @@ NONE_SAID = "desconhecido"   # the owner's "none of these roles" (the CLI's own 
 LABELS = {**rule.ROLE_LABEL, NONE_SAID: N_("nenhum destes papéis")}
 ALIASES = {"prestador_de_servico": "prestador", "conjuge_ou_namoro": "romance", "organizacao": "nao_pessoa",
            "colega_trabalho": "colega", "colega_de_trabalho": "colega", "cliente": "negocios"}
-CHANNELS = ("email", "phone", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter")
+CHANNELS = ("email", "phone", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq")
 
 RANK = "MAX(COALESCE(c.today, 0), COALESCE(c.peak, 0) * 0.6)"   # the order tags.py and orgs.py use
 # Every screen about people shows people only: organisations live on their own screen

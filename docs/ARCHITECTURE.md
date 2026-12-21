@@ -51,8 +51,22 @@ one personal message at a time.
 ### 1. Sources
 
 One importer per platform (`sources.py` for address book / Signal / WhatsApp / LinkedIn /
-Telegram, `sources_facebook.py`, `sources_twitter.py`, and `ingest.py` for Gmail). Each
+Telegram, `sources_facebook.py`, `sources_twitter.py`, `sources_icq.py`, and `ingest.py` for Gmail). Each
 importer **deletes and rewrites only its own rows** (idempotent) into the shared tables:
+
+ICQ (`sources_icq.py`) reads the databases of the classic client, ICQ 99a to 2003a: each
+`<number>.idx` + `<number>.dat` pair under `sources/icq/`, as folders or inside zips. The
+`.dat` is paged (a 205-byte header every 64,000 bytes of 64-byte slots), so an entry that runs
+past the end of a page continues after the next header. Messages keep the UTF-8 copy when
+there is one, else the text in the Windows code page named by their rich-text copy. A message
+seen in several copies counts once. Contacts and chats come only from the owner's own
+databases: those whose "My Details" carry one of the owner's addresses (or a number the owner
+claimed with "Isto sou eu"), else the account most copies belong to. A database renamed to
+the owner's number gives itself away by talking to that number. From someone else's database
+only their conversation with the owner is kept, turned around, and only the messages the
+owner's copies lack. When the owner's number was put on that database, its real owner is the
+one person the matching messages in the owner's copies are with. A run of three or fewer
+messages more than a year from the rest of its database is damage and is dropped.
 
 LinkedIn reads the official export (`sources/linkedin/*.zip`) and, alongside it, optional
 incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`slug`, `name`,
@@ -104,7 +118,7 @@ newly added or label-merged messages, without renumbering existing messages. A l
 
 | Table | Purpose |
 |---|---|
-| `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `twitter`. Never deleted: IDs stay stable. |
+| `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `twitter`, `icq`. Never deleted: IDs stay stable. |
 | `cards` + `card_identities` | A contact card from a source: identities that the source itself groups as one person, with name, company, job title, city, birthday. `origin` = source name. |
 | `chat_threads`, `chat_members`, `chat_messages` | Messenger and social threads in one common schema. `source` = platform. |
 | `messages` & related tables | Email (Gmail), indexed from mbox files. Full `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end (`meta.ingest_state` = `running`/`done`); relay arrivals append new messages in one transaction via `ingest.ingest_incremental`. |

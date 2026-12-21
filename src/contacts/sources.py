@@ -1045,20 +1045,21 @@ def import_telegram(con) -> bool | None:
 
 
 SOURCE_NAMES = {"agenda": "Agenda", "signal": "Signal", "whatsapp": "WhatsApp", "linkedin": "LinkedIn",
-                "telegram": "Telegram", "facebook": "Facebook", "twitter": "Twitter"}
+                "telegram": "Telegram", "facebook": "Facebook", "twitter": "Twitter", "icq": "ICQ"}
 
 
 def import_all() -> None:
     """Every source in turn. One that fails (a corrupt export, a zip still copying) keeps
     what it had and does not stop the others; `contacts import` then exits with an error."""
     from .sources_facebook import import_facebook
+    from .sources_icq import import_icq
     from .sources_twitter import import_twitter
 
     con = db.connect()
     failed = []
     for origin, importer in (("agenda", import_agenda), ("signal", import_signal), ("whatsapp", import_whatsapp),
                              ("linkedin", import_linkedin), ("telegram", import_telegram),
-                             ("facebook", import_facebook), ("twitter", import_twitter)):
+                             ("facebook", import_facebook), ("twitter", import_twitter), ("icq", import_icq)):
         try:
             importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
         except Exception as exc:

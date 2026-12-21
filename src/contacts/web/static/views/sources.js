@@ -6,7 +6,7 @@ import {
 const sourceName = (key) => (key === "agenda" ? t("Agenda") : CHANNEL_LABEL[key] || key);
 const KIND_LABEL = vocab({
   email: N_("e-mails"), phone: N_("telefones"), whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram",
-  linkedin: "LinkedIn", facebook: "Facebook", twitter: "Twitter/X", instagram: "Instagram",
+  linkedin: "LinkedIn", facebook: "Facebook", twitter: "Twitter/X", instagram: "Instagram", icq: "ICQ",
 });
 const ICON = { gmail: "email", agenda: "people" };
 
