@@ -1211,6 +1211,8 @@ table.orgs .hint { color: var(--muted); font-size: 12px; }
 .ties-chain { margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .ties-legend-rest { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 5px 8px; color: var(--muted); }
 .ties-legend-rest .n { font-variant-numeric: tabular-nums; }
+.person-msgs { margin-top: 10px; }
+.person-msgs .btn { display: inline-flex; gap: 6px; align-items: center; }
 .ties-link { margin-top: 8px; font-size: 12.5px; }
 .ties-link a { display: inline-flex; gap: 5px; align-items: center; }
 

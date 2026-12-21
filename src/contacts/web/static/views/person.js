@@ -104,6 +104,7 @@ function header(d, isDrawer = false) {
           class="chip circle-chip ${c.core ? "" : "weak"}" href="#/circulos/${c.key}" title="${c.core
             ? tn(c.size, "convive mais neste círculo · {n} pessoa", "convive mais neste círculo · {n} pessoas")
             : tn(c.size, "está num grupo deste círculo · {n} pessoa", "está num grupo deste círculo · {n} pessoas")}">${icon("circles")}${c.name || t("círculo sem nome")}</a>`)}</div>` : ""}
+        ${d.uid && !d.is_me && talked(d) ? html`<p class="person-msgs"><a class="btn sm" href="#/mensagens?pessoa=${encodeURIComponent(d.uid)}">${icon("messages")}${t("Ver mensagens")}</a></p>` : ""}
         ${d.uid ? html`<p class="ties-link"><a href="#/lacos?p=${d.uid}">${icon("ties")}${t("ver laços")}</a> <span class="muted small">${t("com quem esta pessoa aparece junto no seu arquivo")}</span></p>` : ""}
       </div>
       <div class="figures">
@@ -797,6 +798,11 @@ async function undo(pairs, onDone = null) {
   } catch (err) {
     toast(err.message, "bad");
   }
+}
+
+/** Whether there is any message with this person to read (calls alone are not). */
+function talked(d) {
+  return (d.timeline || []).some((row) => Object.entries(row).some(([k, v]) => !["year", "words", "calls"].includes(k) && v > 0));
 }
 
 export async function render(el, [routeUid], ctx, opts = {}) {

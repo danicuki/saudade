@@ -3173,6 +3173,8 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
     show(browser, f"#/p/{uid}", "document.querySelector('.ctx-recent-card a.msg-all-link')")
     assert browser.run("document.querySelector('.ctx-recent-card a.msg-all-link').getAttribute('href')") == f"#/mensagens?pessoa={uid}"
+    # ...and a button at the top of the profile, before any scrolling
+    assert browser.run("document.querySelector('.person-msgs a').getAttribute('href')") == f"#/mensagens?pessoa={uid}"
 
     # 4. Open #/mensagens, filter by ICQ, check hash & Back button
     show(
