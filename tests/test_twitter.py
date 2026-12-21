@@ -260,6 +260,51 @@ def test_import(con):
     assert stats["following_created"][2022] == 1
 
 
+def write_profiles(tmp_path, *rows) -> None:
+    folder = tmp_path / "twitter" / "recentes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "profiles.jsonl").write_text(
+        "".join((r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_public_profiles_name_the_accounts_known_only_by_number(tmp_path, monkeypatch):
+    """Lia is only in a DM: a number. Her public profile names her card. An account the archive
+    names keeps that name and takes the @ of today; one the owner never dealt with gets nothing."""
+    files = archive()
+    files["direct-messages"].append({"dmConversation": {"conversationId": f"{OWNER}-900", "messages": [
+        dm(70, datetime(2016, 1, 1, tzinfo=timezone.utc), "900", OWNER, "oi, tudo bem?"),
+        dm(71, datetime(2016, 1, 2, tzinfo=timezone.utc), OWNER, "900", "tudo, e você?")]}})
+    write_profiles(
+        tmp_path,
+        {"id": "900", "handle": "lia_old", "name": "Lia"},
+        {"id": "900", "handle": "liamontenegro", "name": "𝓛𝓲𝓪 Montenegro 🚀 | maker", "bio": "Faço  pão\ne código",
+         "location": "Vila Exemplo", "website": "lia.example", "category": "Baker", "on": "2026-01-02"},
+        {"id": "201", "handle": "ana_nova", "name": "Aninha"},
+        {"id": "500", "handle": "follower", "name": "Only Follows"},
+        {"id": "x", "handle": "bad"}, {"id": "902", "handle": "not a handle"}, '{"id": "90',
+    )
+    con, stats = import_archive(tmp_path, monkeypatch, files)
+    assert cards(con)["900"] == "Lia Montenegro|liamontenegro"
+    assert cards(con)["201"] == "Ana Souza|ana_nova"
+    assert "500" not in cards(con)
+    assert (stats["unnamed"], stats["profiled"]) == (1, 2)
+    assert con.execute("SELECT x.name, x.bio, x.location, x.website, x.category, x.seen_on FROM twitter_profiles x"
+                       " JOIN identities i ON i.id = x.identity_id WHERE i.value = '900'").fetchone() == (
+        "𝓛𝓲𝓪 Montenegro 🚀 | maker", "Faço pão e código", "Vila Exemplo", "lia.example", "Baker", "2026-01-02")
+    assert con.execute("SELECT city FROM cards WHERE nickname = 'liamontenegro'").fetchone() == ("Vila Exemplo",)
+    lia = db.identity_id(con, "twitter", "900")
+    assert tw.handles(con, [lia]) == {lia: "liamontenegro"} and tw.handles(con, []) == {}
+
+
+@pytest.mark.parametrize("raw, name", [
+    ("Ana Souza", "Ana Souza"), ("Ana Souza 🇧🇷✨", "Ana Souza"), ("Ana Souza - em férias", "Ana Souza"),
+    ("ANA SOUZA, PhD", "ANA SOUZA"), ("Ana Maria-Clara", "Ana Maria-Clara"), ("José da Conceição", "José da Conceição"),
+    ("🚀🚀", ""), ("", ""), (None, ""),
+])
+def test_display_name(raw, name):
+    assert tw.display_name(raw) == name
+
+
 def test_config_names_bots_and_clears_false_alarms(con):
     tw.import_twitter(con, config={"twitter_bot_sources": ["twitter web client"],
                                    "twitter_human_sources": ["FollowMagic"]})

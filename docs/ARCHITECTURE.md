@@ -81,6 +81,21 @@ or null for the user, `from_me`, `at` in ms, `text`). Data already present in th
 the export's version; messages appearing in both (same thread, direction, and timestamp ±1 s)
 are counted once. Any external collector producing those files lives outside this repository.
 
+The Twitter/X archive names only the accounts mentioned in the owner's tweets: someone met in
+direct messages alone is a bare account number. What their public profiles say can be placed in
+`sources/twitter/recentes/profiles.jsonl`, one object per line: `id` (the account number),
+`handle`, `name`, `bio`, `location`, `website` (host and path as shown), `category`, and `on`
+(ISO date of the reading; the last line of an account wins). It completes the card of an account
+the owner dealt with (the display name only when the archive has none, without emoji and
+taglines) and fills `twitter_profiles`; it never creates a person. Photos go in
+`sources/fotos/twitter/<id>.jpg`. The collector of this file also lives outside the repository.
+
+Matching reads these profiles, and the @ of every account, as evidence: an @ equal to the start
+of one other person's email address or to their LinkedIn address, a profile whose site is their
+email domain, a contact written in the bio, and an X or LinkedIn link someone signs their own
+emails with. An @ that is the name of the other side's domain is the company's account and links
+nobody.
+
 WhatsApp and Signal each merge up to two local copies when present: a phone export
 (`sources/whatsapp/`, or Signal backup in `sources/signal/`) and what the relay on a second
 computer sends (`sources/relay/`, `relay/mac_relay.py`). Conversations merge into one (groups

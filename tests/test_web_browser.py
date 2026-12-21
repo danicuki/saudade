@@ -411,6 +411,14 @@ def test_a_change_of_language_keeps_what_is_typed_and_the_answer_on_screen(app):
     assert browser.run("window.__errors") == []
 
 
+def test_an_x_account_is_shown_by_its_handle_when_known(app):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    assert browser.run("""import('/static/views/person.js').then((m) => [
+      m.shownValue({ kind: 'twitter', value: '900', handle: 'liamontenegro' }), m.shownValue({ kind: 'twitter', value: '900' })])""") == [
+        "@liamontenegro", "conta no Twitter/X"]
+
+
 def test_formats_say_in_portuguese_what_they_always_said_and_follow_english(app):
     """lib.js through i18n.js: the same Portuguese as before the catalogs (numbers, dates,
     "há 3 sem.", plurals, labels), English after setLocale, and markup kept to the allowed tags."""

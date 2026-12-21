@@ -28,7 +28,7 @@ import json
 import re
 import time
 
-from .. import i18n, kinds
+from .. import i18n, kinds, sources_twitter
 from ..i18n import N_, t, tn
 from . import basic, context, data
 
@@ -1000,9 +1000,11 @@ def mini(con, pid: int, *, picked_photo=context._UNSET) -> dict:
     row = con.execute("SELECT name, first_ts, last_ts, chat_first_ts, chat_last_ts, n_in_personal + n_out,"
                       " chat_in + chat_out, n_groups FROM people WHERE id = ?", (pid,)).fetchone()
     name, first, last, chat_first, chat_last, n_mail, n_chat, n_groups = row
-    idents = [{"kind": k, "value": v} for k, v in con.execute(
-        "SELECT i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-        " WHERE pi.person_id = ? ORDER BY i.kind, i.value LIMIT 12", (pid,))]
+    rows = con.execute(
+        "SELECT i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        " WHERE pi.person_id = ? ORDER BY i.kind, i.value LIMIT 12", (pid,)).fetchall()
+    at = sources_twitter.handles(con, [i for i, k, _ in rows if k == "twitter"])
+    idents = [{"kind": k, "value": v, **({"handle": at[i]} if i in at else {})} for i, k, v in rows]
     cards = []
     if "cards" in data.tables(con):
         cards = [{"origin": o, "name": n or "", "org": org or "", "title": title or "", "city": c or ""}

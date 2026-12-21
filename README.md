@@ -203,6 +203,7 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
 | Facebook (HTML/JSON export) | `sources/facebook/*.zip` |
 | Twitter/X | `sources/twitter/*.zip` |
+| Twitter/X public profiles | `sources/twitter/recentes/profiles.jsonl` (see `docs/ARCHITECTURE.md`): names the accounts the archive knows only by number |
 | ICQ 99a–2003a | `sources/icq/`: the version folders from the old ICQ install (`2001a/`, `2002a/`, `2003a/`…, each with `<number>.idx` and `<number>.dat`), as folders or in a `.zip`. Every copy is read and each message counts once; a copy that is someone else's database adds only their conversation with you. |
 | Photos by identity | `sources/fotos/<kind>/<name>.jpg` (`.jpg`, `.jpeg`, `.png`, or `.webp`; `<kind>` is `linkedin`, `twitter`, `email`, `phone`, … and `<name>` is the identity value with characters outside letters, digits, `_`, `.`, `-` replaced by `_`). Address-book photos are read directly from `.vcf` files, and WhatsApp profile photos arrive in `Profile/` from the relay (or alongside `ChatStorage.sqlite` in `sources/whatsapp/`). |
 

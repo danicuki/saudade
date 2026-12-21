@@ -279,7 +279,7 @@ export function shownValue(i) {
   const v = i.value || "";
   if (i.kind === "signal" && !v.startsWith("+")) return t("conta no Signal (número escondido: procure pelo nome no app)");
   if (i.kind === "telegram" && /^\d+$/.test(v)) return t("conta no Telegram (pelo telefone)");
-  if (i.kind === "twitter" && /^\d+$/.test(v)) return t("conta no Twitter/X");
+  if (i.kind === "twitter" && /^\d+$/.test(v)) return i.handle ? `@${i.handle}` : t("conta no Twitter/X");
   if (i.kind === "whatsapp" && v.startsWith("lid:")) return t("conta no WhatsApp (pelo telefone)");
   return v;
 }
