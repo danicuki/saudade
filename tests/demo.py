@@ -91,6 +91,33 @@ CHAT = {
     "en": ["Hi! How are you?", "Sounds good", "Let's catch up next week", "Thanks a lot!", "Great news!",
            "I'll send the draft tonight", "Happy birthday!", "See you soon", "Running late, sorry", "Love it"],
 }
+ICQ_CHAT = {
+    "pt": ["Oi! Tá online?", "uh-oh! Fazia tempo que não via sua florzinha verde",
+           "Acabei de conectar na discada, depois da meia-noite é um pulso só",
+           "A conexão caiu aqui, atenderam o telefone na sala haha",
+           "Salvei os arquivos do trabalho no disquete pra levar amanhã",
+           "Tô gravando um CD agora, não posso mexer em mais nada senão perde a mídia",
+           "Você vai passar no laboratório depois da aula?",
+           "Fiquei invisível pra terminar o relatório, mas pode chamar",
+           "Baixei aquela música finalmente, levou quase duas horas",
+           "Me avisa quando entrar de madrugada pra gente revisar o código",
+           "Anotei seu número novo na agenda",
+           "Vou desconectar agora que já passa das duas, até amanhã!"],
+    "it": ["Ciao! Sei online?", "Appena connesso col modem, dopo le dieci la tariffa costa meno",
+           "Che bello rivedere il fiore verde su ICQ!",
+           "È caduta la linea, hanno alzato il telefono in cucina haha",
+           "Ho salvato gli appunti sul dischetto per il laboratorio di domani",
+           "Sto masterizzando un CD, meglio non aprire altri programmi",
+           "Sono in modalità invisibile per finire la relazione, scrivimi pure",
+           "Buonanotte, mi disconnetto che è tardissimo!"],
+    "en": ["Hey! Are you online?", "uh-oh! Nice to see the green flower light up again",
+           "Just dialed in, late-night rate finally kicked in",
+           "Line dropped for a minute, someone picked up the phone downstairs haha",
+           "Saved the lab notes on a floppy disk for tomorrow morning",
+           "Burning a CD right now, afraid to touch the mouse or the buffer will underrun",
+           "Sitting on invisible mode to finish the paper, ping me anytime",
+           "Logging off now before 2am, talk tomorrow!"],
+}
 SUBJECTS = {
     "pt": ["Reunião de quinta", "Proposta revisada", "Fotos da viagem", "Artigo para revisão", "Orçamento",
            "Convite: aniversário", "Notícias", "Capítulo 3", "Contrato", "Relatório mensal", "Ideia para o projeto",
@@ -556,6 +583,66 @@ def write_groups_and_social(con, people: list[dict], rnd: random.Random) -> None
     for source in ("whatsapp", "signal", "telegram", "linkedin", "agenda"):
         db.set_meta(con, f"imported_at:{source}", int(NOW.timestamp()) - 86400 * rnd.randint(3, 40))
     db.set_meta(con, "ingested_at", int(NOW.timestamp()) - 86400 * 30)
+
+
+def write_icq(con, people: list[dict], seed: int) -> int:
+    """Invented classic-ICQ conversations from 2001-2003, using an independent RNG stream so
+    earlier people/email/group draws stay deterministic."""
+    from contacts import db
+
+    icq_rnd = random.Random(seed ^ 0x1C92001)
+    early = [p for p in people if p["arch"] != "org" and p["periods"][0][0] <= 2004]
+    if len(early) < 4:
+        early = [p for p in people if p["arch"] != "org"]
+    target_n = min(len(early), max(4, min(14, round(len(people) * 12 / 160))))
+    chosen = early[:target_n]
+    if not chosen:
+        return 0
+
+    rows = []
+    for idx, p in enumerate(chosen):
+        uin = 78100200 + p["i"] * 137
+        mail = p["old_email"] or p["email"]
+        identities = [("icq", str(uin), "", "")]
+        if mail:
+            identities.append(("email", mail, "icq", ""))
+        db.add_card(
+            con, "icq", "contacts", identities,
+            name=p["name"], given=p["first"], family=p["last"],
+            nickname=p["first"].lower(), city=p["city"],
+        )
+        partner = db.identity_id(con, "icq", str(uin))
+        cur = con.execute(
+            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('icq', ?, NULL, 0)",
+            (str(uin),),
+        )
+        tid = cur.lastrowid
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (tid, partner))
+        lines_pool = ICQ_CHAT[p["lang"]]
+        # Give the first contact a rich 2001-2003 history (>120 messages across months) for paging.
+        n_sessions = 14 if idx == 0 else icq_rnd.randint(3, 6)
+        for s_idx in range(n_sessions):
+            year = 2001 + ((idx + s_idx) % 3)
+            month = ((s_idx * 2 + idx) % 12) + 1
+            day_num = icq_rnd.randint(1, 27)
+            hour = icq_rnd.choice((0, 1, 22, 23))  # late-night dial-up hours
+            base = int(datetime(year, month, day_num, hour, icq_rnd.randint(0, 45), tzinfo=timezone.utc).timestamp())
+            n_lines = icq_rnd.randint(9, 12) if idx == 0 else icq_rnd.randint(4, 9)
+            mine = icq_rnd.random() < 0.5
+            for k in range(n_lines):
+                if k > 0 and icq_rnd.random() < 0.55:
+                    mine = not mine
+                is_contact_share = idx == 0 and s_idx == 3 and k == n_lines - 1
+                kind = "contact" if is_contact_share else "text"
+                text = None if is_contact_share else lines_pool[(s_idx * 3 + k) % len(lines_pool)]
+                rows.append((tid, base + k * icq_rnd.randint(25, 95), None if mine else partner, int(mine), kind, text))
+
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    db.set_meta(con, "imported_at:icq", int(NOW.timestamp()) - 86400)
+    return len(rows)
 
 
 def _write_demo_community(con, people: list[dict]) -> None:
@@ -1343,6 +1430,7 @@ def _generate(out: Path, n_people: int, seed: int, quiet: bool) -> dict:
     con = db.connect()
     counts = write_raw(con, people, rnd)
     write_groups_and_social(con, people, rnd)
+    counts["chat"] += write_icq(con, people, seed)
     con.commit()
     from contacts import identity
 
