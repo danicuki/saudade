@@ -1,0 +1,529 @@
+"""Tests for the Messages screen API (src/contacts/web/messages_api.py and HTTP routes).
+
+Covers every filter (source, person across 1-to-1/groups/email, text search with LIKE wildcards
+and email body_new-only rule, period, direction, groups), facets, list ordering by latest
+matching message, cursor pagination (before, after, around, month, search focus), personal-mail
+filtering, fallback email subject threading, and invalid inputs. All data is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+import pytest
+
+from contacts import db, identity
+from contacts.web import actions, messages_api, server
+
+
+def utc_ts(year: int, month: int, day: int, hour: int = 12, minute: int = 0) -> int:
+    return int(datetime(year, month, day, hour, minute, tzinfo=timezone.utc).timestamp())
+
+
+@pytest.fixture
+def msg_con(tmp_path):
+    """Synthetic SQLite archive exercising ICQ, WhatsApp (1-to-1 + group), Signal, and Email."""
+    path = tmp_path / "messages_test.db"
+    con = sqlite3.connect(path)
+    for schema in (
+        db.RAW_SCHEMA,
+        db.RAW_INDEXES,
+        db.CURATED_SCHEMA,
+        db.CARD_SCHEMA,
+        db.CHAT_SCHEMA,
+        db.SOCIAL_SCHEMA,
+        db.REGISTRY_SCHEMA,
+        db.PEOPLE_SCHEMA,
+        identity._DERIVED_SCHEMA,
+    ):
+        con.executescript(schema)
+
+    # Owner: Alex
+    con.execute("INSERT INTO me(email, source, n_sent, confirmed) VALUES ('alex@owner.example', 'seed', 20, 1)")
+    con.execute("INSERT INTO addresses(id, email, domain) VALUES (1, 'alex@owner.example', 'owner.example')")
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (1, 'email', 'alex@owner.example')")
+    con.execute(
+        "INSERT INTO people(id, uid, name, is_me, kind) VALUES (1, 'u_owner', 'Alex Prado', 1, 'pessoa')"
+    )
+    con.execute("INSERT INTO person_identities(person_id, identity_id) VALUES (1, 1)")
+
+    # Person A: Clara (email + phone + ICQ)
+    con.execute("INSERT INTO addresses(id, email, domain) VALUES (2, 'clara@mail.example', 'mail.example')")
+    con.executemany(
+        "INSERT INTO identities(id, kind, value) VALUES (?, ?, ?)",
+        [
+            (2, "email", "clara@mail.example"),
+            (3, "phone", "+5511911110001"),
+            (4, "icq", "78123456"),
+        ],
+    )
+    con.execute(
+        "INSERT INTO people(id, uid, name, is_me, in_agenda, kind) VALUES (2, 'u_clara', 'Clara Exemplo', 0, 1, 'pessoa')"
+    )
+    con.executemany("INSERT INTO person_identities VALUES (2, ?)", [(2,), (3,), (4,)])
+
+    # Person B: Mateo (email + phone + Signal)
+    con.execute("INSERT INTO addresses(id, email, domain) VALUES (3, 'mateo@mail.example', 'mail.example')")
+    con.executemany(
+        "INSERT INTO identities(id, kind, value) VALUES (?, ?, ?)",
+        [
+            (5, "email", "mateo@mail.example"),
+            (6, "phone", "+5511911110002"),
+            (7, "signal", "sig-mateo-uuid"),
+        ],
+    )
+    con.execute(
+        "INSERT INTO people(id, uid, name, is_me, in_agenda, kind) VALUES (3, 'u_mateo', 'Mateo Exemplo', 0, 1, 'pessoa')"
+    )
+    con.executemany("INSERT INTO person_identities VALUES (3, ?)", [(5,), (6,), (7,)])
+
+    # Extra recipients for mass-mail boundary test
+    for idx in range(4, 11):
+        con.execute(
+            "INSERT INTO addresses(id, email, domain) VALUES (?, ?, 'mail.example')",
+            (idx, f"extra{idx}@mail.example"),
+        )
+    con.execute("INSERT INTO addresses(id, email, domain) VALUES (20, 'news@lista.example', 'lista.example')")
+
+    # 1. Old ICQ thread with Clara (140 messages across 2001-03, 2002-06, 2003-11 + non-text 'contact')
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (10, 'icq', '78123456', NULL, 0)")
+    con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (10, 4)")
+    icq_msgs = []
+    for k in range(140):
+        if k < 45:
+            ts = utc_ts(2001, 3, 10, 23) + k * 60
+        elif k < 95:
+            ts = utc_ts(2002, 6, 15, 23) + (k - 45) * 60
+        else:
+            ts = utc_ts(2003, 11, 20, 23) + (k - 95) * 60
+        from_me = k % 2
+        kind = "contact" if k == 10 else "text"
+        text = None if kind == "contact" else (
+            f"Salvei no disquete a parte {k} (100% pronto)" if k in (12, 80, 130) else f"Linha ICQ {k} de madrugada"
+        )
+        icq_msgs.append((100 + k, 10, ts, None if from_me else 4, from_me, kind, text, 0, 0))
+    con.executemany(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        icq_msgs,
+    )
+
+    # 2. WhatsApp 1-to-1 with Clara: owner sent last in 2024, Clara sent in 2026
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (20, 'whatsapp', 'wa-clara', NULL, 0)")
+    con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (20, 3)")
+    con.executemany(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+        [
+            (301, 20, utc_ts(2024, 2, 10, 14), None, 1, "text", "Oi Clara, vamos a São Paulo?"),
+            (302, 20, utc_ts(2026, 5, 1, 9), 3, 0, "media", None),
+            (303, 20, utc_ts(2026, 5, 1, 9, 2), 3, 0, "text", "Cheguei hoje cedo!"),
+        ],
+    )
+
+    # 3. Signal 1-to-1 with Mateo: owner sent in 2025 (newer sent than Clara's 2024 sent!)
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (30, 'signal', 'sig-mateo', NULL, 0)")
+    con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (30, 7)")
+    con.executemany(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)",
+        [
+            (401, 30, utc_ts(2025, 8, 12, 18), None, 1, "text", "Te mandei os dados pelo Signal"),
+            (402, 30, utc_ts(2025, 8, 12, 18, 5), 7, 0, "call", None),
+        ],
+    )
+
+    # 4. WhatsApp group shared with Clara & Mateo
+    con.execute(
+        "INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (40, 'whatsapp', 'grp-lab', 'Turma do Lab', 1)"
+    )
+    con.executemany("INSERT INTO chat_members(thread_id, identity_id) VALUES (40, ?)", [(3,), (6,)])
+    con.executemany(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, 'text', ?, 0, 0)",
+        [
+            (501, 40, utc_ts(2025, 11, 3, 10), 3, 0, "Pessoal, reunião no laboratório amanhã"),
+            (502, 40, utc_ts(2025, 11, 3, 10, 4), 6, 0, "Confirmado, levo o café"),
+            (503, 40, utc_ts(2025, 11, 3, 10, 9), None, 1, "Ótimo, nos vemos lá"),
+        ],
+    )
+
+    # 5. Personal Gmail thread with Clara (gm_thrid = 'gm_clara_1'), including quoted text in raw `body` only
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, subject, body, body_new)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                10,
+                "g10",
+                "gm_clara_1",
+                "<m10@mail.example>",
+                utc_ts(2023, 4, 1, 10),
+                "Artigo sobre redes",
+                "Segue o rascunho inicial do artigo.",
+                "Segue o rascunho inicial do artigo.",
+            ),
+            (
+                11,
+                "g11",
+                "gm_clara_1",
+                "<m11@mail.example>",
+                utc_ts(2023, 4, 2, 11),
+                "Re: Artigo sobre redes",
+                "Achei excelente!\n\nOn Apr 1 Clara wrote:\n> palavra_apenas_no_body_cru_citado",
+                "Achei excelente!",
+            ),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_flags VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?)",
+        [
+            (10, 0, 0, 0),
+            (11, 1, 1, 1),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, ?, ?)",
+        [
+            (10, 2, "from", "Clara Exemplo"),
+            (10, 1, "to", "Alex Prado"),
+            (11, 1, "from", "Alex Prado"),
+            (11, 2, "to", "Clara Exemplo"),
+        ],
+    )
+
+    # 6. Fallback email thread without gm_thrid (grouped by normalized subject) with Mateo, body_new NULL
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, subject, body, body_new)"
+        " VALUES (?, ?, NULL, ?, ?, ?, ?, ?)",
+        [
+            (20, "g20", "<m20@mail.example>", utc_ts(2019, 9, 5, 15), "Viagem para Lisboa", "Vamos em outubro?", "Vamos em outubro?"),
+            (
+                21,
+                "g21",
+                "<m21@mail.example>",
+                utc_ts(2019, 9, 6, 9),
+                "Re: Fwd: viagem   para lisboa",
+                "Sim, já comprei passagem!\n\n> Vamos em outubro?",
+                None,
+            ),
+        ],
+    )
+    con.executemany("INSERT INTO message_flags VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?)", [(20, 1, 1, 1), (21, 0, 0, 0)])
+    con.executemany(
+        "INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, ?, ?)",
+        [
+            (20, 1, "from", "Alex Prado"),
+            (20, 3, "to", "Mateo Exemplo"),
+            (21, 3, "from", "Mateo Exemplo"),
+            (21, 1, "to", "Alex Prado"),
+        ],
+    )
+
+    # 7. Excluded emails: bulk newsletter, spam, draft, and owner mass email to 6 recipients
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, subject, body, body_new)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (30, "g30", "th_bulk", "<m30@mail.example>", utc_ts(2026, 6, 1), "Boletim", "Ofertas disquete", "Ofertas disquete"),
+            (31, "g31", "th_spam", "<m31@mail.example>", utc_ts(2026, 6, 2), "Prêmio", "Ganhou disquete", "Ganhou disquete"),
+            (32, "g32", "th_draft", "<m32@mail.example>", utc_ts(2026, 6, 3), "Rascunho", "Texto disquete", "Texto disquete"),
+            (33, "g33", "th_mass6", "<m33@mail.example>", utc_ts(2026, 6, 4), "Convite geral", "Festa disquete", "Festa disquete"),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_flags(message_id, from_me, is_sent, is_draft, is_spam, is_trash, is_chat, is_bulk, n_rcpt)"
+        " VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)",
+        [
+            (30, 0, 0, 0, 0, 1, 0),  # bulk
+            (31, 0, 0, 0, 1, 0, 0),  # spam
+            (32, 1, 0, 1, 0, 0, 1),  # draft
+            (33, 1, 1, 0, 0, 0, 6),  # owner -> 6 recipients (> 5)
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_addresses VALUES (?, ?, ?, NULL)",
+        [(30, 20, "from"), (30, 1, "to"), (31, 20, "from"), (31, 1, "to"), (32, 1, "from"), (32, 2, "to"), (33, 1, "from")]
+        + [(33, aid, "to") for aid in (2, 3, 4, 5, 6, 7)],
+    )
+
+    con.commit()
+    try:
+        yield con, path
+    finally:
+        con.close()
+
+
+def test_list_order_facets_and_personal_email_filter(msg_con):
+    con, _ = msg_con
+    res = messages_api.list_threads(con)
+    # 4 chat threads + 2 personal email threads (bulk, spam, draft, and >5-recipient mail excluded)
+    assert res["total"] == 6
+    assert res["facets"] == {
+        "email": 4,
+        "whatsapp": 6,  # 3 in 1-to-1 + 3 in group
+        "signal": 2,
+        "telegram": 0,
+        "facebook": 0,
+        "linkedin": 0,
+        "twitter": 0,
+        "icq": 140,
+    }
+    assert res["total_messages"] == 152
+
+    # Ordered newest first by the latest matching message:
+    # wa-clara (2026-05), grp-lab (2025-11), sig-mateo (2025-08), email clara (2023-04), email mateo (2019-09), icq (2003-11)
+    ids = [thr["id"] for thr in res["threads"]]
+    assert ids[0] == "chat:20"
+    assert ids[1] == "chat:40"
+    assert ids[2] == "chat:30"
+    assert ids[3] == "email:gm_clara_1"
+    assert ids[4].startswith("email:s:")
+    assert ids[5] == "chat:10"
+
+    # Filtering by source narrows `threads` and `total_messages`, while `facets` keeps counts for all sources!
+    only_icq = messages_api.list_threads(con, fonte="icq")
+    assert only_icq["total"] == 1
+    assert only_icq["total_messages"] == 140
+    assert only_icq["facets"] == res["facets"]
+    assert only_icq["threads"][0]["person"]["uid"] == "u_clara"
+    assert only_icq["threads"][0]["first_day"] == "2001-03-10"
+    assert only_icq["threads"][0]["last_day"] == "2003-11-20"
+
+    multi = messages_api.list_threads(con, fonte="icq,signal")
+    assert [thr["source"] for thr in multi["threads"]] == ["signal", "icq"]
+
+
+def test_direction_reorders_by_latest_matching_message(msg_con):
+    con, _ = msg_con
+    # Unfiltered: chat:20 (Clara received 2026-05, owner sent 2024-02) is ahead of chat:30 (owner sent 2025-08)
+    # With dir='enviadas': chat:40 (2025-11) -> chat:30 (2025-08) -> chat:20 (2024-02)!
+    sent = messages_api.list_threads(con, dir="enviadas")
+    ids = [thr["id"] for thr in sent["threads"]]
+    assert ids[:3] == ["chat:40", "chat:30", "chat:20"]
+    assert sent["facets"]["whatsapp"] == 2
+    assert sent["facets"]["signal"] == 1
+    assert sent["facets"]["email"] == 2
+    assert sent["facets"]["icq"] == 70
+
+    rcvd = messages_api.list_threads(con, dir="recebidas")
+    assert rcvd["facets"]["whatsapp"] == 4
+    assert rcvd["facets"]["signal"] == 1
+    assert rcvd["facets"]["email"] == 2
+    assert rcvd["facets"]["icq"] == 70
+
+
+def test_person_filter_covers_direct_chats_groups_and_email(msg_con):
+    con, _ = msg_con
+    clara = messages_api.list_threads(con, pessoa="u_clara")
+    assert clara["person"]["uid"] == "u_clara"
+    assert clara["person"]["name"] == "Clara Exemplo"
+    # Clara is in: wa 1-to-1 (chat:20), wa group (chat:40), email (email:gm_clara_1), icq (chat:10)
+    assert {thr["id"] for thr in clara["threads"]} == {"chat:20", "chat:40", "email:gm_clara_1", "chat:10"}
+    assert clara["facets"]["signal"] == 0
+    assert clara["facets"]["icq"] == 140
+    assert clara["facets"]["whatsapp"] == 6
+    assert clara["facets"]["email"] == 2
+
+    mateo = messages_api.list_threads(con, pessoa="u_mateo")
+    assert len(mateo["threads"]) == 3  # signal 1-to-1, shared wa group, fallback-subject email
+    assert {thr["source"] for thr in mateo["threads"]} == {"signal", "whatsapp", "email"}
+
+
+def test_groups_and_period_filters_and_thread_list_pagination(msg_con):
+    con, _ = msg_con
+    no_grp = messages_api.list_threads(con, grupos="excluir")
+    assert all(not thr["is_group"] for thr in no_grp["threads"])
+    assert no_grp["total"] == 5
+    assert no_grp["facets"]["whatsapp"] == 3
+    assert no_grp["facets"]["email"] == 4
+
+    only_grp = messages_api.list_threads(con, grupos="so")
+    assert [thr["id"] for thr in only_grp["threads"]] == ["chat:40"]
+    assert only_grp["facets"]["email"] == 0
+    assert only_grp["facets"]["whatsapp"] == 3
+
+    # Period filter: year ('2001'..'2003') and year-month ('2002-06')
+    old = messages_api.list_threads(con, de="2001", ate="2003")
+    assert [thr["id"] for thr in old["threads"]] == ["chat:10"]
+    assert old["threads"][0]["count"] == 140
+
+    june_02 = messages_api.list_threads(con, de="2002-06", ate="2002-06")
+    assert [thr["id"] for thr in june_02["threads"]] == ["chat:10"]
+    assert june_02["threads"][0]["count"] == 50
+
+    # Pagination of thread list
+    p1 = messages_api.list_threads(con, page=1, size=2)
+    p2 = messages_api.list_threads(con, page=2, size=2)
+    assert p1["total"] == 6 and len(p1["threads"]) == 2 and len(p2["threads"]) == 2
+    assert p1["threads"][0]["id"] != p2["threads"][0]["id"]
+
+
+def test_text_search_escapes_wildcards_and_skips_raw_quoted_email_body(msg_con):
+    con, _ = msg_con
+    # 'disquete' appears in 3 ICQ messages; excluded bulk/spam/draft/mass6 emails also have it and must NOT count
+    hits = messages_api.list_threads(con, q="disquete")
+    assert hits["total"] == 1
+    assert hits["threads"][0]["id"] == "chat:10"
+    assert hits["threads"][0]["count"] == 3
+    assert "disquete" in hits["threads"][0]["snippet"].lower()
+
+    # Literal '%' wildcard must not match arbitrary percentages/strings
+    pct_hits = messages_api.list_threads(con, q="100%")
+    assert pct_hits["total"] == 1 and pct_hits["threads"][0]["count"] == 3
+    none_pct = messages_api.list_threads(con, q="999%")
+    assert none_pct["total"] == 0
+
+    # Accented case-insensitive search ('são paulo' matches 'São Paulo')
+    acc = messages_api.list_threads(con, q="são paulo")
+    assert [thr["id"] for thr in acc["threads"]] == ["chat:20"]
+
+    # Quoted text present ONLY in raw `messages.body` (not `subject` or `body_new`) must never match
+    raw_only = messages_api.list_threads(con, q="palavra_apenas_no_body_cru_citado")
+    assert raw_only["total"] == 0
+    assert raw_only["facets"]["email"] == 0
+
+
+def test_open_thread_cursors_months_search_matches_and_email_details(msg_con):
+    con, _ = msg_con
+    # 1. Default open on 140-message ICQ thread with limit=50 loads latest 50 in chronological order
+    latest = messages_api.get_thread(con, "chat:10", limit=50)
+    assert latest["total"] == 140
+    assert latest["months"] == ["2001-03", "2002-06", "2003-11"]
+    assert len(latest["messages"]) == 50
+    assert latest["has_before"] is True and latest["has_after"] is False
+    stamps = [(m["ts"], m["id"]) for m in latest["messages"]]
+    assert stamps == sorted(stamps)
+
+    # Walk backward with `before=prev_cursor` until the beginning: exact partition of 140 messages
+    mid_chunk = messages_api.get_thread(con, "chat:10", limit=50, before=latest["prev_cursor"])
+    assert len(mid_chunk["messages"]) == 50
+    assert mid_chunk["has_before"] is True and mid_chunk["has_after"] is True
+    first_chunk = messages_api.get_thread(con, "chat:10", limit=50, before=mid_chunk["prev_cursor"])
+    assert len(first_chunk["messages"]) == 40
+    assert first_chunk["has_before"] is False and first_chunk["has_after"] is True
+    all_ids = [m["id"] for m in first_chunk["messages"] + mid_chunk["messages"] + latest["messages"]]
+    assert all_ids == list(range(100, 240))
+    # Non-text 'contact' message at k=10 (id=110) keeps its kind code
+    msg_110 = next(m for m in first_chunk["messages"] if m["id"] == 110)
+    assert msg_110["kind"] == "contact" and msg_110["text"] == ""
+
+    # Walk forward from first_chunk with `after=next_cursor`
+    fwd = messages_api.get_thread(con, "chat:10", limit=50, after=first_chunk["next_cursor"])
+    assert [m["id"] for m in fwd["messages"]] == [m["id"] for m in mid_chunk["messages"]]
+
+    # Jump to month '2002-06'
+    jumped = messages_api.get_thread(con, "chat:10", limit=30, month="2002-06")
+    assert jumped["messages"][0]["id"] == 145  # k=45 is the first message in June 2002
+    assert jumped["has_before"] is True and jumped["has_after"] is True
+
+    # Open with `q='disquete'`: centers around first match (k=12 -> id=112) and lists all 3 matches
+    searched = messages_api.get_thread(con, "chat:10", limit=20, q="disquete")
+    assert [m["id"] for m in searched["matches"]] == [112, 180, 230]
+    assert searched["focus_id"] == 112
+    assert any(m["id"] == 112 for m in searched["messages"])
+
+    # Group thread includes sender name and uid on received messages
+    grp = messages_api.get_thread(con, "chat:40")
+    assert grp["is_group"] is True and grp["title"] == "Turma do Lab" and grp["n_members"] == 2
+    assert grp["messages"][0]["sender"] == {"uid": "u_clara", "name": "Clara Exemplo"}
+    assert grp["messages"][1]["sender"] == {"uid": "u_mateo", "name": "Mateo Exemplo"}
+    assert grp["messages"][2]["from_me"] is True and grp["messages"][2]["sender"] is None
+
+    # Email thread (gm_thrid and fallback normalized subject)
+    em = messages_api.get_thread(con, "email:gm_clara_1")
+    assert em["source"] == "email" and em["total"] == 2
+    assert em["messages"][0]["from"]["name"] == "Clara Exemplo"
+    assert em["messages"][0]["to"][0]["is_me"] is True
+    assert em["messages"][1]["text"] == "Achei excelente!"  # quoted line excluded
+    assert em["messages"][1]["gmail"].startswith("https://mail.google.com/mail/")
+
+    mateo_em_id = next(t["id"] for t in messages_api.list_threads(con, pessoa="u_mateo", fonte="email")["threads"])
+    em_sub = messages_api.get_thread(con, mateo_em_id)
+    assert em_sub["total"] == 2
+    # Message 21 had body_new=NULL, so own_text(body) strips "> Vamos em outubro?"
+    assert em_sub["messages"][1]["text"] == "Sim, já comprei passagem!"
+
+
+def test_invalid_inputs_and_http_routes(msg_con, monkeypatch):
+    con, path = msg_con
+
+    # Direct validation errors
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, fonte="msn")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, de="2020-13")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, ate="2020-00")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, de="2024", ate="2022")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, dir="todas_errado")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, grupos="apenas")
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, size=101)
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, size=0)
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, page=0)
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, q="x" * 201)
+    with pytest.raises(actions.BadRequest):
+        messages_api.list_threads(con, pessoa="../bad")
+    with pytest.raises(actions.NotFound):
+        messages_api.list_threads(con, pessoa="u_inexistente")
+
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "sms:10")
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "chat:abc")
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "chat:10", limit=201)
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "chat:10", before="bad_cursor")
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "chat:10", before="100:1", after="100:2")
+    with pytest.raises(actions.BadRequest):
+        messages_api.get_thread(con, "chat:10", month="2002-99")
+    with pytest.raises(actions.NotFound):
+        messages_api.get_thread(con, "chat:99999")
+    with pytest.raises(actions.NotFound):
+        messages_api.get_thread(con, "email:nao_existe")
+
+    # HTTP routes check (requires server key, returns 401 without key, 400 on invalid params, 200 on valid)
+    from contacts import paths
+
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(paths, "DB", path)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def http_get(rel: str, with_key: bool = True):
+        headers = {"X-Contatos-Key": srv.key} if with_key else {}
+        req = urllib.request.Request(base + rel, headers=headers)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    try:
+        assert http_get("/api/messages/threads", with_key=False)[0] == 401
+        assert http_get("/api/messages/thread?id=chat:10", with_key=False)[0] == 401
+        st, payload = http_get("/api/messages/threads?fonte=icq")
+        assert st == 200 and payload["total"] == 1
+        st_th, th_payload = http_get("/api/messages/thread?id=chat:10&limit=15")
+        assert st_th == 200 and len(th_payload["messages"]) == 15
+        assert http_get("/api/messages/threads?fonte=orkut")[0] == 400
+        assert http_get("/api/messages/threads?size=105")[0] == 400
+        assert http_get("/api/messages/thread?id=chat:10&limit=250")[0] == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()

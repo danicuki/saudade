@@ -104,6 +104,7 @@ function header(d, isDrawer = false) {
           class="chip circle-chip ${c.core ? "" : "weak"}" href="#/circulos/${c.key}" title="${c.core
             ? tn(c.size, "convive mais neste círculo · {n} pessoa", "convive mais neste círculo · {n} pessoas")
             : tn(c.size, "está num grupo deste círculo · {n} pessoa", "está num grupo deste círculo · {n} pessoas")}">${icon("circles")}${c.name || t("círculo sem nome")}</a>`)}</div>` : ""}
+        ${d.uid && !d.is_me && talked(d) ? html`<p class="person-msgs"><a class="btn sm" href="#/mensagens?pessoa=${encodeURIComponent(d.uid)}">${icon("messages")}${t("Ver mensagens")}</a></p>` : ""}
         ${d.uid ? html`<p class="ties-link"><a href="#/lacos?p=${d.uid}">${icon("ties")}${t("ver laços")}</a> <span class="muted small">${t("com quem esta pessoa aparece junto no seu arquivo")}</span></p>` : ""}
       </div>
       <div class="figures">
@@ -799,6 +800,11 @@ async function undo(pairs, onDone = null) {
   }
 }
 
+/** Whether there is any message with this person to read (calls alone are not). */
+function talked(d) {
+  return (d.timeline || []).some((row) => Object.entries(row).some(([k, v]) => !["year", "words", "calls"].includes(k) && v > 0));
+}
+
 export async function render(el, [routeUid], ctx, opts = {}) {
   const isDrawer = Boolean(opts.drawer);
   let d;
@@ -885,7 +891,11 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   api.get(`/api/person/${uid}/preview`, { n: 10 }).then((r) => {
     if (!alive || !el.isConnected) return;
     const wrap = $("#recent-wrap", el);
-    if (wrap) mount(wrap, dossierRecentCard(r));
+    const hasAny = Boolean(r?.items?.length || r?.n_groups || d.groups?.length);
+    const more = !d.is_me && hasAny
+      ? html`<a class="hint msg-all-link" href="#/mensagens?pessoa=${encodeURIComponent(uid)}">${t("Ver todas as mensagens")}</a>`
+      : "";
+    if (wrap) mount(wrap, dossierRecentCard(r, { more }));
   }).catch(() => {});
 
   const refreshSaid = () => {

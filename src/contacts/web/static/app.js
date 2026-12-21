@@ -8,6 +8,7 @@ import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import * as home from "./views/home.js";
 import * as people from "./views/people.js";
 import * as person from "./views/person.js";
+import * as messages from "./views/messages.js";
 import * as map from "./views/map.js";
 import * as circles from "./views/circles.js";
 import * as lists from "./views/lists.js";
@@ -33,6 +34,7 @@ const ROUTES = [
   [/^\/?$/, home, "home"],
   [/^\/pessoas$/, people, "people"],
   [/^\/p\/([\w-]+)$/, person, "people"],
+  [/^\/mensagens$/, messages, "messages"],
   [/^\/mapa$/, map, "map"],
   [/^\/circulos(?:\/([\w-]+))?$/, circles, "circles"],
   [/^\/listas(?:\/(\d+))?$/, lists, "list"],
@@ -45,7 +47,7 @@ const ROUTES = [
   [/^\/preferencias$/, prefs, "settings"],
 ];
 const NAV = [
-  ["#/", "home", N_("Início")], ["#/pessoas", "people", N_("Pessoas")], ["#/mapa", "map", N_("Mapa")],
+  ["#/", "home", N_("Início")], ["#/pessoas", "people", N_("Pessoas")], ["#/mensagens", "messages", N_("Mensagens")], ["#/mapa", "map", N_("Mapa")],
   ["#/circulos", "circles", N_("Círculos")], ["#/listas", "list", N_("Listas")], ["#/lacos", "ties", N_("Laços")], ["#/empresas", "orgs", N_("Empresas")],
   ["#/revisar", "review", N_("Revisar")], ["#/divulgar", "share", N_("Divulgar")], ["#/perguntar", "ask", N_("Perguntar")],
   ["#/fontes", "sources", N_("Fontes")], ["#/preferencias", "settings", N_("Preferências")],
@@ -247,7 +249,7 @@ const KINDS = [
   ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
 ];
 const SCREEN = {
-  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), map: N_("Mapa"), circles: N_("Círculos"),
+  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"), circles: N_("Círculos"),
   list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
   sources: N_("Fontes"), ask: N_("Perguntar"), settings: N_("Preferências"),
 };

@@ -448,8 +448,22 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
 comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
-Screens: **Home**, **People**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
+Screens: **Home**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
 **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
+
+**Messages** (`#/mensagens`, `web/messages_api.py`): read-only conversation browser across
+personal email and all messenger archives (`whatsapp`, `signal`, `telegram`, `facebook`,
+`linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
+returns paginated conversations (up to 100 per page, ordered by the latest message matching the
+filters) alongside per-source message counts (`facets`) computed with all non-source filters
+applied. Personal email threads group by `gm_thrid` (falling back to normalized subject) using
+the personal-mail criteria (`is_spam = 0`, `is_bulk = 0`, `is_draft = 0`; inbound to the user,
+or sent by the user to at most 5 recipients), and text queries search `subject` and `body_new`
+only (never raw quoted `body`). `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
+returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
+cursors, active months, and in-thread search match positions; message text is rendered in the
+browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters
+server or client logs.
 
 **Companies** (`#/empresas`, `web/orgs_api.py`): `organizacao` entities, kept separate from
 people with their own counts. `GET /api/empresas?q=&sort=volume|last|name&page=` lists name,

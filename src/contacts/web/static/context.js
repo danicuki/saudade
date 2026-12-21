@@ -110,11 +110,17 @@ export function reviewGlance(r, opts = {}) {
 }
 
 /** Dossier "Conversas recentes" card (F4): subjects and openings across channels with Gmail link. */
-export function dossierRecentCard(r) {
+export function dossierRecentCard(r, opts = {}) {
   const list = conversationList(r, { max: 10, clip: 240, noTab: false });
-  if (!list) return "";
+  const more = opts.more || "";
+  if (!list && !more) return "";
+  if (!list) {
+    return html`<section class="card ctx-recent-card">
+      <div class="card-head"><h2>${t("Conversas")}</h2>${more}</div>
+    </section>`;
+  }
   return html`<section class="card ctx-recent-card">
-    <div class="card-head"><h2>${t("Conversas recentes")}</h2><span class="hint">${t("últimas mensagens de cada canal")}</span></div>
+    <div class="card-head"><h2>${t("Conversas recentes")}</h2>${more || html`<span class="hint">${t("últimas mensagens de cada canal")}</span>`}</div>
     ${list}
   </section>`;
 }

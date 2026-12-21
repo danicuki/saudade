@@ -146,6 +146,12 @@ wave 3.
   hours, spent mostly on role classification and the four passes of `people` (including
   rebuilding `interactions`, which takes seconds when nothing changed). Roles and stories
   should reuse existing results for people whose underlying evidence did not change.
+- **FTS5 index for message text search (`messages_api.py`):** SQLite `LIKE` over ~600k chat
+  messages and ~200k emails currently answers in ~0.34–0.38 s for ASCII terms and ~0.85 s for
+  accented terms; an optional FTS5 table (with `unicode61 remove_diacritics 2` over
+  `chat_messages.text` and personal `messages.subject`/`body_new`, rebuilt incrementally on
+  import) would add diacritic-insensitive token/phrase matching in < 20 ms even on multi-million
+  message archives.
 
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)
 

@@ -54,8 +54,8 @@ CREATE TABLE IF NOT EXISTS system_feedback (
 """
 
 AREA_PT = {"fact": "fatos", "topic": "temas", "story": "histórias", "suggestion": "sugestões de campanha"}
-SCREEN_PT = {"home": "início", "people": "pessoas", "person": "dossiê", "map": "mapa", "review": "revisar",
-             "share": "divulgar", "sources": "fontes"}
+SCREEN_PT = {"home": "início", "people": "pessoas", "person": "dossiê", "messages": "mensagens", "map": "mapa",
+             "review": "revisar", "share": "divulgar", "sources": "fontes"}
 
 
 def ensure_schema(con) -> None:
