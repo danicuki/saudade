@@ -1843,3 +1843,85 @@ def test_context_full_name_same_contained_points_auto_ok_homonyms_and_skipped_bl
 
 
 
+
+
+# --- X accounts: the @, the site, the bio and the signature link --------------------------------
+
+
+def _x(b, pid, number, handle, name="", bio="", website=""):
+    b.person(pid, f"twitter:{number}", cards=[{"origin": "twitter", "name": name, "nickname": handle}])
+    b.con.execute("CREATE TABLE IF NOT EXISTS twitter_profiles (identity_id INTEGER PRIMARY KEY, handle, name, bio,"
+                  " location, website, category, seen_on)")
+    b.con.execute("INSERT INTO twitter_profiles VALUES (?, ?, ?, ?, '', ?, '', '2026-01-02')",
+                  (b.ident[number], handle, name, bio, website))
+
+
+def test_an_x_handle_equal_to_an_address_links_the_two(base):
+    b = base
+    _x(b, 50, "900050", "Tereza_Quilombar7", "Tereza Quilombar")            # her address, her full name
+    b.person(51, "tereza.quilombar7@mail.example", mail=True)
+    b.mail("tereza.quilombar7@mail.example", "Tereza Quilombar", ["eu@x.com"])
+    _x(b, 52, "900052", "brunzeck77tavio", "Tavinho")                        # the LinkedIn address, another name
+    b.person(53, "linkedin:brunzeck77-tavio-1a2b3c4d", cards=[{"origin": "linkedin", "name": "Otavio Brunzeck"}])
+    _x(b, 54, "900054", "lojaverde", "Loja Verde")                          # the company, not who writes from it
+    b.person(55, "lojaverde@lojaverde.example", mail=True)
+    b.mail("lojaverde@lojaverde.example", "Marta Pivetti", ["eu@x.com"])
+    _x(b, 56, "900056", "duplicado", "Ivo Trentini")                        # two people hold that address name
+    b.person(57, "duplicado@um.example", mail=True)
+    b.person(58, "duplicado@dois.example", mail=True)
+    resolve.generate(b.con)
+
+    tereza = _pair(b.con, 50, 51)
+    assert tereza["features"]["handle"]["by"] == ["email"] and tereza["status"] == "auto"
+    otavio = _pair(b.con, 52, 53)
+    assert otavio["features"]["handle"]["by"] == ["linkedin"] and otavio["status"] == "pending"
+    assert _pair(b.con, 54, 55) is None or "handle" not in _pair(b.con, 54, 55)["features"]
+    assert _pair(b.con, 56, 57) is None and _pair(b.con, 56, 58) is None
+
+    side = otavio["features"]["handle"]["side"]
+    assert any("LinkedIn" in m["k"] for m in resolve.pair_fact_msgs(otavio["features"]))
+    who = "A" if side == "a" else "B"
+    assert f"O @ de {who} no Twitter é igual ao endereço do perfil" in " ".join(resolve.pair_facts(otavio["features"]))
+
+
+def test_auto_with_an_x_handle_needs_the_full_name_or_the_judge():
+    f = {"names": "agree", "relation": "first_only", "handle": {"by": ["email"], "side": "a"}, "points": {}}
+    assert not resolve.auto_ok(f, 0.95, None) and not resolve.auto_ok(f, 0.95, 0.7)
+    assert resolve.auto_ok(f, 0.95, 0.9)
+    assert not resolve.auto_ok({**f, "conflict": "twitter"}, 0.99, 0.99)
+    assert not resolve.auto_ok({**f, "names": "unknown"}, 0.99, 0.99)
+    full = {**f, "relation": "same", "rarity": {"class": "usual"}}
+    assert resolve.auto_ok(full, 0.95, None)
+    assert not resolve.auto_ok({**full, "rarity": {"class": "common"}}, 0.95, None)
+
+
+def test_what_an_x_profile_shows_and_a_signature_link_are_written_evidence(base):
+    b = base
+    _x(b, 60, "900060", "vaniap", "Vânia Perlingeiro", bio="fale comigo: vania@perling.example")
+    b.person(61, "vania@perling.example", mail=True)
+    b.mail("vania@perling.example", "Vânia Perlingeiro", ["eu@x.com"])
+    _x(b, 62, "900062", "caeta", "Caetano Vilhena", website="linkedin.com/in/caetanovilhena")
+    b.person(63, "linkedin:caetanovilhena", cards=[{"origin": "linkedin", "name": "Caetano Vilhena"}])
+    _x(b, 64, "900064", "zu_ka", "Zuleica Marcondelli")
+    b.person(65, "zm@oficina.example", mail=True)
+    for day in (0, 9):
+        b.mail("zm@oficina.example", "Zuleica Marcondelli", ["eu@x.com"], "Segue.\nZuleica\nhttps://twitter.com/zu_ka",
+               ts=T0 + day * DAY)
+    b.person(66, "leitor@jornal.example", mail=True)                         # a link to a post is not a signature
+    b.mail("leitor@jornal.example", "Leandro Fontoura", ["eu@x.com"], "olha isso https://x.com/zu_ka/status/123")
+    _x(b, 67, "900067", "helg", "Helga Sartorelli", website="sartorelli.example")
+    b.person(68, "contato.helga@sartorelli.example", mail=True)
+    b.mail("contato.helga@sartorelli.example", "Helga Sartorelli", ["eu@x.com"])
+    resolve.generate(b.con)
+
+    for a, z, channel in ((60, 61, "profile"), (62, 63, "profile"), (64, 65, "link")):
+        pair = _pair(b.con, a, z)
+        assert channel in pair["features"]["written"]["channels"] and pair["status"] == "auto", (a, z)
+    assert _pair(b.con, 64, 66) is None
+    assert "site" in _pair(b.con, 67, 68)["features"]["handle"]["by"]
+
+    zu = _pair(b.con, 64, 65)
+    text = resolve.pair_state(b.con, *zu["idents"], zu["features"])
+    assert "assina os próprios e-mails com o link do perfil" in text and "@zu_ka" in text
+    assert "[contato de" in text                                              # the link itself is masked where it was written
+    assert "um e-mail ou telefone que pertence" not in text
