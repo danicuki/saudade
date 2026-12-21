@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from contacts import db, paths, sources, sources_facebook as fb, sources_twitter as tw
+from contacts import db, paths, sources, sources_facebook as fb, sources_icq as icq, sources_twitter as tw
 
 VCARD = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Souza\r\nN:Souza;Ana;;;\r\nTEL;TYPE=CELL:+55 11 98765-4321\r\nEND:VCARD\r\n"
 OLD = 1_000_000_000
@@ -39,7 +39,7 @@ def twitter_zip(path) -> None:
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     src = tmp_path / "sources"
-    for module in (sources, fb, tw):
+    for module in (sources, fb, icq, tw):
         monkeypatch.setattr(module, "SOURCES", src)
     monkeypatch.setattr(paths, "CONFIG", tmp_path / "data" / "config.json")
     monkeypatch.setattr(db, "DATA", tmp_path / "data")
