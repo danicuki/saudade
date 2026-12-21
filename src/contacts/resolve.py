@@ -7,9 +7,9 @@ profile, an address nobody ever named. Here every pair of people that might be o
 person is found by cheap blocking (never all pairs), described by features, and
 scored:
 
-- written: the person wrote an email address or phone number, in a one-to-one chat
-  or in their own email text, that belongs to exactly one other person. What the
-  owner wrote is skipped ("my email is ..." is about the owner);
+- written: the person wrote an email address, a phone or an ICQ number ("ICQ# ..." in an
+  old signature), in a one-to-one chat or in their own email text, that belongs to exactly
+  one other person. What the owner wrote is skipped ("my email is ..." is about the owner);
 - names: the same first and last name with other middle names, one full name inside
   another, a first-name-only profile whose first name opens the full name of someone
   who shares correspondents with it, an email local part that spells a name;
@@ -163,6 +163,8 @@ _FREE_MAIL = {"gmail", "googlemail", "hotmail", "outlook", "live", "msn", "yahoo
               "tiscali", "virgilio", "alice", "tin", "fastwebnet", "yandex", "mail", "email", "r7", "superig",
               "pop", "click21", "globomail"}
 _EMAIL_TEXT = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
+# An ICQ number as people wrote it in a signature or a chat: "ICQ: 12345678", "ICQ# 123-456-789".
+_ICQ_TEXT = re.compile(r"\bicq\b\W{0,3}(?:#|n[º°o.]*|uin|number|n[uú]mero)?\W{0,6}(\d[\d .-]{3,12}\d)\b", re.I)
 _CC = {"uk": "GB"}
 
 
@@ -489,12 +491,13 @@ def _region_default() -> str:
 
 
 def mentions(con) -> Counter:
-    """(writer identity, written identity, 'chat'|'email') -> times: emails and phone numbers
-    that someone other than the owner wrote in a one-to-one chat or in their own email text."""
+    """(writer identity, written identity, 'chat'|'email') -> times: emails, phone and ICQ
+    numbers that someone other than the owner wrote in a one-to-one chat or in their own email text."""
     from .phones import normalize_phone
 
     emails = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'email'"))
     phones = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'phone'"))
+    icqs = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'icq'"))
     region = _region_default()
     found: Counter = Counter()
 
@@ -502,6 +505,8 @@ def mentions(con) -> Counter:
         out = set()
         if "@" in text:
             out |= {emails[v] for v in (m.lower().strip(".") for m in _EMAIL_TEXT.findall(text)) if v in emails}
+        if icqs and "icq" in text.lower():
+            out |= {icqs[v] for v in (re.sub(r"\D", "", m) for m in _ICQ_TEXT.findall(text)) if v in icqs}
         if with_phones:
             for raw in _PHONE_TEXT.findall(text):
                 if (phone := normalize_phone(raw, region)) and phone in phones:
@@ -527,7 +532,7 @@ def mentions(con) -> Counter:
         SELECT a.address_id, m.body FROM messages m
         JOIN message_flags f ON f.message_id = m.id
         JOIN message_addresses a ON a.message_id = m.id AND a.role = 'from'
-        WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 AND m.body LIKE '%@%'
+        WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 AND (m.body LIKE '%@%' OR m.body LIKE '%icq%')
         """
     ):
         writer = address_ident.get(address_id)

@@ -66,7 +66,12 @@ the owner's number gives itself away by talking to that number. From someone els
 only their conversation with the owner is kept, turned around, and only the messages the
 owner's copies lack. When the owner's number was put on that database, its real owner is the
 one person the matching messages in the owner's copies are with. A run of three or fewer
-messages more than a year from the rest of its database is damage and is dropped.
+messages more than a year from the rest of its database is damage and is dropped. A contact's
+card takes the fullest name: the first and last name the person wrote, else the name the owner
+gave them on the list (`MyDefinedHandle`) when it has two words or more; the owner's name for
+them goes in the nickname when it says something else. Their company and every address they
+listed (`PrimaryEmail`, `MoreEmails`, from every copy) come in too, so an address also seen in
+the mailbox joins them to that person.
 
 LinkedIn reads the official export (`sources/linkedin/*.zip`) and, alongside it, optional
 incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`slug`, `name`,
@@ -152,7 +157,7 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   person. Web URLs and durable action tables reference `uid`. `person_merges` records why each
   person was assembled (which identities and what evidence).
 - Evidence tiers, strongest to weakest: `owner` (user confirmed) · `card` (source grouped them)
-  · `written` (the person wrote their own email or phone in a chat or signature) · `name` (same
+  · `written` (the person wrote their own email, phone or ICQ number in a chat or signature) · `name` (same
   rare full name) · `approx` (similar rare name linking a phone-only cluster to an email
   cluster) · `judge` (local model compared two mini-profiles). Exact `name` joins apply only to
   rare full names with no conflict (two active chat phone numbers, or two address-book cards

@@ -38,14 +38,21 @@ def prop(name: str, kind: int, value) -> bytes:
         return head + struct.pack("<h", value)
     if kind == 0x6B:
         return head + _text(value.encode("cp1252"))
-    if kind == 0x6D:                                   # a list of one property block
+    if kind == 0x6D and value is None:                 # a list of one property block
         return head + struct.pack("<IBHI", 1, 0x6E, 545, 1) + prop("Ignored", 0x69, 1)
+    if kind == 0x6D:                                   # a list of strings
+        return head + struct.pack("<IB", len(value), 0x6B) + b"".join(_text(v.encode()) for v in value)
     raise ValueError(kind)
 
 
-def details(first: int, uin: int, given: str, family: str, email: str = "", *, padding: str = "") -> bytes:
+def details(first: int, uin: int, given: str, family: str, email: str = "", *, padding: str = "",
+            nickname: str | None = None, handle: str | None = None, company: str = "", more: tuple = ()) -> bytes:
+    """A contact entry. ICQ fills the owner's name for a contact (MyDefinedHandle) with their
+    nickname until the owner renames them."""
+    nickname = given.lower() if nickname is None else nickname
     props = [prop("UIN", 0x69, uin), prop("FirstName", 0x6B, given), prop("LastName", 0x6B, family),
-             prop("NickName", 0x6B, given.lower()), prop("PrimaryEmail", 0x6B, email),
+             prop("NickName", 0x6B, nickname), prop("MyDefinedHandle", 0x6B, nickname if handle is None else handle),
+             prop("PrimaryEmail", 0x6B, email), prop("MoreEmails", 0x6D, list(more)), prop("WorkCompany", 0x6B, company),
              prop("BirthYear", 0x67, 1980), prop("Groups", 0x6D, None), prop("About", 0x6B, padding)]
     body = struct.pack("<H", 545) + b"RESU" + struct.pack("<IIHIH", 2, 0, 545, 0, 545)  # 2002a on: one more field
     body += struct.pack("<IHI", 1, 545, len(props)) + b"".join(props) + struct.pack("<HI", 545, T0)
@@ -99,7 +106,8 @@ def test_reads_entries_across_pages_both_encodings_links_and_drops_notices_and_s
     d = icq.read_database(idx, dat, now=2_000_000_000)
     assert (d.account, d.email) == (OWNER, "eu@acme.example")
     assert d.contacts[QUITERIA] == {"given": "Quitéria", "family": "Farfalla", "nickname": "quitéria",
-                                    "email": "quiteria@acme.example", "city": None}
+                                    "handle": "quitéria", "org": None, "emails": ["quiteria@acme.example"],
+                                    "city": None}
     texts = [m.text for m in d.messages if m.ts >= T0 + 5000]
     assert texts == ["Olá, você está aí?", "Sim, já é tarde", "veja isto http://acme.example/"]
     assert [m.from_me for m in d.messages][-3:] == [1, 0, 1]
@@ -157,6 +165,45 @@ def test_import_keeps_each_message_once_and_takes_only_the_owners_talks_from_oth
     assert not con.execute("SELECT 1 FROM identities WHERE value IN (?, 'terceiro@acme.example')",
                            (str(THIRD),)).fetchone()   # other people's contacts stay out
     assert db.get_meta(con, "imported_at:icq")
+
+
+def test_the_name_the_owner_gave_a_contact_their_company_and_other_addresses_come_in(tmp_path, monkeypatch):
+    """The owner renamed one contact with a full name (they wrote only a nickname) and another
+    with a pet name; one listed more addresses, and a later copy knows one address more."""
+    write(tmp_path / "icq" / "2002a", OWNER, [
+        details(0xE4, OWNER, "Eu", "Mesmo", "eu@acme.example"),
+        details(0xE5, ZEBEDEU, "", "", "zeb@acme.example", nickname="zeb", handle="Zebedeu Ventosa",
+                company="Acme Ltda", more=("zeb@acme.example", "zebedeu@velho.example", "não é e-mail")),
+        details(0xE5, QUITERIA, "Quitéria", "Farfalla", handle="Quica"),
+        message(ZEBEDEU, T0, 0, "oi"),
+    ])
+    write(tmp_path / "icq" / "2003a", OWNER, [
+        details(0xE4, OWNER, "Eu", "Mesmo", "eu@acme.example"),
+        details(0xE5, ZEBEDEU, "", "", "zebedeu@novo.example", nickname="zeb", handle="Zebedeu Ventosa"),
+        message(ZEBEDEU, T0 + 10, 1, "tudo bem?"),
+    ])
+    monkeypatch.setattr(icq, "SOURCES", tmp_path)
+    con = sqlite3.connect(":memory:")
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA)
+    assert icq.import_icq(con) is True
+    cards = con.execute(
+        "SELECT c.name, c.nickname, c.org, group_concat(i.value, ' ') FROM cards c"
+        " JOIN card_identities ci ON ci.card_id = c.id JOIN identities i ON i.id = ci.identity_id"
+        " WHERE c.origin = 'icq' GROUP BY c.id ORDER BY c.name").fetchall()
+    assert cards == [
+        ("Quitéria Farfalla", "Quica", None, str(QUITERIA)),
+        ("Zebedeu Ventosa", "zeb", "Acme Ltda",
+         f"{ZEBEDEU} zeb@acme.example zebedeu@velho.example zebedeu@novo.example"),
+    ]
+
+
+def test_the_card_name_is_the_fullest_and_the_nickname_says_something_else():
+    names = icq._names
+    assert names({"given": "Ana", "family": "Exemplo", "nickname": "aninha", "handle": "aninha"}) == ("Ana Exemplo", "aninha")
+    assert names({"given": "Ana", "nickname": "aninha", "handle": "Ana da Escola"}) == ("Ana da Escola", "aninha")
+    assert names({"given": "Ana", "nickname": "aninha", "handle": "Aninha"}) == ("Ana", "Aninha")
+    assert names({"nickname": "aninha", "handle": "aninha"}) == ("aninha", None)
+    assert names({}) == (None, None)
 
 
 def test_the_owners_address_says_which_copies_are_theirs_even_when_others_are_more():
