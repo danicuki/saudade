@@ -1,0 +1,12 @@
+{
+  "busca inválida": "invalid search",
+  "busca longa demais": "search query too long",
+  "conversa inválida": "invalid conversation",
+  "cursor inválido": "invalid cursor",
+  "data inválida": "invalid date",
+  "direção inválida": "invalid direction",
+  "filtro de grupos inválido": "invalid group filter",
+  "fonte inválida": "invalid source",
+  "mês inválido": "invalid month",
+  "use apenas um cursor por vez": "use only one cursor at a time"
+}

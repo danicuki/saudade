@@ -320,6 +320,40 @@ def get_sources(con, query, body):
     return out
 
 
+@route("GET", "/api/messages/threads")
+def get_messages_threads(con, query, body):
+    from . import messages_api
+
+    return messages_api.list_threads(
+        con,
+        fonte=query.get("fonte"),
+        pessoa=query.get("pessoa"),
+        q=query.get("q"),
+        de=query.get("de"),
+        ate=query.get("ate"),
+        dir=query.get("dir"),
+        grupos=query.get("grupos"),
+        page=query.get("page", 1),
+        size=query.get("size", 50),
+    )
+
+
+@route("GET", "/api/messages/thread")
+def get_messages_thread(con, query, body):
+    from . import messages_api
+
+    return messages_api.get_thread(
+        con,
+        query.get("id", ""),
+        limit=query.get("limit", 100),
+        before=query.get("before"),
+        after=query.get("after"),
+        around=query.get("around"),
+        month=query.get("month"),
+        q=query.get("q"),
+    )
+
+
 @route("GET", r"/api/person/(?P<uid>[\w-]{1,40})")
 def get_person(con, query, body, uid):
     return actions.dossier(con, uid)
