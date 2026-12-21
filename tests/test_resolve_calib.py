@@ -164,6 +164,39 @@ def test_calibration_learns_kind_pairs_measures_cv_cutoffs_respects_slices_and_a
     con.close()
 
 
+def test_a_calibrated_merge_survives_a_small_move_of_the_cutoff(tmp_path, monkeypatch):
+    """Each training moves the cutoff and the scores a little. A pair above the cutoff merges;
+    afterwards only a clear drop, or evidence against it, undoes the merge."""
+    con = _make_db(tmp_path)
+    resolve.ensure_schema(con)
+    settings.save({"review_calib_auto_merge": True})
+    cid, _, _ = _add_pair(con, 1, 2, "linkedin", "phone", {"evidence": "name", "names": "agree"}, 0.8, status="pending")
+    con.commit()
+    now = {"cutoff": 0.92, "score": 0.93}
+    monkeypatch.setattr(resolve_calib, "train_and_score", lambda *a, **k: {"active": True})
+    monkeypatch.setattr(resolve_calib, "state", lambda _con: {"high_cutoff": now["cutoff"]})
+    monkeypatch.setattr(resolve_calib, "scores", lambda _con: {
+        cid: (now["score"], "high" if now["cutoff"] and now["score"] >= now["cutoff"] else "mid", "motivo")})
+
+    def status(cutoff, score):
+        now.update(cutoff=cutoff, score=score)
+        resolve.apply_calibration(con)
+        return con.execute("SELECT status FROM match_candidates WHERE id = ?", (cid,)).fetchone()[0]
+
+    assert status(0.94, 0.93) == "pending"      # never above the cutoff: not merged
+    assert status(0.92, 0.93) == "auto"
+    assert status(0.94, 0.92) == "auto"         # the cutoff rose past it: still merged
+    assert status(0.94, 0.89) == "pending"      # a clear drop
+    assert status(0.94, 0.92) == "pending"      # and it takes the full cutoff to merge again
+    assert status(0.92, 0.93) == "auto"
+    con.execute("UPDATE match_candidates SET p_judge = 0.2 WHERE id = ?", (cid,))
+    assert status(0.92, 0.93) == "pending"      # the judge now says no
+    con.execute("UPDATE match_candidates SET p_judge = NULL WHERE id = ?", (cid,))
+    assert status(0.92, 0.93) == "auto"
+    assert status(None, 0.93) == "pending"      # no cutoff reaches the precision asked for
+    con.close()
+
+
 def test_calibration_doubted_auto_merges_rise_to_top_of_merged_review(tmp_path):
     from contacts import people
 

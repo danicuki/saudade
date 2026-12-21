@@ -210,7 +210,9 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   e-mails and groups). Its cutoffs are measured out of fold on decided pairs weighted to look
   like the pairs still waiting. Pairs below the low cutoff leave the queue as "probably
   different"; pairs above the high cutoff merge by themselves when the user turns on
-  `review_calib_auto_merge`, and are listed in **The system merged** with undo. Pairs at
+  `review_calib_auto_merge`, and are listed in **The system merged** with undo. The cutoff moves
+  a little at each training, so a pair already merged is undone only when its score falls 0.04
+  below it (`CALIB_KEEP_MARGIN`) or new evidence speaks against it. Pairs at
   least `resolve.LIKELY_BATCH` likely are also offered in **Review → In bulk**, a list where
   every row starts as "same person" and the user flips only the wrong ones.
 

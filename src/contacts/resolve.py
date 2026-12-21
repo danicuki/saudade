@@ -64,6 +64,7 @@ VERSION = 2           # bump when the judge's question or dossier changes, so pa
 CTX = 8192
 STORE_MIN = 0.20      # pairs less likely than this are not kept
 JUDGE_MIN = STORE_MIN  # the judge reads every pending pair: its answer is what the calibration leans on most
+CALIB_KEEP_MARGIN = 0.04  # a pair the calibration merged stays merged down to this much under the cutoff
 AUTO = 0.92           # combined probability for a pair to merge by itself (with a rare name or written evidence)
 # Written evidence whose names do not agree (clash, profile_clash, unknown) is almost always a
 # third party's contact passed on ("o número da Fulana é…"), not the writer's own address; and
@@ -1341,7 +1342,12 @@ def _calib_auto_safe(f: dict, p_judge: float | None) -> bool:
 
 def apply_calibration(con, force: bool = False) -> dict:
     """Train/update the owner-calibrated model (incremental by hash) and, when the owner
-    turned on `review_calib_auto_merge`, promote safe high-confidence pairs to `auto`."""
+    turned on `review_calib_auto_merge`, promote safe high-confidence pairs to `auto`.
+
+    The cutoff and the scores move a little at every training, with no new word from the
+    owner. A pair already merged is only undone when its score falls CALIB_KEEP_MARGIN below
+    the cutoff (or something now speaks against it), so people do not come apart and together
+    again from one update to the next."""
     from . import resolve_calib, settings
 
     summary = resolve_calib.train_and_score(con, force=force)
@@ -1349,6 +1355,8 @@ def apply_calibration(con, force: bool = False) -> dict:
         return summary
     cal = resolve_calib.scores(con)
     auto_on = bool(settings.get("review_calib_auto_merge"))
+    cutoff = (resolve_calib.state(con) or {}).get("high_cutoff") if cal else None
+    keep_from = cutoff - CALIB_KEEP_MARGIN if cutoff is not None else math.inf
     promoted = 0
     reopened = 0
     rows = con.execute(
@@ -1368,7 +1376,7 @@ def apply_calibration(con, force: bool = False) -> dict:
                             (json.dumps(f, ensure_ascii=False), cid))
                 promoted += 1
         elif status == "auto" and f.get("calib_auto"):
-            keep = auto_on and entry and entry[1] == "high" and _calib_auto_safe(f, p_judge)
+            keep = auto_on and entry and entry[0] >= keep_from and _calib_auto_safe(f, p_judge)
             if not keep and not auto_ok(f, prior, p_judge):
                 f.pop("calib_auto", None)
                 f.pop("calib_reason", None)
