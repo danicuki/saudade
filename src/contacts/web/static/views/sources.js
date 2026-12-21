@@ -9,6 +9,11 @@ const KIND_LABEL = vocab({
   linkedin: "LinkedIn", facebook: "Facebook", twitter: "Twitter/X", instagram: "Instagram", icq: "ICQ",
 });
 const ICON = { gmail: "email", agenda: "people" };
+const MSG_SOURCE = {
+  gmail: "email", email: "email", whatsapp: "whatsapp", signal: "signal", telegram: "telegram",
+  facebook: "facebook", linkedin: "linkedin", twitter: "twitter", icq: "icq",
+};
+const msgFilter = (s) => ((s.kind === "email" || s.kind === "chat" || s.messages > 0) ? MSG_SOURCE[s.key] || "" : "");
 
 function statusPill(s) {
   const cls = s.status === "ok" ? "st-ok" : s.status === "desatualizado" ? "st-warn" : "st-muted";
@@ -124,19 +129,26 @@ export async function render(el) {
         <div class="table-wrap"><table class="data src-table">
           <thead><tr><th>${t("Fonte")}</th><th>${t("Importado")}</th><th class="n">${t("Mensagens")}</th><th class="n">${t("Conversas")}</th><th class="n">${t("Grupos")}</th>
             <th class="n">${t("Pessoas")}</th><th class="n">${t("Fichas")}</th><th>${t("Período")}</th></tr></thead>
-          <tbody>${d.sources.map((s) => html`<tr>
-            <td><span class="src-name"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</span></td>
+          <tbody>${d.sources.map((s) => {
+            const code = msgFilter(s);
+            return html`<tr>
+            <td>${code
+              ? html`<a class="src-name src-link" href="#/mensagens?fonte=${code}"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</a>`
+              : html`<span class="src-name"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</span>`}</td>
             <td class="src-age" title="${s.imported_at ? date(s.imported_at) : ""}">
               <span class="num">${renderMsg(s.age_label) || "–"}</span>
               ${s.imported_at ? html`<span class="muted small src-date">${date(s.imported_at)}</span>` : ""}
             </td>
-            <td class="n">${s.messages ? num(s.messages) : s.social_events ? html`<span title="${t("sinais: curtidas, comentários, amizades")}">${tn(s.social_events, "{n} sinal", "{n} sinais")}</span>` : "–"}</td>
+            <td class="n">${s.messages
+              ? (code ? html`<a class="src-num-link" href="#/mensagens?fonte=${code}">${num(s.messages)}</a>` : num(s.messages))
+              : s.social_events ? html`<span title="${t("sinais: curtidas, comentários, amizades")}">${tn(s.social_events, "{n} sinal", "{n} sinais")}</span>` : "–"}</td>
             <td class="n">${s.threads ? num(s.threads) : "–"}</td>
             <td class="n">${s.groups ? num(s.groups) : "–"}</td>
             <td class="n">${s.people ? num(s.people) : "–"}</td>
             <td class="n">${s.cards ? num(s.cards) : "–"}</td>
             <td class="span-cell">${span(s)}</td>
-          </tr>`)}</tbody>
+          </tr>`;
+          })}</tbody>
         </table></div>
       </section>` : ""}
 

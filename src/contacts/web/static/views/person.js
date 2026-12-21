@@ -885,7 +885,11 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   api.get(`/api/person/${uid}/preview`, { n: 10 }).then((r) => {
     if (!alive || !el.isConnected) return;
     const wrap = $("#recent-wrap", el);
-    if (wrap) mount(wrap, dossierRecentCard(r));
+    const hasAny = Boolean(r?.items?.length || r?.n_groups || d.groups?.length);
+    const more = !d.is_me && hasAny
+      ? html`<a class="hint msg-all-link" href="#/mensagens?pessoa=${encodeURIComponent(uid)}">${t("Ver todas as mensagens")}</a>`
+      : "";
+    if (wrap) mount(wrap, dossierRecentCard(r, { more }));
   }).catch(() => {});
 
   const refreshSaid = () => {

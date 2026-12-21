@@ -271,6 +271,7 @@ export function webUrl(value) {
 const PATHS = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.1 4.4 1.8 5 5.4"/>',
+  messages: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4 3.5V14h-.5A1.5 1.5 0 0 1 3 12.5Z"/><path d="M17 8.5h2.5A1.5 1.5 0 0 1 21 10v6.5a1.5 1.5 0 0 1-1.5 1.5H19v3l-3.5-3H11.5a1.5 1.5 0 0 1-1.4-1"/>',
   map: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="2"/>',
   ties: '<circle cx="5.5" cy="6.5" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/><circle cx="11" cy="18" r="2.5"/><path d="M7.9 7 16 7.7"/><path d="m6.8 8.7 3 7.1"/><path d="m17 10.1-4.6 5.9"/>',
   circles: '<circle cx="8.5" cy="9" r="5.5"/><circle cx="15.5" cy="9" r="5.5"/><circle cx="12" cy="15" r="5.5"/>',

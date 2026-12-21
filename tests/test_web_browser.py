@@ -79,7 +79,7 @@ def click(browser, selector):
 def test_every_screen_renders(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
-    for hash_ in ("#/", "#/pessoas", f"#/p/{uid}", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
+    for hash_ in ("#/", "#/pessoas", f"#/p/{uid}", "#/mensagens", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
                   "#/revisar/juncoes", "#/divulgar", "#/fontes", "#/preferencias", "#/pessoas?q=%2B55", "#/lacos", "#/listas"):
         show(browser, hash_, "document.querySelector('#view .page, #view .empty')")
         assert not browser.run("!!document.querySelector('.error-box')"), hash_
@@ -331,12 +331,12 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     labels = "[...document.querySelectorAll('#nav .label')].map(e => e.textContent)"
     show(browser, "#/pessoas", "document.querySelector('#q')")
     assert browser.run("document.documentElement.lang") == "pt-BR"
-    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"]
+    assert browser.run(labels)[:4] == ["Início", "Pessoas", "Mensagens", "Mapa"]
     browser.run("window.__samePage = true")
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en'")
     assert browser.run("window.__samePage") is True   # no reload
-    assert browser.run(labels) == ["Home", "People", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
+    assert browser.run(labels) == ["Home", "People", "Messages", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
                                    "Sources", "Preferences"]
     foot = browser.run("document.querySelector('#side-foot').textContent")
     assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
@@ -358,7 +358,7 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
 
     click(browser, '.lang-switch [data-lang="pt"]')
     browser.wait("document.documentElement.lang === 'pt-BR'")
-    assert browser.run(labels)[:3] == ["Início", "Pessoas", "Mapa"] and browser.run("document.title") == "Saudade"
+    assert browser.run(labels)[:4] == ["Início", "Pessoas", "Mensagens", "Mapa"] and browser.run("document.title") == "Saudade"
     assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
     assert "Comentar" in browser.run("document.querySelector('#side-foot').textContent")
     browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
@@ -3150,4 +3150,151 @@ def test_owner_adds_and_removes_email_in_dossier(app):
     click(browser, f'[data-remove-email="{new_email}"]')
     browser.wait(f"document.querySelector('#ident-wrap') && !document.querySelector('[data-remove-email={json.dumps(new_email)}]')")
     assert new_email not in browser.run("document.querySelector('#ident-wrap').textContent")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_messages_screen_filters_search_highlight_and_mobile_back(app):
+    """#/mensagens: nav placement after People, links from Profile and Sources, source facets,
+    opening ICQ and email threads, safe <mark> search highlighting + hit navigation, person
+    autocomplete, and single-column 390 px layout with Back button and zero overflow."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    # 1. Nav rail places "#/mensagens" immediately after "#/pessoas"
+    nav_hrefs = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
+    assert nav_hrefs.index("#/mensagens") == nav_hrefs.index("#/pessoas") + 1
+
+    # 2. Sources links conversation sources and Gmail -> #/mensagens?fonte=<code>
+    show(browser, "#/fontes", "document.querySelector('.src-table')")
+    assert browser.run("!!document.querySelector('a.src-link[href=\"#/mensagens?fonte=email\"]')")
+    assert browser.run("!!document.querySelector('a.src-link[href=\"#/mensagens?fonte=icq\"]')")
+
+    # 3. Person dossier links "Ver todas as mensagens" -> #/mensagens?pessoa=<uid>
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    show(browser, f"#/p/{uid}", "document.querySelector('.ctx-recent-card a.msg-all-link')")
+    assert browser.run("document.querySelector('.ctx-recent-card a.msg-all-link').getAttribute('href')") == f"#/mensagens?pessoa={uid}"
+
+    # 4. Open #/mensagens, filter by ICQ, check hash & Back button
+    show(
+        browser,
+        "#/mensagens",
+        "!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
+        " && document.querySelector('.msg-thr-list .msg-thr-item')",
+    )
+    assert browser.run("Number(document.querySelector('[data-src=\"icq\"] .count').textContent.replace(/\\D/g, '')) > 0")
+    assert browser.run("Number(document.querySelector('[data-src=\"email\"] .count').textContent.replace(/\\D/g, '')) > 0")
+
+    click(browser, '[data-src="icq"]')
+    browser.wait(
+        "location.hash === '#/mensagens?fonte=icq'"
+        " && !document.querySelector('#msg-reader-pane .loading')"
+        " && [...document.querySelectorAll('.msg-thr-item .msg-src-badge')].every(b => b.textContent.includes('ICQ'))"
+    )
+    # Open the longest ICQ thread (>100 msgs) to verify cursor button and month jump
+    browser.run(r"""(() => {
+        const items = [...document.querySelectorAll('.msg-thr-item')];
+        const big = items.find(li => Number(li.querySelector('.msg-thr-foot').textContent.trim().split(/\s+/)[0]) > 100);
+        big.click();
+    })()""")
+    browser.wait(
+        "decodeURIComponent(location.hash).includes('conversa=chat:')"
+        " && !document.querySelector('#msg-reader-pane .loading')"
+        " && document.querySelector('#msg-load-before')"
+    )
+    assert browser.run("!!document.querySelector('#msg-month')")
+    assert browser.run("!!document.querySelector('.msg-day-sep')")
+    assert browser.run("!!document.querySelector('.msg-row.mine') && !!document.querySelector('.msg-row.theirs')")
+    # Load earlier messages via cursor button
+    click(browser, "#msg-load-before")
+    browser.wait("!document.querySelector('#msg-reader-pane .loading') && document.querySelector('#msg-load-after')")
+
+    # Browser Back returns to unfiltered ICQ list (without conversa=), then Back again to #/mensagens
+    browser.run("history.back()")
+    browser.wait("location.hash === '#/mensagens?fonte=icq'")
+    browser.run("history.back()")
+    browser.wait("location.hash === '#/mensagens'")
+
+    # 5. Search for 'disquete': highlights in <mark> and navigates matches
+    browser.run("""(() => {
+        const inp = document.querySelector('#msg-q');
+        inp.value = 'disquete';
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()""")
+    browser.wait(
+        "location.hash.includes('q=disquete')"
+        " && !document.querySelector('#msg-reader-pane .loading')"
+        " && document.querySelectorAll('#msg-reader-pane mark').length > 0"
+    )
+    assert browser.run("[...document.querySelectorAll('#msg-list-pane mark')].every(m => m.textContent.toLowerCase() === 'disquete')")
+    assert browser.run("[...document.querySelectorAll('#msg-reader-pane mark')].every(m => m.textContent.toLowerCase() === 'disquete')")
+    # Find a thread with >= 2 matches so we can step to match 2
+    browser.run(r"""(() => {
+        const items = [...document.querySelectorAll('.msg-thr-item')];
+        const multi = items.find(li => Number(li.querySelector('.msg-thr-foot').textContent.trim().split(/\s+/)[0]) >= 2) || items[0];
+        multi.click();
+    })()""")
+    browser.wait(
+        "!document.querySelector('#msg-reader-pane .loading')"
+        " && document.querySelector('.msg-hit-nav') && document.querySelector('.msg-hit-nav').textContent.includes('Achado 1 de')"
+    )
+    if browser.run("!document.querySelector('#msg-hit-next').disabled"):
+        click(browser, "#msg-hit-next")
+        browser.wait("document.querySelector('.msg-hit-nav').textContent.includes('Achado 2 de')")
+
+    # 6. Person autocomplete (#msg-person-q -> /api/people/mini)
+    click(browser, "#msg-clear-filters")
+    browser.wait("location.hash === '#/mensagens' && document.querySelector('#msg-person-q')")
+    target_name = api(browser, f"/api/person/{uid}")["name"].split()[0]
+    browser.run(f"""(() => {{
+        const inp = document.querySelector('#msg-person-q');
+        inp.value = {json.dumps(target_name)};
+        inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }})()""")
+    browser.wait("document.querySelector('.msg-person-menu [data-pick-person]')")
+    click(browser, ".msg-person-menu [data-pick-person]")
+    browser.wait("location.hash.includes('pessoa=') && document.querySelector('.msg-person-pill')")
+
+    # 6. Email thread renders subject, From -> To, own body, and Gmail link
+    click(browser, "#msg-clear-filters")
+    browser.wait("location.hash === '#/mensagens' && !document.querySelector('#msg-reader-pane .loading')")
+    click(browser, '[data-src="email"]')
+    browser.wait(
+        "location.hash === '#/mensagens?fonte=email'"
+        " && !document.querySelector('#msg-reader-pane .loading')"
+        " && document.querySelector('.msg-email')"
+    )
+    assert browser.run("!!document.querySelector('.msg-email a.gmail-link')")
+    assert browser.run("document.querySelector('.msg-email-fromto').textContent.includes('→')")
+
+    # 7. Mobile 390 px: one column at a time, Back button returns to list, zero horizontal overflow
+    try:
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        show(
+            browser,
+            "#/mensagens?fonte=icq",
+            "!document.querySelector('#msg-list-pane .loading') && document.querySelector('.msg-thr-item')",
+        )
+        assert browser.run("getComputedStyle(document.querySelector('#msg-list-pane')).display !== 'none'")
+        assert browser.run("getComputedStyle(document.querySelector('#msg-reader-pane')).display === 'none'")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+
+        click(browser, ".msg-thr-item")
+        browser.wait(
+            "location.hash.includes('conversa=')"
+            " && !document.querySelector('#msg-reader-pane .loading')"
+            " && getComputedStyle(document.querySelector('#msg-reader-pane')).display !== 'none'"
+        )
+        assert browser.run("getComputedStyle(document.querySelector('#msg-list-pane')).display === 'none'")
+        assert browser.run("getComputedStyle(document.querySelector('#msg-back')).display !== 'none'")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+
+        click(browser, "#msg-back")
+        browser.wait(
+            "!location.hash.includes('conversa=')"
+            " && getComputedStyle(document.querySelector('#msg-list-pane')).display !== 'none'"
+        )
+        assert browser.run("getComputedStyle(document.querySelector('#msg-reader-pane')).display === 'none'")
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

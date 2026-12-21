@@ -21,7 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCREENS = ("inicio", "pessoas", "gaveta", "dossie", "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar", "rev-lote",
+SCREENS = ("inicio", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
+           "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar", "rev-lote",
            "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
 
@@ -76,7 +77,13 @@ def main() -> None:
         browser.wait("document.querySelector('#view .page')")
         uid = browser.run("fetch('/api/people?size=1&circle=ranking').then(r => r.json()).then(j => j.rows[0].uid)")
         circle = browser.run("fetch('/api/circles').then(r => r.json()).then(j => (j.circles || [])[0]?.key || '')")
+        icq_tid = browser.run("fetch('/api/messages/threads?fonte=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
+        hit_tid = browser.run("fetch('/api/messages/threads?q=disquete&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hashes = {"inicio": "#/", "pessoas": "#/pessoas", "gaveta": f"#/pessoas?p={uid}", "dossie": f"#/p/{uid}",
+                  "mensagens": "#/mensagens",
+                  "msg-conversa": f"#/mensagens?fonte=icq&conversa={icq_tid}",
+                  "msg-busca": f"#/mensagens?q=disquete&conversa={hit_tid}",
+                  "msg-pessoa": f"#/mensagens?pessoa={uid}",
                   "mapa": "#/mapa", "circulos": "#/circulos", "circulo": f"#/circulos/{circle}", "lacos": "#/lacos",
                   "listas": "#/listas", "lista": f"#/listas/{made['id']}",
                   "empresas": "#/empresas", "revisar": "#/revisar", "rev-papeis": "#/revisar/papeis",
@@ -90,6 +97,9 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name == "mensagens" or name.startswith("msg-"):
+                browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
+                             " && document.querySelector('#msg-list-pane .msg-thr-list, #msg-list-pane .empty')")
             browser.run("document.querySelectorAll('img[loading=\"lazy\"]').forEach(i => { i.loading = 'eager'; })")
             browser.wait("[...document.images].every(i => i.complete)")
             time.sleep(1.0)   # charts and graphs settle
