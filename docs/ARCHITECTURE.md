@@ -66,7 +66,12 @@ the owner's number gives itself away by talking to that number. From someone els
 only their conversation with the owner is kept, turned around, and only the messages the
 owner's copies lack. When the owner's number was put on that database, its real owner is the
 one person the matching messages in the owner's copies are with. A run of three or fewer
-messages more than a year from the rest of its database is damage and is dropped.
+messages more than a year from the rest of its database is damage and is dropped. A contact's
+card takes the fullest name: the first and last name the person wrote, else the name the owner
+gave them on the list (`MyDefinedHandle`) when it has two words or more; the owner's name for
+them goes in the nickname when it says something else. Their company and every address they
+listed (`PrimaryEmail`, `MoreEmails`, from every copy) come in too, so an address also seen in
+the mailbox joins them to that person.
 
 LinkedIn reads the official export (`sources/linkedin/*.zip`) and, alongside it, optional
 incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`slug`, `name`,

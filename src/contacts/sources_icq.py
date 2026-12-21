@@ -163,7 +163,7 @@ def _message(entry: bytes) -> dict:
     return {"sub": sub, "uin": uin, "sent": sent, "ts": ts, "ansi": ansi, "rich": rich, "utf8": utf8}
 
 
-def _property(r: _Reader, props: dict, top: bool) -> None:
+def _property(r: _Reader, props: dict) -> None:
     name = r.text().decode("latin-1")
     kind = r.num("B")
     if kind in (0x64, 0x65):
@@ -176,23 +176,24 @@ def _property(r: _Reader, props: dict, top: bool) -> None:
         value = r.text()
     elif kind == 0x6D:                             # a list of strings or of property blocks
         n, of = r.num("I"), r.num("B")
+        value = []
         for _ in range(n):
             if of == 0x6B:
-                r.text()
+                value.append(r.text())
             elif of == 0x6E:
                 r.num("H")
+                block: dict = {}
                 for _ in range(r.num("I")):
-                    _property(r, props, False)
+                    _property(r, block)
+                value.append(block)
             else:
                 raise ValueError("unknown list")
-        return
     elif kind == 0x6F:
         r.raw(r.num("I"))
         return
     else:
         raise ValueError("unknown property type")
-    if top:
-        props.setdefault(name, value)
+    props.setdefault(name, value)
 
 
 def _details(entry: bytes) -> dict:
@@ -221,7 +222,7 @@ def _details(entry: bytes) -> dict:
             for _ in range(r.num("I")):
                 r.num("H")
                 for _ in range(r.num("I")):
-                    _property(r, props, True)
+                    _property(r, props)
             if not isinstance(props.get("UIN"), int) or props["UIN"] <= 0:
                 raise ValueError("no number")
             return props
@@ -292,9 +293,12 @@ def read_database(idx: bytes, dat: bytes, label: str = "", account: int = 0, now
     database = Database(label, (me or {}).get("UIN") or account, _email((me or {}).get("PrimaryEmail")))
     for uin, props in contacts.items():
         text = {k: _clean(_decode(v, codepage)) for k, v in props.items() if isinstance(v, bytes)}
+        more = [x.get("Email") if isinstance(x, dict) else x for x in props.get("MoreEmails") or ()]
+        emails = [e for e in map(_email, [props.get("PrimaryEmail"), *more]) if e]
         database.contacts[uin] = {
             "given": text.get("FirstName"), "family": text.get("LastName"), "nickname": text.get("NickName"),
-            "email": _email(props.get("PrimaryEmail")), "city": text.get("HomeCity"),
+            "handle": text.get("MyDefinedHandle"), "org": text.get("WorkCompany"),
+            "emails": list(dict.fromkeys(emails)), "city": text.get("HomeCity"),
         }
     for m in raw_messages:
         if m["sub"] == CONTACTS:
@@ -396,7 +400,9 @@ def combine(databases: list[Database], mine: set[int]) -> tuple[dict[int, dict],
         for uin, details in d.contacts.items():
             if uin not in mine:
                 merged = contacts.setdefault(uin, {})
+                emails = merged.get("emails", []) + details.get("emails", [])
                 merged.update({k: v for k, v in details.items() if v})
+                merged["emails"] = list(dict.fromkeys(emails))
     messages: dict[tuple, Message] = {}
     for d in own:
         for m in d.messages:
@@ -438,8 +444,22 @@ def combine(databases: list[Database], mine: set[int]) -> tuple[dict[int, dict],
 # --- writing -------------------------------------------------------------------
 
 
-def _name(details: dict) -> str | None:
-    return " ".join(x for x in (details.get("given"), details.get("family")) if x) or details.get("nickname")
+def _names(details: dict) -> tuple[str | None, str | None]:
+    """(name, nickname) for the card. The name is the fullest one: what the person wrote as
+    first and last name, else the name the owner gave them on the list (ICQ shows it in place
+    of the nickname) when it has two words or more. The nickname is the owner's name for them
+    when it says something else, else the one they chose."""
+    full = " ".join(x for x in (details.get("given"), details.get("family")) if x) or None
+    handle, nickname = details.get("handle"), details.get("nickname")
+    if full and len(full.split()) >= 2:
+        name = full
+    elif handle and len(handle.split()) >= 2:
+        name = handle
+    else:
+        name = full or handle or nickname
+    if handle and handle.lower() != (name or "").lower():
+        nickname = handle
+    return name, (nickname if nickname and nickname.lower() != (name or "").lower() else None)
 
 
 def import_icq(con) -> bool | None:
@@ -466,12 +486,11 @@ def import_icq(con) -> bool | None:
         by_uin[m.uin].append(m)
     for uin in sorted(set(contacts) | set(by_uin)):
         details = contacts.get(uin, {})
-        identities = [("icq", str(uin), "", "")]
-        if details.get("email"):
-            identities.append(("email", details["email"], "icq", ""))
-        db.add_card(con, "icq", "contacts" if uin in contacts else "chats", identities, name=_name(details),
-                    given=details.get("given"), family=details.get("family"), nickname=details.get("nickname"),
-                    city=details.get("city"))
+        identities = [("icq", str(uin), "", "")] + [("email", e, "icq", "") for e in details.get("emails", ())]
+        name, nickname = _names(details)
+        db.add_card(con, "icq", "contacts" if uin in contacts else "chats", identities, name=name,
+                    given=details.get("given"), family=details.get("family"), nickname=nickname,
+                    org=details.get("org"), city=details.get("city"))
     rows = []
     for uin, chat in by_uin.items():
         partner = db.identity_id(con, "icq", str(uin))
@@ -485,7 +504,7 @@ def import_icq(con) -> bool | None:
     con.commit()
     mine_n = sum(m.from_me for m in messages)
     print(f"ICQ: {len(databases):,} bancos ({counts['seus']:,} seus, {counts['de outras pessoas']:,} de outras pessoas), "
-          f"{len(contacts):,} contatos ({sum(1 for c in contacts.values() if c.get('email')):,} com e-mail), "
+          f"{len(contacts):,} contatos ({sum(1 for c in contacts.values() if c.get('emails')):,} com e-mail), "
           f"{len(by_uin):,} conversas, {mine_n:,} mensagens suas e {len(messages) - mine_n:,} recebidas.")
     if counts["só na cópia de outra pessoa"]:
         print(f"ICQ: {counts['só na cópia de outra pessoa']:,} mensagens com você só existiam no banco de outra pessoa.")
