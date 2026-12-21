@@ -433,6 +433,25 @@ def test_a_contact_holding_the_owners_number_is_nobodys_mutual(base):
     assert not people[60].contacts and not people[60].groups
 
 
+def test_an_icq_number_written_in_a_signature_says_whose_it_is(base):
+    """Old mail signatures carried the sender's ICQ number: it ties the sender to the ICQ
+    contact with that number. The owner writing it, or a number without "ICQ", says nothing."""
+    con = base.con
+    base.person(70, "icq:123456789", cards=[{"origin": "icq", "name": "Wolfgang Mozartino"}])
+    base.person(71, "icq:555666777", cards=[{"origin": "icq", "name": "Ana Souza"}])
+    base.person(72, "icq:888999000", cards=[{"origin": "icq", "name": "Bruna Castro"}])
+    base.mail("wolf@musica.com", "Wolfgang Mozartino", ["eu@x.com"], body="abraço\n--\nWolf\nICQ# 123-456-789")
+    base.mail("eu@x.com", "Eu", ["ana.souza@acme.com.br"], body="meu ICQ: 555666777", from_me=1)
+    base.mail("bruna.c@corp.com", "Bruna Castro", ["eu@x.com"], body="pedido 888999000 enviado")
+    con.commit()
+    found = resolve.mentions(con)
+    assert found[(base.ident["wolf@musica.com"], base.ident["123456789"], "email")] == 1
+    assert not any(written in (base.ident["555666777"], base.ident["888999000"]) for _, written, _ in found)
+    resolve.generate(con)
+    assert _pair(con, 5, 70)["features"]["written"]["channels"] == ["email"]
+    assert _pair(con, 1, 71) is None or "written" not in _pair(con, 1, 71)["features"]
+
+
 def test_written_phones_come_from_this_ingests_signatures(base):
     """Signature phones are cached by address id, which every ingest renumbers: a new ingest
     redoes the cache (inside the caller's transaction) instead of reading another sender's."""

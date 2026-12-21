@@ -157,7 +157,7 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   person. Web URLs and durable action tables reference `uid`. `person_merges` records why each
   person was assembled (which identities and what evidence).
 - Evidence tiers, strongest to weakest: `owner` (user confirmed) · `card` (source grouped them)
-  · `written` (the person wrote their own email or phone in a chat or signature) · `name` (same
+  · `written` (the person wrote their own email, phone or ICQ number in a chat or signature) · `name` (same
   rare full name) · `approx` (similar rare name linking a phone-only cluster to an email
   cluster) · `judge` (local model compared two mini-profiles). Exact `name` joins apply only to
   rare full names with no conflict (two active chat phone numbers, or two address-book cards
