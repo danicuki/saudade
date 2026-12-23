@@ -1534,8 +1534,9 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 .msg-split {
   display: grid; grid-template-columns: 370px minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0;
 }
-.msg-list-pane { display: flex; flex-direction: column; max-height: 76vh; overflow-y: auto; min-width: 0; }
-.msg-thr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+/* The list scrolls inside the card (which clips, as every .card.flush), so the pager under it is always in sight. */
+.msg-list-pane { display: flex; flex-direction: column; max-height: 76vh; min-width: 0; }
+.msg-thr-list { list-style: none; margin: 0; padding: 0; flex: 0 1 auto; min-height: 0; overflow-y: auto; position: relative; }
 .msg-thr-item {
   display: flex; flex-direction: column; gap: 4px; padding: 11px 14px;
   border-bottom: 1px solid var(--border); cursor: pointer; min-width: 0;
@@ -1562,7 +1563,11 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 }
 .msg-thr-snip.italic { font-style: italic; }
 .msg-thr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 1px; }
-.msg-list-pager { padding: 10px 12px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 8px; }
+.msg-list-pager { flex: none; padding: 10px 12px; border-top: 1px solid var(--border); flex-wrap: wrap; gap: 8px; }
+/* A narrow column: arrows alone (the buttons keep their names for the mouse and screen readers). */
+.msg-list-pager .pager-edge-label, .msg-list-pager .pager-step-label { display: none; }
+.msg-list-pager .pager-nav { gap: 4px; }
+.msg-list-pager .pager-nav .btn.sm { padding: 0 6px; min-width: 28px; }
 
 .msg-reader-pane { display: flex; flex-direction: column; min-height: 360px; min-width: 0; }
 .msg-reader-empty { margin: auto; }

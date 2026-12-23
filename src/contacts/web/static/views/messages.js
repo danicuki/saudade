@@ -543,6 +543,7 @@ export async function render(el) {
   let listAc = null;
   let threadAc = null;
   let personSearchSeq = 0;
+  let drawnList = null;   // the threadsData on screen, to keep the list's scroll while it is the same
 
   const isDesktop = () => window.matchMedia(DESKTOP_MQ).matches;
 
@@ -600,8 +601,19 @@ export async function render(el) {
   function drawList() {
     const pane = $("#msg-list-pane", el);
     if (!pane) return;
+    const sameList = drawnList === threadsData;
+    const scrolled = $(".msg-thr-list", pane)?.scrollTop || 0;
     mount(pane, threadListPaneHtml(threadsData, openThreadId));
     hydrateThreadListText(pane, threadsData, state.q);
+    drawnList = threadsData;
+    const list = $(".msg-thr-list", pane);
+    if (list) {
+      if (sameList) list.scrollTop = scrolled;   // opening a conversation does not move the list
+      else {                                     // a new list starts at the top, or where the open conversation is
+        const open = $(".msg-thr-item.active", list);
+        if (open && open.offsetTop + open.offsetHeight > list.clientHeight) list.scrollTop = open.offsetTop - list.clientHeight / 3;
+      }
+    }
     const split = $("#msg-split", el);
     if (split) split.classList.toggle("has-open", Boolean(state.conversa));
   }
