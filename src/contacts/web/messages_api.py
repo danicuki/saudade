@@ -13,10 +13,11 @@ import binascii
 import calendar
 import json
 import re
+import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from .. import closeness, interactions
+from .. import closeness, interactions, text_index
 from ..i18n import t
 from ..people import own_text
 from . import actions, context, data
@@ -255,9 +256,9 @@ def make_snippet(text: str | None, q: str = "", limit: int = SNIPPET_LEN) -> str
     if len(clean) <= limit:
         return clean
     if q:
-        idx = clean.lower().find(q.lower())
-        if idx > limit // 2:
-            start = max(0, idx - limit // 3)
+        span = text_index.find_folded(clean, q) or text_index.find_folded(clean, " ".join(q.split()))
+        if span is not None and span[0] > limit // 2:
+            start = max(0, span[0] - limit // 3)
             window = clean[start : start + limit - 1]
             suffix = "…" if start + limit - 1 < len(clean) else ""
             return "…" + window.lstrip() + suffix
@@ -507,6 +508,312 @@ def json_dumps_sorted(items) -> str:
     return json.dumps(sorted(set(items)))
 
 
+def _query_chat_groups(
+    con,
+    *,
+    have: set[str],
+    grp_mode: str,
+    person_info: dict | None,
+    dir_flag: int | None,
+    ts_from: int | None,
+    ts_to: int | None,
+    patterns: list[str],
+    fts_q: str | None,
+    q: str = "",
+) -> list[tuple]:
+    t_where = [f"t.source IN ({','.join('?' * len(CHAT_SOURCES))})"]
+    t_args: list = list(CHAT_SOURCES)
+    if grp_mode == "excluir":
+        t_where.append("t.is_group = 0")
+    elif grp_mode == "so":
+        t_where.append("t.is_group = 1")
+
+    tids_json: str | None = None
+    id_bounds: tuple[int, int] | None = None
+    n_person_msgs: int | None = None
+    if person_info is not None:
+        if not person_info["ident_ids"] or "chat_members" not in have:
+            return []
+        person_tids = [
+            r[0]
+            for r in con.execute(
+                "SELECT DISTINCT cm.thread_id FROM chat_members cm"
+                " WHERE cm.identity_id IN (SELECT value FROM json_each(?))",
+                (data._ids(person_info["ident_ids"]),),
+            )
+        ]
+        if not person_tids:
+            return []
+        tids_json = data._ids(person_tids)
+        t_where.append("t.id IN (SELECT value FROM json_each(?))")
+        t_args.append(tids_json)
+        if fts_q is not None:
+            cnt_p, lo_p, hi_p = con.execute(
+                "SELECT COUNT(*), MIN(id), MAX(id) FROM chat_messages"
+                " WHERE thread_id IN (SELECT value FROM json_each(?))",
+                (tids_json,),
+            ).fetchone()
+            if not cnt_p or lo_p is None:
+                return []
+            n_person_msgs = cnt_p
+            id_bounds = (lo_p, hi_p)
+
+    # Fast path for person-filtered FTS queries when the person has very few messages
+    # (< 1,000) scattered across a wide ID span: scan only those messages via idx_cm_thread.
+    if (
+        fts_q is not None
+        and n_person_msgs is not None
+        and id_bounds is not None
+        and n_person_msgs <= 1_000
+        and (id_bounds[1] - id_bounds[0]) > 100_000
+    ):
+        p_where = ["m.ts IS NOT NULL", "m.ts > 0", "m.text IS NOT NULL", *t_where]
+        p_args: list = list(t_args)
+        if dir_flag is not None:
+            p_where.append("m.from_me = ?")
+            p_args.append(dir_flag)
+        if ts_from is not None:
+            p_where.append("m.ts >= ?")
+            p_args.append(ts_from)
+        if ts_to is not None:
+            p_where.append("m.ts < ?")
+            p_args.append(ts_to)
+        q_fold = text_index.fold_text(q)
+        agg: dict[int, list] = {}
+        for src, tid, is_grp, raw_title, ts_val, txt in con.execute(
+            f"SELECT t.source, m.thread_id, t.is_group, t.title, m.ts, m.text"
+            f" FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id"
+            f" WHERE {' AND '.join(p_where)}",
+            p_args,
+        ):
+            if q_fold not in text_index.fold_text(txt):
+                continue
+            item = agg.get(tid)
+            if item is None:
+                agg[tid] = [src, tid, is_grp, raw_title, 1, ts_val, ts_val]
+            else:
+                item[4] += 1
+                if ts_val < item[5]:
+                    item[5] = ts_val
+                if ts_val > item[6]:
+                    item[6] = ts_val
+        return [tuple(v) for v in agg.values()]
+
+    m_where = ["m.ts IS NOT NULL", "m.ts > 0"]
+    m_args: list = []
+    if dir_flag is not None:
+        m_where.append("m.from_me = ?")
+        m_args.append(dir_flag)
+    if ts_from is not None:
+        m_where.append("m.ts >= ?")
+        m_args.append(ts_from)
+    if ts_to is not None:
+        m_where.append("m.ts < ?")
+        m_args.append(ts_to)
+
+    if fts_q is not None:
+        inner_where = ["chat_text_fts MATCH ?"]
+        inner_args: list = [fts_q]
+        if id_bounds is not None:
+            inner_where.append("fts.rowid BETWEEN ? AND ?")
+            inner_args.extend(id_bounds)
+        inner_where.extend(m_where)
+        inner_args.extend(m_args)
+        if tids_json is not None:
+            inner_where.append("m.thread_id IN (SELECT value FROM json_each(?))")
+            inner_args.append(tids_json)
+        # Aggregate per thread_id before joining chat_threads so high-hit queries join once per thread.
+        chat_sql = f"""
+            SELECT t.source, g.thread_id, t.is_group, t.title, g.cnt, g.f_ts, g.l_ts
+            FROM (
+                SELECT m.thread_id, COUNT(*) AS cnt, MIN(m.ts) AS f_ts, MAX(m.ts) AS l_ts
+                FROM chat_text_fts fts
+                JOIN chat_messages m ON m.id = fts.rowid
+                WHERE {' AND '.join(inner_where)}
+                GROUP BY m.thread_id
+            ) g
+            JOIN chat_threads t ON t.id = g.thread_id
+            WHERE {' AND '.join(t_where)}
+        """
+        return con.execute(chat_sql, [*inner_args, *t_args]).fetchall()
+
+    c_where = [*m_where, *t_where]
+    c_args = [*m_args, *t_args]
+    if patterns:
+        like_sql, like_args = _like_clause("m.text", patterns)
+        c_where.append("m.text IS NOT NULL")
+        c_where.append(like_sql)
+        c_args.extend(like_args)
+    chat_sql = f"""
+        SELECT t.source, m.thread_id, t.is_group, t.title, COUNT(*), MIN(m.ts), MAX(m.ts)
+        FROM chat_messages m
+        JOIN chat_threads t ON t.id = m.thread_id
+        WHERE {' AND '.join(c_where)}
+        GROUP BY m.thread_id
+    """
+    return con.execute(chat_sql, c_args).fetchall()
+
+
+def _query_email_groups(
+    con,
+    *,
+    person_info: dict | None,
+    dir_flag: int | None,
+    ts_from: int | None,
+    ts_to: int | None,
+    patterns: list[str],
+    fts_q: str | None,
+    want_email: bool,
+) -> tuple[int, list[tuple]]:
+    if person_info is not None and not person_info["addr_ids"]:
+        return (0, [])
+    e_where = [
+        "f.is_spam = 0",
+        "f.is_bulk = 0",
+        "f.is_draft = 0",
+        "(f.from_me = 0 OR (f.from_me = 1 AND f.n_rcpt BETWEEN 1 AND 5))",
+        "m.ts IS NOT NULL",
+        "m.ts > 0",
+    ]
+    e_args: list = []
+    if dir_flag is not None:
+        e_where.append("f.from_me = ?")
+        e_args.append(dir_flag)
+    if ts_from is not None:
+        e_where.append("m.ts >= ?")
+        e_args.append(ts_from)
+    if ts_to is not None:
+        e_where.append("m.ts < ?")
+        e_args.append(ts_to)
+    if fts_q is None and patterns:
+        el_sql, el_args = _email_like_clause(patterns)
+        e_where.append(el_sql)
+        e_args.extend(el_args)
+
+    if person_info is not None:
+        amarks = ",".join("?" * len(person_info["addr_ids"]))
+        hit_cte = f"""
+            WITH person_msgs AS (
+                SELECT DISTINCT a.message_id
+                FROM message_addresses a
+                JOIN message_flags pf ON pf.message_id = a.message_id
+                WHERE a.address_id IN ({amarks})
+                  AND pf.is_spam = 0 AND pf.is_bulk = 0 AND pf.is_draft = 0
+                  AND ((a.role = 'from' AND pf.from_me = 0)
+                       OR (a.role IN ('to', 'cc', 'bcc') AND pf.n_rcpt <= 5))
+            )
+        """
+        if fts_q is not None:
+            from_sql = (
+                "email_text_fts fts"
+                " JOIN person_msgs pm ON pm.message_id = fts.rowid"
+                " JOIN messages m ON m.id = pm.message_id"
+                " JOIN message_flags f ON f.message_id = m.id"
+            )
+            e_where.insert(0, "email_text_fts MATCH ?")
+            base_args = [*person_info["addr_ids"], fts_q, *e_args]
+        else:
+            from_sql = "person_msgs pm JOIN messages m ON m.id = pm.message_id JOIN message_flags f ON f.message_id = m.id"
+            base_args = [*person_info["addr_ids"], *e_args]
+    else:
+        hit_cte = ""
+        if fts_q is not None:
+            from_sql = (
+                "email_text_fts fts"
+                " JOIN messages m ON m.id = fts.rowid"
+                " JOIN message_flags f ON f.message_id = m.id"
+            )
+            e_where.insert(0, "email_text_fts MATCH ?")
+            base_args = [fts_q, *e_args]
+        else:
+            from_sql = "message_flags f CROSS JOIN messages m ON m.id = f.message_id"
+            base_args = e_args
+
+    has_gm = "gm_thrid" in data.columns(con, "messages")
+    email_count = 0
+    out_candidates: list[tuple] = []
+    fallback_groups: dict[str, list] = {}
+
+    if fts_q is not None:
+        sel_gm = "m.gm_thrid" if has_gm else "NULL"
+        grp_expr = (
+            "CASE WHEN m.gm_thrid IS NOT NULL AND m.gm_thrid != '' THEN 'g:' || m.gm_thrid ELSE 'm:' || m.id END"
+            if has_gm
+            else "m.id"
+        )
+        one_sql = f"""
+            {hit_cte}
+            SELECT {sel_gm}, m.id, m.subject, COUNT(*), MIN(m.ts), MAX(m.ts)
+            FROM {from_sql}
+            WHERE {' AND '.join(e_where)}
+            GROUP BY {grp_expr}
+        """
+        for gm_thrid, mid_row, subj, cnt, f_ts, l_ts in con.execute(one_sql, base_args):
+            email_count += cnt
+            if not want_email:
+                continue
+            if gm_thrid:
+                ref = email_thread_id(gm_thrid, None, 0)
+                out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", ("gm", gm_thrid)))
+            else:
+                ref = email_thread_id(None, subj, mid_row)
+                nsub = norm_subject(subj)
+                meta = ("sub", nsub) if nsub else ("msg", mid_row)
+                entry = fallback_groups.get(ref)
+                if entry is None:
+                    fallback_groups[ref] = [f_ts, l_ts, cnt, meta]
+                else:
+                    if f_ts < entry[0]:
+                        entry[0] = f_ts
+                    if l_ts > entry[1]:
+                        entry[1] = l_ts
+                    entry[2] += cnt
+    else:
+        if has_gm:
+            gm_sql = f"""
+                {hit_cte}
+                SELECT m.gm_thrid, COUNT(*), MIN(m.ts), MAX(m.ts)
+                FROM {from_sql}
+                WHERE m.gm_thrid IS NOT NULL AND m.gm_thrid != '' AND {' AND '.join(e_where)}
+                GROUP BY m.gm_thrid
+            """
+            for gm_thrid, cnt, f_ts, l_ts in con.execute(gm_sql, base_args):
+                email_count += cnt
+                if want_email:
+                    ref = email_thread_id(gm_thrid, None, 0)
+                    out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", ("gm", gm_thrid)))
+            no_gm_cond = "(m.gm_thrid IS NULL OR m.gm_thrid = '')"
+        else:
+            no_gm_cond = "1=1"
+
+        no_gm_sql = f"""
+            {hit_cte}
+            SELECT m.id, m.subject, m.ts
+            FROM {from_sql}
+            WHERE {no_gm_cond} AND {' AND '.join(e_where)}
+        """
+        for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args):
+            email_count += 1
+            if not want_email:
+                continue
+            ref = email_thread_id(None, subj, mid_row)
+            nsub = norm_subject(subj)
+            meta = ("sub", nsub) if nsub else ("msg", mid_row)
+            entry = fallback_groups.get(ref)
+            if entry is None:
+                fallback_groups[ref] = [ts_val, ts_val, 1, meta]
+            else:
+                if ts_val < entry[0]:
+                    entry[0] = ts_val
+                if ts_val > entry[1]:
+                    entry[1] = ts_val
+                entry[2] += 1
+
+    for ref, (f_ts, l_ts, cnt, meta) in fallback_groups.items():
+        out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", meta))
+    return (email_count, out_candidates)
+
+
 # ---------------------------------------------------------------- GET /api/messages/threads
 
 def list_threads(
@@ -536,152 +843,84 @@ def list_threads(
     page_size = _parse_int(size, 50, 1, MAX_PAGE_SIZE)
     person_info = _resolve_person(con, pessoa, have)
     patterns = _like_patterns(query_str) if query_str else []
+    fts_q = text_index.fts_phrase(query_str) if query_str else None
+    use_chat_fts = bool(fts_q and text_index.chat_ready(con))
+    use_email_fts = bool(fts_q and text_index.email_ready(con))
 
     facets: dict[str, int] = dict.fromkeys(SOURCES, 0)
-    # Candidate tuple: (last_ts, first_ts, n_msgs, kind, ref_key, source, is_group, raw_title)
+    # Candidate tuple: (last_ts, first_ts, n_msgs, kind, ref_key, source, is_group, raw_title, extra)
     candidates: list[tuple] = []
     want_sources = set(sources) if sources else set(SOURCES)
 
     # 1. Chat threads (facets for all chat sources + candidate threads for selected chat sources)
     if {"chat_threads", "chat_messages"} <= have:
-        c_where = ["m.ts IS NOT NULL", "m.ts > 0", f"t.source IN ({','.join('?' * len(CHAT_SOURCES))})"]
-        c_args: list = list(CHAT_SOURCES)
-        if grp_mode == "excluir":
-            c_where.append("t.is_group = 0")
-        elif grp_mode == "so":
-            c_where.append("t.is_group = 1")
-        if person_info is not None:
-            if not person_info["ident_ids"] or "chat_members" not in have:
-                c_where.append("0")
-            else:
-                c_where.append(
-                    "t.id IN (SELECT cm.thread_id FROM chat_members cm"
-                    " WHERE cm.identity_id IN (SELECT value FROM json_each(?)))"
+        chat_rows = None
+        if use_chat_fts:
+            try:
+                chat_rows = _query_chat_groups(
+                    con,
+                    have=have,
+                    grp_mode=grp_mode,
+                    person_info=person_info,
+                    dir_flag=dir_flag,
+                    ts_from=ts_from,
+                    ts_to=ts_to,
+                    patterns=patterns,
+                    fts_q=fts_q,
+                    q=query_str,
                 )
-                c_args.append(data._ids(person_info["ident_ids"]))
-        if dir_flag is not None:
-            c_where.append("m.from_me = ?")
-            c_args.append(dir_flag)
-        if ts_from is not None:
-            c_where.append("m.ts >= ?")
-            c_args.append(ts_from)
-        if ts_to is not None:
-            c_where.append("m.ts < ?")
-            c_args.append(ts_to)
-        if patterns:
-            like_sql, like_args = _like_clause("m.text", patterns)
-            c_where.append("m.text IS NOT NULL")
-            c_where.append(like_sql)
-            c_args.extend(like_args)
-
-        chat_sql = f"""
-            SELECT t.source, m.thread_id, t.is_group, t.title, COUNT(*), MIN(m.ts), MAX(m.ts)
-            FROM chat_messages m
-            JOIN chat_threads t ON t.id = m.thread_id
-            WHERE {' AND '.join(c_where)}
-            GROUP BY m.thread_id
-        """
-        for src, tid, is_grp, raw_title, cnt, f_ts, l_ts in con.execute(chat_sql, c_args):
+            except sqlite3.DatabaseError:
+                use_chat_fts = False
+                chat_rows = None
+        if chat_rows is None:
+            chat_rows = _query_chat_groups(
+                con,
+                have=have,
+                grp_mode=grp_mode,
+                person_info=person_info,
+                dir_flag=dir_flag,
+                ts_from=ts_from,
+                ts_to=ts_to,
+                patterns=patterns,
+                fts_q=None,
+            )
+        for src, tid, is_grp, raw_title, cnt, f_ts, l_ts in chat_rows:
             facets[src] = facets.get(src, 0) + cnt
             if src in want_sources:
                 candidates.append((l_ts, f_ts, cnt, "chat", f"chat:{tid}", src, bool(is_grp), raw_title or "", tid))
 
     # 2. Email threads (personal mail only; excluded when grupos == 'so')
     if grp_mode != "so" and {"messages", "addresses", "message_addresses", "message_flags"} <= have:
-        email_ok = True
-        e_where = [
-            "f.is_spam = 0",
-            "f.is_bulk = 0",
-            "f.is_draft = 0",
-            "(f.from_me = 0 OR (f.from_me = 1 AND f.n_rcpt BETWEEN 1 AND 5))",
-            "m.ts IS NOT NULL",
-            "m.ts > 0",
-        ]
-        e_args: list = []
-        if dir_flag is not None:
-            e_where.append("f.from_me = ?")
-            e_args.append(dir_flag)
-        if ts_from is not None:
-            e_where.append("m.ts >= ?")
-            e_args.append(ts_from)
-        if ts_to is not None:
-            e_where.append("m.ts < ?")
-            e_args.append(ts_to)
-        if patterns:
-            el_sql, el_args = _email_like_clause(patterns)
-            e_where.append(el_sql)
-            e_args.extend(el_args)
-
-        if person_info is not None:
-            if not person_info["addr_ids"]:
-                email_ok = False
-            else:
-                amarks = ",".join("?" * len(person_info["addr_ids"]))
-                hit_cte = f"""
-                    WITH person_msgs AS (
-                        SELECT DISTINCT a.message_id
-                        FROM message_addresses a
-                        JOIN message_flags pf ON pf.message_id = a.message_id
-                        WHERE a.address_id IN ({amarks})
-                          AND pf.is_spam = 0 AND pf.is_bulk = 0 AND pf.is_draft = 0
-                          AND ((a.role = 'from' AND pf.from_me = 0)
-                               OR (a.role IN ('to', 'cc', 'bcc') AND pf.n_rcpt <= 5))
-                    )
-                """
-                from_sql = "person_msgs pm JOIN messages m ON m.id = pm.message_id JOIN message_flags f ON f.message_id = m.id"
-                base_args = list(person_info["addr_ids"]) + e_args
-        else:
-            hit_cte = ""
-            from_sql = "message_flags f CROSS JOIN messages m ON m.id = f.message_id"
-            base_args = e_args
-
-        if email_ok:
-            has_gm = "gm_thrid" in data.columns(con, "messages")
-            email_count = 0
-            want_email = "email" in want_sources
-            if has_gm:
-                gm_sql = f"""
-                    {hit_cte}
-                    SELECT m.gm_thrid, COUNT(*), MIN(m.ts), MAX(m.ts)
-                    FROM {from_sql}
-                    WHERE m.gm_thrid IS NOT NULL AND m.gm_thrid != '' AND {' AND '.join(e_where)}
-                    GROUP BY m.gm_thrid
-                """
-                for gm_thrid, cnt, f_ts, l_ts in con.execute(gm_sql, base_args):
-                    email_count += cnt
-                    if want_email:
-                        ref = email_thread_id(gm_thrid, None, 0)
-                        candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", ("gm", gm_thrid)))
-                no_gm_cond = "(m.gm_thrid IS NULL OR m.gm_thrid = '')"
-            else:
-                no_gm_cond = "1=1"
-
-            no_gm_sql = f"""
-                {hit_cte}
-                SELECT m.id, m.subject, m.ts
-                FROM {from_sql}
-                WHERE {no_gm_cond} AND {' AND '.join(e_where)}
-            """
-            fallback_groups: dict[str, list] = {}
-            for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args):
-                email_count += 1
-                if not want_email:
-                    continue
-                ref = email_thread_id(None, subj, mid_row)
-                nsub = norm_subject(subj)
-                meta = ("sub", nsub) if nsub else ("msg", mid_row)
-                entry = fallback_groups.get(ref)
-                if entry is None:
-                    fallback_groups[ref] = [ts_val, ts_val, 1, meta]
-                else:
-                    if ts_val < entry[0]:
-                        entry[0] = ts_val
-                    if ts_val > entry[1]:
-                        entry[1] = ts_val
-                    entry[2] += 1
-            for ref, (f_ts, l_ts, cnt, meta) in fallback_groups.items():
-                candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", meta))
-            facets["email"] = email_count
+        want_email = "email" in want_sources
+        email_res = None
+        if use_email_fts:
+            try:
+                email_res = _query_email_groups(
+                    con,
+                    person_info=person_info,
+                    dir_flag=dir_flag,
+                    ts_from=ts_from,
+                    ts_to=ts_to,
+                    patterns=patterns,
+                    fts_q=fts_q,
+                    want_email=want_email,
+                )
+            except sqlite3.DatabaseError:
+                use_email_fts = False
+                email_res = None
+        if email_res is None:
+            email_res = _query_email_groups(
+                con,
+                person_info=person_info,
+                dir_flag=dir_flag,
+                ts_from=ts_from,
+                ts_to=ts_to,
+                patterns=patterns,
+                fts_q=None,
+                want_email=want_email,
+            )
+        facets["email"] = email_res[0]
+        candidates.extend(email_res[1])
 
     # Sort newest conversation first (by the latest message passing the filter)
     candidates.sort(key=lambda r: (-r[0], -r[1], r[4]))
@@ -699,7 +938,15 @@ def list_threads(
         if t_kind == "chat":
             tid = extra
             snip, snip_kind, snip_mine = _chat_thread_snippet(
-                con, tid, dir_flag=dir_flag, ts_from=ts_from, ts_to=ts_to, patterns=patterns, q=query_str,
+                con,
+                tid,
+                last_ts=l_ts,
+                dir_flag=dir_flag,
+                ts_from=ts_from,
+                ts_to=ts_to,
+                patterns=patterns,
+                q=query_str,
+                fts_q=fts_q if use_chat_fts else None,
             )
             partner = None if is_grp else chat_partners.get(tid)
             title = raw_title if is_grp else ((partner and partner.get("name")) or raw_title or "")
@@ -742,6 +989,7 @@ def list_threads(
                 ts_to=ts_to,
                 patterns=patterns,
                 q=query_str,
+                fold=use_email_fts,
             )
             threads_out.append({
                 "id": ref,
@@ -787,12 +1035,51 @@ def _chat_thread_snippet(
     con,
     tid: int,
     *,
+    last_ts: int | None = None,
     dir_flag: int | None,
     ts_from: int | None,
     ts_to: int | None,
     patterns: list[str],
     q: str,
+    fts_q: str | None = None,
 ) -> tuple[str, str, bool]:
+    if last_ts is not None:
+        fast_where = ["thread_id = ?", "ts = ?"]
+        fast_args: list = [tid, last_ts]
+        if dir_flag is not None:
+            fast_where.append("from_me = ?")
+            fast_args.append(dir_flag)
+        if fts_q is None and patterns:
+            like_sql, like_args = _like_clause("text", patterns)
+            fast_where.append("text IS NOT NULL")
+            fast_where.append(like_sql)
+            fast_args.extend(like_args)
+        rows = con.execute(
+            f"SELECT id, kind, text, from_me FROM chat_messages WHERE {' AND '.join(fast_where)} ORDER BY id DESC",
+            fast_args,
+        ).fetchall()
+        if fts_q is not None and rows:
+            q_fold = text_index.fold_text(q)
+            picked = next((r for r in rows if r[2] and q_fold in text_index.fold_text(r[2])), None)
+            if picked is None:
+                try:
+                    hit_ids = {
+                        r[0]
+                        for r in con.execute(
+                            "SELECT rowid FROM chat_text_fts"
+                            " WHERE chat_text_fts MATCH ? AND rowid BETWEEN ? AND ?",
+                            (fts_q, min(r[0] for r in rows), max(r[0] for r in rows)),
+                        )
+                    }
+                    picked = next((r for r in rows if r[0] in hit_ids), None)
+                except sqlite3.DatabaseError:
+                    picked = None
+            if picked is not None:
+                return (make_snippet(picked[2], q=q), picked[1] or "text", bool(picked[3]))
+        elif rows:
+            _, kind, text, from_me = rows[0]
+            return (make_snippet(text, q=q), kind or "text", bool(from_me))
+
     where = ["thread_id = ?", "ts IS NOT NULL", "ts > 0"]
     args: list = [tid]
     if dir_flag is not None:
@@ -855,6 +1142,7 @@ def _email_thread_summary(
     ts_to: int | None,
     patterns: list[str],
     q: str,
+    fold: bool = False,
 ) -> dict:
     clause, args, py_sub_check = _email_thread_where(con, mode_key, mode_val, have)
     rows = con.execute(
@@ -887,11 +1175,12 @@ def _email_thread_summary(
             )
         }
         filtered = [r for r in filtered if r[0] in pmids] or filtered
-    if q:
-        q_lo = q.lower()
+    q_needle = text_index.fold_text(q) if (q and fold) else (q.lower() if q else "")
+    norm_fn = text_index.fold_text if fold else str.lower
+    if q_needle:
         q_hits = [
             r for r in filtered
-            if q_lo in (r[2] or "").lower() or q_lo in (r[3] or "").lower()
+            if q_needle in norm_fn(r[2] or "") or q_needle in norm_fn(r[3] or "")
         ]
         if q_hits:
             filtered = q_hits
@@ -903,7 +1192,7 @@ def _email_thread_summary(
         _, _, p_subj, p_bnew, p_body, p_mine, _ = picked
         snip_mine = bool(p_mine)
         raw_text = p_bnew if (p_bnew and p_bnew.strip()) else ("" if q else own_text(p_body or ""))
-        if q and q.lower() not in (raw_text or "").lower() and q.lower() in (p_subj or "").lower():
+        if q_needle and q_needle not in norm_fn(raw_text or "") and q_needle in norm_fn(p_subj or ""):
             snippet = make_snippet(p_subj, q=q)
         else:
             snippet = make_snippet(raw_text, q=q) or clean_subject(p_subj)
@@ -1081,10 +1370,10 @@ def _get_chat_thread(
     source, raw_title, is_grp_num = trow
     is_group = bool(is_grp_num)
 
-    total = con.execute(
-        "SELECT COUNT(*) FROM chat_messages WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0",
+    total, min_mid, max_mid = con.execute(
+        "SELECT COUNT(*), MIN(id), MAX(id) FROM chat_messages WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0",
         (tid,),
-    ).fetchone()[0]
+    ).fetchone()
     months = [
         r[0]
         for r in con.execute(
@@ -1098,14 +1387,43 @@ def _get_chat_thread(
     matches: list[dict] = []
     total_matches = 0
     if q:
-        patterns = _like_patterns(q)
-        like_sql, like_args = _like_clause("text", patterns)
-        mrows = con.execute(
-            f"SELECT ts, id FROM chat_messages"
-            f" WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0 AND text IS NOT NULL AND {like_sql}"
-            f" ORDER BY ts ASC, id ASC",
-            [tid, *like_args],
-        ).fetchall()
+        fts_q = text_index.fts_phrase(q)
+        mrows = None
+        if fts_q is not None and total > 0 and text_index.chat_ready(con):
+            if total <= 1_000 and (max_mid - min_mid) > 100_000:
+                q_fold = text_index.fold_text(q)
+                mrows = [
+                    (ts_v, id_v)
+                    for ts_v, id_v, txt_v in con.execute(
+                        "SELECT ts, id, text FROM chat_messages"
+                        " WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0 AND text IS NOT NULL"
+                        " ORDER BY ts ASC, id ASC",
+                        (tid,),
+                    )
+                    if q_fold in text_index.fold_text(txt_v)
+                ]
+            else:
+                try:
+                    mrows = con.execute(
+                        "SELECT m.ts, m.id"
+                        " FROM chat_text_fts fts"
+                        " JOIN chat_messages m ON m.id = fts.rowid"
+                        " WHERE chat_text_fts MATCH ? AND fts.rowid BETWEEN ? AND ?"
+                        "   AND m.thread_id = ? AND m.ts IS NOT NULL AND m.ts > 0"
+                        " ORDER BY m.ts ASC, m.id ASC",
+                        (fts_q, min_mid, max_mid, tid),
+                    ).fetchall()
+                except sqlite3.DatabaseError:
+                    mrows = None
+        if mrows is None:
+            patterns = _like_patterns(q)
+            like_sql, like_args = _like_clause("text", patterns)
+            mrows = con.execute(
+                f"SELECT ts, id FROM chat_messages"
+                f" WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0 AND text IS NOT NULL AND {like_sql}"
+                f" ORDER BY ts ASC, id ASC",
+                [tid, *like_args],
+            ).fetchall()
         total_matches = len(mrows)
         matches = [{"ts": r[0], "id": r[1]} for r in mrows[:MAX_MATCHES]]
 
@@ -1285,10 +1603,12 @@ def _get_email_thread(
     matches: list[dict] = []
     total_matches = 0
     if q:
-        q_lo = q.lower()
+        use_fts = bool(text_index.fts_phrase(q) and text_index.email_ready(con))
+        q_needle = text_index.fold_text(q) if use_fts else q.lower()
+        norm_fn = text_index.fold_text if use_fts else str.lower
         hit_rows = [
             r for r in all_rows
-            if q_lo in (r[2] or "").lower() or q_lo in (r[3] or "").lower()
+            if q_needle in norm_fn(r[2] or "") or q_needle in norm_fn(r[3] or "")
         ]
         total_matches = len(hit_rows)
         matches = [{"ts": r[1], "id": r[0]} for r in hit_rows[:MAX_MATCHES]]

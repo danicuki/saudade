@@ -3251,6 +3251,19 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         click(browser, "#msg-hit-next")
         browser.wait("document.querySelector('.msg-hit-nav').textContent.includes('Achado 2 de')")
 
+    # 5b. Diacritic-insensitive search ('relatorio' matches 'relatório' and highlights accented word in <mark>)
+    browser.run("""(() => {
+        const inp = document.querySelector('#msg-q');
+        inp.value = 'relatorio';
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()""")
+    browser.wait(
+        "location.hash.includes('q=relatorio')"
+        " && !document.querySelector('#msg-reader-pane .loading')"
+        " && [...document.querySelectorAll('#msg-list-pane mark')].some(m => m.textContent.toLowerCase() === 'relatório')"
+        " && [...document.querySelectorAll('#msg-reader-pane mark')].some(m => m.textContent.toLowerCase() === 'relatório')"
+    )
+
     # 6. Person autocomplete (#msg-person-q -> /api/people/mini)
     click(browser, "#msg-clear-filters")
     browser.wait("location.hash === '#/mensagens' && document.querySelector('#msg-person-q')")
