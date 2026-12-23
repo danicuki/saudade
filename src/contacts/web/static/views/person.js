@@ -4,7 +4,7 @@ import { attachYearsTooltip, yearsChart } from "../charts.js";
 import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../context.js";
 import {
   $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
-  icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, SOURCE_LABEL,
+  icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, runLangRewrite, score, SOURCE_LABEL,
   statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
@@ -141,9 +141,14 @@ function story(d) {
     ? html`<p class="flag-note">${icon("alert")}<span>${t("revisar: esta história afirma {claims} sem prova nos dados; não tome como fato.", { claims: join(claims) })}</span></p>
         <details class="story-held"><summary>${t("ver o texto mesmo assim")}</summary><p class="story">${s.text}</p></details>`
     : html`<p class="story">${s.text}</p>`;
-  return html`<section class="card">
+  return html`<section class="card" id="story-card">
     <div class="card-head"><h2>${t("Nossa história")}</h2><span class="row">${s.model ? html`<span class="hint">${t("escrita por {model}", { model: s.model })}</span>` : ""}
       ${verdict("story", s.ref, s.verdict)}</span></div>
+    ${s.other_language ? html`<div class="lang-rewrite-bar" data-lang-rewrite="story">
+      <span class="flag warn">${icon("alert")}${renderMsg(s.notice) || t("Em outra língua")}</span>
+      <button type="button" class="btn sm" id="rewrite-story">${icon("refresh")}${t("Reescrever")}</button>
+    </div>
+    <div id="story-status"></div>` : ""}
     ${text}${s.updated ? html`<p class="story-meta">${t("atualizada em {date}", { date: date(s.updated) })}</p>` : ""}
   </section>`;
 }
@@ -773,8 +778,14 @@ function topicsAndFacts(d) {
   const topics = d.topics || [];
   const facts = (d.facts || []).filter((f) => f.field !== "bio" || f.source !== "owner");
   const wrong = d.web.wrong_facts || [];
-  const tCard = topics.length ? html`<section class="card">
+  const otherTopics = Number(d.web.topics_other_language || 0);
+  const tCard = topics.length ? html`<section class="card" id="person-topics-card">
     <div class="card-head"><h2>${t("Temas")}</h2><span class="hint">${t("do que vocês falam")}</span></div>
+    ${otherTopics > 0 ? html`<div class="lang-rewrite-bar" data-lang-rewrite="topics">
+      <span class="flag warn">${icon("alert")}${tn(otherTopics, "{n} tema em outra língua", "{n} temas em outra língua")}</span>
+      <button type="button" class="btn sm" id="rewrite-person-topics">${icon("refresh")}${t("Reescrever")}</button>
+    </div>
+    <div class="lang-rewrite-status" id="person-topics-status"></div>` : ""}
     <div class="topics">${topics.map((topic) => html`<span class="topic ${topic.verdict === "errado" ? "wrong" : ""}">${topic.label}<span class="share">${pct(topic.share)}</span>${verdict("topic", topic.ref, topic.verdict)}</span>`)}</div>
   </section>` : "";
   const fCard = facts.length || wrong.length ? html`<section class="card">
@@ -1220,6 +1231,31 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       if (apply) {
         apply.disabled = true;
         try { await applyNow([uid], {}, isDrawer ? reloadSelf : null); } finally { apply.disabled = false; }
+        return;
+      }
+      const rewriteStoryBtn = e.target.closest("#rewrite-story");
+      if (rewriteStoryBtn) {
+        await runLangRewrite({
+          button: rewriteStoryBtn,
+          box: $("#story-status", el),
+          path: `/api/person/${uid}/story`,
+          runningText: t("Reescrevendo a história…"),
+          failedResult: (res) => !res.stories || res.other_language,
+          doneToast: t("História reescrita"),
+          onDone: (res) => reloadSelf(res.uid || uid),
+        });
+        return;
+      }
+      const rewriteTopicsBtn = e.target.closest("#rewrite-person-topics");
+      if (rewriteTopicsBtn) {
+        await runLangRewrite({
+          button: rewriteTopicsBtn,
+          box: $("#person-topics-status", el),
+          path: "/api/topics/rewrite",
+          failedResult: (res) => res.failed > 0 && res.other_language > 0,
+          doneToast: t("Temas reescritos"),
+          onDone: () => reloadSelf(),
+        });
         return;
       }
       const writeBtn = e.target.closest("#write-story");

@@ -3,7 +3,7 @@
 // organisations that hold the same people (circles.py). A big one is split into sub-circles (its
 // groups, its teams). The owner renames or hides each one; that is kept.
 import { attachCircleYearsChart, circleYearsChart } from "../charts.js";
-import { $, $$, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
+import { $, $$, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, runLangRewrite, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 import { avatar, batchBarHtml, batchToastLabel, closeRoleMenu, handleQuickDnc, openRoleMenu, rowActionsHtml } from "./people.js";
 import { copyEmails, downloadCsv } from "./ask.js";
@@ -79,7 +79,7 @@ function card(c, editing, showHidden) {
       ${editing ? nameForm(c) : html`<a class="circle-name" href="#/circulos/${c.key}"><h2>${nameOf(c)}</h2></a>
         <button class="btn ghost sm" type="button" data-rename="${c.key}" title="${t("renomear")}" aria-label="${t("renomear {name}", { name: nameOf(c) })}">${icon("edit")}</button>`}
     </div>
-    <p class="circle-meta">${meta(c)}${c.hidden ? html`<span class="flag">${icon("eyeOff")}${t("oculto")}</span>` : ""}</p>
+    <p class="circle-meta">${meta(c)}${c.other_language ? html`<span class="flag warn">${t("outra língua")}</span>` : ""}${c.hidden ? html`<span class="flag">${icon("eyeOff")}${t("oculto")}</span>` : ""}</p>
     ${c.sources.length ? html`<div class="chips">${c.sources.slice(0, 4).map(sourceChip)}</div>` : ""}
     ${subChips(c, showHidden)}
     <div class="circle-faces">${c.faces.map((p) => {
@@ -136,6 +136,7 @@ async function renderList(el) {
       <select id="circles-sort" aria-label="${t("Ordem")}">${SORTS.map(([v, label]) => html`<option value="${v}">${t(label)}</option>`)}</select>
       ${data.n_hidden ? html`<label class="check"><input type="checkbox" id="circles-hidden"> ${tn(data.n_hidden, "mostrar {n} oculto", "mostrar {n} ocultos")}</label>` : ""}
     </div>
+    <div id="circles-lang-wrap"></div>
     <div id="circles-list"></div>
     <details class="how-it-works" id="circles-how">
       <summary>${t("Como funciona")}</summary>
@@ -159,6 +160,14 @@ async function renderList(el) {
       ? t("{circles} (e {subs}) · {people}", { circles: circlesText, subs: tn(subs, "{n} subcírculo", "{n} subcírculos"), people: peopleText })
       : `${circlesText} · ${peopleText}`;
     const noneShown = words.length ? empty(t("Nenhum círculo com essa busca.")) : empty(t("Todos os círculos estão ocultos."), t("Marque a opção acima para vê-los."));
+    const langWrap = $("#circles-lang-wrap", el);
+    if (langWrap) {
+      mount(langWrap, data.n_other_language > 0 ? html`<div class="lang-rewrite-bar" data-lang-rewrite="circles">
+        <span class="flag warn">${icon("alert")}${tn(data.n_other_language, "{n} nome em outra língua", "{n} nomes em outra língua")}</span>
+        <button type="button" class="btn sm" id="rewrite-circles">${icon("refresh")}${t("Reescrever")}</button>
+      </div>
+      <div class="lang-rewrite-status" id="circles-rewrite-status"></div>` : "");
+    }
     mount($("#circles-list", el), shown.length ? html`<div class="circle-grid">${shown.map((c) => card(c, state.editing === c.key, state.hidden))}</div>` : noneShown);
     if (state.editing) $(`[data-rename-form="${state.editing}"] input`, el)?.focus();
   }
@@ -167,7 +176,24 @@ async function renderList(el) {
   $("#circles-q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; draw(); }, 150));
   $("#circles-sort", el).addEventListener("change", (e) => { state.sort = e.target.value; draw(); });
   $("#circles-hidden", el)?.addEventListener("change", (e) => { state.hidden = e.target.checked; draw(); });
-  el.addEventListener("click", (e) => {
+  el.addEventListener("click", async (e) => {
+    const rewriteBtn = e.target.closest("#rewrite-circles");
+    if (rewriteBtn) {
+      await runLangRewrite({
+        button: rewriteBtn,
+        box: $("#circles-rewrite-status", el),
+        path: "/api/circles/rewrite",
+        failedResult: (res) => res.model_down,
+        doneToast: t("Nomes dos círculos reescritos"),
+        onDone: async () => {
+          const fresh = await api.get("/api/circles", { hidden: "1" });
+          if (!el.isConnected) return;
+          Object.assign(data, fresh);
+          draw();
+        },
+      });
+      return;
+    }
     const rename = e.target.closest("[data-rename]");
     if (rename) { state.editing = rename.dataset.rename; return draw(); }
     if (e.target.closest("[data-rename-cancel]")) { state.editing = null; return draw(); }
@@ -417,6 +443,11 @@ async function renderOne(el, key, ctx) {
               : c.model_name
                 ? t("nome do modelo local · dos dados: {name}", { name: c.auto_name || t("nenhum") })
                 : from ? t("nome tirado de: {from}", { from }) : t("sem grupo com título: dê um nome")}</p>
+            ${c.other_language ? html`<div class="lang-rewrite-bar" data-lang-rewrite="circle">
+              <span class="flag warn">${icon("alert")}${t("Em outra língua")}</span>
+              <button type="button" class="btn sm" id="rewrite-circle-one">${icon("refresh")}${t("Reescrever")}</button>
+            </div>
+            <div class="lang-rewrite-status" id="circle-rewrite-status"></div>` : ""}
             ${c.hidden ? html`<p class="flag" style="margin-top:6px">${icon("eyeOff")}${t("oculto: não aparece na lista nem nos dossiês")}</p>` : ""}
             <div class="row" style="margin-top:10px">
               ${editing ? "" : html`<button class="btn sm" type="button" id="circle-rename">${icon("edit")}${t("Renomear")}</button>`}
@@ -510,6 +541,24 @@ async function renderOne(el, key, ctx) {
       return;
     }
     if (e.target.closest("#circle-rename")) { editing = true; return draw(); }
+    const rewriteOneBtn = e.target.closest("#rewrite-circle-one");
+    if (rewriteOneBtn) {
+      await runLangRewrite({
+        button: rewriteOneBtn,
+        box: $("#circle-rewrite-status", el),
+        path: "/api/circles/rewrite",
+        failedResult: (res) => res.model_down,
+        doneToast: t("Nomes dos círculos reescritos"),
+        onDone: async () => {
+          const fresh = await api.get(`/api/circles/${key}`);
+          if (!el.isConnected) return;
+          Object.assign(c, fresh);
+          document.title = pageTitle(nameOf(c));
+          draw();
+        },
+      });
+      return;
+    }
     if (e.target.closest("[data-rename-cancel]")) { editing = false; return draw(); }
     if (e.target.closest("#circle-all")) { all = true; return draw(); }
     if (e.target.closest("#circle-toggle-quiet")) { showQuiet = !showQuiet; return draw(); }

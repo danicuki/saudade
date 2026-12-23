@@ -1097,24 +1097,40 @@ class _Person:
         return [{"label": label, "share": round(share, 3) if share is not None else None} for label, share in rows]
 
     def story(self) -> dict | None:
-        """{text, model, updated, unsupported}. `unsupported` lists the kinship, romance or
+        """{text, model, updated, unsupported, lang, target_lang, other_language, rewrite,
+        fallback_from, notice, fallback_notice}. `unsupported` lists the kinship, romance or
         partnership claims (familia | romance | socio) the check in `story` found without
         support even after the rewrite: the text must not be shown or reused as fact."""
         if "person_story" not in self.tables:
             return None
-        sql = "SELECT text, model, created_at{} FROM person_story WHERE uid = ? ORDER BY created_at DESC LIMIT 1"
-        rows = _optional(self.con, sql.format(", flags"), (self.uid,)) or [
-            (*r, None) for r in _optional(self.con, sql.format(""), (self.uid,))]   # written before flags existed
+        from . import story as story_mod
+
+        cols = {r[1] for r in self.con.execute("PRAGMA table_info(person_story)")}
+        if "text" not in cols:
+            return None
+        flags_sel = ", flags" if "flags" in cols else ", NULL"
+        lang_sel = ", lang" if "lang" in cols else ", 'pt'"
+        rows = _optional(
+            self.con,
+            f"SELECT text, model, created_at{flags_sel}{lang_sel} FROM person_story WHERE uid = ? ORDER BY created_at DESC LIMIT 1",
+            (self.uid,),
+        )
         if not rows or not rows[0][0]:
             return None
-        text, model, created, flags = rows[0]
+        text, model, created, flags, row_lang = rows[0]
         updated = _day(created) if isinstance(created, (int, float)) else (str(created)[:10] if created else None)
         try:
             flags = json.loads(flags) if flags else []
         except ValueError:
             flags = []
         unsupported = [f.split(":", 1)[1] for f in flags if isinstance(f, str) and f.startswith("sem_prova:")]
-        return {"text": text, "model": model, "updated": updated, "unsupported": unsupported}
+        return {
+            "text": text,
+            "model": model,
+            "updated": updated,
+            "unsupported": unsupported,
+            **story_mod.status_for(row_lang or "pt"),
+        }
 
     def social(self) -> list[dict]:
         if not self.ids:

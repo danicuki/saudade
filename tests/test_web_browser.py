@@ -3308,3 +3308,145 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
 
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_in_another_language_rewrite_badges_on_story_topics_and_circles(app, monkeypatch):
+    """Switching to English shows 'in another language: rewrite' badges + buttons with local job
+    progress on Profile (story + topics), Map (topics), and Circles (list + detail), and
+    switching back to Portuguese reuses cached circle names without asking the model again."""
+    from contacts import circles, db, story, topics
+
+    browser, _, _ = app
+    con = db.connect()
+    try:
+        story.ensure_schema(con)
+        topics.ensure_schema(con)
+        circles.ensure_schema(con)
+        uid_row = con.execute(
+            "SELECT s.uid FROM person_story s JOIN person_topics pt ON pt.uid = s.uid LIMIT 1"
+        ).fetchone()
+        assert uid_row is not None
+        uid = uid_row[0]
+        saved_story = con.execute(
+            "SELECT text, model, input_hash, created_at, flags, lang FROM person_story WHERE uid = ?",
+            (uid,),
+        ).fetchone()
+        saved_clusters = con.execute("SELECT id, label, label_lang FROM topic_clusters").fetchall()
+        con.execute("UPDATE person_story SET lang = 'pt' WHERE uid = ?", (uid,))
+        con.execute("UPDATE topic_clusters SET label_lang = 'pt' WHERE label IS NOT NULL")
+        con.commit()
+
+        asked_circles = []
+
+        def fake_circle_name(_model, system, prompt, **_kw):
+            asked_circles.append(system)
+            first = next((ln for ln in prompt.splitlines() if ln.startswith("- ")), "- x: Group (5)")
+            base = first.split(":", 1)[1].split("(")[0].strip()[:24]
+            return f"EN {base}" if "in English" in system else f"PT {base}"
+
+        monkeypatch.setattr(topics, "generate", fake_circle_name)
+        circles.build(con, name_with_model=True, lang="pt")
+        assert asked_circles
+    finally:
+        con.close()
+
+    try:
+        show(browser, "#/", "document.querySelector('#view .page')")
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")
+
+        # 1. Profile: story badge + rewrite button runs local job and updates story in place
+        def fake_story_write(_model, _prompt, _supported, lang="pt"):
+            return (
+                "You worked together on several open-source releases between 2019 and 2024 and still "
+                "exchange occasional project updates today, with your latest message in November 2026 "
+                "covering the upcoming winter workshop schedule and shared technical notes."
+                " " * 1 + ("Extra context words keeps length comfortably above one hundred words. " * 9),
+                [],
+            )
+
+        monkeypatch.setattr(story, "write", fake_story_write)
+        show(browser, f"#/p/{uid}", "document.querySelector('#story-card [data-lang-rewrite=\"story\"]')")
+        story_bar = browser.run("document.querySelector('#story-card [data-lang-rewrite=\"story\"]').textContent")
+        assert "Story in Portuguese — rewrite in English" in story_bar and "Rewrite" in story_bar
+        assert "contacts " not in browser.run("document.querySelector('#story-card').textContent")
+        assert browser.run("!!document.querySelector('#person-topics-card [data-lang-rewrite=\"topics\"]')")
+
+        click(browser, "#rewrite-story")
+        browser.wait(
+            "!document.querySelector('#story-card [data-lang-rewrite=\"story\"]')"
+            " && document.querySelector('#story-card .story')?.textContent.includes('open-source releases')",
+            timeout=60,
+        )
+
+        # 2. Map: topics badge + rewrite button updates topic dropdown in place
+        def fake_topics_build(job_con=None, labels=True, lang=None, on_progress=None, **_kw):
+            c = job_con or db.connect()
+            if on_progress:
+                on_progress(1, 2)
+            c.execute("UPDATE topic_clusters SET label = 'English ' || id, label_lang = ? WHERE label IS NOT NULL", (lang or "en",))
+            c.commit()
+            if on_progress:
+                on_progress(2, 2)
+            if job_con is None:
+                c.close()
+            return {"k": 2, "labelled": 2, "reused": 0, "failed": 0, "other_language": 0}
+
+        monkeypatch.setattr(topics, "build", fake_topics_build)
+        con_u = db.connect()
+        try:
+            topics.ensure_schema(con_u)
+            if not con_u.execute("SELECT 1 FROM sqlite_master WHERE name = 'units'").fetchone():
+                con_u.execute("CREATE TABLE units (id INTEGER PRIMARY KEY, vector BLOB)")
+            if not con_u.execute("SELECT 1 FROM units WHERE vector IS NOT NULL LIMIT 1").fetchone():
+                con_u.execute("INSERT INTO units(vector) VALUES (X'0000')")
+                con_u.commit()
+        finally:
+            con_u.close()
+
+        show(browser, "#/mapa", "document.querySelector('#map-topics-lang [data-lang-rewrite=\"topics\"]')")
+        map_bar = browser.run("document.querySelector('#map-topics-lang').textContent")
+        assert "in another language" in map_bar and "Rewrite" in map_bar
+        click(browser, "#rewrite-map-topics")
+        browser.wait("!document.querySelector('#map-topics-lang [data-lang-rewrite=\"topics\"]')", timeout=60)
+        assert "English " in browser.run("document.querySelector('#topic').textContent")
+
+        # 3. Circles: detail & list show badge; rewrite updates names in place; switching back to PT reuses cached PT names
+        first_key = api(browser, "/api/circles")["circles"][0]["key"]
+        show(browser, f"#/circulos/{first_key}", "document.querySelector('[data-lang-rewrite=\"circle\"]')")
+        assert "In another language" in browser.run("document.querySelector('[data-lang-rewrite=\"circle\"]').textContent")
+
+        show(browser, "#/circulos", "document.querySelector('#circles-lang-wrap [data-lang-rewrite=\"circles\"]')")
+        assert "in another language" in browser.run("document.querySelector('#circles-lang-wrap').textContent")
+        asked_circles.clear()
+        click(browser, "#rewrite-circles")
+        browser.wait("!document.querySelector('#circles-lang-wrap [data-lang-rewrite=\"circles\"]')", timeout=60)
+        assert asked_circles and all("in English" in s for s in asked_circles)
+        assert browser.run("document.querySelector('.circle-card h2').textContent").startswith("EN ")
+
+        # Switch back to PT: cached PT circle names appear at once, with zero badge and zero model calls!
+        asked_circles.clear()
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('.circle-card h2')?.textContent.startsWith('PT ')")
+        assert not browser.run("!!document.querySelector('#circles-lang-wrap [data-lang-rewrite=\"circles\"]')")
+        assert asked_circles == []
+    finally:
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+        con_restore = db.connect()
+        try:
+            if saved_story:
+                con_restore.execute(
+                    "UPDATE person_story SET text=?, model=?, input_hash=?, created_at=?, flags=?, lang=? WHERE uid=?",
+                    (*saved_story, uid),
+                )
+            for cid, lbl, llang in saved_clusters:
+                con_restore.execute("UPDATE topic_clusters SET label=?, label_lang=? WHERE id=?", (lbl, llang, cid))
+            con_restore.execute("DELETE FROM circle_names")
+            circles.build(con_restore, name_with_model=False)
+            con_restore.commit()
+        finally:
+            con_restore.close()

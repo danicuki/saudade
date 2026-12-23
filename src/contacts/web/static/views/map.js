@@ -2,7 +2,7 @@
 // Distance from the centre = how present the person is (or was); the angle groups
 // people by their main role; color = role; size = how close they were at the peak.
 // Drawn on a canvas so thousands of dots stay fast; hover and click via a grid index.
-import { $, api, CIRCLE_HINT, CIRCLE_LABEL, cssVar, debounce, esc, html, icon, mount, N_, num, ROLE_LABEL, roleKey, score, t, tn } from "../lib.js";
+import { $, api, CIRCLE_HINT, CIRCLE_LABEL, cssVar, debounce, esc, html, icon, mount, N_, num, ROLE_LABEL, roleKey, runLangRewrite, score, t, tn } from "../lib.js";
 import { bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
 const RINGS = ["proximos", "presentes", "passado", "distantes"];           // centre outwards
@@ -94,7 +94,12 @@ export async function render(el, _params, ctx) {
           <div id="map-role-tools"></div>
           <div class="map-legend" id="legend"></div>
           ${topics.length ? html`<div class="map-topic"><label class="field">${t("Tema")}
-            <select id="topic"><option value="">${t("Todos os temas")}</option>${topics.map((topic) => html`<option value="${topic.id}">${topic.label}</option>`)}</select></label></div>` : ""}
+            <select id="topic"><option value="">${t("Todos os temas")}</option>${topics.map((topic) => html`<option value="${topic.id}">${topic.label}</option>`)}</select></label>
+            <div id="map-topics-lang">${data.topics_other_language ? html`<div class="lang-rewrite-bar" data-lang-rewrite="topics">
+              <span class="flag warn">${icon("alert")}${tn(data.topics_other_language, "{n} tema em outra língua", "{n} temas em outra língua")}</span>
+              <button type="button" class="btn sm" id="rewrite-map-topics">${icon("refresh")}${t("Reescrever")}</button>
+            </div>
+            <div class="lang-rewrite-status" id="map-topics-status"></div>` : ""}</div></div>` : ""}
         </section>
         <section class="card"><div class="card-head"><h2>${t("Círculos")}</h2></div>
           <div class="ring-key">${RINGS.map((r) => html`<span class="ring-label"><i class="dot temp-dot temp-${r}"></i><b>${CIRCLE_LABEL[r]}</b></span><span class="muted">${CIRCLE_HINT[r]}</span><a class="num temp-link temp-${r}" href="#/pessoas?circle=${r}">${num(ringCounts[r])}</a>`)}</div>
@@ -341,6 +346,34 @@ export async function render(el, _params, ctx) {
     refreshDrawerNav();
   });
   $("#topic", el)?.addEventListener("change", (e) => { state.topic = e.target.value; draw(); refreshDrawerNav(); });
+  $("#map-topics-lang", el)?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("#rewrite-map-topics");
+    if (!btn) return;
+    await runLangRewrite({
+      button: btn,
+      box: $("#map-topics-status", el),
+      path: "/api/topics/rewrite",
+      failedResult: (res) => res.failed > 0 && res.other_language > 0,
+      doneToast: t("Temas reescritos"),
+      onDone: async () => {
+        const fresh = await api.get("/api/map");
+        if (!el.isConnected) return;
+        const sel = $("#topic", el);
+        if (sel && fresh.topics?.length) {
+          const cur = state.topic;
+          mount(sel, html`<option value="">${t("Todos os temas")}</option>${fresh.topics.map((tp) => html`<option value="${tp.id}">${tp.label}</option>`)}`);
+          sel.value = cur;
+        }
+        const wrap = $("#map-topics-lang", el);
+        if (wrap) {
+          mount(wrap, fresh.topics_other_language ? html`<div class="lang-rewrite-bar" data-lang-rewrite="topics">
+            <span class="flag warn">${icon("alert")}${tn(fresh.topics_other_language, "{n} tema em outra língua", "{n} temas em outra língua")}</span>
+            <button type="button" class="btn sm" id="rewrite-map-topics">${icon("refresh")}${t("Reescrever")}</button>
+          </div><div class="lang-rewrite-status" id="map-topics-status"></div>` : "");
+        }
+      },
+    });
+  });
   $("#find", el).addEventListener("input", debounce((e) => { state.query = e.target.value.trim().toLowerCase(); draw(); }, 150));
 
   readColors();

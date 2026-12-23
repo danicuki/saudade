@@ -56,16 +56,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
   `"Begin forwarded message:"`, `"Início da mensagem encaminhada:"`,
   `"No dia ... escreveu:"` (pt-PT).
 
-### Leftovers from wave 3
-
-- **"In another language: rewrite" badge in the UI:** `story.story_of` and `status_for`
-  already expose `lang`, `other_language`, and `notice`; `dossier.Dossier.story()` still needs
-  to forward them and `person.js` needs to render the badge and rewrite button (calling
-  `contacts story --lang <lang>` for that person). Same for topics and circles:
-  `topics.other_language_count` and `circles.model_lang` exist, while `circles.js` and
-  `map.js` still need the badge. Switching pt↔en currently re-requests every circle name
-  because only one name is stored per circle; store one name per language, like topics.
-
 ### Wave 4
 
 - **D3, non-English app exports:** `sources.py` and `sources_facebook.py` (requires real
