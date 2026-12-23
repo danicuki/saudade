@@ -431,12 +431,18 @@ def run_step(con, key: str) -> None:
             raise actions.BadRequest(t("esta base não é a principal: importar as fontes só na base principal"))
         cli.main(["import"])
     elif key == "identify":
+        from .. import text_index
+
         _run_identify(con)
         cli.main(["people"])
+        text_index.sync(con)
     elif key == "pessoas":
+        from .. import text_index
+
         if "messages" in data.tables(con) and _me_needs_identify(con):
             _run_identify(con)
         cli.main(["people"])
+        text_index.sync(con)
     elif key == "matches":
         if data.optional("resolve") is not None:
             cli.main(["matches"])
@@ -473,6 +479,9 @@ def run_step(con, key: str) -> None:
             cli.main(["papeis-estimar"])
         if data.optional("relations") is not None:
             cli.main(["relacoes"])
+        from .. import text_index
+
+        text_index.sync(con)
     elif key == "enrich_gravatar":
         cli.main(["enrich", "--provider", "gravatar"])
     elif key == "enrich_github":

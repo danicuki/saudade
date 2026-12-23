@@ -144,6 +144,10 @@ def recut_bodies(con, langs: tuple[str, ...] | None = None, *, force: bool = Fal
     if "meta" in tables:
         db.set_meta(con, "body_new_langs", ",".join(want))
     con.commit()
+    if changed:
+        from . import text_index
+
+        text_index.sync_if_present(con, chat=False, email=True)
     return changed
 
 

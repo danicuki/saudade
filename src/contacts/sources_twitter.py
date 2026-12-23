@@ -788,6 +788,10 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
          s["first_year"], s["last_year"], int(s["bot"]), s["reason"]) for name, s in clients.items()])
     db.set_meta(con, "imported_at:twitter", int(time.time()))
     con.commit()
+    from . import sources as _sources, text_index
+
+    if not _sources._IN_IMPORT_ALL:
+        text_index.sync_if_present(con, chat=True, email=False)
 
     by_kind = Counter((e[1], e[4]) for e in events)
     auto_kind = Counter((e[1], e[4]) for e in events if e[5])
@@ -886,6 +890,9 @@ def register(sub) -> list[str]:
 
 def run(args) -> None:
     if args.cmd == "twitter":
+        from . import text_index
+
         con = db.connect()
         import_twitter(con)
+        text_index.sync(con, chat=True, email=False)
         con.close()

@@ -172,6 +172,13 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
                 n=n, failed=failed, cmd=_resume(n, gpu, dns, relations_model),
             ))
         print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
+    if getattr(main, "__module__", "") == "contacts.cli":
+        from pathlib import Path
+
+        from . import db, text_index
+
+        if str(db.DB) != ":memory:" and Path(db.DB).is_file():
+            text_index.sync()
     minutes = (time.monotonic() - started) / 60
     if import_failed:
         raise SystemExit("\n" + t(
