@@ -32,7 +32,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import db
+from . import db, i18n
+from .i18n import t
 from .paths import SOURCES
 
 _TAIL = bytes.fromhex("23A3DBDFB8D1118A6500600871A391")       # shared by the classic entry kinds
@@ -467,16 +468,16 @@ def import_icq(con) -> bool | None:
     try:
         pairs = _pairs(folder) if folder.exists() else []
     except (OSError, zipfile.BadZipFile):
-        print("ICQ: os arquivos não abrem (cópia incompleta?); mantendo o que já foi importado")
+        print(t("ICQ: os arquivos não abrem (cópia incompleta?); mantendo o que já foi importado"))
         return None
     if not pairs:
-        print("ICQ: nenhum banco (<número>.idx com o .dat) em sources/icq/")
+        print(t("ICQ: nenhum banco ({example} com o .dat) em sources/icq/", example=f"<{t('número')}>.idx"))
         return None
     databases = [read_database(idx, dat, label, account) for label, account, idx, dat in pairs]
     mine = whose(databases, _owner_emails(con), _owner_uins(con))
     contacts, messages, counts = combine(databases, mine)
     if not messages and not contacts:
-        print("ICQ: nenhuma conversa sua nos bancos encontrados; mantendo o que já foi importado")
+        print(t("ICQ: nenhuma conversa sua nos bancos encontrados; mantendo o que já foi importado"))
         return None
 
     db.clear_chats(con, "icq")
@@ -509,12 +510,25 @@ def import_icq(con) -> bool | None:
     if not _sources._IN_IMPORT_ALL:
         text_index.sync_if_present(con, chat=True, email=False)
     mine_n = sum(m.from_me for m in messages)
-    print(f"ICQ: {len(databases):,} bancos ({counts['seus']:,} seus, {counts['de outras pessoas']:,} de outras pessoas), "
-          f"{len(contacts):,} contatos ({sum(1 for c in contacts.values() if c.get('emails')):,} com e-mail), "
-          f"{len(by_uin):,} conversas, {mine_n:,} mensagens suas e {len(messages) - mine_n:,} recebidas.")
+    print(t(
+        "ICQ: {dbs} bancos ({yours} seus, {others} de outras pessoas), "
+        "{contacts} contatos ({with_email} com e-mail), "
+        "{chats} conversas, {mine} mensagens suas e {received} recebidas.",
+        dbs=i18n.fmt_num(len(databases)),
+        yours=i18n.fmt_num(counts["seus"]),
+        others=i18n.fmt_num(counts["de outras pessoas"]),
+        contacts=i18n.fmt_num(len(contacts)),
+        with_email=i18n.fmt_num(sum(1 for c in contacts.values() if c.get("emails"))),
+        chats=i18n.fmt_num(len(by_uin)),
+        mine=i18n.fmt_num(mine_n),
+        received=i18n.fmt_num(len(messages) - mine_n),
+    ))
     if counts["só na cópia de outra pessoa"]:
-        print(f"ICQ: {counts['só na cópia de outra pessoa']:,} mensagens com você só existiam no banco de outra pessoa.")
+        print(t("ICQ: {n} mensagens com você só existiam no banco de outra pessoa.",
+                n=i18n.fmt_num(counts["só na cópia de outra pessoa"])))
     if counts["mensagens de dono desconhecido"]:
-        print(f"ICQ: aviso: {counts['mensagens de dono desconhecido']:,} mensagens com você num banco de dono "
-              "desconhecido ficaram de fora.")
+        print(t(
+            "ICQ: aviso: {n} mensagens com você num banco de dono desconhecido ficaram de fora.",
+            n=i18n.fmt_num(counts["mensagens de dono desconhecido"]),
+        ))
     return True

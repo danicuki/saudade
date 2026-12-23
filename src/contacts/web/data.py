@@ -567,10 +567,18 @@ def person_topics(con) -> tuple[list[dict], dict[int, list[int]]]:
     return topics, by_person
 
 
+def _topics_other_language_count(con) -> int:
+    """How many non-noise labelled topic clusters are in another language than the active UI."""
+    mod = optional("topics")
+    if mod is not None and hasattr(mod, "other_language_count"):
+        return mod.other_language_count(con)
+    return 0
+
+
 def map_points(con) -> dict:
     """Everyone in the closeness ranking, compact: [uid, name, today, peak, peak year, main role, topic ids]."""
     if "closeness" not in tables(con):
-        return {"points": [], "topics": []}
+        return {"points": [], "topics": [], "topics_other_language": 0}
     roles_all = roles_by_person(con)
     topics, topics_of = person_topics(con)
     points = []
@@ -585,6 +593,7 @@ def map_points(con) -> dict:
         points.append([uid, name or "", today, peak, (peak_from or "")[:4], role, topics_of.get(pid, [])[:5]])
     close_band, present_band, past_peak = closeness.thresholds()
     return {"points": points, "topics": topics,
+            "topics_other_language": _topics_other_language_count(con),
             "circles": {"close": close_band, "present": present_band, "past_peak": past_peak}}
 
 

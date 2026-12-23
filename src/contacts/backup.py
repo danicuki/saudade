@@ -28,7 +28,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from . import db
+from . import db, i18n
 
 KEEP = 3
 # Tables no rebuild can bring back -> their columns that hold an identity id.
@@ -116,7 +116,7 @@ def backup(keep: int = KEEP, path: Path | None = None, today: date | None = None
     whole-database copy."""
     path = Path(path or db.DB)
     if not path.exists():
-        raise SystemExit(f"Nada para copiar: {path.name} não existe.")
+        raise SystemExit(i18n.t("Nada para copiar: {name} não existe.", name=path.name))
     where = folder(path)
     where.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(where, 0o700)
@@ -141,8 +141,10 @@ def backup(keep: int = KEEP, path: Path | None = None, today: date | None = None
         if kept:
             copied = copy
         elif shutil.disk_usage(where).free < size * ROOM:
-            print(f"Pouco espaço livre para copiar o banco inteiro ({size / 2**30:.1f} GB); "
-                  "guardei só as suas decisões.")
+            print(i18n.t(
+                "Pouco espaço livre para copiar o banco inteiro ({gb} GB); guardei só as suas decisões.",
+                gb=f"{size / 2**30:.1f}",
+            ))
         else:
             part = copy.with_name(copy.name + ".part")
             _private(part)
@@ -160,12 +162,27 @@ def backup(keep: int = KEEP, path: Path | None = None, today: date | None = None
         con.close()
     removed = _rotate(where, f"{path.stem}-????-??-??.db", keep)
     removed += _rotate(where, f"{path.stem}-decisoes-????-??-??.json", keep)
-    print(f"Cópia de segurança em {where}/: "
-          + (f"{copied.name} (a primeira de hoje, mantida) e " if kept else
-             f"{copied.name} ({copied.stat().st_size / 2**30:.2f} GB) e " if copied else "")
-          + f"{decisions.name} ({n_rows:,} linhas de {len(data['tables'])} tabelas suas); "
-          + (f"ficam as últimas {keep}" if keep > 1 else "fica só a mais recente")
-          + (f", {removed} antiga(s) apagada(s)." if removed else "."))
+    n_tables = len(data["tables"])
+    rows_fmt = i18n.fmt_num(n_rows)
+    if kept:
+        what = i18n.t("{copy} (a primeira de hoje, mantida) e {decisions} ({rows} linhas de {tables} tabelas suas)",
+                      copy=copied.name, decisions=decisions.name, rows=rows_fmt, tables=n_tables)
+    elif copied:
+        what = i18n.t("{copy} ({gb} GB) e {decisions} ({rows} linhas de {tables} tabelas suas)",
+                      copy=copied.name, gb=f"{copied.stat().st_size / 2**30:.2f}",
+                      decisions=decisions.name, rows=rows_fmt, tables=n_tables)
+    else:
+        what = i18n.t("{decisions} ({rows} linhas de {tables} tabelas suas)",
+                      decisions=decisions.name, rows=rows_fmt, tables=n_tables)
+    if keep > 1 and removed:
+        policy = i18n.t("ficam as últimas {keep}, {removed} antiga(s) apagada(s).", keep=keep, removed=removed)
+    elif keep > 1:
+        policy = i18n.t("ficam as últimas {keep}.", keep=keep)
+    elif removed:
+        policy = i18n.t("fica só a mais recente, {removed} antiga(s) apagada(s).", removed=removed)
+    else:
+        policy = i18n.t("fica só a mais recente.")
+    print(i18n.t("Cópia de segurança em {where}/: {what}; {policy}", where=where, what=what, policy=policy))
     return {"copy": copied, "kept": kept, "decisions": decisions, "rows": n_rows, "tables": len(data["tables"]),
             "removed": removed}
 

@@ -743,7 +743,8 @@ def _write_demo_community(con, people: list[dict]) -> None:
             )
 
     # Mailing list `comunidade-rede.listas.example`: the shared people + the 3 list-only people.
-    list_id_hdr = "Comunidade de Redes <comunidade-rede.listas.example>"
+    list_name = "Comunidade de Redes" if HOME == "pt" else "Networks Community"
+    list_id_hdr = f"{list_name} <comunidade-rede.listas.example>"
     list_addr = addr_id("comunidade-rede@listas.example")
     list_participants = [(p["name"], p["email"]) for p in shared] + [(n, e) for n, e, _ in list_only]
     for idx, (sender_name, sender_email) in enumerate(list_participants):
@@ -761,7 +762,7 @@ def _write_demo_community(con, people: list[dict]) -> None:
         con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', ?)",
                     (mid, addr_id(sender_email), sender_name))
         con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', ?)",
-                    (mid, list_addr, "Comunidade de Redes"))
+                    (mid, list_addr, list_name))
         con.execute("INSERT INTO message_addresses VALUES (?, ?, 'cc', ?)",
                     (mid, me_aid, owner_name))
         con.execute("INSERT INTO message_labels VALUES (?, 'Inbox')", (mid,))
@@ -998,8 +999,8 @@ def write_optional(con, people: list[dict], index: dict, rnd: random.Random) -> 
         topics = TOPICS if HOME == "pt" else EN["topics"]
         for k, (label, _, noise) in enumerate(topics, start=1):
             con.execute("INSERT OR REPLACE INTO topic_clusters(id, label, size, centroid, sample_hash, is_noise, p_subject,"
-                        " model) VALUES (?, ?, ?, ?, 'demo', ?, ?, 'demo')",
-                        (k, label, rnd.randint(200, 4000), blank, noise, 0.2 if noise else 0.9))
+                        " model, label_lang) VALUES (?, ?, ?, ?, 'demo', ?, ?, 'demo', ?)",
+                        (k, label, rnd.randint(200, 4000), blank, noise, 0.2 if noise else 0.9, HOME))
         rows = []
         for p in people:
             if p["i"] not in index:
@@ -1011,6 +1012,8 @@ def write_optional(con, people: list[dict], index: dict, rnd: random.Random) -> 
             rows += [(index[p["i"]][1], k, round(w / total, 3)) for k, w in zip(picked, weights)]
         con.executemany("INSERT OR REPLACE INTO person_topics VALUES (?, ?, ?)", rows)
         db.set_meta(con, "topics_built_at", now)
+        if HOME != "pt":
+            db.set_meta(con, "topics_label_lang", HOME)
         filled.append("topics")
     if (m := module("resolve")) and hasattr(m, "generate"):
         m.generate(con)  # rules only; the local judge is never called here

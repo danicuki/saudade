@@ -46,7 +46,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import db
+from . import db, i18n
 from .paths import SOURCES
 from .phones import normalize_phone
 
@@ -602,20 +602,23 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
 
     paths = [path] if path else find_export()
     if not paths:
-        print("Facebook: nenhum zip em sources/facebook/")
+        print(i18n.t("Facebook: nenhum zip em sources/facebook/"))
         return None
     try:
         export = Export(paths)
     except (zipfile.BadZipFile, OSError):
-        print("Facebook: um zip não abre (download incompleto?); mantendo o que já foi importado")
+        print(i18n.t("Facebook: um zip não abre (download incompleto?); mantendo o que já foi importado"))
         return None
     n_zips = 1 if path else len(list((SOURCES / "facebook").glob("*.zip")))
     if n_zips > 1:
-        print(f"Facebook: {len(export.zips)} zip(s) do download mais recente lidos juntos; "
-              f"{n_zips - len(export.zips)} de downloads anteriores ignorado(s).")
+        print(i18n.t(
+            "Facebook: {read} zip(s) do download mais recente lidos juntos; "
+            "{ignored} de downloads anteriores ignorado(s).",
+            read=len(export.zips), ignored=n_zips - len(export.zips),
+        ))
     owner = export.owner()
     if not owner:
-        print("Facebook: o zip não tem profile_information.html; sem o seu nome não dá para separar suas mensagens")
+        print(i18n.t("Facebook: o zip não tem profile_information.html; sem o seu nome não dá para separar suas mensagens"))
         return None
     owner_key = fb_key(owner)
     threads, counts = parse_threads(export, owner)
@@ -629,12 +632,16 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
         "SELECT 1 FROM chat_threads WHERE source = 'facebook' LIMIT 1").fetchone()
     had_friends = "social_events" in tables and con.execute(
         "SELECT 1 FROM social_events WHERE source = 'facebook' AND kind = 'friend' LIMIT 1").fetchone()
-    missing = [what for what, had, has in (("conversas", had_chats, threads),
-                                           ("amigos", had_friends, any(e[0] == "friend" for e in events)))
+    missing = [what for what, had, has in ((i18n.t("conversas"), had_chats, threads),
+                                           (i18n.t("amigos"), had_friends, any(e[0] == "friend" for e in events)))
                if had and not has]
     if missing:
-        print(f"Facebook: o export não tem {' nem '.join(missing)}, que a importação anterior tinha (download "
-              "dividido em partes? baixe todas para sources/facebook/); mantendo o que já foi importado")
+        what_missing = i18n.t("{a} nem {b}", a=missing[0], b=missing[1]) if len(missing) == 2 else missing[0]
+        print(i18n.t(
+            "Facebook: o export não tem {missing}, que a importação anterior tinha (download "
+            "dividido em partes? baixe todas para sources/facebook/); mantendo o que já foi importado",
+            missing=what_missing,
+        ))
         return None
 
     db.clear_chats(con, "facebook")
@@ -732,25 +739,44 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
 
 
 def _report(con, r: dict) -> None:
-    print(
-        f"Facebook: {r['people']:,} pessoas; {r['direct']:,} conversas individuais e {r['groups']:,} grupos "
-        f"({r['skipped_threads']:,} conversas com conta excluída ou sem ninguém além de você ficaram de fora); "
-        f"{r['mine']:,} mensagens suas e {r['received']:,} recebidas, {r['calls']:,} ligações; "
-        f"{r['group_notices']:,} avisos de grupo descartados."
-    )
+    print(i18n.t(
+        "Facebook: {people} pessoas; {direct} conversas individuais e {groups} grupos "
+        "({skipped} conversas com conta excluída ou sem ninguém além de você ficaram de fora); "
+        "{mine} mensagens suas e {received} recebidas, {calls} ligações; "
+        "{notices} avisos de grupo descartados.",
+        people=i18n.fmt_num(r["people"]),
+        direct=i18n.fmt_num(r["direct"]),
+        groups=i18n.fmt_num(r["groups"]),
+        skipped=i18n.fmt_num(r["skipped_threads"]),
+        mine=i18n.fmt_num(r["mine"]),
+        received=i18n.fmt_num(r["received"]),
+        calls=i18n.fmt_num(r["calls"]),
+        notices=i18n.fmt_num(r["group_notices"]),
+    ))
     years = sorted({y for y, _ in r["by_year"]})
     if years:
-        print("  Mensagens por ano (suas / recebidas):")
+        print("  " + i18n.t("Mensagens por ano (suas / recebidas):"))
         for y in years:
-            print(f"    {y}: {r['by_year'].get((y, 1), 0):>6,} / {r['by_year'].get((y, 0), 0):>6,}")
-    print("  Sinais de relação por tipo/direção: "
-          + ", ".join(f"{k} {v:,}" for k, v in sorted(r["social"].items(), key=lambda kv: -kv[1])))
-    print(f"  Agenda enviada ao Facebook (até 2021): {r['uploaded']:,} contatos, "
-          f"{r['uploaded_email']:,} com e-mail, {r['uploaded_phone']:,} com telefone.")
+            print(f"    {y}: {i18n.fmt_num(r['by_year'].get((y, 1), 0)):>6} / {i18n.fmt_num(r['by_year'].get((y, 0), 0)):>6}")
+    signals = ", ".join(f"{k} {i18n.fmt_num(v)}" for k, v in sorted(r["social"].items(), key=lambda kv: -kv[1]))
+    print("  " + i18n.t("Sinais de relação por tipo/direção: {signals}", signals=signals))
+    print("  " + i18n.t(
+        "Agenda enviada ao Facebook (até 2021): {uploaded} contatos, "
+        "{email} com e-mail, {phone} com telefone.",
+        uploaded=i18n.fmt_num(r["uploaded"]),
+        email=i18n.fmt_num(r["uploaded_email"]),
+        phone=i18n.fmt_num(r["uploaded_phone"]),
+    ))
     overlap = name_overlap(con)
     if overlap:
-        print(f"  Nomes completos do Facebook que já existem em outra fonte: {overlap['any']:,} de {overlap['names']:,} "
-              f"(em fichas de outras fontes: {overlap['cards']:,}; como nome em e-mails: {overlap['email']:,}).")
+        print("  " + i18n.t(
+            "Nomes completos do Facebook que já existem em outra fonte: {any} de {names} "
+            "(em fichas de outras fontes: {cards}; como nome em e-mails: {email}).",
+            any=i18n.fmt_num(overlap["any"]),
+            names=i18n.fmt_num(overlap["names"]),
+            cards=i18n.fmt_num(overlap["cards"]),
+            email=i18n.fmt_num(overlap["email"]),
+        ))
 
 
 def name_overlap(con) -> dict | None:

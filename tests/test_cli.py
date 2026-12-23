@@ -358,3 +358,60 @@ def test_display_argv_translates_commands_and_flags_in_english():
         assert cli.display_argv(["relacoes-modelo", "--limite", "40"]) == ["relations-model", "--limit", "40"]
         assert cli.display_argv(["memoria", "indexar", "--vetores"]) == ["memory", "index", "--vectors"]
         assert cli.display_argv(["people"]) == ["people"]
+
+
+def test_terminal_commands_speak_english_end_to_end(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    from contacts import closeness, db, deliverability, enrich, feedback, stats
+
+    db_path = tmp_path / "en_cli.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = sqlite3.connect(db_path)
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.RAW_SCHEMA + db.PEOPLE_SCHEMA + closeness.SCHEMA)
+    con.execute("INSERT INTO people(id, uid, name) VALUES (1, 'u1', 'Alice Example')")
+    con.execute("INSERT INTO closeness(person_id, today, peak) VALUES (1, 30.0, 40.0)")
+    deliverability.ensure_schema(con)
+    con.execute(
+        "INSERT INTO email_status(email, status, rule, reason, checked_at) VALUES ('a@b.example', 'active', 'inbound', 'ok', 1)"
+    )
+    con.commit()
+
+    with i18n.using("en"):
+        stats.summary(con)
+        deliverability.report(con)
+        enrich.print_status(con, {})
+        feedback.print_comments([])
+    con.close()
+
+    out = capsys.readouterr().out
+    assert "GENERAL SUMMARY" in out
+    assert "close today" in out
+    assert "PERSONAL EMAILS: 1" in out
+    assert "wrote in the last 3 years" not in out or "by reason:" in out
+    assert "by reason:" in out
+    assert "No comments. Use the Feedback button" in out
+    for pt_only in ("RESUMO GERAL", "E-MAILS PESSOAIS", "por motivo:", "Nenhum comentário"):
+        assert pt_only not in out
+
+
+def test_option_abbreviations_are_rejected_and_full_flags_work():
+    """Bilingual option aliases (--limit/--limite, --model/--modelo) make prefix
+    abbreviations like --lim and --mod ambiguous; require full option names."""
+    for bad in (
+        ["story", "--lim", "5"],
+        ["story", "--mod", "gemma"],
+        ["memoria", "indexar", "--lim", "5"],
+        ["memory", "ask", "who", "--mod", "gemma"],
+        ["--lan", "en", "stats"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli.parse_args(bad)
+        assert exc.value.code == 2, bad
+
+    assert cli.parse_args(["story", "--limit", "5"]).limit == 5
+    assert cli.parse_args(["story", "--model", "gemma"]).model == "gemma"
+    assert cli.parse_args(["memory", "index", "--limit", "5"]).limite == 5
+    assert cli.parse_args(["memory", "index", "--limite", "5"]).limite == 5
+    assert cli.parse_args(["memory", "ask", "who", "--model", "gemma"]).modelo == "gemma"
+    assert cli.parse_args(["memory", "ask", "who", "--modelo", "gemma"]).modelo == "gemma"

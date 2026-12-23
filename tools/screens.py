@@ -100,7 +100,7 @@ def main() -> None:
             if name == "mensagens" or name.startswith("msg-"):
                 browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
                              " && document.querySelector('#msg-list-pane .msg-thr-list, #msg-list-pane .empty')")
-            browser.run("document.querySelectorAll('img[loading=\"lazy\"]').forEach(i => { i.loading = 'eager'; })")
+            browser.run("document.querySelectorAll('img[loading=\"lazy\"]').forEach(i => { i.loading = 'eager'; if (!i.complete) { const s = i.getAttribute('src'); if (s) { i.removeAttribute('src'); i.setAttribute('src', s); } } })")
             browser.wait("[...document.images].every(i => i.complete)")
             time.sleep(1.0)   # charts and graphs settle
             overflow = browser.run("document.documentElement.scrollWidth > window.innerWidth")

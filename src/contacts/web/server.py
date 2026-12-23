@@ -267,6 +267,65 @@ def get_circles(con, query, body):
     return out
 
 
+@route("POST", "/api/circles/rewrite")
+def post_circles_rewrite(con, query, body):
+    """Name circles in the active interface language with the local model (preserving any
+    previously stored names in other languages inside `circle_names`)."""
+    circles_mod = actions.need("circles", "build", "listing")
+    if "people" not in data.tables(con):
+        raise actions.BadRequest(t("as pessoas ainda não foram reunidas"))
+    target_lang = circles_mod._output_lang(i18n.current())
+
+    def work(job_con, progress):
+        progress(0, 1, t("Renomeando círculos…"))
+        out = circles_mod.build(
+            job_con,
+            thread_weight=circles_mod.OWNER_THREAD_WEIGHT,
+            name_with_model=True,
+            lang=target_lang,
+            on_progress=lambda d, tot: progress(d, tot, t("Renomeando círculos…")),
+        )
+        left = circles_mod.listing(job_con, lang=target_lang).get("n_other_language", 0)
+        return {
+            "lang": target_lang,
+            "model_down": bool(out.get("model_down")),
+            "other_language": left,
+        }
+
+    job = JOBS.start(t("reescrever nomes dos círculos"), work, meta={"kind": "circles_rewrite"})
+    return {"job": job["id"]}
+
+
+@route("POST", "/api/topics/rewrite")
+def post_topics_rewrite(con, query, body):
+    """Name topic clusters in the active interface language with the local model (reusing
+    stored noise judgements and keeping previous language labels in `topic_labels`)."""
+    topics_mod = actions.need("topics", "build", "other_language_count")
+    have = data.tables(con)
+    if "units" not in have or not con.execute("SELECT 1 FROM units WHERE vector IS NOT NULL LIMIT 1").fetchone():
+        raise actions.BadRequest(t("os vetores dos temas ainda não foram calculados"))
+    target_lang = topics_mod._output_lang(i18n.current())
+
+    def work(job_con, progress):
+        progress(0, 1, t("Renomeando temas…"))
+        out = topics_mod.build(
+            job_con,
+            labels=True,
+            lang=target_lang,
+            on_progress=lambda d, tot: progress(d, tot, t("Renomeando temas…")),
+        ) or {}
+        return {
+            "lang": target_lang,
+            "labelled": out.get("labelled", 0),
+            "reused": out.get("reused", 0),
+            "failed": out.get("failed", 0),
+            "other_language": out.get("other_language", 0),
+        }
+
+    job = JOBS.start(t("reescrever temas"), work, meta={"kind": "topics_rewrite"})
+    return {"job": job["id"]}
+
+
 @route("GET", r"/api/circles/(?P<key>[\w-]{1,40})")
 def get_circle(con, query, body, key):
     found = actions.need("circles", "detail").detail(con, key)
@@ -450,6 +509,40 @@ def post_add_email(con, query, body, uid):
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/remove-email")
 def post_remove_email(con, query, body, uid):
     return actions.remove_email(con, uid, body.get("email"))
+
+
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/story")
+def post_person_story(con, query, body, uid):
+    """Write or rewrite this person's relationship story in the active interface language."""
+    story_mod = actions.need("story", "write_stories", "story_of", "output_language")
+    pid = actions._pid(con, uid)
+    row = con.execute("SELECT uid, is_me FROM people WHERE id = ?", (pid,)).fetchone()
+    if not row or row[1]:
+        raise actions.BadRequest(t("esta pessoa é você"))
+    live_uid = row[0]
+    target_lang, _ = story_mod.output_language(i18n.current())
+
+    def work(job_con, progress):
+        from .. import people as people_mod
+
+        cur = people_mod.live_uid(job_con, live_uid) or live_uid
+        progress(0, 1, t("Escrevendo a história…"))
+        counts = story_mod.write_stories(uids=[cur], lang=target_lang) or {}
+        progress(1, 1, t("Pronto"))
+        st = story_mod.story_of(job_con, cur, target_lang=target_lang)
+        ok = bool(st and not st.get("other_language")) and not counts.get("failed")
+        return {
+            "uid": cur,
+            "lang": target_lang,
+            "written": counts.get("written", 0),
+            "current": counts.get("current", 0),
+            "failed": counts.get("failed", 0),
+            "other_language": bool(st and st.get("other_language")),
+            "stories": int(ok),
+        }
+
+    job = JOBS.start(t("reescrever história"), work, meta={"kind": "story", "uid": live_uid})
+    return {"job": job["id"]}
 
 
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/this-is-me")

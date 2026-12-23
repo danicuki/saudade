@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives import hashes, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from .i18n import t
 from .proto import signal_backup_pb2 as pb
 
 
@@ -39,7 +40,7 @@ def _hkdf(key: bytes, info: bytes, length: int) -> bytes:
 def backup_key(recovery_key: str) -> bytes:
     pool = "".join(recovery_key.split()).lower()
     if len(pool) != 64 or not pool.isalnum():
-        raise BadKey("a chave de recuperação deve ter 64 letras e números")
+        raise BadKey(t("a chave de recuperação deve ter 64 letras e números"))
     return _hkdf(pool.encode(), b"20240801_SIGNAL_BACKUP_KEY", 32)
 
 
@@ -102,7 +103,7 @@ def decrypt_main(main: bytes, hmac_key: bytes, aes_key: bytes) -> bytes:
     """-> the decompressed stream of length-delimited frames."""
     body, mac = main[:-32], main[-32:]
     if not hmac.compare_digest(hmac.new(hmac_key, body, sha256).digest(), mac):
-        raise BadKey("a chave não confere com este backup")
+        raise BadKey(t("a chave não confere com este backup"))
     cipher = Cipher(algorithms.AES(aes_key), modes.CBC(body[:16])).decryptor()
     padded = cipher.update(body[16:]) + cipher.finalize()
     unpadder = padding.PKCS7(128).unpadder()
@@ -166,7 +167,7 @@ def _spellings(recovery_key: str):
         for combo in itertools.product(string.ascii_lowercase + string.digits, repeat=len(symbols)):
             yield pool.translate(str.maketrans(dict(zip(symbols, combo))))
     else:
-        raise BadKey("a chave de recuperação deve ter 64 letras e números")
+        raise BadKey(t("a chave de recuperação deve ter 64 letras e números"))
 
 
 def open_backup(folder: Path, recovery_key: str):
@@ -182,4 +183,4 @@ def open_backup(folder: Path, recovery_key: str):
             return frames(decrypt_main(main, hmac_key, aes_key))  # the HMAC proves the key
         except BadKey:
             continue
-    raise BadKey("a chave não confere com este backup")
+    raise BadKey(t("a chave não confere com este backup"))

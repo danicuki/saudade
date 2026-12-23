@@ -383,7 +383,8 @@ def _owner_share(con, units: dict) -> np.ndarray:
 
 
 def build(con=None, labels: bool = True, refit: bool = False, k: int | None = None,
-          model: str = LABEL_MODEL, now: int | None = None, lang: str | None = None) -> None:
+          model: str = LABEL_MODEL, now: int | None = None, lang: str | None = None,
+          on_progress=None) -> dict:
     own = con is None
     con = con or db.connect()
     ensure_schema(con)
@@ -395,7 +396,9 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
     print(t("{n} unidades com texto suficiente ({short} quase vazias ficaram de fora).",
             n=i18n.fmt_num(len(X)), short=i18n.fmt_num(n_short)), flush=True)
     if not len(X):
-        return
+        if own:
+            con.close()
+        return {"k": 0, "labelled": 0, "reused": 0, "failed": 0, "other_language": 0}
 
     # 1. Clusters: refit only when asked, on the first run, or when the archive grew a lot.
     old = con.execute("SELECT id, centroid FROM topic_clusters ORDER BY id").fetchall()
@@ -433,6 +436,8 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
         )
     }
     rows, labelled, reused, failed = [], 0, 0, 0
+    if on_progress:
+        on_progress(0, k)
     for c in range(k):
         picked = representatives(cluster, sims, source, c)
         unit_hashes = [units["hash"][i] for i in picked]
@@ -485,6 +490,8 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
             used_hash, label, noise, p_subject, used_model, label_lang = fallback
         rows.append((c + 1, label, int((cluster == c).sum()), centroids[c].astype(np.float32).tobytes(),
                      used_hash, noise, p_subject, used_model, label_lang))
+        if on_progress:
+            on_progress(c + 1, k)
     con.execute("DELETE FROM topic_clusters")
     con.executemany(
         "INSERT INTO topic_clusters(id, label, size, centroid, sample_hash, is_noise, p_subject, model, label_lang)"
@@ -549,8 +556,10 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
             "pessoa saem só do resto. Confira os temas com `contacts topics --show`.",
             pct=f"{100 * in_noise:.0f}%",
         ))
+    other_left = other_language_count(con, lang=out_lang)
     if own:
         con.close()
+    return {"k": k, "labelled": labelled, "reused": reused, "failed": failed, "other_language": other_left}
 
 
 # --- reading it back ------------------------------------------------------------------

@@ -270,8 +270,16 @@ def test_optional_tables_from_other_steps():
     con.execute("INSERT INTO person_story VALUES ('pana000001', 'Amigos desde a faculdade.', 'gemma', ?)", (NOW,))
     d = dossier.by_uid(con, "pana000001", now=NOW)
     assert d["topics"] == [{"label": "inteligência artificial", "share": 0.5}, {"label": "vinho", "share": 0.2}]
-    assert d["story"] == {"text": "Amigos desde a faculdade.", "model": "gemma", "updated": "2026-11-20",
-                          "unsupported": []}
+    assert d["story"] == {
+        "text": "Amigos desde a faculdade.", "model": "gemma", "updated": "2026-11-20",
+        "unsupported": [], "lang": "pt", "target_lang": "pt", "other_language": False,
+        "rewrite": False, "fallback_from": None, "notice": None, "fallback_notice": None,
+    }
+    with dossier.i18n.using("en"):
+        en_story = dossier.by_uid(con, "pana000001", now=NOW)["story"]
+        assert en_story["lang"] == "pt" and en_story["target_lang"] == "en"
+        assert en_story["other_language"] is True and en_story["rewrite"] is True
+        assert dossier.i18n.render(en_story["notice"]) == "Story in Portuguese — rewrite in English"
     # A table shaped differently than expected is ignored, not fatal.
     con.executescript("DROP TABLE person_story; CREATE TABLE person_story (uid TEXT, body TEXT);")
     assert dossier.by_uid(con, "pana000001", now=NOW)["story"] is None

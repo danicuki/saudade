@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import db, markers
+from . import db, i18n, markers
 
 OLLAMA = "http://127.0.0.1:11434/api/embed"
 MODEL = "nomic-embed-text:latest"
@@ -121,7 +121,8 @@ def ensure_space(con) -> bool:
     db.set_meta(con, "embed_space", SPACE)
     con.commit()
     if had:
-        print(f"Modelo de vetores trocado ({MODEL}): os {had:,} vetores antigos serão refeitos.", flush=True)
+        print(i18n.t("Modelo de vetores trocado ({model}): os {had} vetores antigos serão refeitos.",
+                     model=MODEL, had=i18n.fmt_num(had)), flush=True)
     return bool(had)
 
 
@@ -136,7 +137,7 @@ UPSERT = (
 
 def embed(limit: int | None = None) -> None:
     if "cloud" in MODEL.lower():
-        raise SystemExit(f"Modelo '{MODEL}' roda fora desta máquina; recusado.")
+        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=MODEL))
     con = db.connect()
     con.executescript(SCHEMA)
     ensure_space(con)
@@ -179,15 +180,20 @@ def embed(limit: int | None = None) -> None:
     con.executemany(UPSERT, reused)
     con.commit()
     if gone:
-        print(f"{len(gone):,} unidades de mensagens que não existem mais foram apagadas.", flush=True)
+        print(i18n.t("{n} unidades de mensagens que não existem mais foram apagadas.",
+                     n=i18n.fmt_num(len(gone))), flush=True)
     if reused:
-        print(f"{len(reused):,} unidades com um texto igual a outro já vetorizado (em geral, mensagens "
-              "reimportadas com outro número) reaproveitaram o vetor, sem chamar o modelo.", flush=True)
+        print(i18n.t(
+            "{n} unidades com um texto igual a outro já vetorizado (em geral, mensagens "
+            "reimportadas com outro número) reaproveitaram o vetor, sem chamar o modelo.",
+            n=i18n.fmt_num(len(reused)),
+        ), flush=True)
     # Newest first: recent relationships become usable early if the run is interrupted.
     todo.sort(key=lambda u: -(u[4] or 0))
     if limit:
         todo = todo[:limit]
-    print(f"{total:,} unidades (e-mails pessoais e dias de conversa); {len(todo):,} a vetorizar.", flush=True)
+    print(i18n.t("{total} unidades (e-mails pessoais e dias de conversa); {todo} a vetorizar.",
+                 total=i18n.fmt_num(total), todo=i18n.fmt_num(len(todo))), flush=True)
     if not todo:
         con.close()
         return
@@ -203,11 +209,17 @@ def embed(limit: int | None = None) -> None:
             done += len(batch)
             if done / len(todo) >= next_report:
                 rate = done / (time.monotonic() - started)
-                print(f"  {100 * done / len(todo):3.0f}%  {done:,} unidades  {rate:.0f}/s  "
-                      f"faltam ~{(len(todo) - done) / rate / 60:.0f} min", flush=True)
+                print("  " + i18n.t(
+                    "{pct}%  {done} unidades  {rate}/s  faltam ~{mins} min",
+                    pct=f"{100 * done / len(todo):3.0f}",
+                    done=i18n.fmt_num(done),
+                    rate=f"{rate:.0f}",
+                    mins=f"{(len(todo) - done) / rate / 60:.0f}",
+                ), flush=True)
                 next_report += 0.05
     con.close()
-    print(f"Pronto: {done:,} unidades vetorizadas em {(time.monotonic() - started) / 60:.0f} min.")
+    print(i18n.t("Pronto: {done} unidades vetorizadas em {mins} min.",
+                 done=i18n.fmt_num(done), mins=f"{(time.monotonic() - started) / 60:.0f}"))
 
 
 def load(con, where: str = "1", args: tuple = ()) -> tuple[np.ndarray, np.ndarray]:

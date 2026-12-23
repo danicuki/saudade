@@ -170,6 +170,18 @@ CREATE TABLE IF NOT EXISTS circle_member_overrides (
 );
 """
 
+# Every circle name the local model gave, one per (circle key, language), guarded by model_hash.
+NAMES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS circle_names (
+    key TEXT NOT NULL,
+    model_lang TEXT NOT NULL,
+    model_hash TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    PRIMARY KEY (key, model_lang)
+);
+"""
+
 
 def _has(con, table: str) -> bool:
     return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
@@ -180,12 +192,29 @@ def ensure_overrides(con) -> None:
     db.ddl(con, MEMBER_OVERRIDES_SCHEMA)
 
 
+def ensure_names(con) -> None:
+    """Create `circle_names` and sync the active `circles` language rows into it (leaving
+    stored names in other languages untouched) so switching pt<->en reuses stored names."""
+    db.ddl(con, NAMES_SCHEMA)
+    if _has(con, "circles"):
+        lang_col = "COALESCE(model_lang, 'pt')" if "model_lang" in _cols(con) else "'pt'"
+        con.execute(
+            f"INSERT INTO circle_names(key, model_lang, model_hash, model_name, model)"
+            f" SELECT key, {lang_col}, model_hash, model_name, ? FROM circles"
+            " WHERE model_hash IS NOT NULL AND model_name IS NOT NULL"
+            " ON CONFLICT(key, model_lang) DO UPDATE SET"
+            " model_hash = excluded.model_hash, model_name = excluded.model_name, model = excluded.model",
+            (NAME_MODEL,),
+        )
+
+
 def ensure_schema(con) -> None:
-    """Ensure override tables exist and migrate older `circles` tables to hold `model_lang`
+    """Ensure override/name tables exist and migrate older `circles` tables to hold `model_lang`
     without losing existing rows (older model names default to 'pt')."""
     ensure_overrides(con)
     if _has(con, "circles") and "model_lang" not in _cols(con):
         con.execute("ALTER TABLE circles ADD COLUMN model_lang TEXT DEFAULT 'pt'")
+    ensure_names(con)
 
 
 # --- the sources ---------------------------------------------------------------------------
@@ -749,12 +778,13 @@ def set_member(con, key: str, uid: str, member: bool | None) -> dict | None:
 
 
 def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT, name_with_model: bool = False,
-          join: float = JOIN, cap: int = CAP, lang: str | None = None) -> dict:
+          join: float = JOIN, cap: int = CAP, lang: str | None = None, on_progress=None) -> dict:
     """Recompute the circles and write them (circles, circle_members) in one transaction.
     Keys follow the previous build's circles; the owner's overrides are never touched.
     With name_with_model, the local model names each circle whose titles (or output language)
-    changed; if it does not answer, existing model names in another language are preserved and
-    the rest keep their names from the data (`model_down` in the result)."""
+    changed; previously generated names in each language are reused from `circle_names` without
+    calling the model again; if the model does not answer, existing model names in another
+    language are preserved and the rest keep their names from the data (`model_down` in result)."""
     if min_size is None:
         min_size = _min_size()
     out_lang = _output_lang(lang)
@@ -777,6 +807,8 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
             for key, name, h, mlang in con.execute(f"SELECT key, model_name, model_hash, {lang_col} FROM circles")
         }
     ensure_overrides(con)
+    ensure_names(con)
+    known_names = _stored_names(con)
     owner = {key: (name, hidden) for key, name, hidden in con.execute("SELECT key, name, hidden FROM circle_overrides")}
     keys = _match([{m[1] for m in c["members"] if m[3] and m[1]} for c in found], old_members)
     used = set(old_members) | set(owner) | {k for k in keys if k}
@@ -788,22 +820,40 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
         parent = found[c["parent"]] if c["parent"] is not None else None
         c["parent_key"] = parent["key"] if parent else None
         target_hash = _model_hash(c, parent, out_lang)
+        by_lang = known_names.get(c["key"], {})
+        cached = by_lang.get(out_lang)
         before = old_model.get(c["key"])
-        if before and before[0] and before[1] == target_hash:
+        if cached and cached[0] == target_hash:
+            c["model_name"], c["model_hash"], c["model_lang"] = cached[1], target_hash, out_lang
+            c["_needs_model"] = False
+        elif before and before[0] and before[1] == target_hash:
             c["model_name"], c["model_hash"], c["model_lang"] = before[0], target_hash, out_lang
             c["_needs_model"] = False
-        elif before and before[0] and before[2] and before[1] == _model_hash(c, parent, before[2]):
-            # Same titles, different output language: keep existing name until renamed by the model.
-            c["model_name"], c["model_hash"], c["model_lang"] = before[0], before[1], before[2]
-            c["_needs_model"] = True
         else:
-            c["model_name"], c["model_hash"], c["model_lang"] = None, target_hash, None
-            c["_needs_model"] = True
+            fallback = None
+            for cand in (i18n.DEFAULT, *i18n.SUPPORTED):
+                if cand == out_lang:
+                    continue
+                alt = by_lang.get(cand)
+                if alt and alt[0] == _model_hash(c, parent, cand):
+                    fallback = (alt[1], alt[0], cand)
+                    break
+            if fallback is not None:
+                c["model_name"], c["model_hash"], c["model_lang"] = fallback
+                c["_needs_model"] = True
+            elif before and before[0] and before[2] and before[1] == _model_hash(c, parent, before[2]):
+                # Same titles, different output language: keep existing name until renamed by the model.
+                c["model_name"], c["model_hash"], c["model_lang"] = before[0], before[1], before[2]
+                c["_needs_model"] = True
+            else:
+                c["model_name"], c["model_hash"], c["model_lang"] = None, target_hash, None
+                c["_needs_model"] = True
     model_down = False
     if name_with_model:
-        for c in found:
-            if not c["_needs_model"] or not c["sources"]:
-                continue
+        todo = [c for c in found if c["_needs_model"] and c["sources"]]
+        if on_progress and todo:
+            on_progress(0, len(todo))
+        for idx, c in enumerate(todo, start=1):
             parent = found[c["parent"]] if c["parent"] is not None else None
             try:
                 named = ask_name(c, parent, lang=out_lang) or None
@@ -811,9 +861,18 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
                 model_down = True
                 break
             if named:
+                th = _model_hash(c, parent, out_lang)
                 c["model_name"] = named
-                c["model_hash"] = _model_hash(c, parent, out_lang)
+                c["model_hash"] = th
                 c["model_lang"] = out_lang
+                con.execute(
+                    "INSERT OR REPLACE INTO circle_names(key, model_lang, model_hash, model_name, model)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (c["key"], out_lang, th, named, NAME_MODEL),
+                )
+                known_names.setdefault(c["key"], {})[out_lang] = (th, named)
+            if on_progress:
+                on_progress(idx, len(todo))
     for c in found:
         c.pop("_needs_model", None)
     con.commit()
@@ -969,6 +1028,38 @@ def _summary_sql(con) -> str:
     return SUMMARY_SQL.format(lang=lang_col, extra=extra)
 
 
+def _stored_names(con) -> dict[str, dict[str, tuple[str, str]]]:
+    """key -> {model_lang: (model_hash, model_name)} from `circle_names`, if present (read-only)."""
+    if not _has(con, "circle_names"):
+        return {}
+    out: dict[str, dict[str, tuple[str, str]]] = defaultdict(dict)
+    for key, mlang, mhash, mname in con.execute("SELECT key, model_lang, model_hash, model_name FROM circle_names"):
+        out[key][mlang or i18n.DEFAULT] = (mhash, mname)
+    return out
+
+
+def _resolve_lang_names(items: list[dict], want: str, stored: dict[str, dict[str, tuple[str, str]]],
+                        parents_by_key: dict[str, dict] | None = None) -> None:
+    """When a model-named circle already has a cached name in `want` inside `circle_names`,
+    serve that name directly so switching pt<->en needs no rebuild or model call."""
+    if not stored:
+        return
+    parents = parents_by_key or {}
+    for c in items:
+        if not c.get("model_name") or c.get("model_lang") == want:
+            continue
+        cached = stored.get(c["key"], {}).get(want)
+        if not cached:
+            continue
+        parent = parents.get(c.get("parent_key")) if c.get("parent_key") else None
+        if cached[0] == _model_hash(c, parent, want):
+            c["model_name"] = cached[1]
+            c["model_lang"] = want
+            c["other_language"] = False
+            if not c.get("renamed"):
+                c["name"] = cached[1]
+
+
 def _summary(row, lang: str | None = None) -> dict:
     (cid, key, name, auto, kind, model, model_lang, said, hidden, size, n_close, n_present, presence, first, last,
      years, sources, parent_key, n_sub, n_sources) = row
@@ -1062,6 +1153,7 @@ def listing(con, include_hidden: bool = False, lang: str | None = None) -> dict:
     ensure_overrides(con)
     want = _output_lang(lang)
     rows = [_summary(r, want) for r in con.execute(_summary_sql(con) + " ORDER BY c.presence DESC, c.size DESC, c.id")]
+    _resolve_lang_names(rows, want, _stored_names(con), {c["key"]: c for c in rows})
     _apply_live_counts(con, rows)
     keys = {c["key"] for c in rows}
     top = [c for c in rows if c["parent_key"] not in keys]
@@ -1196,6 +1288,12 @@ def detail(con, key: str, lang: str | None = None) -> dict | None:
     if row is None:
         return None
     out = _summary(row, want)
+    stored = _stored_names(con)
+    parent_row = con.execute(sql + " WHERE c.key = ?", (out["parent_key"],)).fetchone() if out["parent_key"] else None
+    parent_summary = _summary(parent_row, want) if parent_row else None
+    if parent_summary:
+        _resolve_lang_names([parent_summary], want, stored)
+    _resolve_lang_names([out], want, stored, {parent_summary["key"]: parent_summary} if parent_summary else None)
     people = _person_rows(con, "m.circle_id = ?", (out["id"],)) if _has(con, "people") else []
     core = {r[0] for r in con.execute("SELECT uid FROM circle_members WHERE circle_id = ? AND core = 1", (out["id"],))}
     said = owner_members(con).get(key, {})
@@ -1208,11 +1306,11 @@ def detail(con, key: str, lang: str | None = None) -> dict | None:
     out["nearby"] = [p for p in people if p["uid"] not in core and p["said"] is not False]
     out["taken_out"] = [p for p in people if p["said"] is False]
     out["emails"] = _member_emails(con, out["members"])
-    parent = con.execute(sql + " WHERE c.key = ?", (out["parent_key"],)).fetchone() if out["parent_key"] else None
-    out["parent"] = ({k: v for k, v in _brief(_summary(parent, want)).items() if k in ("key", "name", "hidden")}
-                     if parent else None)
+    out["parent"] = ({k: v for k, v in _brief(parent_summary).items() if k in ("key", "name", "hidden")}
+                     if parent_summary else None)
     sub_rows = [_summary(r, want) for r in con.execute(sql + " WHERE c.parent_key = ? ORDER BY c.size DESC, c.id",
                                                        (key,))] if _newer(con) else []
+    _resolve_lang_names(sub_rows, want, stored, {out["key"]: out})
     _apply_live_counts(con, [out, *sub_rows])
     out["subs"] = [_brief(s) for s in sub_rows]
     return out
@@ -1242,8 +1340,14 @@ def set_override(con, key: str, name=..., hidden=...) -> dict | None:
     con.execute("UPDATE circles SET name = COALESCE((SELECT name FROM circle_overrides WHERE key = ?), model_name, auto_name)"
                 " WHERE key = ?", (key, key))
     con.commit()
-    row = con.execute(_summary_sql(con) + " WHERE c.key = ?", (key,)).fetchone()
-    out = _summary(row)
+    sql = _summary_sql(con)
+    row = con.execute(sql + " WHERE c.key = ?", (key,)).fetchone()
+    want = _output_lang()
+    out = _summary(row, want)
+    stored = _stored_names(con)
+    parent_row = con.execute(sql + " WHERE c.key = ?", (out["parent_key"],)).fetchone() if out["parent_key"] else None
+    parents = {out["parent_key"]: _summary(parent_row, want)} if parent_row else None
+    _resolve_lang_names([out], want, stored, parents)
     return {k: out[k] for k in ("key", "name", "auto_name", "model_name", "model_lang", "other_language", "renamed", "hidden")}
 
 
@@ -1258,14 +1362,28 @@ def of_person(con, person_id: int) -> list[dict]:
     uid = con.execute(f"SELECT p.uid FROM people p WHERE p.id = ? AND {kinds.PERSON_ONLY}", (person_id,)).fetchone()
     if not uid or not uid[0]:
         return []
+    want = _output_lang()
+    stored = _stored_names(con)
+    by_key: dict[str, dict] = {}
+    if stored:
+        all_rows = [_summary(r, want) for r in con.execute(_summary_sql(con))]
+        by_key = {c["key"]: c for c in all_rows}
+        _resolve_lang_names(all_rows, want, stored, by_key)
     rows = con.execute(
         "SELECT c.key, c.name, c.auto_name, c.model_name, o.name, c.size, MAX(m.core), MAX(m.weight) FROM circle_members m"
         " JOIN circles c ON c.id = m.circle_id LEFT JOIN circle_overrides o ON o.key = c.key"
         " WHERE m.uid = ? AND COALESCE(o.hidden, 0) = 0 GROUP BY c.id"
         " ORDER BY MAX(m.core) DESC, MAX(m.weight) DESC, c.size DESC, c.id",
         (uid[0],)).fetchall()
-    return [{"key": key, "name": _shown_name(name, auto, model, said), "size": size, "core": bool(core)}
-            for key, name, auto, model, said, size, core, _ in rows]
+    return [
+        {
+            "key": key,
+            "name": by_key[key]["name"] if key in by_key else _shown_name(name, auto, model, said),
+            "size": size,
+            "core": bool(core),
+        }
+        for key, name, auto, model, said, size, core, _ in rows
+    ]
 
 
 # --- command line ------------------------------------------------------------------------

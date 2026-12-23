@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import db, paths
+from . import db, i18n, paths
 from .mbox import GMAIL_FROM, parse_message, scan_boundaries
 from .paths import MBOX
 
@@ -282,10 +282,11 @@ def ingest(workers: int = 8) -> None:
     relay_map = dict(relay_list)
     files = mboxes()
     if not files:
-        raise SystemExit(f"{MBOX} não existe; rode `contacts extract` primeiro")
+        raise SystemExit(i18n.t("{mbox} não existe; rode `contacts extract` primeiro", mbox=MBOX))
     started = time.monotonic()
     total = sum(f.stat().st_size for f in files)
-    print(f"Procurando mensagens em {total / 2**30:.1f} GB ({len(files)} conta(s) do Gmail)...", flush=True)
+    print(i18n.t("Procurando mensagens em {gb} GB ({accounts} conta(s) do Gmail)...",
+                 gb=f"{total / 2**30:.1f}", accounts=len(files)), flush=True)
 
     con = db.connect()  # WAL with synchronous=NORMAL: this file also holds the owner's decisions
     try:
@@ -314,11 +315,14 @@ def ingest(workers: int = 8) -> None:
             else:
                 with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                     offsets, ignored = scan_boundaries(mm)
-            print(f"  {path.name}: {len(offsets):,} mensagens; {ignored:,} linhas 'From ' ignoradas "
-                  f"({time.monotonic() - started:.0f}s)", flush=True)
+            print("  " + i18n.t(
+                "{name}: {messages} mensagens; {ignored} linhas 'From ' ignoradas ({secs}s)",
+                name=path.name, messages=i18n.fmt_num(len(offsets)),
+                ignored=i18n.fmt_num(ignored), secs=f"{time.monotonic() - started:.0f}",
+            ), flush=True)
             if not offsets:
                 if len(files) == 1:
-                    raise SystemExit("Nenhum separador de mensagem do Gmail encontrado; o formato é outro?")
+                    raise SystemExit(i18n.t("Nenhum separador de mensagem do Gmail encontrado; o formato é outro?"))
                 done_bytes += size
                 continue
             state["here_gm"] = {}
@@ -330,8 +334,12 @@ def ingest(workers: int = 8) -> None:
                     con.commit()
                     if total and done_bytes / total >= next_report:
                         print(
-                            f"  {100 * done_bytes / total:3.0f}%  {state['next_id'] - 1:,} mensagens  "
-                            f"{time.monotonic() - started:.0f}s",
+                            "  " + i18n.t(
+                                "{pct}%  {messages} mensagens  {secs}s",
+                                pct=f"{100 * done_bytes / total:3.0f}",
+                                messages=i18n.fmt_num(state["next_id"] - 1),
+                                secs=f"{time.monotonic() - started:.0f}",
+                            ),
                             flush=True,
                         )
                         next_report += 0.1
@@ -340,9 +348,12 @@ def ingest(workers: int = 8) -> None:
             for key, mid in state["here_msgid"].items():
                 state["earlier_msgid"].setdefault(key, mid)
         if state["repeated"]:
-            print(f"  {state['repeated']:,} mensagem(ns) que já estavam em outra conta (contadas uma vez só)", flush=True)
+            print("  " + i18n.t(
+                "{n} mensagem(ns) que já estavam em outra conta (contadas uma vez só)",
+                n=i18n.fmt_num(state["repeated"]),
+            ), flush=True)
 
-        print("Criando índices...", flush=True)
+        print(i18n.t("Criando índices..."), flush=True)
         extra_meta = {RELAY_GMAIL_META: json.dumps([rel for _, rel in relay_list])} if relay_list else {}
         db.swap_raw(
             con,
@@ -360,12 +371,15 @@ def ingest(workers: int = 8) -> None:
         con.close()  # an interrupted run: the open batch rolls back, the old mailbox stays
 
     errors = state["errors"]
-    print(
-        f"Pronto: {state['next_id'] - 1:,} mensagens, {len(state['address_ids']):,} endereços distintos, "
-        f"{sum(errors.values()):,} com erro de leitura, {time.monotonic() - started:.0f}s."
-    )
+    print(i18n.t(
+        "Pronto: {messages} mensagens, {addresses} endereços distintos, {errors} com erro de leitura, {secs}s.",
+        messages=i18n.fmt_num(state["next_id"] - 1),
+        addresses=i18n.fmt_num(len(state["address_ids"])),
+        errors=i18n.fmt_num(sum(errors.values())),
+        secs=f"{time.monotonic() - started:.0f}",
+    ))
     for kind, n in errors.most_common():
-        print(f"  erro {kind}: {n:,}")
+        print("  " + i18n.t("erro {kind}: {n}", kind=kind, n=i18n.fmt_num(n)))
 
 
 def _existing_map(con, sql: str, keys: set[str]) -> dict[str, int]:

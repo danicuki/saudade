@@ -689,5 +689,19 @@
   "Última": "Last",
   "Filtro da lista": "List filter",
   "Fora da lista": "Not on the list",
-  "Ver mensagens": "See messages"
+  "Ver mensagens": "See messages",
+  "Em outra língua": "In another language",
+  "Reescrever": "Rewrite",
+  "Reescrevendo a história…": "Rewriting story…",
+  "História reescrita": "Story rewritten",
+  "Temas reescritos": "Topics rewritten",
+  "Nomes dos círculos reescritos": "Circle names rewritten",
+  "{n} tema em outra língua|{n} temas em outra língua": {
+    "one": "{n} topic in another language",
+    "other": "{n} topics in another language"
+  },
+  "{n} nome em outra língua|{n} nomes em outra língua": {
+    "one": "{n} name in another language",
+    "other": "{n} names in another language"
+  }
 }

@@ -66,7 +66,7 @@ import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
-from . import db
+from . import db, i18n
 from .paths import SOURCES
 
 FILES = {  # archive file -> what it holds
@@ -605,12 +605,12 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
     config = _config() if config is None else config
     paths = sorted((SOURCES / "twitter").glob("*.zip"))
     if not paths:
-        print("Twitter: nenhum zip em sources/twitter/")
+        print(i18n.t("Twitter: nenhum zip em sources/twitter/"))
         return None
     try:
         data = load_archive(paths)
     except (zipfile.BadZipFile, OSError):
-        print("Twitter: o zip não abre (download incompleto?); mantendo o que já foi importado")
+        print(i18n.t("Twitter: o zip não abre (download incompleto?); mantendo o que já foi importado"))
         return None
     conversations = (merge_conversations(parse_dms(data["dms"], False))
                      + merge_conversations(parse_dms(data["group_dms"], True)))
@@ -829,57 +829,105 @@ def _pct(part: float, whole: float) -> str:
 def _years(counter: Counter) -> str:
     known = sorted((y, n) for y, n in counter.items() if y)
     old = counter.get(None, 0)
-    return ", ".join([f"até ~2015 (id antigo): {old:,}"] * bool(old) + [f"{y}: {n:,}" for y, n in known]) or "-"
+    old_part = [i18n.t("até ~2015 (id antigo): {n}", n=i18n.fmt_num(old))] if old else []
+    return ", ".join(old_part + [f"{y}: {i18n.fmt_num(n)}" for y, n in known]) or "-"
+
+
+_CLIENT_REASON = {
+    "config": i18n.N_("ROBÔ (config)"),
+    "automation": i18n.N_("automação"),
+    "heuristic": i18n.N_("ROBÔ (heurística)"),
+    "human": i18n.N_("humano (config)"),
+}
 
 
 def report(s: dict) -> None:
     if not s["owner_found"]:
-        print("Twitter: aviso: account.js não encontrado; o dono foi deduzido das conversas.")
-    print(f"Twitter: {s['accounts']:,} contas, {s['cards']:,} com quem você lidou ({s['named']:,} com nome; as outras "
-          f"só pelo robô, por seguir ou por retweets: sem ficha); {s['threads']:,} conversas individuais, "
-          f"{s['groups']:,} grupos, {s['dm_mine']:,} mensagens suas e {s['dm_in']:,} recebidas; "
-          f"{s['dm_bot']:,} mensagens suas automáticas ({s['dm_templates']:,} modelo(s)) e {s['dm_to_bot']:,} "
-          f"respostas a elas ficaram de fora.")
+        print(i18n.t("Twitter: aviso: account.js não encontrado; o dono foi deduzido das conversas."))
+    print(i18n.t(
+        "Twitter: {accounts} contas, {cards} com quem você lidou ({named} com nome; as outras "
+        "só pelo robô, por seguir ou por retweets: sem ficha); {threads} conversas individuais, "
+        "{groups} grupos, {dm_mine} mensagens suas e {dm_in} recebidas; "
+        "{dm_bot} mensagens suas automáticas ({dm_templates} modelo(s)) e {dm_to_bot} "
+        "respostas a elas ficaram de fora.",
+        accounts=i18n.fmt_num(s["accounts"]),
+        cards=i18n.fmt_num(s["cards"]),
+        named=i18n.fmt_num(s["named"]),
+        threads=i18n.fmt_num(s["threads"]),
+        groups=i18n.fmt_num(s["groups"]),
+        dm_mine=i18n.fmt_num(s["dm_mine"]),
+        dm_in=i18n.fmt_num(s["dm_in"]),
+        dm_bot=i18n.fmt_num(s["dm_bot"]),
+        dm_templates=i18n.fmt_num(s["dm_templates"]),
+        dm_to_bot=i18n.fmt_num(s["dm_to_bot"]),
+    ))
     if s["profiled"] or s["unnamed"]:
-        print(f"Twitter: {s['unnamed']:,} contas vieram do arquivo só com o número; {s['profiled']:,} fichas "
-              "completadas com o perfil público (sources/twitter/recentes/profiles.jsonl).")
-    print(f"Twitter: {s['tweets']:,} tweets ({s['deleted']:,} apagados), {s['auto_tweets']:,} automáticos "
-          f"({_pct(s['auto_tweets'], s['tweets'])}); {s['likes']:,} curtidas (sem autor no arquivo, não importadas).")
-    print(f"Twitter: seguindo {s['following']:,}, seguidores {s['followers']:,}, mútuos {s['mutual']:,}, "
-          f"bloqueados {s['blocked']:,}, silenciados {s['muted']:,}; "
-          f"{s['uploaded_contacts']:,} contatos da agenda enviada ao Twitter (um e-mail ou telefone cada, "
-          f"sem nome: não importados).")
-    print("\nEventos sociais (tipo/direção: total, automáticos):")
+        print(i18n.t(
+            "Twitter: {unnamed} contas vieram do arquivo só com o número; {profiled} fichas "
+            "completadas com o perfil público (sources/twitter/recentes/profiles.jsonl).",
+            unnamed=i18n.fmt_num(s["unnamed"]),
+            profiled=i18n.fmt_num(s["profiled"]),
+        ))
+    print(i18n.t(
+        "Twitter: {tweets} tweets ({deleted} apagados), {auto_tweets} automáticos "
+        "({pct}); {likes} curtidas (sem autor no arquivo, não importadas).",
+        tweets=i18n.fmt_num(s["tweets"]),
+        deleted=i18n.fmt_num(s["deleted"]),
+        auto_tweets=i18n.fmt_num(s["auto_tweets"]),
+        pct=_pct(s["auto_tweets"], s["tweets"]),
+        likes=i18n.fmt_num(s["likes"]),
+    ))
+    print(i18n.t(
+        "Twitter: seguindo {following}, seguidores {followers}, mútuos {mutual}, "
+        "bloqueados {blocked}, silenciados {muted}; "
+        "{uploaded} contatos da agenda enviada ao Twitter (um e-mail ou telefone cada, "
+        "sem nome: não importados).",
+        following=i18n.fmt_num(s["following"]),
+        followers=i18n.fmt_num(s["followers"]),
+        mutual=i18n.fmt_num(s["mutual"]),
+        blocked=i18n.fmt_num(s["blocked"]),
+        muted=i18n.fmt_num(s["muted"]),
+        uploaded=i18n.fmt_num(s["uploaded_contacts"]),
+    ))
+    print("\n" + i18n.t("Eventos sociais (tipo/direção: total, automáticos):"))
     for key, n in s["events"].items():
-        print(f"  {key:<16} {n:>9,}  {s['events_auto'].get(key, 0):>9,}")
+        print(f"  {key:<16} {i18n.fmt_num(n):>9}  {i18n.fmt_num(s['events_auto'].get(key, 0)):>9}")
     total = sum(s["events"].values())
     auto = sum(s["events_auto"].values())
-    print(f"  {'total':<16} {total:>9,}  {auto:>9,} ({_pct(auto, total)})")
-    print(f"  {s['unrecorded_events']:,} sinais de contas sem ficha (robô, seguir, bloquear, retweet) "
-          "não foram registrados.")
+    print(f"  {i18n.t('total'):<16} {i18n.fmt_num(total):>9}  {i18n.fmt_num(auto):>9} ({_pct(auto, total)})")
+    print("  " + i18n.t(
+        "{n} sinais de contas sem ficha (robô, seguir, bloquear, retweet) não foram registrados.",
+        n=i18n.fmt_num(s["unrecorded_events"]),
+    ))
 
-    print("\nPor aplicativo (tweets, interações, % modelo, % rajada, anos, robô?):")
+    print("\n" + i18n.t("Por aplicativo (tweets, interações, % modelo, % rajada, anos, robô?):"))
     ranked = sorted(s["clients"].items(), key=lambda x: -x[1]["n_tweets"])
     for name, c in ranked[:30]:
         years = f"{c['first_year']}–{c['last_year']}" if c["first_year"] else "-"
-        flag = {"config": "ROBÔ (config)", "automation": "automação", "heuristic": "ROBÔ (heurística)",
-                "human": "humano (config)"}.get(
-            c["reason"], "")
-        print(f"  {name[:34]:<34} {c['n_tweets']:>8,} {c['n_interactions']:>8,} "
+        reason_key = _CLIENT_REASON.get(c["reason"])
+        flag = i18n.t(reason_key) if reason_key else ""
+        print(f"  {name[:34]:<34} {i18n.fmt_num(c['n_tweets']):>8} {i18n.fmt_num(c['n_interactions']):>8} "
               f"{100 * c['templated']:>5.0f}% {100 * c['burst']:>5.0f}%  {years:<10} {flag}")
     if len(ranked) > 30:
         rest = ranked[30:]
-        print(f"  ... mais {len(rest)} aplicativos com {sum(c['n_tweets'] for _, c in rest):,} tweets")
+        print("  " + i18n.t(
+            "... mais {apps} aplicativos com {tweets} tweets",
+            apps=len(rest),
+            tweets=i18n.fmt_num(sum(c["n_tweets"] for _, c in rest)),
+        ))
 
-    print("\nPor ano (tweets, automáticos, interações; DMs suas, automáticas, recebidas, respostas ao robô):")
+    print("\n" + i18n.t("Por ano (tweets, automáticos, interações; DMs suas, automáticas, recebidas, respostas ao robô):"))
     for year, c in s["per_year"].items():
-        print(f"  {year or 'sem data'}  {c.get('tweets', 0):>7,} {c.get('auto', 0):>7,} {c.get('interactions', 0):>7,}"
-              f"   {c.get('dm_mine', 0):>7,} {c.get('dm_bot', 0):>7,} {c.get('dm_in', 0):>7,} {c.get('dm_to_bot', 0):>7,}")
-    print("\nSeguir não tem data no arquivo. Ano de criação das contas (o follow é desse ano ou depois):")
-    print(f"  seguindo:   {_years(s['following_created'])}")
-    print(f"  seguidores: {_years(s['followers_created'])}")
-    print('Para marcar um aplicativo como robô (ou desmarcar): Preferências > Robôs e automação na interface '
-          '(ou "twitter_bot_sources" / "twitter_human_sources" em data/config.json), e rode de novo.')
+        y_lbl = year or i18n.t("sem data")
+        print(f"  {y_lbl}  {i18n.fmt_num(c.get('tweets', 0)):>7} {i18n.fmt_num(c.get('auto', 0)):>7} {i18n.fmt_num(c.get('interactions', 0)):>7}"
+              f"   {i18n.fmt_num(c.get('dm_mine', 0)):>7} {i18n.fmt_num(c.get('dm_bot', 0)):>7} {i18n.fmt_num(c.get('dm_in', 0)):>7} {i18n.fmt_num(c.get('dm_to_bot', 0)):>7}")
+    print("\n" + i18n.t("Seguir não tem data no arquivo. Ano de criação das contas (o follow é desse ano ou depois):"))
+    print("  " + i18n.t("seguindo:   {years}", years=_years(s["following_created"])))
+    print("  " + i18n.t("seguidores: {years}", years=_years(s["followers_created"])))
+    print(i18n.t(
+        'Para marcar um aplicativo como robô (ou desmarcar): Preferências > Robôs e automação na interface '
+        '(ou "twitter_bot_sources" / "twitter_human_sources" em data/config.json), e rode de novo.'
+    ))
 
 
 # --- command line ----------------------------------------------------------------------

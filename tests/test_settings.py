@@ -393,6 +393,46 @@ def test_settings_and_closeness_labels_translate_to_english(monkeypatch):
     assert closeness.circle_hint("proximos") == "muito presentes hoje"
 
 
+def test_applying_archive_language_changes_reslices_message_bodies(tmp_path, monkeypatch):
+    from contacts import db, i18n, ingest, paths
+    from contacts.web import updates_api
+
+    db_path = tmp_path / "recut.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    monkeypatch.setattr(paths, "DB", db_path)
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        db.RAW_SCHEMA + db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA + db.PEOPLE_SCHEMA + identity._DERIVED_SCHEMA
+    )
+    con.execute("INSERT INTO people(id, uid, name, is_me) VALUES (1, 'me', 'Owner', 1), (2, 'u2', 'Marco', 0)")
+    body = "Ciao, ci vediamo domani!\n\nIl giorno 12 mar 2024 Marco Rossi <m@x.example> ha scritto:\n> Vecchio testo"
+    con.execute("INSERT INTO messages(id, ts, subject, body, body_new, body_kind) VALUES (1, 1700000000, 's', ?, ?, 'plain')",
+                (body, body))
+    db.set_meta(con, "body_new_langs", "pt")
+    db.set_meta(con, "people_built_at", 1700000000)
+    con.commit()
+
+    saved = settings_api.post_settings(con, {}, {"values": {"data_languages": ["pt", "it"]}})
+    assert any(s["step"] == "atualizar_rapido" for s in saved["apply_steps"])
+    assert ingest.body_new_stale(con) is True
+
+    with i18n.using("en"):
+        status_by_key = {s["key"]: s for s in updates_api.steps_status(con)}
+        assert status_by_key["pessoas"]["status"] == "desatualizado"
+        assert status_by_key["pessoas"]["detail"] == "archive languages changed"
+
+    monkeypatch.setattr(updates_api, "_main_base", lambda: False)
+    monkeypatch.setattr(updates_api.data, "optional", lambda _name: None)
+    from contacts import cli
+    monkeypatch.setattr(cli, "main", lambda _argv=None: None)
+
+    updates_api.run_step(con, "atualizar_rapido")
+    new_body = con.execute("SELECT body_new FROM messages WHERE id = 1").fetchone()[0]
+    assert "Ciao, ci vediamo domani!" in new_body and "Vecchio testo" not in new_body
+    assert ingest.body_new_stale(con) is False
+    con.close()
+
+
 # --- nobody's name in the code --------------------------------------------------------------
 
 # sha256 of lowercase, accent-free tokens that identify the person this software was first

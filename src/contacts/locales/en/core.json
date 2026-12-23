@@ -241,5 +241,15 @@
   "A porta {port} já está em uso. Use --port com outro número.": "Port {port} is already in use. Use --port with another number.",
   "Saudade em {address}": "Saudade at {address}",
   "(só nesta máquina; abra este endereço, com a chave, no navegador; Ctrl+C para sair)": "(on this machine only; open this address, with its key, in the browser; Ctrl+C to quit)",
-  "Até logo.": "Goodbye."
+  "Até logo.": "Goodbye.",
+
+  "as pessoas ainda não foram reunidas": "people have not been built yet",
+  "Renomeando círculos…": "Renaming circles…",
+  "reescrever nomes dos círculos": "rewrite circle names",
+  "os vetores dos temas ainda não foram calculados": "topic vectors have not been computed yet",
+  "Renomeando temas…": "Renaming topics…",
+  "reescrever temas": "rewrite topics",
+  "reescrever história": "rewrite story",
+  "Reescrevendo…": "Rewriting…",
+  "O modelo local não respondeu; o texto atual foi mantido.": "The local model did not respond; the current text was kept."
 }

@@ -390,3 +390,40 @@ def test_relations_structured_reason_codes_and_schema_migration(con, tmp_path):
     rel.ensure_schema(old)
     assert "reason_codes" in {r[1] for r in old.execute("PRAGMA table_info(person_relations)")}
     old.close()
+
+
+def test_relations_reasons_and_conflicts_render_in_english_without_losing_decisions(con):
+    from contacts import i18n
+    from contacts.web import relations_api
+
+    add(con, 2, "Ana Corvelo Valenti")
+    add(con, 3, "Bruno Valenti")
+    add(con, 4, "Marta Valenti")
+    group(con, 1, "Família Valenti", [1, 2, 3], writers=(2, 3))
+    con.commit()
+
+    rel.build(con, quiet=True)
+    with i18n.using("en"):
+        couple = relations_api.localize_relation(rel.pair_view(con, 2, 3))
+        assert "uses" in couple["reason"] and "family group" in couple["reason"]
+        assert "usa o sobrenome" not in couple["reason"] and "grupo de família" not in couple["reason"]
+
+    # Owner decisions survive and deduce localized English premises and logic-conflict warnings.
+    rel.set_owner(con, 2, 3, "conjuge")
+    rel.set_owner(con, 2, 4, "mae")
+    rel.deduce(con)
+    with i18n.using("en"):
+        said = relations_api.localize_relation(rel.pair_view(con, 2, 3))
+        assert said["band"] == "dono" and said["reason"] == "you said"
+        inlaw = relations_api.localize_relation(rel.pair_view(con, 3, 4))
+        assert inlaw["label"] == "mother-in-law"
+        assert inlaw["reason"].startswith("because ") and "porque " not in inlaw["reason"]
+
+    # If the owner marks something that disagrees with deduction, his word wins and the conflict note is in English.
+    rel.set_owner(con, 3, 4, "tia")
+    rel.deduce(con)
+    with i18n.using("en"):
+        disagree = relations_api.localize_relation(rel.pair_view(con, 3, 4))
+        assert disagree["band"] == "dono" and disagree["label"] == "aunt"
+        assert disagree["conflict"] and "by logic this would be mother-in-law" in disagree["conflict"]
+        assert "pela lógica" not in disagree["conflict"]

@@ -41,7 +41,7 @@ from datetime import date, datetime, timezone
 
 import numpy as np
 
-from . import db, kinds, lexicon, settings, tags
+from . import db, i18n, kinds, lexicon, settings, tags
 from .evaluate import EVIDENCE_QUESTIONS
 from .identity import norm_name
 
@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS role_estimates (
     PRIMARY KEY (uid, tag, source)
 );
 CREATE INDEX IF NOT EXISTS idx_role_estimates_tag ON role_estimates(tag, p);
+CREATE TABLE IF NOT EXISTS role_estimate_reasons (
+    uid TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    source TEXT NOT NULL,
+    reason_code TEXT NOT NULL,     -- JSON structured reason {"code": ..., ...}
+    PRIMARY KEY (uid, tag, source)
+);
 """
 
 # A group chat's title saying it is a family's (accent-free), in the archive's languages (lexicon;
@@ -131,17 +138,43 @@ _ORG_DOTTED = re.compile(
 
 # Why the classifier leans one way, per group of features (the reason shown with an estimate).
 FEATURE_PT = {
-    "temas": "os assuntos das conversas", "email": "os e-mails", "whatsapp": "o WhatsApp", "signal": "o Signal",
-    "telegram": "o Telegram", "facebook": "o Facebook", "linkedin": "o LinkedIn", "twitter": "o Twitter",
-    "calls": "as ligações", "out_share": "quem escreve mais", "years": "os anos de contato",
-    "since_first": "há quanto tempo se conhecem", "since_last": "o último contato", "today": "a proximidade hoje",
-    "peak": "a proximidade no auge", "days": "os dias de conversa", "groups": "os grupos em comum",
-    "in_agenda": "estar na sua agenda", "has_linkedin": "o LinkedIn", "has_facebook": "o Facebook",
-    "has_twitter": "o Twitter", "has_phone": "ter telefone", "has_email": "ter e-mail",
-    "same_surname": "o sobrenome igual ao seu", "family_group": "um grupo de família",
-    "org_overlap": "a empresa em comum", "is_org": "parecer empresa", "has_vector": "os assuntos das conversas",
-    "units": "o volume de conversa com assunto",
+    "temas": i18n.N_("os assuntos das conversas"), "email": i18n.N_("os e-mails"),
+    "whatsapp": i18n.N_("o WhatsApp"), "signal": i18n.N_("o Signal"),
+    "telegram": i18n.N_("o Telegram"), "facebook": i18n.N_("o Facebook"),
+    "linkedin": i18n.N_("o LinkedIn"), "twitter": i18n.N_("o Twitter"),
+    "calls": i18n.N_("as ligações"), "out_share": i18n.N_("quem escreve mais"),
+    "years": i18n.N_("os anos de contato"), "since_first": i18n.N_("há quanto tempo se conhecem"),
+    "since_last": i18n.N_("o último contato"), "today": i18n.N_("a proximidade hoje"),
+    "peak": i18n.N_("a proximidade no auge"), "days": i18n.N_("os dias de conversa"),
+    "groups": i18n.N_("os grupos em comum"), "in_agenda": i18n.N_("estar na sua agenda"),
+    "has_linkedin": i18n.N_("o LinkedIn"), "has_facebook": i18n.N_("o Facebook"),
+    "has_twitter": i18n.N_("o Twitter"), "has_phone": i18n.N_("ter telefone"),
+    "has_email": i18n.N_("ter e-mail"), "same_surname": i18n.N_("o sobrenome igual ao seu"),
+    "family_group": i18n.N_("um grupo de família"), "org_overlap": i18n.N_("a empresa em comum"),
+    "is_org": i18n.N_("parecer empresa"), "has_vector": i18n.N_("os assuntos das conversas"),
+    "units": i18n.N_("o volume de conversa com assunto"),
 }
+_CANON_FEATURE = {
+    "has_vector": "temas",
+    "has_linkedin": "linkedin",
+    "has_facebook": "facebook",
+    "has_twitter": "twitter",
+}
+_FEATURE_BY_PT = {pt: _CANON_FEATURE.get(key, key) for key, pt in FEATURE_PT.items()}
+_ROLE_BY_PT = {pt: key for key, pt in tags.ROLE_LABEL.items()}
+_HOW_CODE = {"seu endereço": "address", "seu LinkedIn": "linkedin"}
+_HOW_LABEL = {"address": i18n.N_("seu endereço"), "linkedin": i18n.N_("seu LinkedIn")}
+_RULE_TEXT = {
+    "grupo_familia_sobrenome": i18n.N_("num grupo de família e com o seu sobrenome"),
+    "grupo_familia": i18n.N_("num grupo de conversa com nome de família"),
+    "mesmo_sobrenome": i18n.N_("tem o seu sobrenome (só isso é pouco)"),
+    "linkedin_sem_conversa": i18n.N_("conexão no LinkedIn, sem nenhuma conversa (profissional)"),
+}
+_RULE_BY_PT = {pt: code for code, pt in _RULE_TEXT.items()}
+_LEGACY_COLLEAGUE_RE = re.compile(
+    r"^colega: e-mail na empresa onde você trabalhou \((\d{4})–(\d{4}), (seu endereço|seu LinkedIn)\)$"
+)
+_LEGACY_CLASSIFIER_RE = re.compile(r"^parecido com quem já é (.+?) para você(?:, por (.+))?$")
 STRUCT = ("email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "calls", "out_share",
           "years", "since_first", "since_last", "today", "peak", "days", "groups", "in_agenda", "has_linkedin",
           "has_facebook", "has_twitter", "has_phone", "has_email", "same_surname", "family_group", "org_overlap",
@@ -313,9 +346,77 @@ def linkedin_only(con) -> set[int]:
     return linked - talked
 
 
+def parse_legacy_reason(reason: str | None) -> dict | None:
+    """Recover a structured reason dict from a legacy Portuguese `role_estimates.reason` string."""
+    if not reason:
+        return None
+    if reason in _RULE_BY_PT:
+        return {"code": _RULE_BY_PT[reason]}
+    m = _LEGACY_COLLEAGUE_RE.match(reason)
+    if m:
+        return {"code": "colega_empresa", "from": int(m.group(1)), "to": int(m.group(2)),
+                "how": _HOW_CODE.get(m.group(3), "linkedin")}
+    m = _LEGACY_CLASSIFIER_RE.match(reason)
+    if m:
+        role_pt, feats_pt = m.group(1), m.group(2)
+        tag = _ROLE_BY_PT.get(role_pt, role_pt)
+        feats = [_FEATURE_BY_PT[part] for part in (feats_pt.split(" e ") if feats_pt else ()) if part in _FEATURE_BY_PT]
+        return {"code": "classificador", "tag": tag, "features": feats}
+    return None
+
+
+def render_reason(reason: str | None, reason_code: str | dict | None = None) -> str:
+    """Render an estimated role's reason in the active interface language from its structured
+    `reason_code` (falling back to parsing legacy Portuguese `reason` rows)."""
+    spec: dict | None = None
+    if isinstance(reason_code, dict):
+        spec = reason_code
+    elif isinstance(reason_code, str) and reason_code:
+        try:
+            parsed = json.loads(reason_code)
+            if isinstance(parsed, dict):
+                spec = parsed
+        except ValueError:
+            spec = None
+    if spec is None:
+        spec = parse_legacy_reason(reason)
+    if not spec:
+        return reason or ""
+    code = spec.get("code")
+    if code in _RULE_TEXT:
+        return i18n.t(_RULE_TEXT[code])
+    if code == "colega_empresa":
+        how_key = _HOW_LABEL.get(spec.get("how") or "", _HOW_LABEL["linkedin"])
+        return i18n.t(
+            "colega: e-mail na empresa onde você trabalhou ({start}–{end}, {how})",
+            start=spec.get("from", ""),
+            end=spec.get("to", ""),
+            how=i18n.t(how_key),
+        )
+    if code == "classificador":
+        tag = spec.get("tag") or ""
+        role_lbl = tags.role_label(tag) if tag in tags.ROLE_LABEL else str(tag)
+        feats = [i18n.t(FEATURE_PT[f]) for f in (spec.get("features") or ()) if f in FEATURE_PT]
+        if feats:
+            return i18n.t(
+                "parecido com quem já é {role} para você, por {features}",
+                role=role_lbl,
+                features=i18n.join(feats),
+            )
+        return i18n.t("parecido com quem já é {role} para você", role=role_lbl)
+    return reason or ""
+
+
 def rules(con, surnames: set[str] | None = None, workplaces: dict | None = None,
           now: int | None = None) -> tuple[list[tuple[int, str, float, str, str]], dict[str, set[int]]]:
     """-> ([(person, tag, p, when, reason)], the flags the classifier also uses)."""
+    detailed, flags = _rules_structured(con, surnames=surnames, workplaces=workplaces, now=now)
+    return [(pid, tag, p, when, reason) for pid, tag, p, when, reason, _ in detailed], flags
+
+
+def _rules_structured(
+    con, surnames: set[str] | None = None, workplaces: dict | None = None, now: int | None = None,
+) -> tuple[list[tuple[int, str, float, str, str, dict]], dict[str, set[int]]]:
     now = now or int(time.time())
     surnames = owner_surnames(con) if surnames is None else surnames
     workplaces = owner_workplaces(con) if workplaces is None else workplaces
@@ -324,19 +425,24 @@ def rules(con, surnames: set[str] | None = None, workplaces: dict | None = None,
     family = family_group_people(con, surnames) - me
     work = {pid: v for pid, v in colleagues(con, workplaces, now).items() if pid not in me}
     linked = linkedin_only(con) - me
-    out = []
+    out: list[tuple[int, str, float, str, str, dict]] = []
     for pid in same | family:
         if pid in same and pid in family:
             out.append((pid, "familia", P_FAMILY_GROUP_SURNAME, "sempre",
-                        "num grupo de família e com o seu sobrenome"))
+                        _RULE_TEXT["grupo_familia_sobrenome"], {"code": "grupo_familia_sobrenome"}))
         elif pid in family:
-            out.append((pid, "familia", P_FAMILY_GROUP, "sempre", "num grupo de conversa com nome de família"))
+            out.append((pid, "familia", P_FAMILY_GROUP, "sempre",
+                        _RULE_TEXT["grupo_familia"], {"code": "grupo_familia"}))
         else:
-            out.append((pid, "familia", P_SURNAME, "sempre", "tem o seu sobrenome (só isso é pouco)"))
-    for pid, (when, reason, _) in work.items():
-        out.append((pid, "colega", P_COLLEAGUE, when, reason))
+            out.append((pid, "familia", P_SURNAME, "sempre",
+                        _RULE_TEXT["mesmo_sobrenome"], {"code": "mesmo_sobrenome"}))
+    for pid, (when, reason, domain) in work.items():
+        y0, y1, how = workplaces[domain]
+        out.append((pid, "colega", P_COLLEAGUE, when, reason,
+                    {"code": "colega_empresa", "from": y0, "to": y1, "how": _HOW_CODE.get(how, "linkedin")}))
     for pid in linked:
-        out.append((pid, "conhecido", P_LINKEDIN_ONLY, "hoje", "conexão no LinkedIn, sem nenhuma conversa (profissional)"))
+        out.append((pid, "conhecido", P_LINKEDIN_ONLY, "hoje",
+                    _RULE_TEXT["linkedin_sem_conversa"], {"code": "linkedin_sem_conversa"}))
     flags = {"same_surname": same, "family_group": family, "org_overlap": set(work), "linkedin_only": linked}
     return out, flags
 
@@ -495,16 +601,24 @@ def fit_role(X: np.ndarray, y: np.ndarray, w: np.ndarray, folds: int = FOLDS, se
     return Calibrated(model, platt), metrics
 
 
-def _reason(model, x: np.ndarray, names: list[str], tag: str) -> str:
-    """Which groups of features push this person's estimate up the most."""
+def _reason_with_code(model, x: np.ndarray, names: list[str], tag: str) -> tuple[str, dict]:
+    """Which groups of features push this person's estimate up the most -> (PT text, code dict)."""
     scaler, lr = model[0], model[-1]
     push = (scaler.transform(x[None])[0]) * lr.coef_[0]
     groups: dict[str, float] = defaultdict(float)
     for name, value in zip(names, push):
         groups["temas" if name.startswith("temas") else name] += value
-    top = [FEATURE_PT[g] for g, v in sorted(groups.items(), key=lambda kv: -kv[1]) if v > 0][:2]
+    top_groups = [g for g, v in sorted(groups.items(), key=lambda kv: -kv[1]) if v > 0][:2]
+    top_pt = list(dict.fromkeys(FEATURE_PT[g] for g in top_groups))
+    top_codes = list(dict.fromkeys(_CANON_FEATURE.get(g, g) for g in top_groups))
     label = tags.ROLE_LABEL.get(tag, tag)
-    return f"parecido com quem já é {label} para você" + (f", por {' e '.join(dict.fromkeys(top))}" if top else "")
+    pt_text = f"parecido com quem já é {label} para você" + (f", por {' e '.join(top_pt)}" if top_pt else "")
+    return pt_text, {"code": "classificador", "tag": tag, "features": top_codes}
+
+
+def _reason(model, x: np.ndarray, names: list[str], tag: str) -> str:
+    """Which groups of features push this person's estimate up the most."""
+    return _reason_with_code(model, x, names, tag)[0]
 
 
 def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
@@ -515,9 +629,8 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
     ensure_schema(con)
     now = now or int(time.time())
     started = time.monotonic()
-    say = (lambda *a, **k: None) if quiet else (lambda *a, **k: print(*a, **k, flush=True))
 
-    found, flags = rules(con, now=now)
+    found, flags = _rules_structured(con, now=now)
     uid = dict(con.execute(f"SELECT p.id, p.uid FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"))
     ranked = [r[0] for r in con.execute("SELECT person_id FROM closeness ORDER BY person_id")] \
         if _has(con, "closeness") else []
@@ -532,7 +645,9 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
 
     version = f"{VERSION}/{datetime.fromtimestamp(now, timezone.utc).date().isoformat()}"
     rows = [(uid[pid], tag, round(p, 4), when, "regra", reason, version, now)
-            for pid, tag, p, when, reason in found if pid in uid]
+            for pid, tag, p, when, reason, _ in found if pid in uid]
+    code_rows = [(uid[pid], tag, "regra", json.dumps(spec, ensure_ascii=False))
+                 for pid, tag, _, _, _, spec in found if pid in uid]
     metrics: dict[str, dict] = {}
     for tag in TRAINED:
         have = [(row_of[pid], said[tag], weight, source) for pid, (said, weight, source) in known.items()
@@ -561,10 +676,14 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
                                 for pid, p in zip(ranked, probs)])
         for pid, p, n in zip(ranked, probs, sel):
             when = "sempre" if tag == "familia" else ("hoje" if (last.get(pid) or "") >= recent else "passado")
-            reason = _reason(model, X[n], names, tag) if p >= tags.ESTIMATE_DOUBT[0] else None
+            reason, spec = _reason_with_code(model, X[n], names, tag) if p >= tags.ESTIMATE_DOUBT[0] else (None, None)
             rows.append((uid[pid], tag, round(float(p), 4), when, "classificador", reason, version, now))
+            if spec is not None:
+                code_rows.append((uid[pid], tag, "classificador", json.dumps(spec, ensure_ascii=False)))
     con.execute("DELETE FROM role_estimates")
     con.executemany("INSERT OR REPLACE INTO role_estimates VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    con.execute("DELETE FROM role_estimate_reasons")
+    con.executemany("INSERT OR REPLACE INTO role_estimate_reasons VALUES (?, ?, ?, ?)", code_rows)
     con.commit()
 
     summary = {"metrics": metrics, "rules": defaultdict(int), "shown": defaultdict(int), "labels": {
@@ -581,21 +700,40 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
     if own:
         con.close()
 
-    say(f"Rótulos para treinar: {summary['labels']['dono']:,} pessoas com a sua palavra (peso {OWNER_WEIGHT:g}), "
-        f"{summary['labels']['modelo']:,} com o modelo local.")
-    say("Regras: " + ", ".join(f"{k} → {n:,}" for k, n in sorted(summary["rules"].items())) + ".")
-    say(f"Classificador ({summary['predicted']:,} pessoas com conversa), validação cruzada:")
-    for tag, m in metrics.items():
-        if m.get("skipped"):
-            say(f"  {tag:10} poucos exemplos ({m['pos']} sim, {m['neg']} não): sem classificador")
-        else:
-            say(f"  {tag:10} {m['pos']:4} sim / {m['neg']:4} não ({m['owner']} seus) · AUC {m['auc']:.2f} · "
-                f"precisão média {m['ap']:.2f} (acaso {m['base']:.2f}) · Brier {m['brier']:.3f}"
-                + (" · fraco: só dúvidas, nada mostrado" if m.get("capped") else ""))
-    say("Estimativas mostradas (p ≥ 0,7, só para quem você e o modelo ainda não viram): "
-        + (", ".join(f"{t} {n:,}" for t, n in sorted(summary["shown"].items(), key=lambda kv: -kv[1])) or "nenhuma") + ".")
-    say(f"Para o modelo local (contacts tag --incertos N): {summary['needs_llm']:,} pessoas em dúvida. "
-        f"{(time.monotonic() - started):.0f}s.")
+    if not quiet:
+        print(i18n.t(
+            "Rótulos para treinar: {owner} pessoas com a sua palavra (peso {weight}), {model} com o modelo local.",
+            owner=i18n.fmt_num(summary["labels"]["dono"]),
+            weight=f"{OWNER_WEIGHT:g}",
+            model=i18n.fmt_num(summary["labels"]["modelo"]),
+        ), flush=True)
+        rules_str = ", ".join(f"{k} → {i18n.fmt_num(n)}" for k, n in sorted(summary["rules"].items()))
+        print(i18n.t("Regras: {rules}.", rules=rules_str), flush=True)
+        print(i18n.t("Classificador ({n} pessoas com conversa), validação cruzada:",
+                     n=i18n.fmt_num(summary["predicted"])), flush=True)
+        for tag, m in metrics.items():
+            if m.get("skipped"):
+                print("  " + i18n.t("{tag} poucos exemplos ({pos} sim, {neg} não): sem classificador",
+                                    tag=f"{tag:10}", pos=m["pos"], neg=m["neg"]), flush=True)
+            elif m.get("capped"):
+                print("  " + i18n.t(
+                    "{tag} {pos} sim / {neg} não ({owner} seus) · AUC {auc} · precisão média {ap} (acaso {base}) · Brier {brier} · fraco: só dúvidas, nada mostrado",
+                    tag=f"{tag:10}", pos=f"{m['pos']:4}", neg=f"{m['neg']:4}", owner=m["owner"],
+                    auc=f"{m['auc']:.2f}", ap=f"{m['ap']:.2f}", base=f"{m['base']:.2f}", brier=f"{m['brier']:.3f}",
+                ), flush=True)
+            else:
+                print("  " + i18n.t(
+                    "{tag} {pos} sim / {neg} não ({owner} seus) · AUC {auc} · precisão média {ap} (acaso {base}) · Brier {brier}",
+                    tag=f"{tag:10}", pos=f"{m['pos']:4}", neg=f"{m['neg']:4}", owner=m["owner"],
+                    auc=f"{m['auc']:.2f}", ap=f"{m['ap']:.2f}", base=f"{m['base']:.2f}", brier=f"{m['brier']:.3f}",
+                ), flush=True)
+        shown_str = (", ".join(f"{role_tag} {i18n.fmt_num(n)}"
+                               for role_tag, n in sorted(summary["shown"].items(), key=lambda kv: -kv[1]))
+                     or i18n.t("nenhuma"))
+        print(i18n.t("Estimativas mostradas (p ≥ 0,7, só para quem você e o modelo ainda não viram): {shown}.",
+                     shown=shown_str), flush=True)
+        print(i18n.t("Para o modelo local (contacts tag --incertos N): {n} pessoas em dúvida. {sec}s.",
+                     n=i18n.fmt_num(summary["needs_llm"]), sec=f"{(time.monotonic() - started):.0f}"), flush=True)
     return summary
 
 
@@ -644,8 +782,10 @@ def register(sub) -> list[str]:
 def run(args) -> None:
     if args.incertos:
         con = db.connect()
-        print(f"{len(needs_llm(con)):,} pessoas com 5+ dias de conversa e papel estimado em dúvida, "
-              "sem a sua palavra nem o modelo local.")
+        print(i18n.t(
+            "{n} pessoas com 5+ dias de conversa e papel estimado em dúvida, sem a sua palavra nem o modelo local.",
+            n=i18n.fmt_num(len(needs_llm(con))),
+        ))
         con.close()
         return
     build()

@@ -355,8 +355,15 @@ def build(con=None, today: date | None = None) -> None:
     n = len(raw)
     count = {name: con.execute(f"SELECT COUNT(*) FROM closeness c WHERE {cond}").fetchone()[0]  # same circles as the screens
              for name, cond in circles_sql().items()}
-    print(f"Proximidade: {n:,} pessoas; {count['proximos']:,} próximas hoje, {count['presentes']:,} presentes; "
-          f"{count['passado']:,} que já foram próximas e hoje estão distantes; "
-          f"{left_out:,} fluxos de mão única (empresas, avisos) ficaram de fora.")
+    print(t(
+        "Proximidade: {n} pessoas; {close} próximas hoje, {present} presentes; "
+        "{past} que já foram próximas e hoje estão distantes; "
+        "{left_out} fluxos de mão única (empresas, avisos) ficaram de fora.",
+        n=i18n.fmt_num(n),
+        close=i18n.fmt_num(count["proximos"]),
+        present=i18n.fmt_num(count["presentes"]),
+        past=i18n.fmt_num(count["passado"]),
+        left_out=i18n.fmt_num(left_out),
+    ))
     if own:
         con.close()

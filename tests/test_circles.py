@@ -820,6 +820,27 @@ def test_circles_model_lang_migration_preservation_overrides_and_rename(world, m
         circles.build(con, name_with_model=True)
         assert asked == []
 
+    # 3. Switching back to PT reuses the stored PT names from `circle_names` immediately on read
+    #    (listing, detail, of_person) and on rebuild, with zero extra model calls.
+    assert circles.detail(con, acme["key"])["name"] == "Empresa Acme"
+    assert circles.detail(con, acme["key"])["model_lang"] == "pt"
+    assert circles.detail(con, acme["key"])["other_language"] is False
+    assert circles.detail(con, web3["key"])["name"] == "Comunidade Web3"
+    assert circles.listing(con)["n_other_language"] == 0
+    pid_in_acme = next(m[0] for m in acme["members"] if m[3])
+    assert any(c["name"] == "Empresa Acme" for c in circles.of_person(con, pid_in_acme))
+    with i18n.using("en"):
+        assert any(c["name"] == "Acme Company" for c in circles.of_person(con, pid_in_acme))
+
+    asked.clear()
+    circles.build(con, name_with_model=True)  # PT rebuild reuses `circle_names`: 0 model calls
+    assert asked == []
+    assert circles.detail(con, acme["key"])["name"] == "Empresa Acme"
+    with i18n.using("en"):
+        circles.build(con, name_with_model=True)  # EN rebuild reuses `circle_names`: 0 model calls
+        assert asked == []
+        assert circles.detail(con, acme["key"])["name"] == "Acme Company"
+
     # Data-only circles (no model_name) are never marked other_language.
     con.execute("UPDATE circles SET model_name = NULL, model_lang = NULL")
     con.commit()

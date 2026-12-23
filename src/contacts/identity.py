@@ -13,7 +13,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import db, paths
+from . import db, i18n, paths
+from .i18n import t
 
 _CONFIG_AT_IMPORT = paths.CONFIG
 CONFIG = _CONFIG_AT_IMPORT
@@ -100,12 +101,13 @@ def load_seeds() -> list[str]:
 
     cfg = Path(CONFIG) if CONFIG != _CONFIG_AT_IMPORT else settings.path()
     if not cfg.exists():
-        raise SystemExit(
-            f'Crie {cfg} com seu endereço principal, por exemplo: {{"me": ["voce@exemplo.com"]}}'
-        )
+        raise SystemExit(t(
+            'Crie {cfg} com seu endereço principal, por exemplo: {"me": ["voce@exemplo.com"]}',
+            cfg=cfg,
+        ))
     seeds = [s.strip().lower() for s in json.loads(cfg.read_text()).get("me", [])]
     if not seeds:
-        raise SystemExit(f'{cfg} precisa de pelo menos um endereço em "me"')
+        raise SystemExit(t('{cfg} precisa de pelo menos um endereço em "me"', cfg=cfg))
     return seeds
 
 
@@ -122,7 +124,7 @@ def _find_me(con) -> None:
     # messages are most consistently written by the seed address.
     labels = con.execute("SELECT label, COUNT(*) FROM message_labels GROUP BY label").fetchall()
     kinds = {label: label_kind(label) for label, _ in labels}
-    how = "nome conhecido"
+    how = t("nome conhecido")
     if "sent" not in kinds.values():
         marks = ",".join("?" * len(seeds))
         rows = con.execute(
@@ -137,15 +139,16 @@ def _find_me(con) -> None:
         best = max(rows, key=lambda r: r[2] * (r[2] / r[1]) ** 2, default=None)
         if best and best[2] / best[1] >= 0.5:
             kinds[best[0]] = "sent"
-            how = f"inferido ({100 * best[2] / best[1]:.0f}% das mensagens são do endereço principal)"
+            how = t("inferido ({pct}% das mensagens são do endereço principal)",
+                    pct=f"{100 * best[2] / best[1]:.0f}")
         else:
-            how = "não encontrado"
+            how = t("não encontrado")
     con.execute("DROP TABLE IF EXISTS label_kinds")
     con.execute("CREATE TABLE label_kinds (label TEXT PRIMARY KEY, kind TEXT, n INTEGER)")
     con.executemany(
         "INSERT INTO label_kinds VALUES (?, ?, ?)", [(label, kinds[label], n) for label, n in labels]
     )
-    print(f"Marcador de enviados: {how}")
+    print(t("Marcador de enviados: {how}", how=how))
 
     # Anything that wrote messages sitting in Sent is one of the owner's addresses.
     rows = con.execute(
@@ -702,36 +705,51 @@ def identify() -> None:
     con = db.connect()
     if db.get_meta(con, "ingest_state") not in (None, "done"):
         con.close()
-        raise SystemExit("A indexação do e-mail não terminou: espere `contacts ingest` acabar (ou rode de novo, "
-                         "se ele parou no meio) e depois rode `contacts identify`.")
+        raise SystemExit(t(
+            "A indexação do e-mail não terminou: espere `contacts ingest` acabar (ou rode de novo, "
+            "se ele parou no meio) e depois rode `contacts identify`."
+        ))
     from . import ingest
 
     if ingest.body_new_stale(con):
-        print("Recortando mensagens para as línguas do arquivo...", flush=True)
+        print(t("Recortando mensagens para as línguas do arquivo..."), flush=True)
         n_recut = ingest.recut_bodies(con)
-        print(f"  {n_recut:,} mensagem(ns) atualizada(s).", flush=True)
+        print("  " + t("{n} mensagem(ns) atualizada(s).", n=i18n.fmt_num(n_recut)), flush=True)
     _find_me(con)
     by_source = dict(
         con.execute(f"SELECT me.source, COUNT(*) FROM me WHERE {MINE} GROUP BY me.source")
     )
     n_owner = by_source.get("owner", 0)
-    extra = f", {n_owner} marcado(s) como você" if n_owner else ""
-    print(
-        f"Endereços seus: {by_source.get('seed', 0)} informado(s), "
-        f"{by_source.get('sent', 0)} achado(s) em Enviados, "
-        f"{by_source.get('name', 0)} pelo seu nome{extra}."
-    )
-    print("Calculando direção das mensagens e números por endereço...", flush=True)
+    if n_owner:
+        print(t(
+            "Endereços seus: {seed} informado(s), {sent} achado(s) em Enviados, "
+            "{name} pelo seu nome, {owner} marcado(s) como você.",
+            seed=by_source.get("seed", 0),
+            sent=by_source.get("sent", 0),
+            name=by_source.get("name", 0),
+            owner=n_owner,
+        ))
+    else:
+        print(t(
+            "Endereços seus: {seed} informado(s), {sent} achado(s) em Enviados, {name} pelo seu nome.",
+            seed=by_source.get("seed", 0),
+            sent=by_source.get("sent", 0),
+            name=by_source.get("name", 0),
+        ))
+    print(t("Calculando direção das mensagens e números por endereço..."), flush=True)
     _derive(con)
     from . import text_index
 
     text_index.sync(con)
     pending = con.execute("SELECT COUNT(*) FROM me WHERE confirmed IS NULL").fetchone()[0]
     con.close()
-    print("Pronto.")
+    print(t("Pronto."))
     if pending:
-        print(f"{pending} endereço(s) aguardando sua conferência; os que só têm o seu nome não contam como "
-              f"seus até você confirmar (rode `contacts me --review`).")
+        print(t(
+            "{pending} endereço(s) aguardando sua conferência; os que só têm o seu nome não contam como "
+            "seus até você confirmar (rode `contacts me --review`).",
+            pending=pending,
+        ))
 
 
 def print_me(add: list[str] | None = None, reject: list[str] | None = None, confirm_all: bool = False) -> None:
@@ -749,13 +767,13 @@ def print_me(add: list[str] | None = None, reject: list[str] | None = None, conf
         if confirm_all:
             con.execute("UPDATE me SET confirmed = 1 WHERE confirmed IS NULL")
         con.commit()
-        state = {None: "a conferir", 1: "seu", 0: "não é seu"}
+        state = {None: t("a conferir"), 1: t("seu"), 0: t("não é seu")}
         for email, source, n, confirmed in con.execute(
             "SELECT email, source, n_sent, confirmed FROM me ORDER BY confirmed IS NULL DESC, n_sent DESC"
         ):
-            print(f"{state[confirmed]:>10}  {source:<5} {n or 0:>7,}  {email}")
+            print(f"{state[confirmed]:>10}  {source:<5} {i18n.fmt_num(n or 0):>7}  {email}")
         if add or reject or confirm_all:
-            print("\nAlterado. Rode `contacts identify` para recalcular.")
+            print("\n" + t("Alterado. Rode `contacts identify` para recalcular."))
     finally:
         con.close()
 
@@ -784,11 +802,11 @@ def print_alias_candidates(limit: int = 40) -> None:
     owner's known addresses was a recipient: forgotten aliases of the owner,
     or group addresses (a team, a class). Prints addresses: run it yourself."""
     con = db.connect()
-    print("Endereços que receberam mensagens guardadas na sua caixa sem você estar entre os destinatários.")
-    print("Se algum for seu (apelido, redirecionamento), marque com: contacts me --add ENDERECO\n")
-    print(f"{'recebidas':>9}  {'enviou':>6}  {'anos':<9}  endereço")
+    print(t("Endereços que receberam mensagens guardadas na sua caixa sem você estar entre os destinatários."))
+    print(t("Se algum for seu (apelido, redirecionamento), marque com: contacts me --add ENDERECO") + "\n")
+    print(f"{t('recebidas'):>9}  {t('enviou'):>6}  {t('anos'):<9}  {t('endereço')}")
     for email, n, n_from, first, last in con.execute(_ALIAS_SQL, (limit,)):
-        print(f"{n:>9,}  {n_from:>6,}  {first}-{last}  {email}")
+        print(f"{i18n.fmt_num(n):>9}  {i18n.fmt_num(n_from):>6}  {first}-{last}  {email}")
     con.close()
 
 
@@ -800,43 +818,46 @@ def review(limit: int = 40) -> None:
         "SELECT email, source, n_sent FROM me WHERE confirmed IS NULL ORDER BY n_sent DESC"
     ).fetchall()
     candidates = con.execute(_ALIAS_SQL, (limit,)).fetchall()
-    print("Para cada endereço: s = é meu, n = não é meu, Enter = pular, q = parar.\n")
+    print(t("Para cada endereço: s = é meu, n = não é meu, Enter = pular, q = parar.") + "\n")
     changed = 0
 
     def ask(text: str) -> str:
         try:
-            return input(text + "  [s/n/Enter/q] ").strip().lower()[:1]
+            return input(text + "  " + t("[s/n/Enter/q]") + " ").strip().lower()[:1]
         except EOFError:
             return "q"
 
     stop = False
     if pending:
-        print(f"-- {len(pending)} endereços que o programa acha que são seus --")
+        print(t("-- {n} endereços que o programa acha que são seus --", n=len(pending)))
     for email, source, n_sent in pending:
-        why = "achado em Enviados" if source == "sent" else "tem o seu nome"
-        answer = ask(f"{email}  ({why}, {n_sent or 0:,} mensagens enviadas)")
+        why = t("achado em Enviados") if source == "sent" else t("tem o seu nome")
+        answer = ask(t("{email}  ({why}, {n} mensagens enviadas)",
+                       email=email, why=why, n=i18n.fmt_num(n_sent or 0)))
         if answer == "q":
             stop = True
             break
-        if answer in ("s", "n"):
-            con.execute("UPDATE me SET confirmed = ? WHERE email = ?", (int(answer == "s"), email))
+        if answer in ("s", "y", "n"):
+            con.execute("UPDATE me SET confirmed = ? WHERE email = ?", (int(answer in ("s", "y")), email))
             changed += 1
     if not stop and candidates:
-        print("\n-- endereços que receberam mensagens da sua caixa sem você nos destinatários --")
-        print("   (responda s só se o endereço for SEU; de outra pessoa ou de grupo, n ou Enter)")
+        print("\n" + t("-- endereços que receberam mensagens da sua caixa sem você nos destinatários --"))
+        print("   " + t("(responda s só se o endereço for SEU; de outra pessoa ou de grupo, n ou Enter)"))
     for email, n, n_from, first, last in ([] if stop else candidates):
-        answer = ask(f"{email}  ({n:,} recebidas, {n_from:,} enviadas, {first}-{last})")
+        answer = ask(t("{email}  ({received} recebidas, {sent} enviadas, {first}-{last})",
+                       email=email, received=i18n.fmt_num(n), sent=i18n.fmt_num(n_from),
+                       first=first, last=last))
         if answer == "q":
             break
-        if answer == "s":
+        if answer in ("s", "y"):
             con.execute("INSERT INTO me(email, source, confirmed) VALUES (?, 'seed', 1)", (email,))
             changed += 1
     con.commit()
     con.close()
     if not changed:
-        print("\nNada alterado.")
+        print("\n" + t("Nada alterado."))
         return
-    print(f"\n{changed} resposta(s) gravada(s). Recalculando...")
+    print("\n" + t("{changed} resposta(s) gravada(s). Recalculando...", changed=changed))
     from .people import build_people
 
     identify()

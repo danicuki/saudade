@@ -599,8 +599,9 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 .story { font-family: var(--font-serif); font-size: 15.5px; line-height: 1.65; color: var(--text); max-width: 68ch; text-wrap: pretty; }
 .story-meta { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .story-empty .card-head { margin-bottom: 0; }
-#story-status:empty { display: none; }
-#story-status:not(:empty) { margin-top: 10px; }
+#story-status:empty, .lang-rewrite-status:empty { display: none; }
+#story-status:not(:empty), .lang-rewrite-status:not(:empty) { margin-top: 10px; }
+.lang-rewrite-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
 .placeholder { color: var(--muted); font-style: italic; }
 
 .chart-wrap { position: relative; }
