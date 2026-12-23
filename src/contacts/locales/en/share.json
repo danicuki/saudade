@@ -366,7 +366,7 @@
   "buscando no arquivo…": "searching the archive…",
   "o modelo está lendo os trechos…": "the model is reading the passages…",
   "conferindo as citações…": "checking the citations…",
-  "O índice de busca ainda não foi montado. Rode <code>contacts memoria indexar</code> no terminal; até lá, só as perguntas de contagem e datas funcionam.": "The search index has not been built yet. Run <code>contacts memoria indexar</code> in the terminal; until then, only count and date questions work.",
+  "O índice de busca ainda não foi montado. Rode <code>contacts memoria indexar</code> no terminal; até lá, só as perguntas de contagem e datas funcionam.": "The search index has not been built yet. Run <code>contacts memory index</code> in the terminal; until then, only count and date questions work.",
   "{n} trecho indexado em {date}|{n} trechos indexados em {date}": {
     "one": "{n} passage indexed on {date}",
     "other": "{n} passages indexed on {date}"

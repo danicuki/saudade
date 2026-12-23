@@ -393,3 +393,25 @@ def test_terminal_commands_speak_english_end_to_end(tmp_path, monkeypatch, capsy
     assert "No comments. Use the Feedback button" in out
     for pt_only in ("RESUMO GERAL", "E-MAILS PESSOAIS", "por motivo:", "Nenhum comentário"):
         assert pt_only not in out
+
+
+def test_option_abbreviations_are_rejected_and_full_flags_work():
+    """Bilingual option aliases (--limit/--limite, --model/--modelo) make prefix
+    abbreviations like --lim and --mod ambiguous; require full option names."""
+    for bad in (
+        ["story", "--lim", "5"],
+        ["story", "--mod", "gemma"],
+        ["memoria", "indexar", "--lim", "5"],
+        ["memory", "ask", "who", "--mod", "gemma"],
+        ["--lan", "en", "stats"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli.parse_args(bad)
+        assert exc.value.code == 2, bad
+
+    assert cli.parse_args(["story", "--limit", "5"]).limit == 5
+    assert cli.parse_args(["story", "--model", "gemma"]).model == "gemma"
+    assert cli.parse_args(["memory", "index", "--limit", "5"]).limite == 5
+    assert cli.parse_args(["memory", "index", "--limite", "5"]).limite == 5
+    assert cli.parse_args(["memory", "ask", "who", "--model", "gemma"]).modelo == "gemma"
+    assert cli.parse_args(["memory", "ask", "who", "--modelo", "gemma"]).modelo == "gemma"

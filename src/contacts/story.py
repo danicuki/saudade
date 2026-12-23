@@ -184,6 +184,29 @@ DOUBT = re.compile(r"não está claro|não (?:há|existe)|não se sabe|não (?:�
 # "you congratulated her when she got married" is not misread as "you married her".
 _PAIR_EN = r"\b(?:you two|you both|the two of you|both of you|you and (?:she|he|they|her|him))\b[^.;!?]{0,60}?\b"
 _YOU_EN = r"\byou(?:\s+and\s+[a-zà-öø-ÿ]{2,20})?\s+(?:(?:once|also|briefly|later|previously|formerly|eventually|still|have|had)\s+){0,2}"
+_EN_DET = r"(?:(?:the|a|an|that|this|their|our|your|his|her|its|several|many|various|multiple|joint|same)\s+)?"
+_BUSINESS_PARTNER_AFTER_EN = (
+    r"\s+(?:"
+    r"at\s+(?:work\b|" + _EN_DET + r"(?:firm|law\s+firm|company|office|agency|studio|practice|clinic|"
+    r"lab|laboratory|fund|bank|consultancy|consulting\s+firm|startup|venture|business|shop|store|"
+    r"enterprise|organi[sz]ation|corporation|group|bureau|chambers|partnership|desk|branch|department)\b|"
+    r"[\w&.'-]{2,30}\s+(?:labs?|firm|law|llc|inc|ltd|corp|co|company|group|partners|associates|"
+    r"consulting|consultancy|studio|agency|ventures|capital|fund|bank|clinic|technologies|tech|"
+    r"systems|solutions|media|press|design|works)\b)"
+    r"|in\s+(?:business|law|consulting|finance|research|trade|commerce|investments?|real\s+estate|"
+    r"architecture|medicine|" + _EN_DET + r"(?:firm|law\s+firm|company|business(?:es)?|ventures?|"
+    r"startups?|office|agency|studio|practice|clinic|lab|laboratory|fund|consultancy|shop|store|"
+    r"enterprise|projects?|deals?|cases?|stud(?:y|ies)|work|research|initiatives?|operations?|"
+    r"partnerships?|engagements?|matters?|transactions?))\b"
+    r"|on\s+" + _EN_DET + r"(?:projects?|deals?|cases?|papers?|stud(?:y|ies)|accounts?|pitch(?:es)?|"
+    r"grants?|bids?|engagements?|matters?|assignments?|initiatives?|campaigns?|books?|articles?|"
+    r"reports?|contracts?|products?|transactions?|ventures?|board|committee|team)\b"
+    r"|for\s+" + _EN_DET + r"(?:projects?|deals?|cases?|pitch(?:es)?|ventures?|campaigns?|clients?|"
+    r"accounts?|events?|launch(?:es)?|assignments?|engagements?|bids?|contracts?|markets?|regions?)\b"
+    r"|from\s+(?:work\b|" + _EN_DET + r"(?:firm|law\s+firm|company|office|agency|studio|practice|"
+    r"lab|laboratory|consultancy|startup|venture|business|project)\b)"
+    r")"
+)
 _CLAIMS_EN = {
     "familia": (
         "father|dad|mother|mom|mum|parent|parents|sister|sisters|brother|brothers|sibling|siblings|"
@@ -204,14 +227,17 @@ _CLAIMS_EN = {
     ),
     "romance": (
         "girlfriend|boyfriend|wife|husband|spouse|fianc[eé]e?|romantic partner|life partner|"
-        "domestic partner|significant other|lover|partner",
+        "domestic partner|significant other|lover|"
+        r"(?:(?:longtime|long-term)\s+)?partner\b(?!" + _BUSINESS_PARTNER_AFTER_EN + r")",
         re.compile(
             _PAIR_EN + r"(?:dated|dating|were dating|were together romantically|got married|were married|"
             r"are married|married|got engaged|engaged to be married|were a couple|are a couple|"
+            r"(?:romantic|life|domestic) partners|"
             r"romantic relationship|romantic involvement|had an affair|affair|fell in love|"
             r"romantically involved)\b"
             r"|" + _YOU_EN + r"(?:dated|were dating|been dating|got married|were married|are married|been married|"
             r"got engaged|were engaged to be married|were a couple|are a couple|been a couple|"
+            r"(?:were|are|been)\s+(?:romantic|life|domestic) partners|"
             r"had an affair|had a romantic relationship|were romantically involved|fell in love)\b"
             r"|\b(?:dated|married|engaged to|married to|(?:in|had) a romantic relationship with|"
             r"had an affair with|fell in love with|romantically involved with)\s+you\b"

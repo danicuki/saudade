@@ -979,3 +979,21 @@ def test_terminal_prints_and_exits_go_through_t():
             continue
         problems.extend(untranslated_terminal_calls_in(file.read_text(), str(file.relative_to(ROOT))))
     assert not problems, "\n".join(problems)
+
+
+def test_english_catalogs_quote_english_cli_commands():
+    """English translations never quote Portuguese CLI command names."""
+    from contacts import cli
+
+    pt_subcommands = "|".join(
+        re.escape(" ".join(path)) for path in sorted(cli.COMMAND_ALIASES, key=len, reverse=True)
+    )
+    pattern = re.compile(rf"\bcontacts\s+(?:{pt_subcommands})\b")
+    leaks = []
+    for path in sorted((i18n.LOCALES / "en").glob("*.json")):
+        for key, value in json.loads(path.read_text(encoding="utf-8")).items():
+            texts = value.values() if isinstance(value, dict) else (value,)
+            for text in texts:
+                if pattern.search(text):
+                    leaks.append(f"{path.name}: {key!r} -> {text!r}")
+    assert not leaks, "\n".join(leaks)

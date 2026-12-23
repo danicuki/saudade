@@ -91,7 +91,7 @@
   "Não há mensagens de texto com {name} no arquivo — apenas {calls} (por {channel}).": "There are no text messages with {name} in your archive — only {calls} (by {channel}).",
   "Não encontrei nada no seu arquivo que responda a isso.": "I found nothing in your archive that answers this.",
   "Não encontrei uma mensagem que sustente uma resposta.": "I found no message that supports an answer.",
-  "O índice de busca ainda não foi montado: rode `contacts memoria indexar`.": "The search index is not built yet: run `contacts memoria indexar`.",
+  "O índice de busca ainda não foi montado: rode `contacts memoria indexar`.": "The search index is not built yet: run `contacts memory index`.",
   "Entendi “{said}” como {name}{others}.": "I took “{said}” to be {name}{others}.",
   "(há mais {n} com esse nome)|(há mais {n} com esse nome)": {
     "one": "(there is {n} more with that name)",
@@ -266,7 +266,7 @@
   "a última pessoa a quem você escreveu": "the last person you wrote to",
   "(ligações, {channel})": "(calls, {channel})",
   "(ligações)": "(calls)",
-  "Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.": "Circles have not been built yet: run `contacts circulos` and ask again.",
+  "Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.": "Circles have not been built yet: run `contacts circles` and ask again.",
   "{total} (você fez {sent}, recebeu {received})": "{total} (you made {sent}, received {received})",
   "fez {received} para você (você fez {sent})": "made {received} to you (you made {sent})",
   "você fez {sent} (recebeu {received})": "you made {sent} (received {received})",

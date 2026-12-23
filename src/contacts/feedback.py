@@ -310,7 +310,7 @@ def run(args) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(prog="python -m contacts.feedback")
+    parser = argparse.ArgumentParser(prog="python -m contacts.feedback", allow_abbrev=False)
     register(parser.add_subparsers(dest="cmd"))
     argv = sys.argv[1:]
     args = parser.parse_args(argv if argv[:1] == ["feedback"] else ["feedback", *argv])

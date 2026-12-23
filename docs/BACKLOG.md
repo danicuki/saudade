@@ -65,13 +65,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
   `topics.other_language_count` and `circles.model_lang` exist, while `circles.js` and
   `map.js` still need the badge. Switching pt↔en currently re-requests every circle name
   because only one name is stored per circle; store one name per language, like topics.
-- **CLI commands quoted in English UI strings:** `home.json` and `share.json` still mention
-  `contacts atualizar` and `contacts memoria indexar`; update those English translations to
-  `contacts update` and `contacts memory index`.
-- **CLI option abbreviations:** `--lim` and `--mod` became ambiguous once bilingual option
-  aliases (`--limit`/`--limite`, `--model`/`--modelo`) were added; require full flag names.
-- **English story safety filter:** `"partner"` triggers the romance claim check on business
-  phrases like `"your partner at the firm"`.
 
 ### Wave 4
 
