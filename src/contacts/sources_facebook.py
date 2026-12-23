@@ -711,6 +711,10 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
         n_email += any(k == "email" for k, *_ in found)
     db.set_meta(con, "imported_at:facebook", int(time.time()))
     con.commit()
+    from . import sources as _sources, text_index
+
+    if not _sources._IN_IMPORT_ALL:
+        text_index.sync_if_present(con, chat=True, email=False)
 
     n_people = sum(1 for i in ids.values() if i is not None)
     calls = sum(1 for r in rows if r[4] == "call")
@@ -776,6 +780,9 @@ def register(sub) -> list[str]:
 
 def run(args) -> None:
     if args.cmd == "facebook":
+        from . import text_index
+
         con = db.connect()
         import_facebook(con)
+        text_index.sync(con, chat=True, email=False)
         con.close()

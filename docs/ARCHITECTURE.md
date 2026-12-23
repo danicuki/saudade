@@ -468,15 +468,27 @@ comments; `contacts feedback --stats` and **Review** > **Quality** show aggregat
 Screens: **Home**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
 **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
-**Messages** (`#/mensagens`, `web/messages_api.py`): read-only conversation browser across
-personal email and all messenger archives (`whatsapp`, `signal`, `telegram`, `facebook`,
-`linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
+**Messages** (`#/mensagens`, `web/messages_api.py`, `text_index.py`): read-only conversation
+browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
+`facebook`, `linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
 returns paginated conversations (up to 100 per page, ordered by the latest message matching the
 filters) alongside per-source message counts (`facets`) computed with all non-source filters
 applied. Personal email threads group by `gm_thrid` (falling back to normalized subject) using
 the personal-mail criteria (`is_spam = 0`, `is_bulk = 0`, `is_draft = 0`; inbound to the user,
 or sent by the user to at most 5 recipients), and text queries search `subject` and `body_new`
-only (never raw quoted `body`). `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
+only (never raw quoted `body`). Text search uses an in-database FTS5 trigram index
+(`chat_text_fts` over `chat_messages.text` and `email_text_fts` over personal
+`messages.subject`/`body_new`, with `trigram remove_diacritics 1`, `content=''`, and
+`contentless_delete=1` on SQLite ≥ 3.45), preserving substring and phrase matching while
+ignoring case and diacritics (`"joao"` matches `"João"` and vice versa) across search,
+snippets, and browser highlights; user queries are quoted as literal phrases so quotes, `*`,
+`-`, `AND`, and `:` never trigger FTS syntax. Lightweight triggers on `chat_messages`,
+`messages`, and `message_flags` log modified row IDs into `text_index_dirty`, and
+`text_index.sync` updates the index incrementally after imports, `identify`, `recut_bodies`,
+relay deliveries, and `contacts update` (building in chunked transactions so the write lock is
+released every few tens of thousands of rows). Queries under 3 folded characters — or any run
+where the index is absent, mid-build, dirty, or unsupported by SQLite — fall back transparently
+to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
 returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
 cursors, active months, and in-thread search match positions; message text is rendered in the
 browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters

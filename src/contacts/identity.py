@@ -306,6 +306,9 @@ def _derive(con) -> None:
         db.set_meta(con, "identified_at", ingested)
     db.analyze(con)   # message_flags is new: without statistics the people rebuild crawls
     con.commit()
+    from . import text_index
+
+    text_index.sync_if_present(con, chat=False, email=True)
 
 
 _DERIVED_SCHEMA = """
@@ -682,6 +685,9 @@ def identify_incremental(
             if ingested is not None:
                 db.set_meta(con, "identified_at", ingested)
             con.commit()
+            from . import text_index
+
+            text_index.sync_if_present(con, chat=False, email=True)
         except BaseException:
             con.rollback()
             raise
@@ -717,6 +723,9 @@ def identify() -> None:
     )
     print("Calculando direção das mensagens e números por endereço...", flush=True)
     _derive(con)
+    from . import text_index
+
+    text_index.sync(con)
     pending = con.execute("SELECT COUNT(*) FROM me WHERE confirmed IS NULL").fetchone()[0]
     con.close()
     print("Pronto.")

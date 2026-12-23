@@ -502,6 +502,10 @@ def import_icq(con) -> bool | None:
                     rows)
     db.set_meta(con, "imported_at:icq", int(time.time()))
     con.commit()
+    from . import sources as _sources, text_index
+
+    if not _sources._IN_IMPORT_ALL:
+        text_index.sync_if_present(con, chat=True, email=False)
     mine_n = sum(m.from_me for m in messages)
     print(f"ICQ: {len(databases):,} bancos ({counts['seus']:,} seus, {counts['de outras pessoas']:,} de outras pessoas), "
           f"{len(contacts):,} contatos ({sum(1 for c in contacts.values() if c.get('emails')):,} com e-mail), "

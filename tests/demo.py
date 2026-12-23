@@ -1045,6 +1045,8 @@ def write_optional(con, people: list[dict], index: dict, rnd: random.Random) -> 
         _write_demo_photos(con, m, now)
         filled.append("photos")
     con.commit()
+    if (m := module("text_index")) and hasattr(m, "sync"):
+        m.sync(con)
     return filled
 
 

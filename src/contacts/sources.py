@@ -47,11 +47,18 @@ def _email(value: str) -> str | None:
     return value if at and local and "." in domain and " " not in value else None
 
 
+_IN_IMPORT_ALL = False
+
+
 def _done(con, origin: str) -> bool:
     """Stamp and commit a rebuilt source: Sources shows the date, and it must not move
     when an import kept the old rows (no file, no key, a zip that does not open)."""
     db.set_meta(con, f"imported_at:{origin}", int(time.time()))
     con.commit()
+    if origin != "agenda" and not _IN_IMPORT_ALL:
+        from . import text_index
+
+        text_index.sync_if_present(con, chat=True, email=False)
     return True
 
 
@@ -1051,25 +1058,32 @@ SOURCE_NAMES = {"agenda": "Agenda", "signal": "Signal", "whatsapp": "WhatsApp", 
 def import_all() -> None:
     """Every source in turn. One that fails (a corrupt export, a zip still copying) keeps
     what it had and does not stop the others; `contacts import` then exits with an error."""
+    global _IN_IMPORT_ALL
     from .sources_facebook import import_facebook
     from .sources_icq import import_icq
     from .sources_twitter import import_twitter
 
     con = db.connect()
     failed = []
-    for origin, importer in (("agenda", import_agenda), ("signal", import_signal), ("whatsapp", import_whatsapp),
-                             ("linkedin", import_linkedin), ("telegram", import_telegram),
-                             ("facebook", import_facebook), ("twitter", import_twitter), ("icq", import_icq)):
-        try:
-            importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
-        except Exception as exc:
-            con.rollback()  # whatever it had started: its previous rows stay
-            # the error type only: a parse error's message can quote names or text from the export
-            print(f"{SOURCE_NAMES[origin]}: falhou ({type(exc).__name__}); mantendo o que já foi importado")
-            failed.append(origin)
+    _IN_IMPORT_ALL = True
+    try:
+        for origin, importer in (("agenda", import_agenda), ("signal", import_signal), ("whatsapp", import_whatsapp),
+                                 ("linkedin", import_linkedin), ("telegram", import_telegram),
+                                 ("facebook", import_facebook), ("twitter", import_twitter), ("icq", import_icq)):
+            try:
+                importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
+            except Exception as exc:
+                con.rollback()  # whatever it had started: its previous rows stay
+                # the error type only: a parse error's message can quote names or text from the export
+                print(f"{SOURCE_NAMES[origin]}: falhou ({type(exc).__name__}); mantendo o que já foi importado")
+                failed.append(origin)
+    finally:
+        _IN_IMPORT_ALL = False
+    from . import text_index
     from .photos import import_photos
 
     import_photos(con, SOURCES)  # people's photos, from the sources just read
+    text_index.sync(con)
     con.close()
     if failed:
         raise SystemExit(f"Importação: {len(failed)} fonte(s) falharam: {', '.join(failed)}")

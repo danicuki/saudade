@@ -389,6 +389,108 @@ def test_text_search_escapes_wildcards_and_skips_raw_quoted_email_body(msg_con):
     assert raw_only["facets"]["email"] == 0
 
 
+def test_fts5_parity_diacritics_snippets_and_plain_text_metacharacters(msg_con):
+    from contacts import text_index
+
+    con, _ = msg_con
+    # Snapshot results before building FTS5 to verify everything previously found is still found
+    pre_queries = ["disquete", "100%", "999%", "são paulo", "isquet", "parte 12 (100%", "viagem", "oi"]
+    before = {q: messages_api.list_threads(con, q=q) for q in pre_queries}
+
+    info = text_index.sync(con)
+    assert info["supported"] is True
+    assert text_index.chat_ready(con) and text_index.email_ready(con)
+
+    for q in pre_queries:
+        after = messages_api.list_threads(con, q=q)
+        assert [t["id"] for t in after["threads"]] == [t["id"] for t in before[q]["threads"]], q
+        assert after["facets"] == before[q]["facets"], q
+    assert messages_api.list_threads(con, q="palavra_apenas_no_body_cru_citado")["total"] == 0
+
+    # Diacritic- and case-insensitive search in both directions ("sao paulo" <-> "São Paulo", "joao" <-> "João")
+    con.execute(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (304, 20, ?, 3, 0, 'text', ?, 0, 0)",
+        (
+            utc_ts(2026, 5, 2, 10),
+            "Texto longo de abertura " + ("bla " * 30) + "encontrei o João na estação central ontem à tarde.",
+        ),
+    )
+    con.execute(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (403, 30, ?, 7, 0, 'text', 'Avisei o joao sobre a reuniao.', 0, 0)",
+        (utc_ts(2026, 5, 3, 11),),
+    )
+    con.commit()
+    text_index.sync(con)
+
+    for variant in ("joao", "João", "JOÃO", "JOAO"):
+        found = messages_api.list_threads(con, q=variant)
+        assert [t["id"] for t in found["threads"]] == ["chat:30", "chat:20"], variant
+        # Snippet on chat:20 centers around "João" even when queried as unaccented "joao"
+        wa_snip = found["threads"][1]["snippet"]
+        assert "João" in wa_snip and wa_snip.startswith("…"), (variant, wa_snip)
+
+    for sp_q in ("sao paulo", "São Paulo", "SAO PAULO"):
+        sp = messages_api.list_threads(con, q=sp_q)
+        assert [t["id"] for t in sp["threads"]] == ["chat:20"]
+
+    for lab_q in ("reuniao no laboratorio", "REUNIÃO NO LABORATÓRIO"):
+        lab = messages_api.list_threads(con, q=lab_q)
+        assert [t["id"] for t in lab["threads"]] == ["chat:40"]
+
+    # Opening a chat or email thread with unaccented `q` finds and focuses accented matches
+    th_wa = messages_api.get_thread(con, "chat:20", q="estacao")
+    assert [m["id"] for m in th_wa["matches"]] == [304]
+    assert th_wa["focus_id"] == 304
+
+    con.execute("UPDATE messages SET subject = 'Café com João', body_new = 'Reunião em São José' WHERE id = 10")
+    con.commit()
+    text_index.sync(con)
+    em_list = messages_api.list_threads(con, q="sao jose", fonte="email")
+    assert [t["id"] for t in em_list["threads"]] == ["email:gm_clara_1"]
+    assert "São José" in em_list["threads"][0]["snippet"]
+    em_open = messages_api.get_thread(con, "email:gm_clara_1", q="joao")
+    assert [m["id"] for m in em_open["matches"]] == [10]
+    assert em_open["focus_id"] == 10
+
+    # User queries with quotes, *, -, AND, OR, NOT, NEAR, :, parentheses, backslashes never error or become syntax
+    con.execute(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (404, 30, ?, None, 1, 'text', ?, 0, 0)".replace("None", "NULL"),
+        (utc_ts(2026, 5, 4, 12), 'Nota "urgente": foo:bar - item* AND NOT (teste) C:\\dados\\joao'),
+    )
+    con.commit()
+    text_index.sync(con)
+
+    for tricky in (
+        '"urgente"',
+        '"""',
+        "*",
+        "***",
+        "-",
+        "- item*",
+        "AND",
+        "AND NOT (teste)",
+        "NEAR(a b, 5)",
+        "text:disquete",
+        "subject:artigo",
+        "foo:bar",
+        "C:\\dados\\joao",
+        "(a OR b) - c:d*",
+    ):
+        res = messages_api.list_threads(con, q=tricky)
+        assert isinstance(res["total"], int)
+    assert messages_api.list_threads(con, q='"urgente"')["total"] == 1
+    assert messages_api.list_threads(con, q="foo:bar - item*")["total"] == 1
+    assert messages_api.list_threads(con, q="text:disquete")["total"] == 0  # literal, not FTS column filter!
+    assert messages_api.list_threads(con, q="C:\\dados\\joao")["total"] == 1
+
+    # Queries < 3 folded letters fall back cleanly to LIKE without error
+    short = messages_api.list_threads(con, q="oi")
+    assert short["total"] >= 1
+
+
 def test_open_thread_cursors_months_search_matches_and_email_details(msg_con):
     con, _ = msg_con
     # 1. Default open on 140-message ICQ thread with limit=50 loads latest 50 in chronological order
