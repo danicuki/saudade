@@ -133,14 +133,14 @@ export async function render(el) {
             const code = msgFilter(s);
             return html`<tr>
             <td>${code
-              ? html`<a class="src-name src-link" href="#/mensagens?fonte=${code}"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</a>`
+              ? html`<a class="src-name src-link" href="#/messages?source=${code}"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</a>`
               : html`<span class="src-name"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</span>`}</td>
             <td class="src-age" title="${s.imported_at ? date(s.imported_at) : ""}">
               <span class="num">${renderMsg(s.age_label) || "–"}</span>
               ${s.imported_at ? html`<span class="muted small src-date">${date(s.imported_at)}</span>` : ""}
             </td>
             <td class="n">${s.messages
-              ? (code ? html`<a class="src-num-link" href="#/mensagens?fonte=${code}">${num(s.messages)}</a>` : num(s.messages))
+              ? (code ? html`<a class="src-num-link" href="#/messages?source=${code}">${num(s.messages)}</a>` : num(s.messages))
               : s.social_events ? html`<span title="${t("sinais: curtidas, comentários, amizades")}">${tn(s.social_events, "{n} sinal", "{n} sinais")}</span>` : "–"}</td>
             <td class="n">${s.threads ? num(s.threads) : "–"}</td>
             <td class="n">${s.groups ? num(s.groups) : "–"}</td>

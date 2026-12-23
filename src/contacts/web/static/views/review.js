@@ -118,11 +118,11 @@ function setWaiting(root, n) {
   if (bar && n != null && !bar.querySelector("#apply-decisions").disabled) bar.outerHTML = applyBar(n).toString();
 }
 
-async function matches(body, query = {}) {
-  const par = hashQuery().get("par") || "";
-  let data = await api.get("/api/review/matches", { limit: 40, ...(par ? { par } : {}) });
+async function matches(body) {
+  const par = hashQuery().get("pair") || "";
+  let data = await api.get("/api/review/matches", { limit: 40, ...(par ? { pair: par } : {}) });
   if (data.available === false) return mount(body, unavailable(t("A revisão de duplicatas")));
-  const asked = hashQuery().get("modo") || query.modo;   // #/revisar/duplicatas?modo=lote opens a mode
+  const asked = hashQuery().get("mode");   // #/review/duplicates?mode=batch opens a mode
   let mode = ["estrelas", "homonimos", "lote"].includes(asked) ? asked : "pares";
   let i = 0, done = 0;
   let busy = false;  // a decision is being saved: no second decision on the same pair, no skipping ahead
@@ -852,8 +852,8 @@ function relationCard(it, choices) {
 }
 
 async function relations(body) {
-  const [queue, logic] = await Promise.all([api.get("/api/review/relacoes", { limit: 30 }),
-    api.get("/api/relacoes/deducoes", { limit: 40 }).catch(() => ({ available: false, items: [], conflicts: [] }))]);
+  const [queue, logic] = await Promise.all([api.get("/api/review/relations", { limit: 30 }),
+    api.get("/api/relations/deductions", { limit: 40 }).catch(() => ({ available: false, items: [], conflicts: [] }))]);
   if (queue.available === false) return mount(body, unavailable(t("A revisão de relações entre pessoas")));
   const choices = queue.choices;
   const byPair = {};
@@ -883,7 +883,7 @@ async function relations(body) {
   const answer = async (key, relation, previous, undoing = false) => {
     const it = byPair[key];
     const r = it.a.me ? await api.post(`/api/person/${it.b.uid}/parentesco`, { kind: relation })
-      : await api.post("/api/relacoes", { a: it.a.uid, b: it.b.uid, relation });
+      : await api.post("/api/relations", { a: it.a.uid, b: it.b.uid, relation });
     const now = it.a.me ? r.kin : r.relation;
     const blank = { band: null, relation: null, label: null, p: null, reason: null, source: null, conflict: null, ask_kin: false };
     Object.assign(it, blank, now || {});
@@ -900,7 +900,7 @@ async function relations(body) {
     if (go) {
       go.disabled = true;
       try {
-        Object.assign(logic, await api.post("/api/relacoes/deduzir", {}));
+        Object.assign(logic, await api.post("/api/relations/deduce", {}));
         toast(logic.found ? tn(logic.found, "{n} parentesco deduzido", "{n} parentescos deduzidos") : t("Nada novo a deduzir"));
         draw();
       } catch (err) { go.disabled = false; toast(err.message, "bad"); }
@@ -1021,28 +1021,28 @@ async function roles(body) {
   });
 }
 
-export async function render(el, [tab], query = {}) {
-  tab = tab || "duplicatas";
+export async function render(el, [tab]) {
+  tab = tab || "duplicates";
   const counts = await api.get("/api/review/counts");
   const pending = counts.matches;
   const uncertain = counts.roles;
   const joined = counts.merged;  // null: the module that lists weak merges is not there
   setBadge("review", (pending || 0) + uncertain);
   // The relations tab only where the server has them (an older server answers 404).
-  const related = await api.get("/api/review/relacoes", { limit: 1 }).then((r) => (r.available === false ? null : r.total))
+  const related = await api.get("/api/review/relations", { limit: 1 }).then((r) => (r.available === false ? null : r.total))
     .catch(() => null);
   mount(el, html`<div class="page">
     <div class="page-head"><div><h1>${t("Revisar")}</h1><p class="sub">${tHtml("Decisões que só você pode tomar. Cada uma fica guardada na hora e sobrevive a qualquer reprocessamento; as de identidade passam a valer quando você as aplica (<b>Aplicar minhas decisões agora</b>).")}</p></div></div>
     <nav class="tabs">
-      <a href="#/revisar/duplicatas" class="${tab === "duplicatas" ? "active" : ""}">${t("Mesma pessoa?")}${pending != null ? html`<span class="count">${num(pending)}</span>` : ""}</a>
-      <a href="#/revisar/papeis" class="${tab === "papeis" ? "active" : ""}">${t("Papéis incertos")}${uncertain != null ? html`<span class="count">${num(uncertain)}</span>` : ""}</a>
-      ${joined != null || tab === "juncoes" ? html`<a href="#/revisar/juncoes" class="${tab === "juncoes" ? "active" : ""}">${t("O sistema juntou")}${joined != null ? html`<span class="count">${num(joined)}</span>` : ""}</a>` : ""}
-      ${related != null || tab === "relacoes" ? html`<a href="#/revisar/relacoes" class="${tab === "relacoes" ? "active" : ""}">${t("Relações")}${related != null ? html`<span class="count">${num(related)}</span>` : ""}</a>` : ""}
-      <a href="#/revisar/qualidade" class="${tab === "qualidade" ? "active" : ""}">${t("Qualidade")}</a>
+      <a href="#/review/duplicates" class="${tab === "duplicates" ? "active" : ""}">${t("Mesma pessoa?")}${pending != null ? html`<span class="count">${num(pending)}</span>` : ""}</a>
+      <a href="#/review/roles" class="${tab === "roles" ? "active" : ""}">${t("Papéis incertos")}${uncertain != null ? html`<span class="count">${num(uncertain)}</span>` : ""}</a>
+      ${joined != null || tab === "merged" ? html`<a href="#/review/merged" class="${tab === "merged" ? "active" : ""}">${t("O sistema juntou")}${joined != null ? html`<span class="count">${num(joined)}</span>` : ""}</a>` : ""}
+      ${related != null || tab === "relations" ? html`<a href="#/review/relations" class="${tab === "relations" ? "active" : ""}">${t("Relações")}${related != null ? html`<span class="count">${num(related)}</span>` : ""}</a>` : ""}
+      <a href="#/review/quality" class="${tab === "quality" ? "active" : ""}">${t("Qualidade")}</a>
     </nav>
     <div id="body"><div class="loading">${t("Carregando…")}</div></div>
   </div>`);
   const body = $("#body", el);
-  return tab === "papeis" ? roles(body) : tab === "juncoes" ? merged(body, joined) : tab === "qualidade" ? quality(body)
-    : tab === "relacoes" ? relations(body) : matches(body, query);
+  return tab === "roles" ? roles(body) : tab === "merged" ? merged(body, joined) : tab === "quality" ? quality(body)
+    : tab === "relations" ? relations(body) : matches(body);
 }

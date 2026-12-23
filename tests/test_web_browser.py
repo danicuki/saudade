@@ -76,11 +76,42 @@ def click(browser, selector):
     browser.run(f"document.querySelector({json.dumps(selector)}).click()")
 
 
+def test_addresses_are_in_english_and_the_old_ones_still_open(app):
+    browser, _, _ = app
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    show(browser, "#/people?circle=close&dir=asc", "document.querySelector('[data-circle=\"proximos\"].on')")
+    old_and_new = {
+        "#/revisar/qualidade": "#/review/quality",
+        "#/revisar/duplicatas?modo=lote": "#/review/duplicates?mode=batch",
+        "#/pessoas?circle=proximos&role=sem_papel": "#/people?circle=close&role=none",
+        f"#/pessoa/{uid}": f"#/p/{uid}",
+        f"#/mensagens?fonte=icq&pessoa={uid}&de=2003&ate=2004&dir=enviadas&grupos=so&conversa=chat:1":
+            f"#/messages?source=icq&person={uid}&from=2003&to=2004&dir=sent&groups=only&thread=chat%3A1",
+        "#/novidades?periodo=7d": "#/news?period=7d",
+        "#/divulgar/nova?tipo=reconectar": "#/outreach/new?kind=reconnect",
+        "#/preferencias": "#/preferences",
+    }
+    module = "import('/static/links.js')"
+    for old, new in old_and_new.items():
+        assert browser.run(f"{module}.then(m => m.currentLink({json.dumps(old)}))") == new
+        assert browser.run(f"{module}.then(m => m.currentLink({json.dumps(new)}))") == new   # today's address is left alone
+    # Followed for real: the address changes in place, and the screen reads the filter it carried.
+    for old, new, ready in (
+        ("#/revisar/qualidade", "#/review/quality", "document.querySelector('.tabs a.active[href=\"#/review/quality\"]')"),
+        ("#/pessoas?circle=passado", "#/people?circle=past", "document.querySelector('[data-circle=\"passado\"].on')"),
+        ("#/divulgar/nova?tipo=reconectar", "#/outreach/new?kind=reconnect", "document.querySelector('select[name=kind]')?.value === 'reconectar'"),
+    ):
+        steps = browser.run("history.length")
+        show(browser, old, ready)
+        assert browser.run("location.hash") == new
+        assert browser.run("history.length") <= steps + 1
+
+
 def test_every_screen_renders(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
-    for hash_ in ("#/", "#/novidades", "#/pessoas", f"#/p/{uid}", "#/mensagens", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
-                  "#/revisar/juncoes", "#/divulgar", "#/fontes", "#/preferencias", "#/pessoas?q=%2B55", "#/lacos", "#/listas"):
+    for hash_ in ("#/", "#/news", "#/people", f"#/p/{uid}", "#/messages", "#/map", "#/review/duplicates", "#/review/roles",
+                  "#/review/merged", "#/outreach", "#/sources", "#/preferences", "#/people?q=%2B55", "#/ties", "#/lists"):
         show(browser, hash_, "document.querySelector('#view .page, #view .empty')")
         assert not browser.run("!!document.querySelector('.error-box')"), hash_
     assert browser.run("window.__errors") == []
@@ -131,7 +162,7 @@ def test_unsaved_note_survives_role_clicks_saves_and_toggles(app):
     assert (api(browser, f"/api/person/{uid}")["web"]["owner_said"] or {}).get("note", "") == saved  # nothing saved by itself
     click(browser, "#save-note")
     browser.wait(f"fetch('/api/person/{uid}').then(r => r.json()).then(d => d.web.owner_said.note === {json.dumps(typed)})")
-    show(browser, "#/pessoas", "document.querySelector('#q')")
+    show(browser, "#/people", "document.querySelector('#q')")
     show(browser, f"#/p/{uid}", "document.querySelector('#note')")
     assert browser.run("document.querySelector('#note').value") == typed
 
@@ -142,7 +173,7 @@ def test_match_review_takes_one_decision_at_a_time(app):
     browser, _, _ = app
     queue = api(browser, "/api/review/matches?limit=40")["items"]
     assert len(queue) >= 3
-    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+    show(browser, "#/review/duplicates", "document.querySelector('[data-same]')")
     assert browser.run("document.querySelector('#body p.muted').textContent").startswith("Par 1 ")
     # Two keys before the first decision is saved: only the first counts, and pair 2 is shown, not skipped.
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', {key: 's'}));"
@@ -162,7 +193,7 @@ def test_each_side_of_a_pair_shows_its_groups_and_messages_once_loaded(app):
     browser, _, _ = app
     queue = api(browser, "/api/review/matches?limit=40")["items"]
     show(browser, "#/", "document.querySelector('#view .page')")   # the screen afresh, from pair 1
-    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+    show(browser, "#/review/duplicates", "document.querySelector('[data-same]')")
     sides = "document.querySelectorAll('.side-card .glance')"
     browser.wait(f"{sides}.length === 2 && [...{sides}].every((g) => !g.textContent.includes('carregando'))")
     for n in range(2):
@@ -189,7 +220,7 @@ def test_each_side_of_a_pair_shows_its_groups_and_messages_once_loaded(app):
 def test_homonym_piles_mode_sorts_and_saves_with_undo(app):
     browser, _, _ = app
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/revisar/duplicatas", "document.querySelector('[data-mode=\"homonimos\"]')")
+    show(browser, "#/review/duplicates", "document.querySelector('[data-mode=\"homonimos\"]')")
     click(browser, '[data-mode="homonimos"]')
     browser.wait("document.querySelectorAll('.hom-card').length >= 3")
     before_text = browser.run("document.querySelector('#body h2').textContent")
@@ -216,7 +247,7 @@ def test_sure_pairs_are_decided_in_bulk_with_exceptions_and_undo(app):
     assert [abs(it["p"] - 0.5) for it in rows] == sorted((abs(it["p"] - 0.5) for it in rows), reverse=True)
     show(browser, "#/", "document.querySelector('#view .page')")
     # The URL opens the mode; every row starts with the system's answer.
-    show(browser, "#/revisar/duplicatas?modo=lote", "document.querySelector('.likely-row')")
+    show(browser, "#/review/duplicates?mode=batch", "document.querySelector('.likely-row')")
     assert browser.run("document.querySelectorAll('.likely-row').length") == len(rows)
     assert browser.run("document.querySelector('[data-mode=\"lote\"]').getAttribute('aria-pressed')") == "true"
     for it in rows:
@@ -252,7 +283,7 @@ def test_sure_pairs_are_decided_in_bulk_with_exceptions_and_undo(app):
 
 def test_confirming_a_role_card_drops_the_roles_left_at_no(app):
     browser, _, _ = app
-    show(browser, "#/revisar/papeis", "document.querySelector('.role-card')")
+    show(browser, "#/review/roles", "document.querySelector('.role-card')")
     card = browser.run("""(() => {
         const t = document.querySelector('.role-card .rtoggle.st-atual, .role-card .rtoggle.st-passado');
         return t && {uid: t.dataset.uid, role: t.dataset.role, v: t.className.includes('st-atual') ? 'atual' : 'passado'};
@@ -329,7 +360,7 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     then back to Portuguese."""
     browser, base, key = app
     labels = "[...document.querySelectorAll('#nav .label')].map(e => e.textContent)"
-    show(browser, "#/pessoas", "document.querySelector('#q')")
+    show(browser, "#/people", "document.querySelector('#q')")
     assert browser.run("document.documentElement.lang") == "pt-BR"
     assert browser.run(labels)[:5] == ["Início", "Novidades", "Pessoas", "Mensagens", "Mapa"]
     browser.run("window.__samePage = true")
@@ -342,7 +373,7 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
     assert browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').getAttribute('aria-pressed')") == "true"
     assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
-    assert browser.run("document.title") == "People · Saudade" and browser.run("location.hash") == "#/pessoas"
+    assert browser.run("document.title") == "People · Saudade" and browser.run("location.hash") == "#/people"
     browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")   # the preference was saved
 
     browser.run("window.__beforeReload = true; location.reload()")
@@ -374,14 +405,14 @@ def test_a_change_of_language_keeps_what_is_typed_and_the_answer_on_screen(app):
                               browser.wait(f"document.documentElement.lang === '{tag}'"))
     q = "lista os emails das 100 pessoas que eu mandei e recebi mais de 1 mensagem. Um email por linha"
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+    show(browser, "#/ask?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
     browser.wait("document.querySelector('#ask-out .answer')", timeout=60)
     rows = browser.run("document.querySelectorAll('#ask-people tbody tr').length")
     typed = "UMA PERGUNTA AINDA NÃO FEITA"
     browser.run(f"(() => {{ const q = document.querySelector('#ask-q'); q.value = {json.dumps(typed)};"
                 " q.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#ask-groups').click(); })()")
     browser.run("""window.__asked = 0; window.__fetch = window.fetch;
-        window.fetch = (u, o) => { if (String(u).includes('/api/memoria/ask')) window.__asked++; return window.__fetch(u, o); }""")
+        window.fetch = (u, o) => { if (String(u).includes('/api/memory/ask')) window.__asked++; return window.__fetch(u, o); }""")
     try:
         lang("en", "en")
         browser.wait(f"document.querySelector('#ask-q') && document.querySelector('#ask-q').value === {json.dumps(typed)}")
@@ -394,7 +425,7 @@ def test_a_change_of_language_keeps_what_is_typed_and_the_answer_on_screen(app):
     finally:
         browser.run("window.fetch = window.__fetch")
 
-    show(browser, "#/preferencias", "document.querySelector('#set-default_region')")
+    show(browser, "#/preferences", "document.querySelector('#set-default_region')")
     box = browser.run("document.querySelector('.set-switch input[type=checkbox]').id")
     was = browser.run(f"document.getElementById({json.dumps(box)}).checked")
     browser.run("(() => { const i = document.querySelector('#set-default_region'); i.value = 'EDITADO';"
@@ -405,7 +436,7 @@ def test_a_change_of_language_keeps_what_is_typed_and_the_answer_on_screen(app):
     browser.wait("document.querySelector('#set-default_region') && document.querySelector('#set-default_region').value === 'EDITADO'")
     assert browser.run(f"document.getElementById({json.dumps(box)}).checked") is (not was)
     assert "(2)" in browser.run("document.querySelector('#set-save').textContent")   # still unsaved, still counted
-    saved = {s["key"]: s["value"] for s in api(browser, "/api/preferencias")["settings"]}
+    saved = {s["key"]: s["value"] for s in api(browser, "/api/preferences")["settings"]}
     assert saved["default_region"] != "EDITADO"
     show(browser, "#/", "document.querySelector('#view .page')")   # leaving drops the unsaved edits
     assert browser.run("window.__errors") == []
@@ -463,7 +494,7 @@ def test_a_draft_typed_before_a_quick_redraw_is_the_one_sent(app):
     cid, rows = _campaign_row(browser, channel="email", status="sugerido", excluded=None)
     uid = next(e["uid"] for e in rows if e.get("gmail") and not e.get("recent"))
     card = f'[data-uid="{uid}"]'
-    show(browser, f"#/divulgar/{cid}", f"document.querySelector({json.dumps(card + ' .draft')})")
+    show(browser, f"#/outreach/{cid}", f"document.querySelector({json.dumps(card + ' .draft')})")
     browser.run("""(() => { const real = window.fetch;   // a slower server: the save takes 400 ms
         window.__realFetch = real;
         window.fetch = (...a) => (a[1] && a[1].method === 'POST') ? new Promise(r => setTimeout(() => r(real(...a)), 400)) : real(...a);
@@ -496,8 +527,8 @@ def test_someone_marked_do_not_contact_has_nothing_to_send(app):
     card = f'[data-uid="{uid}"]'
     assert api(browser, f"/api/person/{uid}/dnc", {"value": True})["dnc"] is True
     try:
-        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
-        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        show(browser, "#/outreach", "document.querySelector('.camp-list')")
+        show(browser, f"#/outreach/{cid}", "document.querySelector('[data-filter]')")
         click(browser, '[data-filter="todos"]')
         browser.wait(f"document.querySelector({json.dumps(card + ' .flag.bad')})")
         for control in ("[data-send]", '[data-status="sugerido"]', '[data-status="enviado"]', "[data-draft]", "[data-copy]"):
@@ -523,8 +554,8 @@ def test_a_group_marked_sent_covers_its_members_and_undo_brings_them_back(app):
                and any(g["key"] == key for g in e.get("groups", []))]
     assert waiting
     card = f"document.querySelector('[data-group=\"' + CSS.escape({json.dumps(key)}) + '\"]')"
-    show(browser, "#/divulgar", "document.querySelector('.camp-list')")   # a fresh render of the campaign
-    show(browser, f"#/divulgar/{cid}", card)
+    show(browser, "#/outreach", "document.querySelector('.camp-list')")   # a fresh render of the campaign
+    show(browser, f"#/outreach/{cid}", card)
     assert browser.run(f"!!({card}.compareDocumentPosition(document.querySelector('[data-filter]')) & Node.DOCUMENT_POSITION_FOLLOWING)")
     member = f'[data-uid="{waiting[0]}"]'
     assert "também no grupo" in browser.run(f"document.querySelector({json.dumps(member)}).textContent")
@@ -546,16 +577,16 @@ def test_ties_screen_finds_a_person_and_measures_the_distance(app):
     con = db.connect()
     ties.build(con)
     con.close()
-    graph = api(browser, "/api/lacos")
+    graph = api(browser, "/api/ties")
     names = [n["name"] for n in graph["nodes"]]
     a = next(n for n in graph["nodes"] if n["name"] and sum(n["name"].lower() in m.lower() for m in names) == 1
-             and api(browser, f"/api/lacos/pessoa/{n['uid']}")["ties"])
+             and api(browser, f"/api/ties/person/{n['uid']}")["ties"])
     in_graph = {n["uid"] for n in graph["nodes"]}
-    b = next(t for t in api(browser, f"/api/lacos/pessoa/{a['uid']}")["ties"] if t["uid"] in in_graph)
+    b = next(t for t in api(browser, f"/api/ties/person/{a['uid']}")["ties"] if t["uid"] in in_graph)
 
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
-    show(browser, "#/lacos", "document.querySelector('#ties-canvas')")
+    show(browser, "#/ties", "document.querySelector('#ties-canvas')")
     assert browser.run("document.querySelector('#ties-canvas').width") > 0
     # Canvas actually painted pixels (not blank) and "Como ler" starts collapsed.
     browser.wait("""(() => {
@@ -583,12 +614,12 @@ def test_ties_screen_finds_a_person_and_measures_the_distance(app):
     browser.wait("document.querySelector('#ties-path-body').textContent.includes('Laço direto')")
     assert b["name"] in browser.run("document.querySelector('#ties-path-body').textContent")
 
-    browser.run(f"location.hash = '#/lacos?p={b['uid']}'")   # another address: the screen reloads itself
+    browser.run(f"location.hash = '#/ties?p={b['uid']}'")   # another address: the screen reloads itself
     browser.wait(f"document.querySelector('#ties-panel h2') && document.querySelector('#ties-panel h2').textContent.includes({json.dumps(b['name'])})"
                  " && document.querySelector('#ties-panel .ties-list')")
     assert browser.run("document.querySelector('#ties-what').value") == f"p:{b['uid']}"
 
-    show(browser, f"#/p/{a['uid']}", f"document.querySelector('a[href=\"#/lacos?p={a['uid']}\"]')")
+    show(browser, f"#/p/{a['uid']}", f"document.querySelector('a[href=\"#/ties?p={a['uid']}\"]')")
     assert browser.run("window.__errors") == []
 
 
@@ -597,7 +628,7 @@ def test_a_people_question_shows_the_list(app):
     browser, _, _ = app
     q = "lista os emails das 100 pessoas que eu mandei e recebi mais de 1 mensagem. Um email por linha"
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+    show(browser, "#/ask?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
     browser.wait("document.querySelector('#ask-out .answer') || document.querySelector('#ask-out .flag-note')", timeout=60)
     assert browser.run("document.querySelector('#ask-out .answer') !== null")
     browser.wait("document.querySelectorAll('#ask-people tbody tr').length > 0", timeout=10)
@@ -627,7 +658,7 @@ def test_who_is_the_most_and_what_was_not_used_show_on_the_ask_page(app, monkeyp
 
     def ask(q):
         show(browser, "#/", "document.querySelector('#view .page')")
-        show(browser, "#/perguntar?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
+        show(browser, "#/ask?q=" + q.replace(" ", "%20") + "&go=1", "document.querySelector('#ask-q')")
         browser.wait("document.querySelector('#ask-out .answer') || document.querySelector('#ask-out .flag-note')",
                      timeout=60)
 
@@ -657,19 +688,19 @@ def test_side_panel_drawer_opens_navigates_with_jk_syncs_url_and_opens_fullscree
     )
 
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 3")
+    show(browser, "#/people", "document.querySelectorAll('table.data tbody tr').length >= 3")
     uids = browser.run("[...document.querySelectorAll('table.data tbody tr')].slice(0, 3).map(r => r.dataset.uid)")
 
     # Click first row -> opens right-hand drawer without leaving People, syncing ?p=<uid>.
     browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
-    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.wait(f"location.hash === '#/people?p={uids[0]}' && {drawer_ready(uids[0])}")
     assert browser.run("document.querySelectorAll('#view table.data tbody tr').length") >= 3
 
     # J moves to next person, K moves back; wait for full load before sending next key.
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j' }))")
-    browser.wait(f"location.hash === '#/pessoas?p={uids[1]}' && {drawer_ready(uids[1])}")
+    browser.wait(f"location.hash === '#/people?p={uids[1]}' && {drawer_ready(uids[1])}")
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k' }))")
-    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.wait(f"location.hash === '#/people?p={uids[0]}' && {drawer_ready(uids[0])}")
 
     # Esc inside a form field (#note) blurs the field WITHOUT closing the drawer; second Esc closes it.
     browser.wait("document.querySelector('#drawer #note')")
@@ -681,45 +712,45 @@ def test_side_panel_drawer_opens_navigates_with_jk_syncs_url_and_opens_fullscree
     assert browser.run("document.activeElement !== document.querySelector('#drawer #note')")
     assert browser.run("!document.querySelector('#drawer').hidden")
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/pessoas'")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/people'")
 
     # Closing a pushed drawer leaves NO extra history entry: a single browser Back returns to #/.
     browser.run("history.back()")
     browser.wait("location.hash === '#/' && document.querySelector('#view .page')")
 
     # Re-enter People, open drawer, reload -> reloads deterministically and reopens the exact drawer.
-    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 3")
+    show(browser, "#/people", "document.querySelectorAll('table.data tbody tr').length >= 3")
     browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
-    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.wait(f"location.hash === '#/people?p={uids[0]}' && {drawer_ready(uids[0])}")
     browser.run("window.__beforeReload = true; location.reload()")
-    browser.wait(f"!window.__beforeReload && location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.wait(f"!window.__beforeReload && location.hash === '#/people?p={uids[0]}' && {drawer_ready(uids[0])}")
 
     # Escape after a direct/reloaded open closes in place (replaceState) without kicking out of the app.
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/pessoas'")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/people'")
 
     # Reopen and click "Abrir em tela cheia" -> navigates to #/p/<uid>.
     browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
-    browser.wait(f"location.hash === '#/pessoas?p={uids[0]}' && {drawer_ready(uids[0])}")
+    browser.wait(f"location.hash === '#/people?p={uids[0]}' && {drawer_ready(uids[0])}")
     click(browser, "#drawer [data-drawer-full]")
     browser.wait(f"location.hash === '#/p/{uids[0]}' && document.querySelector('#view .dossier-head h1') && document.querySelector('#drawer').hidden")
 
     # Map supports URL-synced drawer (?p=<uid>) and Ties uses ?d=<uid> without dropping graph focus.
-    show(browser, f"#/mapa?p={uids[0]}", f"document.querySelector('#canvas') && {drawer_ready(uids[0])}")
+    show(browser, f"#/map?p={uids[0]}", f"document.querySelector('#canvas') && {drawer_ready(uids[0])}")
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/mapa'")
+    browser.wait("document.querySelector('#drawer').hidden && location.hash === '#/map'")
 
     from contacts import db, ties
     con = db.connect()
     ties.build(con)
     con.close()
-    graph = api(browser, "/api/lacos")
+    graph = api(browser, "/api/ties")
     focus_uid = graph["nodes"][0]["uid"]
-    show(browser, f"#/lacos?p={focus_uid}", "document.querySelector('#ties-panel a[href^=\"#/p/\"]')")
+    show(browser, f"#/ties?p={focus_uid}", "document.querySelector('#ties-panel a[href^=\"#/p/\"]')")
     click(browser, '#ties-panel a[href^="#/p/"]')
-    browser.wait(f"{drawer_ready(focus_uid)} && location.hash === '#/lacos?p={focus_uid}&d={focus_uid}'")
+    browser.wait(f"{drawer_ready(focus_uid)} && location.hash === '#/ties?p={focus_uid}&d={focus_uid}'")
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-    browser.wait(f"document.querySelector('#drawer').hidden && location.hash === '#/lacos?p={focus_uid}'")
+    browser.wait(f"document.querySelector('#drawer').hidden && location.hash === '#/ties?p={focus_uid}'")
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []
@@ -727,7 +758,7 @@ def test_side_panel_drawer_opens_navigates_with_jk_syncs_url_and_opens_fullscree
 
 def test_quick_row_actions_batch_shift_click_and_undo(app):
     browser, _, _ = app
-    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length >= 5")
+    show(browser, "#/people", "document.querySelectorAll('table.data tbody tr').length >= 5")
     uids = browser.run("[...document.querySelectorAll('table.data tbody tr')].slice(0, 4).map(r => r.dataset.uid)")
     count_before = browser.run("document.querySelector('#count').textContent")
 
@@ -768,7 +799,7 @@ def test_quick_row_actions_batch_shift_click_and_undo(app):
     con.commit()
     try:
         show(browser, "#/", "document.querySelector('#view .page')")
-        show(browser, "#/pessoas", f"document.querySelector('tr[data-uid=\"{blocked_uid}\"] [data-quick-dnc]')")
+        show(browser, "#/people", f"document.querySelector('tr[data-uid=\"{blocked_uid}\"] [data-quick-dnc]')")
         btn_title = browser.run(f"document.querySelector('tr[data-uid=\"{blocked_uid}\"] [data-quick-dnc]').title")
         assert "bloqueado no Twitter" in btn_title and "Preferências" in btn_title
         click(browser, f'tr[data-uid="{blocked_uid}"] [data-quick-dnc]')
@@ -787,21 +818,21 @@ def test_quick_row_actions_batch_shift_click_and_undo(app):
 
 def test_pessoas_chips_saved_views_and_remembers_state_and_scroll(app):
     browser, _, _ = app
-    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length > 0")
+    show(browser, "#/people", "document.querySelectorAll('table.data tbody tr').length > 0")
 
     # Saved views chips work and duplicates badge opens exact pair in Review.
-    for view in ("esfriaram", "sem_papel", "sem_email_ok", "duplicatas"):
+    for view, word in (("esfriaram", "cooled_off"), ("sem_papel", "no_role"), ("sem_email_ok", "no_email"), ("duplicatas", "duplicates")):
         click(browser, f'[data-view="{view}"]')
-        browser.wait(f"location.hash.includes('view={view}') && document.querySelector('[data-view=\"{view}\"].on')")
+        browser.wait(f"location.hash.includes('view={word}') && document.querySelector('[data-view=\"{view}\"].on')")
     browser.wait("document.querySelector('.dup-badge')")
     href = browser.run("document.querySelector('.dup-badge').getAttribute('href')")
-    assert href.startswith("#/revisar/duplicatas?par=")
+    assert href.startswith("#/review/duplicates?pair=")
     click(browser, ".dup-badge")
     browser.wait("document.querySelector('#body [data-same]')")
     assert browser.run("location.hash") == href
 
     # "Mais filtros" toggle opens secondary selects and active filter chips remove them cleanly.
-    show(browser, "#/pessoas", "document.querySelector('#more-filters') && document.querySelector('th button[data-sort=\"today\"]')")
+    show(browser, "#/people", "document.querySelector('#more-filters') && document.querySelector('th button[data-sort=\"today\"]')")
     assert browser.run("document.querySelector('#more-filters-panel').hidden")
     click(browser, "#more-filters")
     assert not browser.run("document.querySelector('#more-filters-panel').hidden")
@@ -859,7 +890,7 @@ def test_circle_detail_collapses_quiet_members_and_filters_by_year_chart(app):
         listing[0]["key"],
     )
     detail = api(browser, f"/api/circles/{chosen}")
-    show(browser, f"#/circulos/{chosen}", "document.querySelector('#circle-years svg .year-hit')")
+    show(browser, f"#/circles/{chosen}", "document.querySelector('#circle-years svg .year-hit')")
 
     # Zero-conversation members start collapsed behind "mais N sem conversa".
     n_quiet = sum(1 for m in detail["members"] if m["today"] is None and m["peak"] is None and not m["last"])
@@ -884,7 +915,7 @@ def test_circle_detail_collapses_quiet_members_and_filters_by_year_chart(app):
     # Clicking a member row opens the side-panel drawer without leaving the circle.
     uid = browser.run("document.querySelector('table.data tbody tr').dataset.uid")
     browser.run("document.querySelector('table.data tbody tr td:nth-child(2)').click()")
-    browser.wait(f"document.querySelector('#drawer:not([hidden]) .drawer-page h1') && location.hash === '#/circulos/{chosen}?p={uid}'")
+    browser.wait(f"document.querySelector('#drawer:not([hidden]) .drawer-page h1') && location.hash === '#/circles/{chosen}?p={uid}'")
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
     browser.wait("document.querySelector('#drawer').hidden")
 
@@ -900,7 +931,7 @@ def test_sources_panel_runs_fast_steps_and_confirms_gpu_work(app, monkeypatch):
     monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
 
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+    show(browser, "#/sources", "document.querySelector('#src-run-all')")
     text = browser.run("document.querySelector('#view').textContent")
     assert "Atualizar tudo" in text and "há " in text
     assert "contacts " not in text and "uv run" not in text
@@ -944,9 +975,9 @@ def test_sources_panel_runs_fast_steps_and_confirms_gpu_work(app, monkeypatch):
 
     # With DNS on, the confirmation marks the E-mails step as consulting the internet, and only it
     assert "consulta a internet" not in all_text
-    api(browser, "/api/preferencias", {"values": {"online.dns": True}})
+    api(browser, "/api/preferences", {"values": {"online.dns": True}})
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+    show(browser, "#/sources", "document.querySelector('#src-run-all')")
     click(browser, "#src-run-all")
     browser.wait("document.querySelector('#src-gpu-dialog').open")
     marked = browser.run("[...document.querySelectorAll('#src-gpu-dialog li')]"
@@ -968,7 +999,7 @@ def test_preferences_compact_search_changed_filter_and_apply_button(app, monkeyp
     monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
 
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/preferencias", "document.querySelector('#set-search')")
+    show(browser, "#/preferences", "document.querySelector('#set-search')")
     text = browser.run("document.querySelector('#view').textContent")
     assert "contacts " not in text and "uv run" not in text and "reinicie" not in text.lower()
 
@@ -1171,7 +1202,7 @@ def test_dossier_hides_empty_cards_and_headers_fit_without_overflow(app):
     assert res1280 == {"bad": [], "overflow": False}
 
     # Side-panel drawer (~560px)
-    show(browser, f"#/pessoas?p={rich}", "document.querySelector('#drawer:not([hidden]) #deduce')")
+    show(browser, f"#/people?p={rich}", "document.querySelector('#drawer:not([hidden]) #deduce')")
     res_drawer = browser.run(f"{check_js}(document.querySelector('#drawer'))")
     assert res_drawer["bad"] == []
     browser.run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
@@ -1350,7 +1381,7 @@ def test_map_hides_untagged_redistributes_and_places_topic_in_roles_card(app):
 
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
-    show(browser, "#/mapa", "document.querySelector('#canvas') && document.querySelector('#toggle-untagged')")
+    show(browser, "#/map", "document.querySelector('#canvas') && document.querySelector('#toggle-untagged')")
 
     # Topic selector lives inside the Roles card (when topics exist) — no standalone Topic card.
     assert browser.run("document.querySelectorAll('.map-layout aside.stack > section.card').length") == 2
@@ -1397,7 +1428,7 @@ def test_circles_list_how_it_works_collapsed_and_no_cli_commands(app):
 
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
-    show(browser, "#/circulos", "document.querySelector('.circle-card')")
+    show(browser, "#/circles", "document.querySelector('.circle-card')")
 
     assert browser.run("document.querySelector('#circles-how').open") is False
     assert browser.run("document.querySelector('#circles-how > summary').textContent.trim()") == "Como funciona"
@@ -1425,7 +1456,7 @@ def test_circles_and_ties_empty_states_calculate_now(app, monkeypatch):
     # Circles empty state: no CLI commands, "Calcular agora" posts to /api/people/rebuild and redraws list.
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
-    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    show(browser, "#/circles", "document.querySelector('#calc-circles')")
     text = browser.run("document.querySelector('#view').textContent")
     assert "Calcular agora" in text and "contacts " not in text and "uv run" not in text
     assert browser.run("document.querySelectorAll('.circle-card').length") == 0
@@ -1440,7 +1471,7 @@ def test_circles_and_ties_empty_states_calculate_now(app, monkeypatch):
     con.close()
 
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+    show(browser, "#/ties", "document.querySelector('#calc-ties')")
     text = browser.run("document.querySelector('#view').textContent")
     assert "Calcular agora" in text and "contacts " not in text and "uv run" not in text
     assert browser.run("!!document.querySelector('#ties-canvas')") is False
@@ -1501,7 +1532,7 @@ def test_calculate_now_comes_back_to_a_rebuild_still_running_and_redraws_when_it
     try:
         show(browser, "#/", "document.querySelector('#view .page')")
         browser.run("window.__errors = []")
-        show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+        show(browser, "#/circles", "document.querySelector('#calc-circles')")
         # The button's icon is a button icon (size and color of its text), not the empty state's big grey one.
         assert browser.run("(() => { const s = getComputedStyle(document.querySelector('#calc-circles .icon'));"
                            " return [s.width, s.color]; })()") == [
@@ -1512,7 +1543,7 @@ def test_calculate_now_comes_back_to_a_rebuild_still_running_and_redraws_when_it
 
         # The owner leaves while it runs and comes back: the screen shows that job, and offers no second one.
         show(browser, "#/", "document.querySelector('#view .page')")
-        show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+        show(browser, "#/circles", "document.querySelector('#calc-circles')")
         assert browser.run("document.querySelector('#calc-circles').disabled") is True
         assert browser.run("!!document.querySelector('#circles-job .jobbar:not(.bad) .spin')") is True
         assert "reconstruindo as pessoas" in browser.run("document.querySelector('#circles-job').textContent")
@@ -1538,7 +1569,7 @@ def test_calculate_now_waits_for_another_job_and_follows_a_rebuild_started_meanw
         server.JOBS.start("atualizar as fontes", lambda con, progress: other.wait(20), meta={"kind": "teste"})
         show(browser, "#/", "document.querySelector('#view .page')")
         browser.run("window.__errors = []")
-        show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+        show(browser, "#/ties", "document.querySelector('#calc-ties')")
         assert browser.run("document.querySelector('#calc-ties').disabled") is True
         assert ("Esperando outro trabalho terminar: atualizar as fontes"
                 in browser.run("document.querySelector('#ties-job').textContent"))
@@ -1576,8 +1607,8 @@ def test_calculate_now_says_when_the_circles_were_not_built_or_the_job_was_refus
     monkeypatch.setattr(circles, "build", broken)
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
-    for page, button, box, what in (("#/circulos", "#calc-circles", "#circles-job", "os círculos"),
-                                    ("#/lacos", "#calc-ties", "#ties-job", "os laços")):
+    for page, button, box, what in (("#/circles", "#calc-circles", "#circles-job", "os círculos"),
+                                    ("#/ties", "#calc-ties", "#ties-job", "os laços")):
         show(browser, "#/", "document.querySelector('#view .page')")
         show(browser, page, f"document.querySelector('{button}')")
         click(browser, button)
@@ -1595,7 +1626,7 @@ def test_calculate_now_says_when_the_circles_were_not_built_or_the_job_was_refus
 
     monkeypatch.setattr(server.JOBS, "start", refuse)
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    show(browser, "#/circles", "document.querySelector('#calc-circles')")
     click(browser, "#calc-circles")
     browser.wait("document.querySelector('#circles-job .jobbar.bad')")
     assert "já há um trabalho rodando" in browser.run("document.querySelector('#circles-job').textContent")
@@ -1616,7 +1647,7 @@ def test_circles_all_hidden_and_circles_or_ties_built_but_empty(app):
         for key in keys:
             assert api(browser, f"/api/circles/{key}", {"hidden": True})["hidden"] is True
         # Every circle hidden: the list says so and how to see them, not "nenhum círculo".
-        show(browser, "#/circulos", "document.querySelector('#circles-list .empty')")
+        show(browser, "#/circles", "document.querySelector('#circles-list .empty')")
         said = browser.run("document.querySelector('#circles-list').textContent")
         assert "Todos os círculos estão ocultos." in said and "Marque a opção acima" in said
         assert browser.run("!!document.querySelector('#calc-circles')") is False
@@ -1635,9 +1666,9 @@ def test_circles_all_hidden_and_circles_or_ties_built_but_empty(app):
     con.commit()
     con.close()
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, "#/circulos", "document.querySelector('#calc-circles')")
+    show(browser, "#/circles", "document.querySelector('#calc-circles')")
     assert "Nenhum círculo encontrado." in browser.run("document.querySelector('#view').textContent")
-    show(browser, "#/lacos", "document.querySelector('#calc-ties')")
+    show(browser, "#/ties", "document.querySelector('#calc-ties')")
     assert "Nenhum laço encontrado nesta base." in browser.run("document.querySelector('#view').textContent")
     assert browser.run("window.__errors") == []
     _build_circles()
@@ -1652,10 +1683,10 @@ def test_circles_and_ties_ask_for_a_restart_when_their_module_is_missing(app, mo
     real = data.optional
     monkeypatch.setattr(data, "optional", lambda name: None if name in ("circles", "ties") else real(name))
     # A rebuild cannot bring a module that does not load: no "Calcular agora", a restart.
-    show(browser, "#/circulos", "document.querySelector('#view .empty')")
+    show(browser, "#/circles", "document.querySelector('#view .empty')")
     assert "Reinicie a interface" in browser.run("document.querySelector('#view').textContent")
     assert browser.run("!!document.querySelector('#calc-circles')") is False
-    show(browser, "#/lacos", "document.querySelector('#view .empty')")
+    show(browser, "#/ties", "document.querySelector('#view .empty')")
     assert "Reinicie a interface" in browser.run("document.querySelector('#view').textContent")
     assert browser.run("!!document.querySelector('#calc-ties')") is False
     assert browser.run("window.__errors") == []
@@ -1686,8 +1717,8 @@ def test_job_polling_does_not_accumulate_across_screen_switches(app):
 
         # Bounce Sources -> People -> Sources -> People -> Sources -> Preferences -> People.
         for _ in range(3):
-            show(browser, "#/fontes", "document.querySelector('#src-job .jobbar')")
-            show(browser, "#/pessoas", "document.querySelector('#q')")
+            show(browser, "#/sources", "document.querySelector('#src-job .jobbar')")
+            show(browser, "#/people", "document.querySelector('#q')")
 
         # While away from Sources/Preferences, active polls must stop completely.
         before_away = browser.run("window.__jobPolls")
@@ -1695,14 +1726,14 @@ def test_job_polling_does_not_accumulate_across_screen_switches(app):
         assert browser.run("window.__jobPolls") == before_away
 
         # Returning to Sources runs at most ONE 600ms polling loop (never 4 stacked loops!).
-        show(browser, "#/fontes", "document.querySelector('#src-job .jobbar')")
+        show(browser, "#/sources", "document.querySelector('#src-job .jobbar')")
         browser.run("window.__jobPolls = 0")
         time.sleep(1.3)
         polls_on_fontes = browser.run("window.__jobPolls")
         assert 1 <= polls_on_fontes <= 3, f"expected 1-3 polls in 1.3s (1 loop @ 600ms), got {polls_on_fontes}"
 
         # Switching to Preferences cancels Sources's poll and keeps only 1 loop running.
-        show(browser, "#/preferencias", "document.querySelector('#set-status .jobbar')")
+        show(browser, "#/preferences", "document.querySelector('#set-status .jobbar')")
         browser.run("window.__jobPolls = 0")
         time.sleep(1.3)
         polls_on_prefs = browser.run("window.__jobPolls")
@@ -1787,7 +1818,7 @@ def test_stars_multi_select_and_calib_doubt_merged_review(app):
     con.commit()
     try:
         # Test E7 multi-select in "Quem é esta?"
-        show(browser, "#/revisar/duplicatas", "document.querySelector('[data-mode=\"estrelas\"]')")
+        show(browser, "#/review/duplicates", "document.querySelector('[data-mode=\"estrelas\"]')")
         click(browser, '[data-mode="estrelas"]')
         browser.wait("document.querySelectorAll('[data-star-toggle]').length >= 3")
         # Nothing marked: each card still resolves in one click, and there is no pick bar yet.
@@ -1836,7 +1867,7 @@ def test_stars_multi_select_and_calib_doubt_merged_review(app):
         assert con.execute("SELECT same FROM link_decisions WHERE a = ? AND b = ?", pair_h3).fetchone() is None
 
         # Test E8 calibration-doubted auto-merge breaking the closeness tie to #1 in "O sistema juntou"
-        show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card')")
+        show(browser, "#/review/merged", "document.querySelector('.merged-card')")
         first_key = browser.run("document.querySelector('.merged-card').dataset.key")
         assert first_key == target_merge["key"]
         assert browser.run("document.querySelector('.merged-card').classList.contains('merged-doubt')") is True
@@ -1877,7 +1908,7 @@ def test_people_dossier_and_review_render_in_english(app):
     """People, Profile (including the back label saved in sessionStorage by the drawer) and every
     tab of Review show English UI text when switched to English, with no errors."""
     browser, _, _ = app
-    show(browser, "#/pessoas", "document.querySelectorAll('table.data tbody tr').length > 0")
+    show(browser, "#/people", "document.querySelectorAll('table.data tbody tr').length > 0")
     browser.run("window.__errors = []")
     try:
         click(browser, '.lang-switch [data-lang="en"]')
@@ -1906,7 +1937,7 @@ def test_people_dossier_and_review_render_in_english(app):
             assert leftover not in dossier_text, leftover
 
         # Review: pairs, uncertain roles, auto-merged, relations, and quality tabs in English.
-        show(browser, "#/revisar/duplicatas", "document.querySelector('[data-same]')")
+        show(browser, "#/review/duplicates", "document.querySelector('[data-same]')")
         rev_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Review", "Same person?", "Uncertain roles", "Auto-merged", "Relations", "Quality",
                          "Apply my decisions now", "Same person", "Different people", "Skip"):
@@ -1914,21 +1945,21 @@ def test_people_dossier_and_review_render_in_english(app):
         for leftover in ("Mesma pessoa?", "Papéis incertos", "Aplicar minhas decisões agora", "Pessoas diferentes"):
             assert leftover not in rev_text, leftover
 
-        show(browser, "#/revisar/papeis", "document.querySelector('.role-card, #body .empty')")
+        show(browser, "#/review/roles", "document.querySelector('.role-card, #body .empty')")
         roles_text = browser.run("document.querySelector('#body').textContent")
         assert ("Confirm" in roles_text and "Skip" in roles_text) or "No uncertain roles" in roles_text
         assert "Confirmar" not in roles_text and "Pular" not in roles_text
 
-        show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card, #body .empty')")
+        show(browser, "#/review/merged", "document.querySelector('.merged-card, #body .empty')")
         merged_text = browser.run("document.querySelector('#body').textContent")
         assert "merged because:" in merged_text or "No weak merges to review." in merged_text
         assert "juntadas porque:" not in merged_text
 
-        show(browser, "#/revisar/relacoes", "document.querySelector('#deduce')")
+        show(browser, "#/review/relations", "document.querySelector('#deduce')")
         rel_text = browser.run("document.querySelector('#body').textContent")
         assert "Deduce kinship" in rel_text and "Deduzir parentescos" not in rel_text
 
-        show(browser, "#/revisar/qualidade", "document.querySelector('.card.quality')")
+        show(browser, "#/review/quality", "document.querySelector('.card.quality')")
         qual_text = browser.run("document.querySelector('#body').textContent")
         for expected in ("Your marks", "Your decisions", "Your comments"):
             assert expected in qual_text, expected
@@ -1949,7 +1980,7 @@ def test_outreach_preferences_sources_and_ask_render_in_english_and_switch_live_
     browser.run("window.__errors = []")
     try:
         # Switching interface_language in Preferences updates the whole page live without a reload.
-        show(browser, "#/preferencias", "document.querySelector('select[data-key=\"interface_language\"]')")
+        show(browser, "#/preferences", "document.querySelector('select[data-key=\"interface_language\"]')")
         browser.run("window.__samePageI2 = true")
         browser.run("""(() => {
             const sel = document.querySelector('select[data-key="interface_language"]');
@@ -1964,35 +1995,35 @@ def test_outreach_preferences_sources_and_ask_render_in_english_and_switch_live_
         assert browser.run("document.querySelector('#set-search').placeholder") == "Search preferences…"
 
         # Outreach: list, new-campaign form and campaign detail.
-        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
+        show(browser, "#/outreach", "document.querySelector('.camp-list')")
         share_list = browser.run("document.querySelector('#view').textContent")
         assert "Outreach" in share_list and "New campaign" in share_list and "Reconnect" in share_list
         assert "people" in share_list and "drafts" in share_list
 
-        show(browser, "#/divulgar/nova", "document.querySelector('#new')")
+        show(browser, "#/outreach/new", "document.querySelector('#new')")
         share_new = browser.run("document.querySelector('#view').textContent")
         assert "New campaign" in share_new and "Read from link" in share_new and "Create and choose people" in share_new
 
-        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        show(browser, f"#/outreach/{cid}", "document.querySelector('[data-filter]')")
         share_detail = browser.run("document.querySelector('#view').textContent")
         assert "Choose people again" in share_detail and "Generate drafts" in share_detail
         assert browser.run("document.querySelector('[data-filter=\"pendentes\"]').textContent") == "pending"
         assert browser.run("document.querySelector('[data-filter=\"todos\"]').textContent") == "all"
 
         # Sources.
-        show(browser, "#/fontes", "document.querySelector('#src-run-all')")
+        show(browser, "#/sources", "document.querySelector('#src-run-all')")
         sources_text = browser.run("document.querySelector('#view').textContent")
         assert "Sources" in sources_text and "Update all" in sources_text and "Quick steps" in sources_text
         assert "Contact methods" in sources_text and "Address book" in sources_text
 
         # Ask.
-        show(browser, "#/perguntar", "document.querySelector('#ask-q')")
+        show(browser, "#/ask", "document.querySelector('#ask-q')")
         ask_text = browser.run("document.querySelector('#view').textContent")
         assert "Ask" in ask_text and "Your question" in ask_text and "include groups" in ask_text
         assert "Examples:" in ask_text
 
         # Resetting interface_language to default ("auto" -> Portuguese) switches back live too.
-        show(browser, "#/preferencias", "document.querySelector('[data-default=\"interface_language\"]')")
+        show(browser, "#/preferences", "document.querySelector('[data-default=\"interface_language\"]')")
         click(browser, '[data-default="interface_language"]')
         browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#view h1')?.textContent === 'Preferências'")
         assert browser.run("window.__samePageI2") is True
@@ -2000,7 +2031,7 @@ def test_outreach_preferences_sources_and_ask_render_in_english_and_switch_live_
         if browser.run("document.documentElement.lang") != "pt-BR":
             click(browser, '.lang-switch [data-lang="pt"]')
             browser.wait("document.documentElement.lang === 'pt-BR'")
-        api(browser, "/api/preferencias", {"values": {"interface_language": "auto"}})
+        api(browser, "/api/preferences", {"values": {"interface_language": "auto"}})
         show(browser, "#/", "document.querySelector('#view .page')")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
@@ -2016,7 +2047,7 @@ def test_home_and_visualizations_render_in_english(app):
     ties.build(con)
     con.close()
     circle_key = api(browser, "/api/circles")["circles"][0]["key"]
-    org_uid = api(browser, "/api/empresas?size=1")["rows"][0]["uid"]
+    org_uid = api(browser, "/api/companies?size=1")["rows"][0]["uid"]
 
     show(browser, "#/", "document.querySelector('#view .page')")
     browser.run("window.__errors = []")
@@ -2035,40 +2066,40 @@ def test_home_and_visualizations_render_in_english(app):
         ]
 
         # Map
-        show(browser, "#/mapa", "document.querySelector('#canvas') && document.querySelector('#map-roles-card')")
+        show(browser, "#/map", "document.querySelector('#canvas') && document.querySelector('#map-roles-card')")
         map_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Map", "Closer to the center", "Roles", "Circles", "Hide without a role"):
             assert expected in map_text, expected
         assert "Esconder sem papel" not in map_text
 
         # Ties
-        show(browser, "#/lacos", "document.querySelector('#ties-canvas')")
+        show(browser, "#/ties", "document.querySelector('#ties-canvas')")
         ties_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Ties", "One person", "Distance between two people", "How to read"):
             assert expected in ties_text, expected
         assert "Como ler" not in ties_text
 
         # Circles (list and detail)
-        show(browser, "#/circulos", "document.querySelector('.circle-card')")
+        show(browser, "#/circles", "document.querySelector('.circle-card')")
         circles_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Circles", "Most present today", "How it works"):
             assert expected in circles_text, expected
         assert "Como funciona" not in circles_text
 
-        show(browser, f"#/circulos/{circle_key}", "document.querySelector('#circle-rename')")
+        show(browser, f"#/circles/{circle_key}", "document.querySelector('#circle-rename')")
         circle_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("What defines this circle", "View as graph", "Last contact"):
             assert expected in circle_text, expected
         assert browser.run("document.title").endswith("· Saudade")
 
         # Companies (list and detail)
-        show(browser, "#/empresas", "document.querySelector('table.orgs tbody tr')")
+        show(browser, "#/companies", "document.querySelector('table.orgs tbody tr')")
         orgs_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("Companies", "Company or service", "Your people there", "Why", "received", "sent"):
             assert expected in orgs_text, expected
         assert "Suas pessoas lá" not in orgs_text
 
-        show(browser, f"#/empresas/{org_uid}", "document.querySelector('#is-person, #is-org')")
+        show(browser, f"#/companies/{org_uid}", "document.querySelector('#is-person, #is-org')")
         org_text = browser.run("document.querySelector('#view').textContent")
         for expected in ("History", "They wrote", "You wrote", "Addresses"):
             assert expected in org_text, expected
@@ -2107,8 +2138,8 @@ def test_divulgar_campaign_detail_groups_dnc_and_codes_in_english(app):
         browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'en')")
 
         # Open campaign detail in English and verify server-driven campaign strings are English.
-        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
-        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        show(browser, "#/outreach", "document.querySelector('.camp-list')")
+        show(browser, f"#/outreach/{cid}", "document.querySelector('[data-filter]')")
         detail_en = api(browser, f"/api/campaigns/{cid}")
         assert detail_en["tier_labels"] == {"proximos": "close today", "reconectar": "reconnect", "relevantes": "by topic"}
         assert detail_en["skip_reasons"] == ["don't know anymore", "company", "ex", "wrong channel"]
@@ -2122,8 +2153,8 @@ def test_divulgar_campaign_detail_groups_dnc_and_codes_in_english(app):
         # Mark one person DNC -> neutral excluded_code === "dnc" renders "do not contact" (not doubled).
         assert api(browser, f"/api/person/{dnc_uid}/dnc", {"value": True})["dnc"] is True
         dnc_marked = True
-        show(browser, "#/divulgar", "document.querySelector('.camp-list')")
-        show(browser, f"#/divulgar/{cid}", "document.querySelector('[data-filter]')")
+        show(browser, "#/outreach", "document.querySelector('.camp-list')")
+        show(browser, f"#/outreach/{cid}", "document.querySelector('[data-filter]')")
         click(browser, '[data-filter="todos"]')
         dnc_card = f'[data-uid="{dnc_uid}"]'
         browser.wait(f"document.querySelector({json.dumps(dnc_card + ' .flag.bad')})")
@@ -2165,7 +2196,7 @@ def test_divulgar_campaign_detail_groups_dnc_and_codes_in_english(app):
 
 
 def test_ask_answers_in_english_with_understood_notes_and_table(app, monkeypatch):
-    """Asking questions on #/perguntar in English renders English answers, 'I understood:',
+    """Asking questions on #/ask in English renders English answers, 'I understood:',
     notes ('Not used:'), and table headers/actions with zero leftover Portuguese."""
     from contacts import memoria
 
@@ -2179,7 +2210,7 @@ def test_ask_answers_in_english_with_understood_notes_and_table(app, monkeypatch
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Home'")
     try:
-        show(browser, "#/perguntar", "document.querySelector('#ask-q')")
+        show(browser, "#/ask", "document.querySelector('#ask-q')")
 
         def ask_and_wait(question: str, ready_js: str):
             browser.run(f"""(() => {{
@@ -2232,12 +2263,12 @@ def test_ask_answers_in_english_with_understood_notes_and_table(app, monkeypatch
 
 
 def test_merged_review_clues_circles_org_band_and_english_facts(app):
-    """#/revisar/juncoes orders by closeness with circle badges, leaves out company merges with a
+    """#/review/merged orders by closeness with circle badges, leaves out company merges with a
     discreet notice + 'com empresa' band, and shows profile names, periods, shared groups and
     structured facts in both Portuguese and English."""
     browser, _, _ = app
     browser.run("window.__errors = []")
-    show(browser, "#/revisar/juncoes", "document.querySelector('.merged-card')")
+    show(browser, "#/review/merged", "document.querySelector('.merged-card')")
 
     # Portuguese checks: org notice + band, circle chip, judge merge clues (profile name, period, shared group, facts).
     pt_notice = browser.run("document.querySelector('[data-orgs-left-out]')?.textContent || ''")
@@ -2262,7 +2293,7 @@ def test_merged_review_clues_circles_org_band_and_english_facts(app):
     assert browser.run("!document.querySelector('[data-orgs-left-out]')") is True
     assert "clinica-modelo.example" in browser.run("document.querySelector('.merged-card').textContent")
 
-    # Switch to English: everything on #/revisar/juncoes (including facts and bands) renders in English.
+    # Switch to English: everything on #/review/merged (including facts and bands) renders in English.
     try:
         click(browser, '[data-band=""]')
         browser.wait("document.querySelector('[data-orgs-left-out]')")
@@ -2292,7 +2323,7 @@ def test_merged_review_clues_circles_org_band_and_english_facts(app):
 
 
 def test_community_context_pair_and_star_in_review_pt_and_en(app):
-    """#/revisar/duplicatas displays the completing-community context fact alongside profile links
+    """#/review/duplicates displays the completing-community context fact alongside profile links
     (LinkedIn) in both Portuguese and English, and groups multi-candidate context matches in stars."""
     from contacts import db
 
@@ -2320,7 +2351,7 @@ def test_community_context_pair_and_star_in_review_pt_and_en(app):
     cid_full = row_full[0]
 
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, f"#/revisar/duplicatas?par={cid}", "document.querySelector('[data-same]')")
+    show(browser, f"#/review/duplicates?pair={cid}", "document.querySelector('[data-same]')")
     pt_body = browser.run("document.querySelector('#body').textContent")
     assert "Lívia Exemplo Tavares" in pt_body and "Lívia" in pt_body
     assert "evidência principal: só primeiro nome" in pt_body
@@ -2331,12 +2362,12 @@ def test_community_context_pair_and_star_in_review_pt_and_en(app):
 
     # Full-name community-context pair (from rewritten "X via Group" Reply-To list member):
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, f"#/revisar/duplicatas?par={cid_full}", "document.querySelector('[data-same]')")
+    show(browser, f"#/review/duplicates?pair={cid_full}", "document.querySelector('[data-same]')")
     pt_full = browser.run("document.querySelector('#body').textContent")
     assert "Ana Silva" in pt_full
     assert "ninguém mais tem esse nome." in pt_full
     show(browser, "#/", "document.querySelector('#view .page')")
-    show(browser, f"#/revisar/duplicatas?par={cid}", "document.querySelector('[data-same]')")
+    show(browser, f"#/review/duplicates?pair={cid}", "document.querySelector('[data-same]')")
 
     # Multi-candidate Bruno pair appears in "Quem é esta?" with the context clue and profile links.
     click(browser, '[data-mode="estrelas"]')
@@ -2365,7 +2396,7 @@ def test_community_context_pair_and_star_in_review_pt_and_en(app):
         assert "first_only" not in en_body
         assert "ninguém mais tem esse primeiro nome" not in en_body
         show(browser, "#/", "document.querySelector('#view .page')")
-        show(browser, f"#/revisar/duplicatas?par={cid_full}", "document.querySelector('[data-same]')")
+        show(browser, f"#/review/duplicates?pair={cid_full}", "document.querySelector('[data-same]')")
         en_full = browser.run("document.querySelector('#body').textContent")
         assert "Ana Silva" in en_full
         assert "nobody else has this name." in en_full
@@ -2378,7 +2409,7 @@ def test_community_context_pair_and_star_in_review_pt_and_en(app):
 
 
 def test_circle_detail_copy_emails_and_download_csv_in_pt_and_en(app):
-    """On #/circulos/<key>, the owner can copy all members' live e-mails (one per line or
+    """On #/circles/<key>, the owner can copy all members' live e-mails (one per line or
     comma-separated) and download a clean CSV (name,email), in PT and EN; a circle with zero
     contactable e-mails disables the buttons with a title explaining why."""
     import re
@@ -2419,7 +2450,7 @@ def test_circle_detail_copy_emails_and_download_csv_in_pt_and_en(app):
         assert len(expected_emails) > 0
 
         show(browser, "#/", "document.querySelector('#view .page')")
-        show(browser, f"#/circulos/{chosen}", "document.querySelector('#circle-emails')")
+        show(browser, f"#/circles/{chosen}", "document.querySelector('#circle-emails')")
         bar_text = browser.run("document.querySelector('#circle-emails').textContent")
         assert "copiar e-mails (um por linha)" in bar_text
         assert "copiar separados por vírgula" in bar_text
@@ -2473,7 +2504,7 @@ def test_circle_detail_copy_emails_and_download_csv_in_pt_and_en(app):
         assert browser.run("window.__csv").lstrip("\ufeff").splitlines()[0] == "name,email"
 
         # Zero-email circle in EN and PT: buttons disabled with explanatory title.
-        show(browser, "#/circulos/csememail", "document.querySelector('#circle-emails')")
+        show(browser, "#/circles/csememail", "document.querySelector('#circle-emails')")
         assert f"0 of {len(phone_only_rows)} people have an email" in browser.run("document.querySelector('#circle-emails').textContent")
         for sel in ('[data-copy="lines"]', '[data-copy="comma"]', "[data-csv]"):
             assert browser.run(f"document.querySelector('#circle-emails {sel}').disabled") is True
@@ -2512,7 +2543,7 @@ def test_your_lists_answer_suggestions_and_tag_from_the_person_page_and_in_batch
     made = api(browser, "/api/lists", {"name": "Vôlei de teste", "words": ["vôlei", "viagem"]})
     lid = made["id"]
     try:
-        show(browser, f"#/listas/{lid}", "document.querySelector('.suggest li')")
+        show(browser, f"#/lists/{lid}", "document.querySelector('.suggest li')")
         first = browser.run("document.querySelector('.suggest li').dataset.uid")
         # "citou … vezes" opens the messages behind it, the word marked; a second click closes them.
         click(browser, ".suggest [data-evidence]")
@@ -2543,7 +2574,7 @@ def test_your_lists_answer_suggestions_and_tag_from_the_person_page_and_in_batch
         api(browser, "/api/people/batch-undo", {"undo": r["undo"]})
         assert api(browser, f"/api/people?list={lid}")["total"] == 0
         assert second not in [i["uid"] for i in api(browser, f"/api/lists/{lid}/suggestions")["items"]]   # the "Não" holds
-        show(browser, "#/listas", "document.querySelector('.lists-table')")
+        show(browser, "#/lists", "document.querySelector('.lists-table')")
         assert "Vôlei de teste" in browser.run("document.querySelector('.lists-table').textContent")
     finally:
         api(browser, f"/api/lists/{lid}/delete", {})
@@ -2564,7 +2595,7 @@ def test_person_photos_appear_with_ring_and_fall_back_to_initials_without_layout
     plain_uid = without_photo[0]["uid"]
     broken_uid = without_photo[1]["uid"]
 
-    show(browser, "#/pessoas", f"document.querySelector('tr[data-uid=\"{first_uid}\"] .avatar-photo img')")
+    show(browser, "#/people", f"document.querySelector('tr[data-uid=\"{first_uid}\"] .avatar-photo img')")
     browser.wait(
         f"(() => {{ const i = document.querySelector('tr[data-uid=\"{first_uid}\"] .avatar-photo img');"
         " return i && i.complete && i.naturalWidth > 0; })()"
@@ -2633,14 +2664,14 @@ def test_person_photos_appear_with_ring_and_fall_back_to_initials_without_layout
         assert fallback["w"] == 84 and fallback["h"] == 84
 
         # Turning off `show_photos` in Preferences hides all photo avatars across screens.
-        api(browser, "/api/preferencias", {"values": {"show_photos": False}})
-        show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+        api(browser, "/api/preferences", {"values": {"show_photos": False}})
+        show(browser, "#/people", "document.querySelector('table.data tbody tr')")
         assert browser.run("document.querySelectorAll('.avatar-photo').length") == 0
     finally:
         con.execute("DELETE FROM photos WHERE identity_id = ? AND file = '00/missing-broken.png'", (broken_iid,))
         con.commit()
         con.close()
-        api(browser, "/api/preferencias", {"values": {"show_photos": True}})
+        api(browser, "/api/preferences", {"values": {"show_photos": True}})
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
 
@@ -2660,13 +2691,13 @@ def test_mobile_390_no_horizontal_scroll_and_sources_ticks(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=390, height=900, deviceScaleFactor=1, mobile=False)
         targets = [
             ("#/", "document.querySelector('#view .page')"),
-            ("#/pessoas", "document.querySelector('table.data tbody tr')"),
+            ("#/people", "document.querySelector('table.data tbody tr')"),
             (f"#/p/{uid}", "document.querySelector('.dossier-head h1')"),
-            ("#/circulos", "document.querySelector('.circle-card')"),
-            ("#/revisar/duplicatas", "document.querySelector('[data-same], #body .empty')"),
-            ("#/revisar/papeis", "document.querySelector('.role-card, #body .empty')"),
-            ("#/revisar/juncoes", "document.querySelector('.merged-card, #body .empty')"),
-            ("#/revisar/relacoes", "document.querySelector('#deduce, #body .empty')"),
+            ("#/circles", "document.querySelector('.circle-card')"),
+            ("#/review/duplicates", "document.querySelector('[data-same], #body .empty')"),
+            ("#/review/roles", "document.querySelector('.role-card, #body .empty')"),
+            ("#/review/merged", "document.querySelector('.merged-card, #body .empty')"),
+            ("#/review/relations", "document.querySelector('#deduce, #body .empty')"),
         ]
         for hash_, ready in targets:
             show(browser, hash_, ready)
@@ -2696,7 +2727,7 @@ def test_brand_people_filters_mutual_quiet_picker_and_touch_targets(app):
     assert browser.run("document.title") == "Saudade"
     assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
 
-    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    show(browser, "#/people", "document.querySelector('table.data tbody tr')")
     assert browser.run("document.title") == "Pessoas · Saudade"
     filter_info = browser.run("""(() => {
         const vLabel = document.querySelector('#saved-views .filter-group-label')?.textContent.trim();
@@ -2804,7 +2835,7 @@ def test_design_system_bundled_fonts_tabular_nums_and_temperature_scale(app):
     assert font_check["railBg"] != font_check["bodyBg"]
 
     # People: closeness pills, avatar rings, and Today meters all use the temperature scale.
-    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    show(browser, "#/people", "document.querySelector('table.data tbody tr')")
     people_temp = browser.run("""(() => {
         const pills = [...document.querySelectorAll('#circle-chips .temp-pill')].map(b => b.dataset.circle);
         const rings = [...document.querySelectorAll('table.data .avatar[data-temp]')].map(a => a.dataset.temp);
@@ -2824,9 +2855,9 @@ def test_design_system_bundled_fonts_tabular_nums_and_temperature_scale(app):
     assert person_temp == {"avTemp": "proximos", "hasChip": True}
 
     # Map and Circles carry the same temperature classes.
-    show(browser, "#/mapa", "document.querySelector('.ring-key')")
+    show(browser, "#/map", "document.querySelector('.ring-key')")
     assert browser.run("document.querySelectorAll('.ring-key .temp-dot').length") == 4
-    show(browser, "#/circulos", "document.querySelector('.circle-card')")
+    show(browser, "#/circles", "document.querySelector('.circle-card')")
     assert browser.run("document.querySelectorAll('.circle-card .temp-dot').length") >= 1
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
@@ -2882,7 +2913,7 @@ def test_home_reconnect_block_shows_people_respects_dnc_and_opens_person_page(ap
     finally:
         api(browser, f"/api/person/{target_uid}/dnc", {"value": False})
 
-    show(browser, "#/pessoas", "document.querySelector('table.data tbody tr')")
+    show(browser, "#/people", "document.querySelector('table.data tbody tr')")
     show(browser, "#/", "document.querySelector('#home-reconnect .reconnect-row')")
     uids_restored = browser.run("[...document.querySelectorAll('#home-reconnect .reconnect-row')].map(r => r.dataset.reconnect)")
     assert target_uid in uids_restored
@@ -2936,7 +2967,7 @@ def test_people_pager_first_last_and_page_jump(app):
     total = api(browser, "/api/people?size=1")["total"]
     pages = math.ceil(total / 50)
     assert pages >= 4
-    show(browser, "#/pessoas", "document.querySelector('#pager #page-input')")
+    show(browser, "#/people", "document.querySelector('#pager #page-input')")
     browser.run("window.__errors = []")
 
     assert browser.run("document.querySelector('#first').disabled && document.querySelector('#prev').disabled") is True
@@ -2998,7 +3029,7 @@ def test_list_email_import_and_people_not_in_list_filter(app):
     made = api(browser, "/api/lists", {"name": "Assinantes do blog"})
     lid = made["id"]
     try:
-        show(browser, f"#/listas/{lid}", "document.querySelector('#list-import')")
+        show(browser, f"#/lists/{lid}", "document.querySelector('#list-import')")
         browser.run("window.__errors = []")
         click(browser, "#list-import")
         browser.wait("document.querySelector('#import-file')")
@@ -3019,7 +3050,7 @@ def test_list_email_import_and_people_not_in_list_filter(app):
         assert "5 e-mails importados" in browser.run("document.querySelector('#list-count').textContent")
 
         # Filter People by this list ("Na lista") and then switch to "Fora da lista" (list_out=1).
-        show(browser, "#/pessoas", "document.querySelector('#more-filters') && document.querySelectorAll('#list option').length > 1")
+        show(browser, "#/people", "document.querySelector('#more-filters') && document.querySelectorAll('#list option').length > 1")
         click(browser, "#more-filters")
         browser.wait("!document.querySelector('#more-filters-panel').hidden")
         browser.run(f"""(() => {{
@@ -3068,7 +3099,7 @@ def test_a_new_list_can_be_made_from_email_addresses_in_one_step(app):
     ).fetchall()
     con.close()
     assert len(sample) == 2
-    show(browser, "#/listas", "document.querySelector('#new-list-emails')")
+    show(browser, "#/lists", "document.querySelector('#new-list-emails')")
     browser.run("window.__errors = []")
     browser.run(f"""(() => {{
         const form = document.querySelector('#new-list');
@@ -3076,7 +3107,7 @@ def test_a_new_list_can_be_made_from_email_addresses_in_one_step(app):
         form.elements.emails.value = {json.dumps(", ".join(a for _, a in sample) + ", ninguem@blog.example")};
     }})()""")
     click(browser, "#new-list button[type=submit]")
-    browser.wait("location.hash.startsWith('#/listas/') && document.querySelectorAll('.members li').length === 2")
+    browser.wait("location.hash.startsWith('#/lists/') && document.querySelectorAll('.members li').length === 2")
     lid = browser.run("location.hash.split('/')[2]")
     try:
         assert set(browser.run("[...document.querySelectorAll('.members li')].map(li => li.dataset.uid)")) == {u for u, _ in sample}
@@ -3162,32 +3193,32 @@ def test_owner_adds_and_removes_email_in_dossier(app):
 
 
 def test_messages_screen_filters_search_highlight_and_mobile_back(app):
-    """#/mensagens: nav placement after People, links from Profile and Sources, source facets,
+    """#/messages: nav placement after People, links from Profile and Sources, source facets,
     opening ICQ and email threads, safe <mark> search highlighting + hit navigation, person
     autocomplete, and single-column 390 px layout with Back button and zero overflow."""
     browser, _, _ = app
     browser.run("window.__errors = []")
 
-    # 1. Nav rail places "#/mensagens" immediately after "#/pessoas"
+    # 1. Nav rail places "#/messages" immediately after "#/people"
     nav_hrefs = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
-    assert nav_hrefs.index("#/mensagens") == nav_hrefs.index("#/pessoas") + 1
+    assert nav_hrefs.index("#/messages") == nav_hrefs.index("#/people") + 1
 
-    # 2. Sources links conversation sources and Gmail -> #/mensagens?fonte=<code>
-    show(browser, "#/fontes", "document.querySelector('.src-table')")
-    assert browser.run("!!document.querySelector('a.src-link[href=\"#/mensagens?fonte=email\"]')")
-    assert browser.run("!!document.querySelector('a.src-link[href=\"#/mensagens?fonte=icq\"]')")
+    # 2. Sources links conversation sources and Gmail -> #/messages?source=<code>
+    show(browser, "#/sources", "document.querySelector('.src-table')")
+    assert browser.run("!!document.querySelector('a.src-link[href=\"#/messages?source=email\"]')")
+    assert browser.run("!!document.querySelector('a.src-link[href=\"#/messages?source=icq\"]')")
 
-    # 3. Person dossier links "Ver todas as mensagens" -> #/mensagens?pessoa=<uid>
+    # 3. Person dossier links "Ver todas as mensagens" -> #/messages?person=<uid>
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
     show(browser, f"#/p/{uid}", "document.querySelector('.ctx-recent-card a.msg-all-link')")
-    assert browser.run("document.querySelector('.ctx-recent-card a.msg-all-link').getAttribute('href')") == f"#/mensagens?pessoa={uid}"
+    assert browser.run("document.querySelector('.ctx-recent-card a.msg-all-link').getAttribute('href')") == f"#/messages?person={uid}"
     # ...and a button at the top of the profile, before any scrolling
-    assert browser.run("document.querySelector('.person-msgs a').getAttribute('href')") == f"#/mensagens?pessoa={uid}"
+    assert browser.run("document.querySelector('.person-msgs a').getAttribute('href')") == f"#/messages?person={uid}"
 
-    # 4. Open #/mensagens, filter by ICQ, check hash & Back button
+    # 4. Open #/messages, filter by ICQ, check hash & Back button
     show(
         browser,
-        "#/mensagens",
+        "#/messages",
         "!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
         " && document.querySelector('.msg-thr-list .msg-thr-item')",
     )
@@ -3196,7 +3227,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
 
     click(browser, '[data-src="icq"]')
     browser.wait(
-        "location.hash === '#/mensagens?fonte=icq'"
+        "location.hash === '#/messages?source=icq'"
         " && !document.querySelector('#msg-reader-pane .loading')"
         " && [...document.querySelectorAll('.msg-thr-item .msg-src-badge')].every(b => b.textContent.includes('ICQ'))"
     )
@@ -3207,7 +3238,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         big.click();
     })()""")
     browser.wait(
-        "decodeURIComponent(location.hash).includes('conversa=chat:')"
+        "decodeURIComponent(location.hash).includes('thread=chat:')"
         " && !document.querySelector('#msg-reader-pane .loading')"
         " && document.querySelector('#msg-load-before')"
     )
@@ -3218,11 +3249,11 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
     click(browser, "#msg-load-before")
     browser.wait("!document.querySelector('#msg-reader-pane .loading') && document.querySelector('#msg-load-after')")
 
-    # Browser Back returns to unfiltered ICQ list (without conversa=), then Back again to #/mensagens
+    # Browser Back returns to unfiltered ICQ list (without thread=), then Back again to #/messages
     browser.run("history.back()")
-    browser.wait("location.hash === '#/mensagens?fonte=icq'")
+    browser.wait("location.hash === '#/messages?source=icq'")
     browser.run("history.back()")
-    browser.wait("location.hash === '#/mensagens'")
+    browser.wait("location.hash === '#/messages'")
 
     # 5. Search for 'disquete': highlights in <mark> and navigates matches
     browser.run("""(() => {
@@ -3266,7 +3297,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
 
     # 6. Person autocomplete (#msg-person-q -> /api/people/mini)
     click(browser, "#msg-clear-filters")
-    browser.wait("location.hash === '#/mensagens' && document.querySelector('#msg-person-q')")
+    browser.wait("location.hash === '#/messages' && document.querySelector('#msg-person-q')")
     target_name = api(browser, f"/api/person/{uid}")["name"].split()[0]
     browser.run(f"""(() => {{
         const inp = document.querySelector('#msg-person-q');
@@ -3275,14 +3306,14 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
     }})()""")
     browser.wait("document.querySelector('.msg-person-menu [data-pick-person]')")
     click(browser, ".msg-person-menu [data-pick-person]")
-    browser.wait("location.hash.includes('pessoa=') && document.querySelector('.msg-person-pill')")
+    browser.wait("location.hash.includes('person=') && document.querySelector('.msg-person-pill')")
 
     # 6. Email thread renders subject, From -> To, own body, and Gmail link
     click(browser, "#msg-clear-filters")
-    browser.wait("location.hash === '#/mensagens' && !document.querySelector('#msg-reader-pane .loading')")
+    browser.wait("location.hash === '#/messages' && !document.querySelector('#msg-reader-pane .loading')")
     click(browser, '[data-src="email"]')
     browser.wait(
-        "location.hash === '#/mensagens?fonte=email'"
+        "location.hash === '#/messages?source=email'"
         " && !document.querySelector('#msg-reader-pane .loading')"
         " && document.querySelector('.msg-email')"
     )
@@ -3294,7 +3325,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
         show(
             browser,
-            "#/mensagens?fonte=icq",
+            "#/messages?source=icq",
             "!document.querySelector('#msg-list-pane .loading') && document.querySelector('.msg-thr-item')",
         )
         assert browser.run("getComputedStyle(document.querySelector('#msg-list-pane')).display !== 'none'")
@@ -3303,7 +3334,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
 
         click(browser, ".msg-thr-item")
         browser.wait(
-            "location.hash.includes('conversa=')"
+            "location.hash.includes('thread=')"
             " && !document.querySelector('#msg-reader-pane .loading')"
             " && getComputedStyle(document.querySelector('#msg-reader-pane')).display !== 'none'"
         )
@@ -3313,7 +3344,7 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
 
         click(browser, "#msg-back")
         browser.wait(
-            "!location.hash.includes('conversa=')"
+            "!location.hash.includes('thread=')"
             " && getComputedStyle(document.querySelector('#msg-list-pane')).display !== 'none'"
         )
         assert browser.run("getComputedStyle(document.querySelector('#msg-reader-pane')).display === 'none'")
@@ -3418,7 +3449,7 @@ def test_in_another_language_rewrite_badges_on_story_topics_and_circles(app, mon
         finally:
             con_u.close()
 
-        show(browser, "#/mapa", "document.querySelector('#map-topics-lang [data-lang-rewrite=\"topics\"]')")
+        show(browser, "#/map", "document.querySelector('#map-topics-lang [data-lang-rewrite=\"topics\"]')")
         map_bar = browser.run("document.querySelector('#map-topics-lang').textContent")
         assert "in another language" in map_bar and "Rewrite" in map_bar
         click(browser, "#rewrite-map-topics")
@@ -3427,10 +3458,10 @@ def test_in_another_language_rewrite_badges_on_story_topics_and_circles(app, mon
 
         # 3. Circles: detail & list show badge; rewrite updates names in place; switching back to PT reuses cached PT names
         first_key = api(browser, "/api/circles")["circles"][0]["key"]
-        show(browser, f"#/circulos/{first_key}", "document.querySelector('[data-lang-rewrite=\"circle\"]')")
+        show(browser, f"#/circles/{first_key}", "document.querySelector('[data-lang-rewrite=\"circle\"]')")
         assert "In another language" in browser.run("document.querySelector('[data-lang-rewrite=\"circle\"]').textContent")
 
-        show(browser, "#/circulos", "document.querySelector('#circles-lang-wrap [data-lang-rewrite=\"circles\"]')")
+        show(browser, "#/circles", "document.querySelector('#circles-lang-wrap [data-lang-rewrite=\"circles\"]')")
         assert "in another language" in browser.run("document.querySelector('#circles-lang-wrap').textContent")
         asked_circles.clear()
         click(browser, "#rewrite-circles")
@@ -3580,38 +3611,38 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
 
         uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
         circle_key = (api(browser, "/api/circles").get("circles") or [{}])[0].get("key", "")
-        icq_tid = (api(browser, "/api/messages/threads?fonte=icq&size=1").get("threads") or [{}])[0].get("id", "")
+        icq_tid = (api(browser, "/api/messages/threads?source=icq&size=1").get("threads") or [{}])[0].get("id", "")
 
         routes = [
             "#/",
-            "#/novidades",
-            "#/pessoas",
-            f"#/pessoas?p={uid}",
+            "#/news",
+            "#/people",
+            f"#/people?p={uid}",
             f"#/p/{uid}",
             *([f"#/p/{est_uid}"] if est_uid else []),
-            "#/mensagens",
-            *([f"#/mensagens?fonte=icq&conversa={icq_tid}"] if icq_tid else []),
-            f"#/mensagens?pessoa={uid}",
-            "#/mapa",
-            "#/circulos",
-            *([f"#/circulos/{circle_key}"] if circle_key else []),
-            "#/lacos",
-            f"#/lacos?p={uid}",
-            "#/listas",
-            f"#/listas/{made['id']}",
-            "#/empresas",
-            *([f"#/empresas/{org_uid}"] if org_uid else []),
-            "#/revisar",
-            "#/revisar/duplicatas",
-            "#/revisar/duplicatas?modo=lote",
-            "#/revisar/papeis",
-            "#/revisar/juncoes",
-            "#/revisar/relacoes",
-            "#/divulgar",
-            *([f"#/divulgar/{camp_id}"] if camp_id else []),
-            "#/perguntar",
-            "#/fontes",
-            "#/preferencias",
+            "#/messages",
+            *([f"#/messages?source=icq&thread={icq_tid}"] if icq_tid else []),
+            f"#/messages?person={uid}",
+            "#/map",
+            "#/circles",
+            *([f"#/circles/{circle_key}"] if circle_key else []),
+            "#/ties",
+            f"#/ties?p={uid}",
+            "#/lists",
+            f"#/lists/{made['id']}",
+            "#/companies",
+            *([f"#/companies/{org_uid}"] if org_uid else []),
+            "#/review",
+            "#/review/duplicates",
+            "#/review/duplicates?mode=batch",
+            "#/review/roles",
+            "#/review/merged",
+            "#/review/relations",
+            "#/outreach",
+            *([f"#/outreach/{camp_id}"] if camp_id else []),
+            "#/ask",
+            "#/sources",
+            "#/preferences",
         ]
 
         # Extract visible UI text + tooltips/placeholders/aria-labels while stripping demo
@@ -3641,11 +3672,11 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
 
         for route_hash in routes:
             show(browser, route_hash, "document.querySelector('#view .page, #view .empty')")
-            if "?p=" in route_hash and route_hash.startswith("#/pessoas"):
+            if "?p=" in route_hash and route_hash.startswith("#/people"):
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
-            if route_hash.startswith("#/mensagens"):
+            if route_hash.startswith("#/messages"):
                 browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')")
-            if route_hash == "#/perguntar":
+            if route_hash == "#/ask":
                 # Also exercise an Ask query on screen so the rendered answer is checked too.
                 browser.run("""(() => {
                   const q = document.querySelector('#ask-q');
@@ -3655,10 +3686,10 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
                   }
                 })()""")
                 browser.wait("!document.querySelector('#ask-answer .loading')", timeout=30)
-            if route_hash == "#/fontes" and browser.run("!!document.querySelector('#src-run-all')"):
+            if route_hash == "#/sources" and browser.run("!!document.querySelector('#src-run-all')"):
                 click(browser, "#src-run-all")
                 browser.wait("document.querySelector('dialog[open]')")
-            if route_hash == "#/preferencias" and browser.run("!!document.querySelector('#comment-open')"):
+            if route_hash == "#/preferences" and browser.run("!!document.querySelector('#comment-open')"):
                 click(browser, "#comment-open")
                 browser.wait("document.querySelector('#comment[open]')")
 
@@ -3694,38 +3725,38 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
 
 
 def test_news_screen_periods_reload_leave_mark_seen_and_mobile(app):
-    """#/novidades: nav placement right after Home, two lists linked to #/p/<uid> and
-    #/mensagens?pessoa=<uid>, both new-person proofs, long-silence badge, collapsed groups row,
+    """#/news: nav placement right after Home, two lists linked to #/p/<uid> and
+    #/messages?person=<uid>, both new-person proofs, long-silence badge, collapsed groups row,
     reload never emptying the screen, period hash chips, 'Marcar tudo como visto' with Undo,
     advancing last_seen on leaving the screen, English localization, and 390 px zero overflow."""
     browser, _, _ = app
     browser.run("window.__errors = []")
 
-    # 1. Nav rail places "#/novidades" immediately after "#/"
+    # 1. Nav rail places "#/news" immediately after "#/"
     nav_hrefs = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
-    assert nav_hrefs.index("#/novidades") == nav_hrefs.index("#/") + 1
+    assert nav_hrefs.index("#/news") == nav_hrefs.index("#/") + 1
 
     # Reset last_seen to simulate first visit (30-day window).
     api(browser, "/api/news/seen", {"restore": None})
-    show(browser, "#/novidades", "document.querySelector('#news-people') && document.querySelector('#news-conversations')")
+    show(browser, "#/news", "document.querySelector('#news-people') && document.querySelector('#news-conversations')")
 
     people_count = browser.run("document.querySelectorAll('#news-people [data-news-person]').length")
     conv_count = browser.run("document.querySelectorAll('#news-conversations [data-news-conv]').length")
     assert people_count >= 4 and conv_count >= 5
 
-    # Both proofs render in distinct badges, and every row links to #/p/<uid> and #/mensagens?pessoa=<uid>.
+    # Both proofs render in distinct badges, and every row links to #/p/<uid> and #/messages?person=<uid>.
     assert browser.run("!!document.querySelector('#news-people [data-proof=\"conversa\"]')")
     assert browser.run("!!document.querySelector('#news-people [data-proof=\"importacao\"]')")
     assert browser.run(
         "[...document.querySelectorAll('#news-people .news-row, #news-conversations .news-row')].every("
-        "r => r.querySelector('a[href^=\"#/p/\"]') && r.querySelector('a[href^=\"#/mensagens?pessoa=\"]'))"
+        "r => r.querySelector('a[href^=\"#/p/\"]') && r.querySelector('a[href^=\"#/messages?person=\"]'))"
     )
     # Long-silence badge ("depois de N anos") and collapsed groups row.
     assert browser.run("document.querySelector('#news-conversations [data-silence-years]')?.textContent.includes('depois de')")
     assert browser.run("document.querySelector('#news-groups')?.open === false")
     click(browser, "#news-groups summary")
     browser.wait("document.querySelector('#news-groups').open === true")
-    assert browser.run("!!document.querySelector('#news-groups a[href^=\"#/mensagens?grupos=so&conversa=chat\"]')")
+    assert browser.run("!!document.querySelector('#news-groups a[href^=\"#/messages?groups=only&thread=chat\"]')")
 
     # 2. Reloading must NOT advance last_seen or empty the screen.
     browser.run("window.__beforeNewsReload = true; location.reload()")
@@ -3737,11 +3768,11 @@ def test_news_screen_periods_reload_leave_mark_seen_and_mobile(app):
 
     # 3. Period chips update hash without advancing last_seen.
     click(browser, '[data-period="7d"]')
-    browser.wait("location.hash === '#/novidades?periodo=7d' && document.querySelector('[data-period=\"7d\"].on')")
+    browser.wait("location.hash === '#/news?period=7d' && document.querySelector('[data-period=\"7d\"].on')")
     click(browser, '[data-period="90d"]')
-    browser.wait("location.hash === '#/novidades?periodo=90d' && document.querySelector('[data-period=\"90d\"].on')")
+    browser.wait("location.hash === '#/news?period=90d' && document.querySelector('[data-period=\"90d\"].on')")
     click(browser, '[data-period="visita"]')
-    browser.wait("location.hash === '#/novidades' && document.querySelector('[data-period=\"visita\"].on')")
+    browser.wait("location.hash === '#/news' && document.querySelector('[data-period=\"visita\"].on')")
     assert api(browser, "/api/news")["first_visit"] is True
 
     # 4. "Marcar tudo como visto" empties the 'visita' view in place, and Undo restores it.
@@ -3752,12 +3783,12 @@ def test_news_screen_periods_reload_leave_mark_seen_and_mobile(app):
     browser.wait("document.querySelector('#news-people') && document.querySelector('#news-conversations')")
 
     # 5. Leaving the screen advances last_seen; coming back shows 'Nada novo desde ...', while 30d still shows history.
-    show(browser, "#/pessoas", "document.querySelector('#q')")
+    show(browser, "#/people", "document.querySelector('#q')")
     browser.wait("fetch('/api/news').then(r => r.json()).then(d => d.first_visit === false)")
-    show(browser, "#/novidades", "document.querySelector('#news-empty')")
+    show(browser, "#/news", "document.querySelector('#news-empty')")
     assert "Nada novo desde" in browser.run("document.querySelector('#news-empty').textContent")
     click(browser, '[data-period="30d"]')
-    browser.wait("location.hash === '#/novidades?periodo=30d' && document.querySelector('#news-conversations')")
+    browser.wait("location.hash === '#/news?period=30d' && document.querySelector('#news-conversations')")
 
     # 6. English UI & 390 px mobile viewport with zero horizontal scroll.
     try:
@@ -3826,7 +3857,7 @@ def test_story_paragraphs_and_low_support_render_on_profile_and_drawer(app):
         assert "mais de um terço" in browser.run("document.querySelector('#story-card [data-low-support]').textContent")
 
         # Side drawer on People also renders all 3 paragraphs cleanly
-        show(browser, f"#/pessoas?p={uid}", "document.querySelector('#drawer:not([hidden]) #story-card .story p')")
+        show(browser, f"#/people?p={uid}", "document.querySelector('#drawer:not([hidden]) #story-card .story p')")
         assert browser.run("document.querySelectorAll('#drawer #story-card .story p').length") == 3
 
         # Mobile width (390 px): zero horizontal overflow

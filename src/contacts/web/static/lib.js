@@ -5,11 +5,13 @@
 import {
   currentLang, date, esc, isRaw, langDecided, N_, num, NX_, pct, raw, renderMsg, t, tHtml, tn,
 } from "./i18n.js";
+import { link, linkQuery } from "./links.js";
 
 export {
   ago, compact, currentLang, currentTag, date, esc, join, languageName, monthYear, N_, num, NX_, pct, raw, renderMsg,
   score, setLocale, storedLang, t, tHtml, tn, tx,
 } from "./i18n.js";
+export { link };
 
 export const BRAND = "Saudade";
 export const pageTitle = (name = "") => (name ? `${name} · ${BRAND}` : BRAND);
@@ -469,14 +471,10 @@ export function debounce(fn, ms = 250) {
   return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
-/** Hash routes carry their own query: "#/pessoas?circle=passado". */
-export function hashQuery() {
-  const i = location.hash.indexOf("?");
-  return new URLSearchParams(i >= 0 ? location.hash.slice(i + 1) : "");
-}
+/** Hash routes carry their own query ("#/people?circle=past"); here it is, in the codes the server uses. */
+export const hashQuery = () => linkQuery(location.hash);
 export function setHashQuery(path, params, replace = true) {
-  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null && v !== false)).toString();
-  const target = `#${path}${q ? "?" + q : ""}`;
+  const target = link(path, params);
   if (replace) history.replaceState(history.state, "", target);
   else location.hash = target;
 }

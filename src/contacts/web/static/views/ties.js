@@ -1,4 +1,4 @@
-// Ties (#/lacos, #/lacos?c=<circle>, #/lacos?p=<uid>): the people of the owner's life and how
+// Ties (#/ties, #/ties?c=<circle>, #/ties?p=<uid>): the people of the owner's life and how
 // tied they are to each other, as his archive shows them (ties.py): the same group chats, e-mail
 // lists, small e-mail threads, organisations, and the relations named between two people.
 // A force-directed layout, computed once (fixed seed, fixed number of steps) and then still:
@@ -135,7 +135,7 @@ function personPanel(d, inGraph) {
   const above = d.ties.filter((tie) => tie.above_owner);
   const you = html`<li class="ties-you"><span><b>${t("Você")}</b> <span class="muted small">${t("proximidade hoje {score}", { score: score(d.today) })}</span></span><span class="meta">${o ? t("{rank} laço", { rank: ordinal(o.rank) }) : ""}</span></li>`;
   const rows = d.ties.map((tie, i) => html`${o && i === o.above ? you : ""}<li>
-    <div class="ties-who"><a href="#/lacos?p=${tie.uid}" data-pick="${tie.uid}" title="${inGraph(tie.uid) ? t("mostrar no grafo") : t("ver os laços desta pessoa")}">${personName(tie)}</a>
+    <div class="ties-who"><a href="#/ties?p=${tie.uid}" data-pick="${tie.uid}" title="${inGraph(tie.uid) ? t("mostrar no grafo") : t("ver os laços desta pessoa")}">${personName(tie)}</a>
       ${tie.above_owner ? html`<span class="flag warn" title="${t("mais ligada a esta pessoa do que a você")}">${t("antes de você")}</span>` : ""}
       <div class="small muted">${sharedWords(tie)}</div></div>
     <span class="meta" title="${t("mais forte que {pct} dos laços do arquivo", { pct: percent(tie.share) })}">${strengthWord(tie.share)}<br><span class="small">${t("hoje {score}", { score: score(tie.today) })}</span></span>
@@ -161,7 +161,7 @@ function personPanel(d, inGraph) {
       <ul class="list-plain ties-list">${rows}${youAfter ? you : ""}</ul>` : html`<p class="muted">${t("Nenhum laço com outra pessoa aparece no seu arquivo.")}</p>`}
     <div class="row" style="margin-top:10px">
       <button class="btn sm" type="button" data-measure>${icon("arrowRight")}${t("Medir distância até…")}</button>
-      <a class="btn sm ghost" href="#/lacos?p=${d.uid}">${icon("circles")}${t("Só os laços desta pessoa")}</a>
+      <a class="btn sm ghost" href="#/ties?p=${d.uid}">${icon("circles")}${t("Só os laços desta pessoa")}</a>
     </div>
     ${o ? html`<details class="ties-how"><summary>${t("Como comparamos com você")}</summary>
       <p class="tag-note">${t("A proximidade com você e o laço entre duas pessoas são medidas diferentes: você vê as suas conversas com cada um, mas só os lugares em comum entre os outros. Por isso comparamos posições. Esta pessoa está mais perto de você do que {pct} das pessoas com laços; o seu laço com ela vale o que vale, na mesma posição, o laço mais forte de cada pessoa. Quem tem um laço com ela acima disso aparece antes de você.", { pct: percent(o.near_share) })}</p></details>` : ""}`;
@@ -179,7 +179,7 @@ function pathResult(r, a, b) {
     ? tn(hops, "Caminho mais forte, passando por outras pessoas ({n} pessoa no meio):", "Caminho mais forte, passando por outras pessoas ({n} pessoas no meio):")
     : tn(hops, "Caminho mais forte ({n} pessoa no meio):", "Caminho mais forte ({n} pessoas no meio):");
   return html`${direct}${viaOthers ? html`<p class="ties-chain-head">${chainHead}</p>
-    <ol class="ties-chain">${r.chain.map((p, i) => html`<li><a href="#/lacos?p=${p.uid}" data-pick="${p.uid}">${personName(p)}</a>${i < r.links.length && r.links[i]
+    <ol class="ties-chain">${r.chain.map((p, i) => html`<li><a href="#/ties?p=${p.uid}" data-pick="${p.uid}">${personName(p)}</a>${i < r.links.length && r.links[i]
       ? html`<span class="small muted"> — ${strengthWord(r.links[i].share)}: ${sharedWords(r.links[i])}</span>` : ""}</li>`)}</ol>` : ""}`;
 }
 
@@ -213,14 +213,14 @@ export async function render(el, _params, ctx) {
     let data, circles = null;
     try {
       [data, circles] = await Promise.all([
-        api.get("/api/lacos", params),
+        api.get("/api/ties", params),
         api.get("/api/circles").catch(() => null),
       ]);
     } catch (err) {
       if (oldServer(err)) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
       if (err instanceof ApiError && err.status === 404) {
         return mount(el, html`<div class="page"><h1>${t("Laços")}</h1>${empty(t("Pessoa não encontrada."), t("Ela pode ter mudado na última reconstrução."))}
-          <p><a href="#/lacos">${t("Ver os mais próximos")}</a></p></div>`);
+          <p><a href="#/ties">${t("Ver os mais próximos")}</a></p></div>`);
       }
       throw err;
     }
@@ -292,7 +292,7 @@ export async function render(el, _params, ctx) {
           ${circleOptions(circleList, params.circle)}</select></label>
         ${params.circle || data.focus ? "" : html`<label class="field">${t("Quantas")}<select id="ties-n" aria-label="${t("Quantas pessoas")}">
           ${SIZES.map((s) => html`<option value="${s}" ${s === data.n ? "selected" : ""}>${s}</option>`)}</select></label>`}
-        ${params.circle ? html`<a class="btn sm ghost" href="#/circulos/${params.circle}">${icon("circles")}${t("Abrir o círculo")}</a>` : ""}
+        ${params.circle ? html`<a class="btn sm ghost" href="#/circles/${params.circle}">${icon("circles")}${t("Abrir o círculo")}</a>` : ""}
       </div>
       <div class="ties-layout">
         <section class="card ties-box" id="ties-box">
@@ -509,7 +509,7 @@ export async function render(el, _params, ctx) {
       const panel = $("#ties-panel", el);
       mount(panel, html`<div class="card-head"><h2>${personName(p)}</h2></div><p class="muted">${t("Carregando…")}</p>`);
       try {
-        const d = await api.get(`/api/lacos/pessoa/${p.uid}`);
+        const d = await api.get(`/api/ties/person/${p.uid}`);
         if (!alive || state.sel !== p) return;
         drawerList = [p.uid, ...(d.ties || []).map((tie) => tie.uid)];
         mount(panel, personPanel(d, (u) => byUid.has(u)));
@@ -525,7 +525,7 @@ export async function render(el, _params, ctx) {
       drawPathCard();
       $("#ties-path-body", el)?.insertAdjacentHTML("beforeend", `<p class="muted">${esc(t("Procurando o caminho…"))}</p>`);
       try {
-        const r = await api.get("/api/lacos/caminho", { a: a.uid, b: b.uid });
+        const r = await api.get("/api/ties/path", { a: a.uid, b: b.uid });
         if (!alive || state.sel !== a || state.b !== b) return;
         state.path = r;
         state.pathUids = new Set((r.chain || []).map((p) => p.uid).filter((u) => byUid.has(u)));
@@ -667,9 +667,9 @@ export async function render(el, _params, ctx) {
     });
     on($("#ties-what", el), "change", (e) => {
       const v = e.target.value;
-      setHashQuery("/lacos", v.startsWith("p:") ? { p: v.slice(2) } : { c: v }, false);
+      setHashQuery("/ties", v.startsWith("p:") ? { p: v.slice(2) } : { c: v }, false);
     });
-    $("#ties-n", el) && on($("#ties-n", el), "change", (e) => setHashQuery("/lacos", { n: e.target.value === "150" ? "" : e.target.value }, false));
+    $("#ties-n", el) && on($("#ties-n", el), "change", (e) => setHashQuery("/ties", { n: e.target.value === "150" ? "" : e.target.value }, false));
 
     if (canvas) {
       stopObserver();
@@ -698,10 +698,10 @@ export async function render(el, _params, ctx) {
   const scheme = window.matchMedia("(prefers-color-scheme: dark)");
   const onScheme = () => recolor();
   scheme.addEventListener("change", onScheme);
-  // Another filter is another address (#/lacos?c=…): the app keeps this screen, it reloads itself.
+  // Another filter is another address (#/ties?c=…): the app keeps this screen, it reloads itself.
   // Opening the side-panel drawer only changes ?d=<uid> and leaves the graph intact.
   const onHash = () => {
-    if ((location.hash.slice(1) || "/").split("?")[0] !== "/lacos") return;
+    if ((location.hash.slice(1) || "/").split("?")[0] !== "/ties") return;
     if (JSON.stringify(graphParams()) === lastGraphKey) return;
     stopObserver();
     stopCalc();
@@ -712,7 +712,7 @@ export async function render(el, _params, ctx) {
   window.addEventListener("hashchange", onHash);
   await load();
   const unbindDrawer = bindDrawer({
-    path: "/lacos",
+    path: "/ties",
     param: "d",
     ctx,
     label: N_("Laços"),

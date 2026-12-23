@@ -1,10 +1,10 @@
-// Ask (#/perguntar): a question to the owner's own archive. The answer cites the passages
+// Ask (#/ask): a question to the owner's own archive. The answer cites the passages
 // it rests on (date, channel, people, the text), or says it found nothing. Counts and dates come
 // straight from the database; other questions are read by the local model. Nothing leaves the machine.
 // A list of people comes as a table, with a button that copies the e-mails; "who is the most..."
 // comes as the person, why, and the next few. What the local model read ("confira") and what no
 // rule or filter could use ("Não usei") are said apart, under the answer, never left out.
-// #/perguntar?uid=<uid> fixes the person; &q=<text>&go=1 asks at once (the dossier's box).
+// #/ask?uid=<uid> fixes the person; &q=<text>&go=1 asks at once (the dossier's box).
 import {
   $, api, CHANNEL_LABEL, CIRCLE_LABEL, copyText, currentLang, date, empty, hashQuery, html, icon, mount, N_, num,
   renderMsg, setHashQuery, statusBadge, t, tHtml, tn, toast, waitJob,
@@ -176,7 +176,7 @@ export async function render(el, _args, ctx) {
   const again = Boolean(ctx?.relocalize);
   const query = hashQuery();
   let uid = query.get("uid") || "";
-  const status = await api.get("/api/memoria/status", uid ? { uid } : undefined).catch(() => null);
+  const status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null);
   if (status && status.available === false) {
     mount(el, empty(t("Perguntar ainda não está disponível nesta base.")));
     return;
@@ -246,9 +246,9 @@ export async function render(el, _args, ctx) {
     const question = box.value.trim();
     if (question.length < 3) return toast(t("Escreva a pergunta"), "bad");
     if (running) return;
-    setHashQuery("/perguntar", { uid, q: question });
+    setHashQuery("/ask", { uid, q: question });
     await wait(async () => {
-      const { job: id } = await api.post("/api/memoria/ask", { question, uid: uid || null, groups: $("#ask-groups", el).checked });
+      const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups: $("#ask-groups", el).checked });
       lastAsked = { uid, question, job: id, result: null };
       return id;
     });
@@ -281,7 +281,7 @@ export async function render(el, _args, ctx) {
       uid = "";
       person = null;
       mount($("#ask-person-wrap", el), "");
-      setHashQuery("/perguntar", { q: box.value.trim() });
+      setHashQuery("/ask", { q: box.value.trim() });
     }
   });
   const kept = again && lastAsked?.uid === uid && lastAsked.question === box.value.trim() ? lastAsked : null;

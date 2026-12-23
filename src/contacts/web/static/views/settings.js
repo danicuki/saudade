@@ -110,7 +110,7 @@ function statusMarkup(activeJob, applySteps, notice) {
 
 export async function render(el) {
   const ac = new AbortController();
-  let d = await api.get("/api/preferencias");
+  let d = await api.get("/api/preferences");
   if (!el.isConnected) return () => ac.abort();
   let draft = new Map(d.settings.map((s) => [s.key, s.value]));
   let query = "";
@@ -346,7 +346,7 @@ export async function render(el) {
     if (!Object.keys(values).length) { toast(t("Nada mudou.")); return; }
     notice = null;
     try {
-      const r = await api.post("/api/preferencias", { values });
+      const r = await api.post("/api/preferences", { values });
       d = r;
       draft = new Map(d.settings.map((s) => [s.key, s.value]));
       applySteps = r.apply_steps || [];
@@ -367,7 +367,7 @@ export async function render(el) {
     if (!applySteps || !applySteps.length) return;
     notice = null;
     try {
-      const { job } = await api.post("/api/preferencias/aplicar", { steps: applySteps.map((s) => s.step) });
+      const { job } = await api.post("/api/preferences/apply", { steps: applySteps.map((s) => s.step) });
       const applying = t("Aplicando mudanças…");
       activeJob = { id: job, label: applying, detail: applying, status: "running", done: 0, total: applySteps.length };
       updateStatus();

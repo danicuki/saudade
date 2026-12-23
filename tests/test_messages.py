@@ -619,11 +619,11 @@ def test_invalid_inputs_and_http_routes(msg_con, monkeypatch):
     try:
         assert http_get("/api/messages/threads", with_key=False)[0] == 401
         assert http_get("/api/messages/thread?id=chat:10", with_key=False)[0] == 401
-        st, payload = http_get("/api/messages/threads?fonte=icq")
+        st, payload = http_get("/api/messages/threads?source=icq")
         assert st == 200 and payload["total"] == 1
         st_th, th_payload = http_get("/api/messages/thread?id=chat:10&limit=15")
         assert st_th == 200 and len(th_payload["messages"]) == 15
-        assert http_get("/api/messages/threads?fonte=orkut")[0] == 400
+        assert http_get("/api/messages/threads?source=orkut")[0] == 400
         assert http_get("/api/messages/threads?size=105")[0] == 400
         assert http_get("/api/messages/thread?id=chat:10&limit=250")[0] == 400
     finally:

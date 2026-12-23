@@ -489,7 +489,7 @@ def test_the_circles_screens_render(demo_server):
     try:
         browser.go(f"{base}/?t={key}")
         browser.wait("document.querySelector('#view .page')")
-        browser.run("location.hash = '#/circulos'")
+        browser.run("location.hash = '#/circles'")
         assert browser.wait("document.querySelectorAll('.circle-card').length > 0")
         first = browser.run("document.querySelector('.circle-card').dataset.key")
         browser.run("document.querySelector('[data-rename]').click()")
@@ -497,15 +497,15 @@ def test_the_circles_screens_render(demo_server):
         browser.run("const i = document.querySelector('.rename input'); i.value = 'Turma renomeada';"
                     " i.form.requestSubmit()")
         assert browser.wait("[...document.querySelectorAll('.circle-name h2')].some(h => h.textContent === 'Turma renomeada')")
-        browser.run(f"location.hash = '#/circulos/{first}'")
+        browser.run(f"location.hash = '#/circles/{first}'")
         assert browser.wait("document.querySelector('.circle-top h1') && document.querySelectorAll('table.data tbody tr').length > 0")
         assert browser.run("document.querySelector('.circle-top h1').textContent") == "Turma renomeada"
         uid = browser.run("document.querySelector('table.data tbody tr').dataset.uid")
         browser.run(f"location.hash = '#/p/{uid}'")
-        assert browser.wait(f"document.querySelector('.circle-chip[href=\"#/circulos/{first}\"]')")
+        assert browser.wait(f"document.querySelector('.circle-chip[href=\"#/circles/{first}\"]')")
         assert not browser.run("!!document.querySelector('.error-box')")
         # A sub-circle from its parent's card, and back up through "parte de".
-        browser.run("location.hash = '#/circulos'")
+        browser.run("location.hash = '#/circles'")
         assert browser.wait("document.querySelector('.circle-card a.circle-chip')")
         sub = browser.run("document.querySelector('.circle-card a.circle-chip').getAttribute('href')")
         browser.run(f"location.hash = '{sub}'")

@@ -22,7 +22,7 @@ def _module():
     return actions.need("memoria", "ask", "status")
 
 
-@route("GET", "/api/memoria/status")
+@route("GET", "/api/memory/status")
 def get_status(con, query, body):
     """Counts only: is there an index and how big; with ?uid=, that person's name for the page."""
     out = _module().status()
@@ -33,7 +33,7 @@ def get_status(con, query, body):
     return out
 
 
-@route("POST", "/api/memoria/ask")
+@route("POST", "/api/memory/ask")
 def post_ask(con, query, body):
     memoria = _module()
     question = body.get("question")

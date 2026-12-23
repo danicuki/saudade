@@ -519,7 +519,7 @@ comments; `contacts feedback --stats` and **Review** > **Quality** show aggregat
 Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
 **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
-**What's new** (`#/novidades`, `web/news_api.py`): people who appeared and conversations that
+**What's new** (`#/news`, `web/news_api.py`): people who appeared and conversations that
 moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on
 the first visit — or `7d`, `30d`, `90d`), restricted to real people (`kinds.PERSON_ONLY`).
 Because `people` is rebuilt from scratch and merges can shift `uid`s, arrival dates are tracked
@@ -536,7 +536,7 @@ active group chats folded separately in `groups`. `last_seen` never advances on 
 (reloading does not clear the screen) and advances only via `POST /api/news/seen` when leaving
 the screen or clicking **Mark all as seen** (with **Undo**).
 
-**Messages** (`#/mensagens`, `web/messages_api.py`, `text_index.py`): read-only conversation
+**Messages** (`#/messages`, `web/messages_api.py`, `text_index.py`): read-only conversation
 browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
 `facebook`, `linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
 returns paginated conversations (up to 100 per page, ordered by the latest message matching the
@@ -562,11 +562,11 @@ cursors, active months, and in-thread search match positions; message text is re
 browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters
 server or client logs.
 
-**Companies** (`#/empresas`, `web/orgs_api.py`): `organizacao` entities, kept separate from
-people with their own counts. `GET /api/empresas?q=&sort=volume|last|name&page=` lists name,
+**Companies** (`#/companies`, `web/orgs_api.py`): `organizacao` entities, kept separate from
+people with their own counts. `GET /api/companies?q=&sort=volume|last|name&page=` lists name,
 domains, messages received and sent, active years, last contact, how many of your people work
 there (matching non-webmail domain or card company), and why it was classified as a company
-(`kind_by`). `GET /api/empresas/<uid>` shows addresses and associated people. Actions: **It's a
+(`kind_by`). `GET /api/companies/<uid>` shows addresses and associated people. Actions: **It's a
 person** (`POST /api/person/<uid>/kind` `{"kind": "pessoa"|"organizacao"|null}`, recording the
 user's word and clearing any `nao_pessoa` role) and **Do not contact**. Campaigns never target
 companies (see `docs/PRODUCT.md`).
@@ -694,7 +694,7 @@ user's word first, else model or rule (`"likely"` from `0.8`, `"maybe"` from `0.
 
 For graph views, `relations.edges(con, min_p=0.5)` returns person-to-person edges
 `[(person_a, person_b, kind, p, weight)]` (`weight = p × TYPE_WEIGHT`, from `1.0` for spouse
-down to `0.2` for `mesmo_grupo`), and `GET /api/relacoes/grafo?min_p=&limit=` serves nodes and
+down to `0.2` for `mesmo_grupo`), and `GET /api/relations/graph?min_p=&limit=` serves nodes and
 edges by `uid`.
 
 ## Models
@@ -784,7 +784,7 @@ the write), preserves extra keys (`"me"`, API keys under `"online"`, etc.), and 
 replaces the file with mode `0600`. `CONTACTS_CONFIG` overrides the file path (tests use an
 isolated file; `contacts web --demo` uses `data/demo.config.json`).
 
-The **Preferences** screen (`#/preferencias`; `GET`/`POST /api/preferencias` in
+The **Preferences** screen (`#/preferences`; `GET`/`POST /api/preferences` in
 `web/settings_api.py`) shows each setting with its explanation, current value, default, and a
 **reset to default** action, plus an **Apply changes** button when saved changes require
 recomputing derived tables. Closeness thresholds, `circle_min_members`, and `academic_domains`

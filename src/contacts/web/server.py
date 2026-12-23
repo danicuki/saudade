@@ -385,13 +385,13 @@ def get_messages_threads(con, query, body):
 
     return messages_api.list_threads(
         con,
-        fonte=query.get("fonte"),
-        pessoa=query.get("pessoa"),
+        fonte=query.get("source"),
+        pessoa=query.get("person"),
         q=query.get("q"),
-        de=query.get("de"),
-        ate=query.get("ate"),
+        de=query.get("from"),
+        ate=query.get("to"),
         dir=query.get("dir"),
-        grupos=query.get("grupos"),
+        grupos=query.get("groups"),
         page=query.get("page", 1),
         size=query.get("size", 50),
     )
@@ -668,7 +668,7 @@ def get_decisions_pending(con, query, body):
 
 @route("GET", "/api/review/matches")
 def get_matches(con, query, body):
-    par = _int(query, "par", 0, 0, 1_000_000_000) or None
+    par = _int(query, "pair", 0, 0, 1_000_000_000) or None
     return actions.matches(con, _int(query, "limit", 20, 1, 200), par=par)
 
 
@@ -818,7 +818,7 @@ def _mark_uid_photos(con, path: str, result) -> None:
     if not isinstance(result, dict):
         return
     targets: list[dict] = []
-    if path in ("/api/review/relacoes", "/api/relacoes/deducoes", "/api/relacoes/deduzir"):
+    if path in ("/api/review/relations", "/api/relations/deductions", "/api/relations/deduce"):
         for it in result.get("items") or ():
             if isinstance(it, dict):
                 for side in ("a", "b"):

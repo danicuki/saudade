@@ -306,7 +306,7 @@ def pick_best_review_pair_id(browser) -> int | None:
 
 
 def pick_best_ties_person(browser) -> dict:
-    graph = api_get(browser, "/api/lacos")
+    graph = api_get(browser, "/api/ties")
     nodes = graph.get("nodes") or []
     names = [n.get("name") or "" for n in nodes]
     best = nodes[0]
@@ -315,7 +315,7 @@ def pick_best_ties_person(browser) -> dict:
         name = n.get("name") or ""
         if not name or sum(name.lower() in m.lower() for m in names) != 1:
             continue
-        detail = api_get(browser, f"/api/lacos/pessoa/{n['uid']}")
+        detail = api_get(browser, f"/api/ties/person/{n['uid']}")
         ties_list = detail.get("ties") or []
         if len(ties_list) < 3:
             continue
@@ -500,7 +500,7 @@ def capture_static_screenshots(base: str, key: str, out_dir: Path, raw_dir: Path
         browser.run("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
         # 3. People
-        browser.run("location.hash = '#/pessoas'")
+        browser.run("location.hash = '#/people'")
         wait_settled(browser, "document.querySelectorAll('table.data tbody tr').length >= 8")
         browser.run("window.scrollTo(0, 0)")
         shoot("people")
@@ -519,21 +519,21 @@ def capture_static_screenshots(base: str, key: str, out_dir: Path, raw_dir: Path
         shoot("profile")
 
         # 5. Map
-        browser.run("location.hash = '#/mapa'")
+        browser.run("location.hash = '#/map'")
         wait_settled(browser, "document.querySelector('#canvas')?.width > 0")
         browser.run("window.scrollTo(0, 0)")
         shoot("map")
 
         # 6. Circles (a circle's detail)
         circle_key = pick_best_circle_key(browser)
-        browser.run(f"location.hash = {json.dumps(f'#/circulos/{circle_key}')}")
+        browser.run(f"location.hash = {json.dumps(f'#/circles/{circle_key}')}")
         wait_settled(browser, "document.querySelector('.circle-top h1') && document.querySelectorAll('table.data tbody tr').length >= 3")
         browser.run("window.scrollTo(0, 0)")
         shoot("circles")
 
         # 7. Ties (the graph with a person found)
         ties_person = pick_best_ties_person(browser)
-        browser.run("location.hash = '#/lacos'")
+        browser.run("location.hash = '#/ties'")
         wait_settled(browser, "document.querySelector('#ties-canvas')?.width > 0")
         browser.wait("""(() => {
             const c = document.querySelector('#ties-canvas');
@@ -555,7 +555,7 @@ def capture_static_screenshots(base: str, key: str, out_dir: Path, raw_dir: Path
 
         # 8. Review (same-person pairs, with both sides' groups and recent messages loaded)
         best_pair = pick_best_review_pair_id(browser)
-        review_hash = f"#/revisar/duplicatas?par={best_pair}" if best_pair else "#/revisar/duplicatas"
+        review_hash = f"#/review/duplicates?pair={best_pair}" if best_pair else "#/review/duplicates"
         browser.run(f"location.hash = {json.dumps(review_hash)}")
         sides_js = "document.querySelectorAll('.side-card .glance')"
         wait_settled(
@@ -572,7 +572,7 @@ def capture_static_screenshots(base: str, key: str, out_dir: Path, raw_dir: Path
         # 9. Outreach (a campaign with drafts)
         campaigns = api_get(browser, "/api/campaigns").get("items") or []
         art_cid = next((c["id"] for c in campaigns if c.get("kind") == "artigo"), campaigns[0]["id"])
-        browser.run(f"location.hash = {json.dumps(f'#/divulgar/{art_cid}')}")
+        browser.run(f"location.hash = {json.dumps(f'#/outreach/{art_cid}')}")
         wait_settled(browser, "document.querySelectorAll('textarea.draft').length >= 1")
         # Scroll so the campaign header/progress or tier header and open personal drafts are cleanly framed.
         browser.run("""(() => {
@@ -592,7 +592,7 @@ def capture_static_screenshots(base: str, key: str, out_dir: Path, raw_dir: Path
 
         # 10. Ask (a structural question answered deterministically by SQL rules, with its answer table)
         ask_q = "Who haven't I spoken to in more than 1 year?"
-        browser.run(f"location.hash = {json.dumps('#/perguntar?q=' + ask_q.replace(' ', '%20') + '&go=1')}")
+        browser.run(f"location.hash = {json.dumps('#/ask?q=' + ask_q.replace(' ', '%20') + '&go=1')}")
         wait_settled(
             browser,
             "document.querySelector('#ask-out .answer') && document.querySelectorAll('#ask-people tbody tr').length >= 5",
@@ -684,10 +684,10 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
         rec.hold(1.4)
 
         # Navigate to People via left rail
-        rec.move_to_selector('#nav a[href="#/pessoas"]', duration=0.6)
+        rec.move_to_selector('#nav a[href="#/people"]', duration=0.6)
 
         def open_people():
-            browser.run('document.querySelector(\'#nav a[href="#/pessoas"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/people"]\').click()')
             wait_settled(browser, "document.querySelectorAll('table.data tbody tr').length >= 8")
             browser.run("window.scrollTo(0, 0)")
 
@@ -709,10 +709,10 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
         rec.hold(1.7)
 
         # Scene 4: Map (~3.8 s)
-        rec.move_to_selector('#nav a[href="#/mapa"]', duration=0.55)
+        rec.move_to_selector('#nav a[href="#/map"]', duration=0.55)
 
         def open_map():
-            browser.run('document.querySelector(\'#nav a[href="#/mapa"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/map"]\').click()')
             wait_settled(browser, "document.querySelector('#canvas')?.width > 0")
             browser.run("window.scrollTo(0, 0)")
 
@@ -726,16 +726,16 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
             rec.hold(1.7)
 
         # Scene 5: Circles -> open a circle (~4.4 s)
-        rec.move_to_selector('#nav a[href="#/circulos"]', duration=0.55)
+        rec.move_to_selector('#nav a[href="#/circles"]', duration=0.55)
 
         def open_circles():
-            browser.run('document.querySelector(\'#nav a[href="#/circulos"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/circles"]\').click()')
             wait_settled(browser, "document.querySelectorAll('.circle-card').length >= 2")
             browser.run("window.scrollTo(0, 0)")
 
         rec.click_current(open_circles)
         rec.hold(1.1)
-        circle_sel = f'.circle-card[data-key="{circle_key}"] a.circle-name, a.circle-chip[href="#/circulos/{circle_key}"]'
+        circle_sel = f'.circle-card[data-key="{circle_key}"] a.circle-name, a.circle-chip[href="#/circles/{circle_key}"]'
         if not browser.run(f"!!document.querySelector({json.dumps(circle_sel)})"):
             circle_sel = ".circle-card a.circle-name"
         rec.move_to_selector(circle_sel, duration=0.55)
@@ -749,10 +749,10 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
         rec.hold(1.5)
 
         # Scene 6: Ties -> search a person (~4.8 s)
-        rec.move_to_selector('#nav a[href="#/lacos"]', duration=0.55)
+        rec.move_to_selector('#nav a[href="#/ties"]', duration=0.55)
 
         def open_ties():
-            browser.run('document.querySelector(\'#nav a[href="#/lacos"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/ties"]\').click()')
             wait_settled(browser, "document.querySelector('#ties-canvas')?.width > 0")
             browser.run("window.scrollTo(0, 0)")
 
@@ -772,10 +772,10 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
         rec.hold(1.6)
 
         # Scene 7: Ask a question (~4.9 s)
-        rec.move_to_selector('#nav a[href="#/perguntar"]', duration=0.55)
+        rec.move_to_selector('#nav a[href="#/ask"]', duration=0.55)
 
         def open_ask():
-            browser.run('document.querySelector(\'#nav a[href="#/perguntar"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/ask"]\').click()')
             wait_settled(browser, "!!document.querySelector('#ask-q')")
             browser.run("window.scrollTo(0, 0)")
 
@@ -798,10 +798,10 @@ def record_tour(base: str, key: str, out_dir: Path, frames_dir: Path, cdp_mod) -
         rec.hold(1.8)
 
         # Scene 8: Review a duplicate pair (~4.4 s)
-        rec.move_to_selector('#nav a[href="#/revisar"]', duration=0.55)
+        rec.move_to_selector('#nav a[href="#/review"]', duration=0.55)
 
         def open_review():
-            browser.run('document.querySelector(\'#nav a[href="#/revisar"]\').click()')
+            browser.run('document.querySelector(\'#nav a[href="#/review"]\').click()')
             sides_js = "document.querySelectorAll('.side-card .glance')"
             wait_settled(
                 browser,

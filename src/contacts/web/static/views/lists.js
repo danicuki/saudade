@@ -1,4 +1,4 @@
-// Your lists (#/listas, #/listas/<id>): groups the owner gathers himself ("fizeram Vipassana"),
+// Your lists (#/lists, #/lists/<id>): groups the owner gathers himself ("fizeram Vipassana"),
 // kept as his word. The index makes a list; one list shows who may belong, closest first, to
 // answer one at a time (S yes, N no, → skip), the people already in it, and someone added by
 // name. What is decided leaves the screen at once, with "Desfazer".
@@ -49,7 +49,7 @@ async function index(el) {
     ${d.lists.length ? html`<section class="card flush"><div class="table-wrap"><table class="data lists-table">
       <thead><tr><th>${t("Lista")}</th><th class="num">${t("Pessoas")}</th><th>${t("Palavras")}</th></tr></thead>
       <tbody>${d.lists.map((l) => html`<tr data-list="${l.id}">
-        <td><a href="#/listas/${l.id}"><b>${l.name}</b></a></td><td class="num">${num(l.n)}</td>
+        <td><a href="#/lists/${l.id}"><b>${l.name}</b></a></td><td class="num">${num(l.n)}</td>
         <td class="muted small">${(l.words.length ? l.words : [l.name]).join(", ")}</td></tr>`)}</tbody>
     </table></div></section>` : ""}
     ${newListForm(d.lists)}
@@ -65,7 +65,7 @@ async function index(el) {
         const r = await api.post(`/api/lists/${made.id}/addresses`, { text: emails, mode: "add" });
         toast(importSummaryText(r));
       }
-      location.hash = `#/listas/${made.id}`;
+      location.hash = `#/lists/${made.id}`;
     } catch (err) { toast(err.message, "bad"); }
   });
   el.addEventListener("change", (e) => {
@@ -82,7 +82,7 @@ async function index(el) {
   });
   el.addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-list]");
-    if (tr && !e.target.closest("a")) location.hash = `#/listas/${tr.dataset.list}`;
+    if (tr && !e.target.closest("a")) location.hash = `#/lists/${tr.dataset.list}`;
   });
 }
 
@@ -171,7 +171,7 @@ async function one(el, id, ctx) {
     d = await api.get(`/api/lists/${id}`);
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
-      mount(el, html`<div class="page"><a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
+      mount(el, html`<div class="page"><a class="back" href="#/lists">${icon("arrowLeft")}${t("Suas listas")}</a>
         ${empty(t("Lista não encontrada."), t("Ela pode ter sido apagada."))}</div>`);
       return;
     }
@@ -192,7 +192,7 @@ async function one(el, id, ctx) {
   function draw() {
     document.title = pageTitle(d.name);
     mount(el, html`<div class="page">
-      <a class="back" href="#/listas">${icon("arrowLeft")}${t("Suas listas")}</a>
+      <a class="back" href="#/lists">${icon("arrowLeft")}${t("Suas listas")}</a>
       <div class="page-head"><div><h1>${d.name}</h1>
         <p class="sub" id="list-count">${listSubtitle(d)}</p></div>
         <div class="actions">
@@ -368,7 +368,7 @@ async function one(el, id, ctx) {
   loadSuggestions();
 
   const unbindDrawer = bindDrawer({
-    path: `/listas/${id}`,
+    path: `/lists/${id}`,
     param: "p",
     ctx,
     label: d.name,
@@ -454,7 +454,7 @@ async function one(el, id, ctx) {
       try {
         await api.post(`/api/lists/${id}/delete`, {});
         toast(t("Lista apagada."));
-        location.hash = "#/listas";
+        location.hash = "#/lists";
       } catch (err) { toast(err.message, "bad"); }
       return;
     }

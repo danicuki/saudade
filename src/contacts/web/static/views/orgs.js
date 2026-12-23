@@ -54,9 +54,9 @@ async function list(el) {
   let total = 0;
   async function load() {
     const mine = ++seq;
-    setHashQuery("/empresas", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
+    setHashQuery("/companies", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const d = await api.get("/api/empresas", { ...state, dir, size: SIZE });
+    const d = await api.get("/api/companies", { ...state, dir, size: SIZE });
     if (mine !== seq || !el.isConnected) return;
     total = d.total;
     const base = tn(d.all, "{n} empresa ou serviço, {msgs} com mensagens trocadas", "{n} empresas e serviços, {msgs} com mensagens trocadas", {
@@ -99,7 +99,7 @@ async function list(el) {
       return reload();
     }
     const tr = e.target.closest("tr[data-uid]");
-    if (tr) location.hash = `#/empresas/${tr.dataset.uid}`;
+    if (tr) location.hash = `#/companies/${tr.dataset.uid}`;
   });
   await load();
   if (!state.q && el.isConnected) $("#q").focus({ preventScroll: true });
@@ -108,11 +108,11 @@ async function list(el) {
 async function one(el, uid) {
   let o;
   try {
-    o = await api.get(`/api/empresas/${uid}`);
+    o = await api.get(`/api/companies/${uid}`);
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       mount(el, html`<div class="page">
-        <a class="back" href="#/empresas">${icon("arrowLeft")}${t("Empresas")}</a>
+        <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
         ${empty(t("Empresa não encontrada."), t("Ela pode ter sido removida ou juntada a outra numa reconstrução."))}
       </div>`);
       return;
@@ -125,7 +125,7 @@ async function one(el, uid) {
   const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
   const dncFlag = o.shut ? t("não contatar · {reason}", { reason: o.shut_reason }) : o.dnc ? t("não contatar") : "";
   mount(el, html`<div class="page">
-    <a class="back" href="#/empresas">${icon("arrowLeft")}${t("Empresas")}</a>
+    <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
     <div class="page-head"><div><h1>${o.name || t("(sem nome)")}</h1>
       <p class="sub">${other ? t("Nem pessoa nem empresa (robô, agente, serviço automático) · {why}", { why: o.why })
         : isOrg ? t("Empresa ou serviço · {why}", { why: o.why }) : t("Agora conta como pessoa")}

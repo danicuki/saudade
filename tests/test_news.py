@@ -1,4 +1,4 @@
-"""What's new (#/novidades, news_api.py): arrival tracking by stable identity (`identity_seen`),
+"""What's new (#/news, news_api.py): arrival tracking by stable identity (`identity_seen`),
 first-run seeding (`first_seen = NULL`), new people (first conversation vs imported contact,
 including old archives imported today), real-people filtering (no companies, bots, mailing lists,
 or bulk senders), merges, re-imports, closeness-ranked moved conversations, long-silence badges,
@@ -620,16 +620,15 @@ def test_periods_last_visit_lifecycle_pagination_and_validation(isolated_db, mon
         assert http_call("/api/news/seen", body={}, key=None)[0] == 401
         assert http_call("/api/news/seen", body={}, origin="http://evil.example")[0] == 403
 
-        st, ok_data = http_call("/api/news?periodo=7d&limit=20")
+        st, ok_data = http_call("/api/news?period=7d&limit=20")
         assert st == 200 and ok_data["period"] == "7d" and len(ok_data["new_people"]["items"]) == 20
 
         for bad_url in (
-            "/api/news?periodo=14d",
+            "/api/news?period=14d",
             "/api/news?limit=0",
             "/api/news?limit=51",
             "/api/news?limit=abc",
             "/api/news?people_offset=-1",
-            "/api/news?period=7d&periodo=30d",
             "/api/news?desconhecido=1",
         ):
             assert http_call(bad_url)[0] == 400, bad_url

@@ -28,7 +28,7 @@ def base(tmp_path_factory):
 
 
 def test_the_graph_of_the_closest_people(base):
-    out = get(base, "/api/lacos?n=40")
+    out = get(base, "/api/ties?n=40")
     assert out["built"] and out["n"] == 40 and out["focus"] is None
     assert 2 <= len(out["nodes"]) <= 40
     uids = {n["uid"] for n in out["nodes"]}
@@ -36,24 +36,24 @@ def test_the_graph_of_the_closest_people(base):
     assert [e["w"] for e in out["edges"]] == sorted((e["w"] for e in out["edges"]), reverse=True)
     for n in out["nodes"]:
         assert n["rank"] >= 1 and n["more_tied"] == (n["rank"] > 1)
-    assert get(base, "/api/lacos?n=40") == out   # the same answer every time: the layout's seed holds
-    assert len(get(base, "/api/lacos?n=1")["nodes"]) <= 10   # at least 10
+    assert get(base, "/api/ties?n=40") == out   # the same answer every time: the layout's seed holds
+    assert len(get(base, "/api/ties?n=1")["nodes"]) <= 10   # at least 10
 
 
 def test_the_graph_around_one_person(base):
-    first = get(base, "/api/lacos?n=40")["nodes"][0]["uid"]
-    out = get(base, f"/api/lacos?uid={first}")
+    first = get(base, "/api/ties?n=40")["nodes"][0]["uid"]
+    out = get(base, f"/api/ties?uid={first}")
     assert out["focus"]["uid"] == first
     assert first in {n["uid"] for n in out["nodes"]}
-    assert call(base, "/api/lacos?uid=nobody-here")[0] == 404
-    assert call(base, "/api/lacos?circle=a%20b")[0] == 400
-    assert get(base, "/api/lacos?circle=no-such-circle")["nodes"] == []
+    assert call(base, "/api/ties?uid=nobody-here")[0] == 404
+    assert call(base, "/api/ties?circle=a%20b")[0] == 400
+    assert get(base, "/api/ties?circle=no-such-circle")["nodes"] == []
 
 
 def test_a_persons_ties_and_the_owner_among_them(base):
-    nodes = get(base, "/api/lacos?n=60")["nodes"]
+    nodes = get(base, "/api/ties?n=60")["nodes"]
     for node in nodes[:12]:
-        d = get(base, f"/api/lacos/pessoa/{node['uid']}?n=60")
+        d = get(base, f"/api/ties/person/{node['uid']}?n=60")
         assert d["uid"] == node["uid"] and d["ties"]
         ws = [t["w"] for t in d["ties"]]
         assert ws == sorted(ws, reverse=True)
@@ -64,13 +64,13 @@ def test_a_persons_ties_and_the_owner_among_them(base):
         # the ties before the owner are the strongest ones
         assert all(t["above_owner"] for t in d["ties"][:o["above"]])
         assert 0 <= o["near_share"] <= 1 and 0 <= o["tie_share"] <= 1
-    assert call(base, "/api/lacos/pessoa/nobody-here")[0] == 404
+    assert call(base, "/api/ties/person/nobody-here")[0] == 404
 
 
 def test_the_chain_between_two_people(base):
-    out = get(base, "/api/lacos?n=60")
+    out = get(base, "/api/ties?n=60")
     a, b = out["edges"][0]["a"], out["edges"][0]["b"]
-    direct = get(base, f"/api/lacos/caminho?a={a}&b={b}")
+    direct = get(base, f"/api/ties/path?a={a}&b={b}")
     assert direct["found"] and direct["direct"]["w"] == out["edges"][0]["w"]
     assert direct["chain"][0]["uid"] == a and direct["chain"][-1]["uid"] == b
     assert len(direct["links"]) == len(direct["chain"]) - 1
@@ -79,21 +79,21 @@ def test_the_chain_between_two_people(base):
     far = next(((x["uid"], y["uid"]) for x in out["nodes"] for y in out["nodes"]
                 if x["uid"] != y["uid"] and (x["uid"], y["uid"]) not in tied), None)
     if far:
-        r = get(base, f"/api/lacos/caminho?a={far[0]}&b={far[1]}")
+        r = get(base, f"/api/ties/path?a={far[0]}&b={far[1]}")
         if r["found"]:
             assert r["chain"][0]["uid"] == far[0] and r["chain"][-1]["uid"] == far[1]
             assert len(r["chain"]) >= 3 or r["direct"] is not None
-    assert call(base, f"/api/lacos/caminho?a={a}&b={a}")[0] == 400
-    assert call(base, f"/api/lacos/caminho?a={a}")[0] == 400
-    assert call(base, f"/api/lacos/caminho?a={a}&b=nobody-here")[0] == 404
+    assert call(base, f"/api/ties/path?a={a}&b={a}")[0] == 400
+    assert call(base, f"/api/ties/path?a={a}")[0] == 400
+    assert call(base, f"/api/ties/path?a={a}&b=nobody-here")[0] == 404
 
 
 def test_the_screen_is_served_and_in_the_navigation(base):
     status, _, page = call(base, "/static/views/ties.js")
     assert status == 200 and b"export async function render" in page
-    assert b'"#/lacos"' in call(base, "/static/app.js")[2]
-    assert b"#/lacos?p=" in call(base, "/static/views/person.js")[2]
-    assert b"#/lacos?c=" in call(base, "/static/views/circles.js")[2]
+    assert b'"#/ties"' in call(base, "/static/app.js")[2]
+    assert b"#/ties?p=" in call(base, "/static/views/person.js")[2]
+    assert b"#/ties?c=" in call(base, "/static/views/circles.js")[2]
 
 
 def test_before_the_ties_are_built_the_screen_says_so(tmp_path):
@@ -105,11 +105,11 @@ def test_before_the_ties_are_built_the_screen_says_so(tmp_path):
     demo.generate(tmp_path / "demo.db", n_people=30, quiet=True)
     srv, url = start_server()
     try:
-        assert get(url, "/api/lacos") == {"built": False, "nodes": [], "edges": [], "circle": None, "focus": None,
+        assert get(url, "/api/ties") == {"built": False, "nodes": [], "edges": [], "circle": None, "focus": None,
                                           "n": 150, "built_at": None}
         uid = get(url, "/api/people?size=1")["rows"][0]["uid"]
-        assert get(url, f"/api/lacos/pessoa/{uid}")["ties"] == []
-        assert get(url, f"/api/lacos/caminho?a={uid}&b={get(url, '/api/people?size=2')['rows'][1]['uid']}")["built"] is False
+        assert get(url, f"/api/ties/person/{uid}")["ties"] == []
+        assert get(url, f"/api/ties/path?a={uid}&b={get(url, '/api/people?size=2')['rows'][1]['uid']}")["built"] is False
     finally:
         srv.shutdown()
         srv.server_close()

@@ -1,6 +1,6 @@
 // Home: who to reconnect with first, what needs the owner, compact temperature & layer summaries,
 // and quieter active campaigns + sources (empty sections hide).
-import { api, CHANNEL_LABEL, compact, html, icon, mount, N_, num, roleChip, score, setBadge, t, tn, tx } from "../lib.js";
+import { api, CHANNEL_LABEL, compact, html, icon, link, mount, N_, num, roleChip, score, setBadge, t, tn, tx } from "../lib.js";
 import { avatar } from "./people.js";
 
 const SOURCE_EXTRA = { agenda: N_("Agenda") };
@@ -50,7 +50,7 @@ function reconnectCard(d) {
         <h2>${t("Quem vale reencontrar")}</h2>
         <p class="card-sub">${t("quem já foi próximo, sem ex-parceiros nem quem você não quer contatar")}</p>
       </div>
-      <a class="hint" href="#/divulgar/nova?tipo=reconectar">${t("campanha com rascunhos")}</a>
+      <a class="hint" href="#/outreach/new?kind=reconnect">${t("campanha com rascunhos")}</a>
     </div>
     <div class="reconnect-list">
       ${items.map((person) => {
@@ -91,13 +91,13 @@ function todoCard(d, pendingMatches) {
   return html`<section class="card" id="home-todo">
     <div class="card-head"><h2>${t("O que precisa de você")}</h2><span class="hint">${t("só você sabe responder")}</span></div>
     <div class="todo">
-      ${hasMatches ? html`<a class="todo-item" href="#/revisar/duplicatas">
+      ${hasMatches ? html`<a class="todo-item" href="#/review/duplicates">
         <span class="todo-icon">${icon("merge")}</span>
         <span><p class="title">${tn(pendingMatches, "{n} par talvez seja a mesma pessoa", "{n} pares talvez sejam a mesma pessoa")}</p>
           <p class="sub">${t("Confirme ou separe; a decisão fica guardada e sobrevive a qualquer reprocessamento.")}</p></span>
         ${icon("arrowRight", "muted")}
       </a>` : ""}
-      ${hasUncertain ? html`<a class="todo-item" href="#/revisar/papeis">
+      ${hasUncertain ? html`<a class="todo-item" href="#/review/roles">
         <span class="todo-icon">${icon("review")}</span>
         <span><p class="title">${tn(d.roles_uncertain, "{n} papel incerto entre as pessoas mais presentes", "{n} papéis incertos entre as pessoas mais presentes")}</p>
           <p class="sub">${t("O modelo ficou em dúvida (entre 35% e 65%). Um clique seu resolve.")}</p></span>
@@ -108,7 +108,7 @@ function todoCard(d, pendingMatches) {
         <span><p class="title">${missingTitle}</p>
           <p class="sub">${t("Nem você nem o modelo disseram quem são. Abra e marque.")}</p>
           <span class="faces">${d.roles_missing.people.map((x) => html`<a href="#/p/${x.uid}">${x.name || t("(sem nome)")}</a>`)}</span></span>
-        <a class="btn sm ghost" href="#/pessoas?role=sem_papel&circle=ranking">${t("ver todas")}</a>
+        <a class="btn sm ghost" href="#/people?role=none&circle=ranking">${t("ver todas")}</a>
       </div>` : ""}
     </div>
   </section>`;
@@ -117,10 +117,10 @@ function todoCard(d, pendingMatches) {
 function temperatureStrip(p) {
   if (!p.total && !p.ranked) return "";
   const bands = [
-    { key: "proximos", href: "#/pessoas?circle=proximos", label: t("Próximos hoje"), n: p.proximos, hint: t("muito presentes na sua vida") },
-    { key: "presentes", href: "#/pessoas?circle=presentes", label: tx("círculo", "Presentes"), n: p.presentes, hint: t("em contato regular") },
-    { key: "passado", href: "#/pessoas?circle=passado", label: t("Esfriaram"), n: p.passado, hint: t("já foram próximos, hoje não") },
-    { key: "distantes", href: "#/pessoas?circle=distantes", label: tx("círculo", "Distantes"), n: p.distantes, hint: t("contato leve ao longo dos anos") },
+    { key: "proximos", href: "#/people?circle=close", label: t("Próximos hoje"), n: p.proximos, hint: t("muito presentes na sua vida") },
+    { key: "presentes", href: "#/people?circle=present", label: tx("círculo", "Presentes"), n: p.presentes, hint: t("em contato regular") },
+    { key: "passado", href: "#/people?circle=past", label: t("Esfriaram"), n: p.passado, hint: t("já foram próximos, hoje não") },
+    { key: "distantes", href: "#/people?circle=distant", label: tx("círculo", "Distantes"), n: p.distantes, hint: t("contato leve ao longo dos anos") },
   ];
   const nonEmpty = bands.filter((b) => b.n > 0);
   return html`<section class="card temp-strip-card" id="home-temperature">
@@ -128,7 +128,7 @@ function temperatureStrip(p) {
       class="temp-seg temp-seg-${b.key}" href="${b.href}" style="flex-grow:${b.n}"
       title="${num(b.n)} · ${b.label} — ${b.hint}" aria-label="${b.label}: ${num(b.n)}"></a>`)}</div>` : ""}
     <div class="temp-strip">
-      <a class="temp-stat" href="#/pessoas?circle=ranking" title="${t("conversas que contam para o mapa")}">
+      <a class="temp-stat" href="#/people?circle=ranking" title="${t("conversas que contam para o mapa")}">
         <span class="value num">${num(p.ranked)}</span><span class="label">${t("Com proximidade")}</span>
       </a>
       ${bands.map((b) => html`<a class="temp-stat temp-${b.key}" href="${b.href}" title="${b.hint}">
@@ -150,12 +150,12 @@ function layers(d) {
       <span class="hint">${t("as camadas somam o total; cada pessoa está em uma só")}</span>
     </div>
     ${nonEmpty.length ? html`<div class="layers-bar">${nonEmpty.map((l) => html`<a
-      class="layers-seg layer-tone-${l.tone}" href="#/pessoas?layer=${l.key}" style="flex-grow:${l.n}"
+      class="layers-seg layer-tone-${l.tone}" href="${link("/people", { layer: l.key })}" style="flex-grow:${l.n}"
       title="${num(l.n)} · ${l.label} — ${l.hint}" aria-label="${l.label}: ${num(l.n)}"></a>`)}</div>` : ""}
     <div class="layers layers-legend">
-      ${d.layers.map((l, i) => html`<a class="layer" href="#/pessoas?layer=${l.key}" title="${l.hint}">
+      ${d.layers.map((l, i) => html`<a class="layer" href="${link("/people", { layer: l.key })}" title="${l.hint}">
         <i class="dot layer-dot layer-tone-${i}"></i><span class="n num">${num(l.n)}</span><span class="label">${l.label}</span></a>`)}
-      <a class="layer apart" href="#/empresas" title="${orgHint}">
+      <a class="layer apart" href="#/companies" title="${orgHint}">
         <span class="n num">${num(d.orgs)}</span><span class="label">${t("empresas e serviços")}</span></a>
       <span class="layer apart" title="${listHint}">
         <span class="n num">${num(d.lists)}</span><span class="label">${t("listas de e-mail")}</span></span>
@@ -173,7 +173,7 @@ function layers(d) {
 
 function campaignRow(c) {
   const sent = (c.by_status?.enviado || 0) + (c.by_status?.respondeu || 0) + (c.by_status?.aceitou || 0);
-  return html`<a href="#/divulgar/${c.id}" class="todo-item">
+  return html`<a href="#/outreach/${c.id}" class="todo-item">
     <span class="todo-icon">${icon("share")}</span>
     <span><p class="title">${c.title}</p><p class="sub">${tn(c.n, "{sent} de {n} enviado", "{sent} de {n} enviados", { sent: num(sent) })} · ${tn(c.n_drafts, "{n} rascunho", "{n} rascunhos")}</p></span>
     ${icon("arrowRight", "muted")}</a>`;
@@ -196,12 +196,12 @@ export async function render(el) {
     : t("{people}, de {sources}. Empresas e listas ficam à parte.", { people: peopleText, sources: sourcesText });
 
   const campaignsCard = d.campaigns.available && active.length ? html`<section class="card quiet-card" id="home-campaigns">
-    <div class="card-head"><h2>${t("Campanhas em andamento")}</h2><a class="hint" href="#/divulgar">${t("todas")}</a></div>
+    <div class="card-head"><h2>${t("Campanhas em andamento")}</h2><a class="hint" href="#/outreach">${t("todas")}</a></div>
     <div class="todo compact-todo">${active.slice(0, 5).map(campaignRow)}</div>
   </section>` : "";
 
   const sourcesCard = d.sources?.length ? html`<section class="card quiet-card" id="home-sources">
-    <div class="card-head"><h2>${t("Fontes")}</h2><a class="hint" href="#/fontes">${t("detalhes")}</a></div>
+    <div class="card-head"><h2>${t("Fontes")}</h2><a class="hint" href="#/sources">${t("detalhes")}</a></div>
     ${coverage(d.sources)}
     <p class="tag-note" style="margin-top:10px">${t("Barras: do primeiro ao último registro de cada fonte. Números: mensagens (ou sinais, nas redes).")}</p>
   </section>` : "";
@@ -213,7 +213,7 @@ export async function render(el) {
         <p class="sub">${subText}</p>
       </div>
       <div class="actions">
-        <a class="btn primary" href="#/divulgar/nova">${icon("share")}${t("Divulgar algo")}</a>
+        <a class="btn primary" href="#/outreach/new">${icon("share")}${t("Divulgar algo")}</a>
       </div>
     </div>
 
