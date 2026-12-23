@@ -465,8 +465,25 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
 comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
-Screens: **Home**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
+Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
 **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
+
+**What's new** (`#/novidades`, `web/news_api.py`): people who appeared and conversations that
+moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on
+the first visit — or `7d`, `30d`, `90d`), restricted to real people (`kinds.PERSON_ONLY`).
+Because `people` is rebuilt from scratch and merges can shift `uid`s, arrival dates are tracked
+by stable identity in `identity_seen(identity_id, first_seen)` (populated at the end of source
+imports and `contacts people`; on the first run over an existing database, pre-existing
+identities enter with `first_seen = NULL` so the existing archive is never shown as newly
+imported, and merging old identities never creates a new person). `GET /api/news` returns up to
+50 rows per list (`people_offset`, `conv_offset`, `groups_offset`): `new_people` distinguishes
+a first-ever conversation in the window (`proof = "conversa"`) from a newly imported contact
+(`proof = "importacao"`, including old archives imported now without filling moved
+conversations); `conversations` ranks active people by `closeness`, with per-channel counts,
+last date, a long-silence badge (`silence_years >= 1`) when resuming after a year or more, and
+active group chats folded separately in `groups`. `last_seen` never advances on `GET /api/news`
+(reloading does not clear the screen) and advances only via `POST /api/news/seen` when leaving
+the screen or clicking **Mark all as seen** (with **Undo**).
 
 **Messages** (`#/mensagens`, `web/messages_api.py`, `text_index.py`): read-only conversation
 browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
@@ -675,6 +692,7 @@ before every click while keeping the day's first full `.db` copy intact.
 |---|---|
 | `me` | Email addresses confirmed (or rejected) as belonging to the user |
 | `me_identities` | Non-email identities claimed as belonging to the user ("This is me") |
+| `identity_seen` | First-seen timestamp per identity (`NULL` for identities already present when tracking began) |
 | `owner_identities` | Identities (currently email addresses) added by hand to a person, anchored to an existing identity |
 | `link_decisions` | Same person / different people decisions |
 | `profile_overrides` | User-assigned roles, primary relation, closeness override, and personal notes |

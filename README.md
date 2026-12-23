@@ -87,6 +87,9 @@ In the web interface:
   had two-way conversations with, people you wrote to without a reply (and the reverse), people
   who appear only in shared groups or mailing lists, and people only in your saved contacts.
   Companies and mailing lists appear separately and are never counted as people.
+- **What's new**: people who appeared since your last visit (or over 7, 30, or 90 days, via a
+  first-ever conversation or a recent import) and conversations that moved, ranked by closeness
+  with long-silence badges and group chats folded onto a single quiet row.
 - **People** and **Map**: people only — who is close today, and who was once close and cooled
   off.
 - **Companies**: banks, shops, services, and institutions, kept apart from people, showing

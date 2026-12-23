@@ -1079,6 +1079,7 @@ def serve(port: int = 8765) -> None:
 from . import campaigns_api  # noqa: E402,F401  (registers the campaign routes)
 from . import memoria_api  # noqa: E402,F401  (registers the Ask routes)
 from . import lists_api  # noqa: E402,F401  (registers the Lists routes)
+from . import news_api  # noqa: E402,F401  (registers the What's new routes)
 from . import orgs_api  # noqa: E402,F401  (registers the routes of the organisations' screen)
 from . import relations_api  # noqa: E402,F401  (registers the routes of the relations between people)
 from . import settings_api  # noqa: E402,F401  (registers the preferences routes)

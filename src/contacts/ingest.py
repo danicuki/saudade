@@ -427,6 +427,7 @@ def ingest_incremental(con=None, *, folder: Path | None = None) -> dict:
             con.execute("BEGIN")
         try:
             db.invalidate_init_cache(con)
+            db.ensure_seen_seeded(con)
             if "messages" not in tables:
                 db.ddl(con, db.RAW_SCHEMA + db.RAW_INDEXES)
             else:

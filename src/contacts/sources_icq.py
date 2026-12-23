@@ -500,7 +500,9 @@ def import_icq(con) -> bool | None:
         rows += [(cur.lastrowid, m.ts, None if m.from_me else partner, m.from_me, m.kind, m.text) for m in chat]
     con.executemany("INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (?, ?, ?, ?, ?, ?)",
                     rows)
-    db.set_meta(con, "imported_at:icq", int(time.time()))
+    now = int(time.time())
+    db.set_meta(con, "imported_at:icq", now)
+    db.record_seen(con, now)
     con.commit()
     from . import sources as _sources, text_index
 

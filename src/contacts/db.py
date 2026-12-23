@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS identities (
     value TEXT NOT NULL,         -- canonical: lowercased email, E.164 phone, username
     UNIQUE (kind, value)
 );
+-- When each identity first entered the base; NULL = already existed before tracking began.
+CREATE TABLE IF NOT EXISTS identity_seen (
+    identity_id INTEGER PRIMARY KEY,
+    first_seen INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_identity_seen_ts ON identity_seen(first_seen) WHERE first_seen IS NOT NULL;
 -- The owner's verdict on whether two identities are the same person.
 -- Keyed by identity, so it survives any rebuild.
 CREATE TABLE IF NOT EXISTS link_decisions (
@@ -354,6 +360,7 @@ def stage_raw(con: sqlite3.Connection) -> None:
     dropping what an interrupted run left. The raw tables stay as they are, for every
     reader, until swap_raw replaces them."""
     invalidate_init_cache(con)
+    ensure_seen_seeded(con)
     for table in RAW_TABLES:
         con.execute(f"DROP TABLE IF EXISTS {table}{STAGED}")
     ddl(con, re.sub(r"CREATE TABLE (\w+) \(", rf"CREATE TABLE \1{STAGED} (", RAW_SCHEMA))
@@ -423,6 +430,7 @@ def ddl(con: sqlite3.Connection, script: str) -> None:
 
 def clear_cards(con: sqlite3.Connection, origin: str) -> None:
     """Drop one origin's address-book entries, creating the tables on first use."""
+    ensure_seen_seeded(con)
     if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cards'").fetchone():
         ddl(con, CARD_SCHEMA)
     con.execute("DELETE FROM card_identities WHERE card_id IN (SELECT id FROM cards WHERE origin = ?)", (origin,))
@@ -430,6 +438,7 @@ def clear_cards(con: sqlite3.Connection, origin: str) -> None:
 
 
 def clear_chats(con: sqlite3.Connection, source: str) -> None:
+    ensure_seen_seeded(con)
     threads = "SELECT id FROM chat_threads WHERE source = ?"
     con.execute(f"DELETE FROM chat_messages WHERE thread_id IN ({threads})", (source,))
     con.execute(f"DELETE FROM chat_members WHERE thread_id IN ({threads})", (source,))
@@ -437,6 +446,7 @@ def clear_chats(con: sqlite3.Connection, source: str) -> None:
 
 
 def clear_social(con: sqlite3.Connection, source: str) -> None:
+    ensure_seen_seeded(con)
     ddl(con, SOCIAL_SCHEMA)  # never executescript here: it would commit the clears before it
     con.execute("DELETE FROM social_events WHERE source = ?", (source,))
 
@@ -467,3 +477,69 @@ def set_meta(con: sqlite3.Connection, key: str, value) -> None:
 def get_meta(con: sqlite3.Connection, key: str, default=None):
     row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return row[0] if row else default
+
+
+SEEN_INIT_KEY = "identity_seen_init"
+
+
+def _ensure_seen_table(con: sqlite3.Connection) -> None:
+    ddl(
+        con,
+        "CREATE TABLE IF NOT EXISTS identity_seen (identity_id INTEGER PRIMARY KEY, first_seen INTEGER);"
+        " CREATE INDEX IF NOT EXISTS idx_identity_seen_ts ON identity_seen(first_seen) WHERE first_seen IS NOT NULL;",
+    )
+
+
+def ensure_seen_seeded(con: sqlite3.Connection, now: int | None = None) -> bool:
+    """Before importing new files into an already-built base (`people` already populated),
+    mark every pre-existing identity as 'already there' (`first_seen = NULL`) once so the
+    first run after upgrading never flags the whole archive as newly arrived. Does not commit."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+        return False
+    if get_meta(con, SEEN_INIT_KEY) is not None:
+        return False
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people'").fetchone():
+        return False
+    if not con.execute("SELECT 1 FROM people LIMIT 1").fetchone():
+        return False
+    import time as _time
+
+    stamp = int(_time.time()) if now is None else int(now)
+    _ensure_seen_table(con)
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'identities'").fetchone():
+        con.execute("INSERT OR IGNORE INTO identity_seen(identity_id, first_seen) SELECT id, NULL FROM identities")
+    set_meta(con, SEEN_INIT_KEY, stamp)
+    return True
+
+
+def record_seen(con: sqlite3.Connection, now: int | None = None, *, allow_init: bool = False) -> int:
+    """Record newly arrived identities in `identity_seen` with `first_seen = now`.
+    On the very first build (`SEEN_INIT_KEY` absent), once `people` exists (or `allow_init` is
+    True), all existing identities enter with `first_seen = NULL` ('already there') and 0 is
+    returned; before the first `people` build, waits so initial mail addresses enter as NULL too.
+    Does not commit."""
+    import time as _time
+
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'identities'").fetchone():
+        return 0
+    ddl(con, "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);")
+    _ensure_seen_table(con)
+    stamp = int(_time.time()) if now is None else int(now)
+    if get_meta(con, SEEN_INIT_KEY) is None:
+        has_people = bool(
+            con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people'").fetchone()
+            and con.execute("SELECT 1 FROM people LIMIT 1").fetchone()
+        )
+        if not (allow_init or has_people):
+            return 0
+        con.execute("INSERT OR IGNORE INTO identity_seen(identity_id, first_seen) SELECT id, NULL FROM identities")
+        set_meta(con, SEEN_INIT_KEY, stamp)
+        return 0
+    cur = con.execute(
+        "INSERT OR IGNORE INTO identity_seen(identity_id, first_seen)"
+        " SELECT i.id, ? FROM identities i"
+        " LEFT JOIN identity_seen s ON s.identity_id = i.id"
+        " WHERE s.identity_id IS NULL",
+        (stamp,),
+    )
+    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0

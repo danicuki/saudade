@@ -53,7 +53,9 @@ _IN_IMPORT_ALL = False
 def _done(con, origin: str) -> bool:
     """Stamp and commit a rebuilt source: Sources shows the date, and it must not move
     when an import kept the old rows (no file, no key, a zip that does not open)."""
-    db.set_meta(con, f"imported_at:{origin}", int(time.time()))
+    now = int(time.time())
+    db.set_meta(con, f"imported_at:{origin}", now)
+    db.record_seen(con, now)
     con.commit()
     if origin != "agenda" and not _IN_IMPORT_ALL:
         from . import text_index
@@ -305,6 +307,7 @@ def _signal_mark(row) -> tuple:
 def _signal_desktop_on_top(con, path) -> bool:
     """The backup no longer opens (its key was put away) but Signal Desktop sent news: keep every
     row the backup gave and add only what is new, as a full import would."""
+    db.ensure_seen_seeded(con)
     private = {iid: thread for thread, iid in con.execute(
         "SELECT t.id, m.identity_id FROM chat_threads t JOIN chat_members m ON m.thread_id = t.id"
         " WHERE t.source = 'signal' AND t.is_group = 0")}

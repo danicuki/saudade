@@ -786,7 +786,9 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
     con.executemany("INSERT INTO twitter_clients VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         (name, s["n_tweets"], s["n_interactions"], round(s["templated"], 3), round(s["burst"], 3),
          s["first_year"], s["last_year"], int(s["bot"]), s["reason"]) for name, s in clients.items()])
-    db.set_meta(con, "imported_at:twitter", int(time.time()))
+    now = int(time.time())
+    db.set_meta(con, "imported_at:twitter", now)
+    db.record_seen(con, now)
     con.commit()
     from . import sources as _sources, text_index
 
