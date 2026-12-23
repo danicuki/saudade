@@ -295,6 +295,16 @@ On that first manual `run`, macOS asks for two permissions:
    the script prints the exact Python binary path to authorize under **System Settings >
    Privacy & Security > Full Disk Access** (`+`, then `Cmd+Shift+G` and paste that path). Run
    `python3 ~/.config/contacts-relay/mac_relay.py run` once more after granting it.
+   If macOS asks *"python3.x" would like to access data from other apps* on every run, the cause is
+   the same: **Allow** there lasts only until Python exits. Give Full Disk Access to the file the
+   prompt names (`python3.x`, not the `Python.app` next to it), shown in Finder by:
+
+   ```bash
+   open -R "$(readlink -f "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' ~/Library/LaunchAgents/org.saudade.relay.plist)")"
+   ```
+
+   This lets anything run with that Python read most of your disk, and it must be granted again
+   when Python is upgraded (the file changes).
 2. **Keychain access** for Signal Desktop (`"Signal Safe Storage"`): click **Always Allow** on
    the macOS prompt so scheduled background runs can read it unattended.
 
