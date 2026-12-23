@@ -2862,13 +2862,15 @@ def _people_row(con, pid: int) -> dict:
 def _generate(model: str, system: str, prompt: str, temperature: float = 0.4) -> dict:
     if "cloud" in model.lower():
         raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
     body = json.dumps({
         "model": model, "stream": False, "think": False, "format": DRAFT_SCHEMA,
         "options": {"temperature": temperature, "num_ctx": DRAFT_CTX, "num_predict": 700},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
     }).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with ollama.open_model(request, timeout=600) as response:
         return json.loads(json.load(response)["message"]["content"])
 
 

@@ -749,12 +749,13 @@ def active_space(mem) -> str:
 
 def ollama_embed(texts: list[str], model: str, dim: int) -> np.ndarray:
     """Unit-length float32 vectors from the local Ollama (texts already carry their prefix)."""
+    from . import ollama
     from .embed import OLLAMA
 
     _local_model(model)
     body = json.dumps({"model": model, "input": texts, "truncate": True}).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with ollama.open_model(request, timeout=900) as response:
         vectors = np.asarray(json.load(response)["embeddings"], dtype=np.float32)[:, :dim]
     return vectors / (np.linalg.norm(vectors, axis=1, keepdims=True) + 1e-9)
 
@@ -2160,7 +2161,7 @@ def ollama_json(model: str, messages: list[dict], schema: dict, num_ctx: int = 1
         "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": predict},
     }).encode()
     request = urllib.request.Request(OLLAMA_CHAT, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with ollama.open_model(request, timeout=900) as response:
         content = ollama.require_text(json.load(response))
     try:
         found = json.loads(content)

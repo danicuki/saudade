@@ -139,7 +139,7 @@ def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: st
                      {"role": "user", "content": f"CORRESPONDÊNCIA:\n{state}\n\nPERGUNTA: {question}\nRESPOSTA:"}],
     }).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with ollama.open_model(request, timeout=900) as response:
         top = ollama.first_answer_logprobs(json.load(response))
     yes = no = 0.0
     for item in top:

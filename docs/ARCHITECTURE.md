@@ -727,6 +727,10 @@ Changing the embedding model clears vectors from the old space (`meta.embed_spac
 topic clusters for refitting (`meta.topics_fit_space`); run `contacts embed` followed by
 `contacts topics`.
 
+Roles, reading and writing can each use a different model, and a computer may not hold all of them.
+When Ollama answers 500 because one does not fit, `ollama.open_model` unloads the other models
+Saudade uses (never one another program loaded) and tries once more.
+
 ## Update pipeline (`contacts update`)
 
 Backup (`contacts backup`) → sources → people → match candidates → people → emails → embeddings
