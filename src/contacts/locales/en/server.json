@@ -62,6 +62,8 @@
   "Canais que as campanhas podem usar": "Channels campaigns may use",
   "SMS/iMessage só é sugerido para quem está perto e não tem outro canal.": "SMS/iMessage is only suggested for close contacts with no other channel.",
   "Aplicativos que você não usa mais": "Apps you no longer use",
+  "Provedores de e-mail preferidos": "Preferred email providers",
+  "Quando a pessoa tem um endereço de um destes provedores (\"gmail.com\"), é ele que aparece em \"Como chegar\", na frente dos outros. Um e-mail que você confirmou continua na frente, e um que não funciona mais não sobe.": "When a person has an address at one of these providers (\"gmail.com\"), it is the one shown in \"How to reach\", ahead of the others. An email you confirmed still comes first, and one that no longer works does not move up.",
   "O histórico deles continua valendo para a proximidade e as histórias, mas eles não aparecem como forma de chegar na pessoa, nem como canal de campanha, nem com grupos sugeridos.": "Their history still counts for closeness and stories, but they won't appear as ways to reach someone, as campaign channels, or in suggested groups.",
   "Dias de descanso entre duas mensagens": "Cooldown days between messages",
   "Quem recebeu algo seu há menos dias que isto não é sugerido de novo (família e quem está muito perto hoje são exceção).": "Anyone who received something from you within this many days won't be suggested again (family and very close contacts today are exceptions).",

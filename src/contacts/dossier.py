@@ -55,6 +55,10 @@ OWNER_TO_TAG, ROLE_LABEL, NOT_A_PERSON = tags.OWNER_TO_TAG, tags.ROLE_LABEL, tag
 
 STATUS_RANK = {"active": 4, "valid": 3, "unknown": 2, "stale": 1}  # 'dead' is never offered
 STATUS_WEIGHT = {"active": 1.0, "valid": 0.8, "unknown": 0.6, "stale": 0.3}
+# Rules of `contacts emails` under which mail probably reaches nobody (full, or idle for years
+# at a provider that deletes): a preferred provider does not put such an address first. "superseded"
+# is not here: the person writes from another address, but this one still receives.
+_MAILBOX_IN_DOUBT = frozenset({"full", "purge"})
 STATUS_PT = {"active": N_("ativo"), "valid": N_("válido"), "unknown": N_("não verificado"),
              "stale": N_("antigo"), "dead": N_("morto")}
 SOURCE_PT = {"email": N_("e-mail"), "whatsapp": "WhatsApp", "signal": "Signal", "telegram": "Telegram",
@@ -1147,8 +1151,27 @@ class _Person:
     # -- how to reach them now --------------------------------------------------------------
 
     def best_email(self) -> tuple[str, str, str | None, int | None] | None:
-        """-> (address, status, reason, last_ts) of the address to write to, or None."""
-        best = None
+        """-> (address, status, reason, last_ts) of the address to write to, or None: the best
+        one by evidence, unless the user prefers a provider (setting `preferred_email_domains`)."""
+        return self._preferred(self._email_options)
+
+    def _preferred(self, options: list[tuple]) -> tuple | None:
+        """The first address of a preferred provider, when there is one that still works; an
+        address the user confirmed comes before that, and only then the first of all."""
+        wanted = set(settings.get("preferred_email_domains"))
+        if not wanted:
+            return options[0] if options else None
+        confirmed = [o for o in options if self.email_owner_verdicts.get(o[0].lower()) == "ok"]
+        for option in confirmed or options:
+            _, _, rule = self._email_status_rows.get(option[0], (None, None, None))
+            if option[0].rpartition("@")[2].lower() in wanted and rule not in _MAILBOX_IN_DOUBT:
+                return option
+        return (confirmed or options or [None])[0]
+
+    @cached_property
+    def _email_options(self) -> list[tuple[str, str, str | None, int | None]]:
+        """The addresses one may write to, best evidence first; never a dead or blocked one."""
+        found = []
         for email in self.emails:
             iid = next(i for i, k, v in self.idents if k == "email" and v == email)
             status, reason = self.email_status.get(email, ("unknown", None))
@@ -1157,9 +1180,8 @@ class _Person:
                 continue
             n_in, n_out, _, last = self.mail_use.get(email, (0, 0, None, None))
             key = (STATUS_RANK[status], last or 0, (n_in or 0) + (n_out or 0))
-            if best is None or key > best[0]:
-                best = (key, (email, status, reason, last))
-        return best[1] if best else None
+            found.append((key, (email, status, reason, last)))
+        return [option for _, option in sorted(found, key=lambda f: f[0], reverse=True)]
 
     def reach(self) -> list[dict]:
         """Ways to reach the person today, best first; none through an app the user no longer
@@ -1179,7 +1201,9 @@ class _Person:
 
         if best := self.best_email():
             email, status, reason, last = best
-            score = STATUS_WEIGHT[status] * (0.3 + 0.7 * _recency(last, self.now))
+            # E-mail ranks among the channels by its best evidence, whichever address is preferred.
+            _, s, _, seen = self._email_options[0]
+            score = STATUS_WEIGHT[s] * (0.3 + 0.7 * _recency(seen, self.now))
             st_label = t(STATUS_PT[status])
             if reason and last:
                 why = t("e-mail {status} ({reason}); última troca em {day}",
