@@ -486,7 +486,7 @@ def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ol
         lambda url, timeout=None: io.BytesIO(json.dumps(listed).encode()),
     )
     pipeline.run_all(gpu=False, skip_import=True, backup=False)
-    assert ran[-1] == ["story", "--atrasadas"]
+    assert ran[-1] == ["story"]
 
     # 3. Full GPU pipeline passes configured `story_people` limit to `story`.
     ran.clear()

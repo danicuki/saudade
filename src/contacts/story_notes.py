@@ -35,6 +35,7 @@ MAX_NOTES_CHARS = 32_000     # above this, block notes are condensed by decade f
 NOTE_CTX = 16384
 NOTE_PREDICT = 700
 DECADE_PREDICT = 900
+CONDENSE_CHARS = 20_000      # notes condensed in one call; a longer decade goes in several parts
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS story_notes (
@@ -449,6 +450,30 @@ def _format_sections(parts: list[tuple[str, str]], lang: str = "pt") -> str:
     return "\n\n".join(chunks)
 
 
+def _decade_parts(entries: list[tuple[Block, str]], lang: str) -> list[tuple[str, str | None, str | None]]:
+    """A decade's notes in consecutive parts of up to `CONDENSE_CHARS`, none left out ->
+    `[(text, first_day, last_day)]`. Closed parts keep their hash when a newer block arrives."""
+    groups: list[list[tuple[Block, str]]] = []
+    size = 0
+    for blk, notes in entries:
+        extra = len(_format_sections([(blk.period, notes)], lang=lang)) + 2
+        if not groups or size + extra > CONDENSE_CHARS:
+            groups.append([])
+            size = 0
+        groups[-1].append((blk, notes))
+        size += extra
+    return [(_format_sections([(b.period, n) for b, n in g], lang=lang), g[0][0].first_day or None, g[-1][0].last_day or None)
+            for g in groups]
+
+
+def _fit(text: str, limit: int) -> str:
+    """Cut the middle, never the end: how things started and, above all, the latest notes stay."""
+    if len(text) <= limit:
+        return text
+    head = limit // 4
+    return text[:head].rstrip() + "\n[…]\n" + text[-(limit - head - 5):].lstrip()
+
+
 def read_person_notes(
     con,
     person_id: int,
@@ -520,30 +545,29 @@ def read_person_notes(
         if len(raw_dec) <= 600 and len(entries) == 1:
             continue
         dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
-        dec_hash = block_hash(model, eff_lang, raw_dec, kind=f"decade:{dec_label}")
-        used_hashes.add(dec_hash)
-        cached = _stored_map(con, [dec_hash]).get(dec_hash)
-        if cached is None:
-            messages = [
-                {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
-                {"role": "user", "content": CONDENSE_PROMPT_BY_LANG[eff_lang].format(decade=dec_label, notes=raw_dec[:24000])},
-            ]
-            cached = _clean_notes(ask_chat(model, messages, num_predict=DECADE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
-            first_d = entries[0][0].first_day or None
-            last_d = entries[-1][0].last_day or None
-            con.execute(
-                "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (dec_hash, model, eff_lang, first_d, last_d, cached, int(time.time())),
-            )
-            con.commit()
+        condensed: list[str] = []
+        for part, first_d, last_d in _decade_parts(entries, eff_lang):
+            dec_hash = block_hash(model, eff_lang, part, kind=f"decade:{dec_label}")
+            used_hashes.add(dec_hash)
+            cached = _stored_map(con, [dec_hash]).get(dec_hash)
+            if cached is None:
+                messages = [
+                    {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
+                    {"role": "user", "content": CONDENSE_PROMPT_BY_LANG[eff_lang].format(decade=dec_label, notes=part)},
+                ]
+                cached = _clean_notes(ask_chat(model, messages, num_predict=DECADE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
+                con.execute(
+                    "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (dec_hash, model, eff_lang, first_d, last_d, cached, int(time.time())),
+                )
+                con.commit()
+            condensed.append(cached)
         span_label = f"{dec}s" if eff_lang != "pt" and dec else (f"década de {dec}" if dec else "?")
-        decade_sections[dec] = (span_label, cached)
+        decade_sections[dec] = (span_label, "\n".join(condensed))
 
     assembled = _format_sections([decade_sections[d] for d in decades], lang=eff_lang)
-    if len(assembled) > max_notes_chars:
-        assembled = assembled[: max_notes_chars - 4].rstrip() + "\n[…]"
-    return assembled, prep, used_hashes
+    return _fit(assembled, max_notes_chars), prep, used_hashes
 
 
 def active_hashes_for(con, person_ids: list[int], *, model: str, langs_by_pid: dict[int, str],
@@ -565,9 +589,9 @@ def active_hashes_for(con, person_ids: list[int], *, model: str, langs_by_pid: d
                     dec = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
                     by_decade.setdefault(dec, []).append((blk, known[h]))
                 for dec, entries in by_decade.items():
-                    raw_dec = _format_sections([(b.period, t) for b, t in entries], lang=eff_lang)
                     dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
-                    keep.add(block_hash(model, eff_lang, raw_dec, kind=f"decade:{dec_label}"))
+                    keep.update(block_hash(model, eff_lang, part, kind=f"decade:{dec_label}")
+                                for part, _, _ in _decade_parts(entries, eff_lang))
     return keep
 
 

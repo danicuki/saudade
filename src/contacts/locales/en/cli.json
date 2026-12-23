@@ -603,5 +603,5 @@
   "ETAPAS": "STEPS",
   "Histórias atrasadas mantidas para depois: o Ollama não respondeu.": "Outdated stories left for later: Ollama did not respond.",
   "Histórias atrasadas mantidas para depois: faltam modelos no Ollama ({models}).": "Outdated stories left for later: missing models in Ollama ({models}).",
-  "refazendo histórias atrasadas (story_auto)": "refreshing outdated stories (story_auto)"
+  "histórias atrasadas ou que faltam (story_auto)": "outdated or missing stories (story_auto)"
 }

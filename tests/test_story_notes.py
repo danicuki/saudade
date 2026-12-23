@@ -209,3 +209,39 @@ def test_long_notes_condense_by_decade_and_orphan_cleanup_only_deletes_unreferen
     assert "orfao_pt" not in remaining
     assert "nota_en" in remaining
     assert used_hashes <= remaining
+
+
+def test_a_long_decade_is_condensed_in_parts_and_the_latest_notes_are_never_cut():
+    con = _base_db()
+    _add_person(con, 2, "Contato Dois", "dois@example.org",
+                [(f"2021-{m:02d}-10", m % 2, f"conversa {m} " + "palavra " * 330) for m in range(1, 13)]
+                + [(f"2022-{m:02d}-10", m % 2, f"conversa {m} " + "palavra " * 330) for m in range(1, 13)])
+    seen: list[str] = []
+
+    def chat(model, messages, **options):
+        asked = messages[-1]["content"]
+        if "NOTAS DA DÉCADA" in asked:
+            seen.append(asked)
+            return "- condensado"
+        return f"- nota {asked.count('conversa')} " + "detalhe " * 300
+
+    prep = story_notes.prepare_person(con, 2, today="2025-01-01", block_chars=3000)
+    notes, _, used = story_notes.read_person_notes(con, 2, model="m", chat=chat, prepared=prep, max_notes_chars=9000)
+    assert len(seen) > 1 and all(len(x) < story_notes.CONDENSE_CHARS + 1000 for x in seen)
+    assert all(f"[{b.period}]" in "".join(seen) for b in prep.blocks)      # every block reached the model
+    assert len(notes) <= 9000
+    # The pieces are found again, so a full pass never deletes them as orphans.
+    con.execute("DELETE FROM story_notes")
+    con.commit()
+
+    fit = story_notes._fit("início " + "meio " * 1000 + "fim", 500)
+    assert len(fit) <= 500 and fit.startswith("início") and fit.endswith("fim") and "[…]" in fit
+
+
+def test_decade_parts_keep_every_note_and_their_hash_when_a_newer_block_arrives():
+    blocks = [(story_notes.Block(f"2021-{m:02d}-01", f"2021-{m:02d}-28", 2021, 2021, "x"), f"nota {m} " + "a" * 6000)
+              for m in range(1, 8)]
+    before = story_notes._decade_parts(blocks[:6], "pt")
+    after = story_notes._decade_parts(blocks, "pt")
+    assert before[:-1] == after[:len(before) - 1]
+    assert all(f"nota {m} " in "".join(p for p, _, _ in after) for m in range(1, 8))

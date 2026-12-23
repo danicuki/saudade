@@ -123,7 +123,7 @@ def _resume(n: int, gpu: bool, dns: bool, relations_model: bool = False) -> str:
 
 
 def _auto_refresh_stories(main) -> None:
-    """When `story_auto` is enabled, refresh outdated stories at the end of a `--no-gpu` run
+    """When `story_auto` is enabled, rewrite outdated stories and write missing ones at the end of a `--no-gpu` run
     if local Ollama answers; if Ollama is offline or lacks the model, continue without error."""
     from . import story
 
@@ -140,9 +140,9 @@ def _auto_refresh_stories(main) -> None:
             print(t("Histórias atrasadas mantidas para depois: faltam modelos no Ollama ({models}).",
                     models=", ".join(needed)), flush=True)
             return
-    label = t("refazendo histórias atrasadas (story_auto)")
+    label = t("histórias atrasadas ou que faltam (story_auto)")
     print(f"\n=== {label}", flush=True)
-    _call(main, ["story", "--atrasadas"])
+    _call(main, ["story"])
 def _call(main, argv: list[str]) -> str | None:
     """Run one command; None when it went well, else a short reason (no names: messages are not printed)."""
     try:

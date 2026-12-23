@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS person_story (
     uid TEXT PRIMARY KEY,
     text TEXT NOT NULL,
     model TEXT NOT NULL,
-    input_hash TEXT NOT NULL,     -- '<core_hash>/<n_blocks>/<kept_chars>' (or legacy 16-hex digest)
+    input_hash TEXT NOT NULL,     -- '<core_hash>/<raw_chars>' (or legacy 16-hex digest)
     created_at INTEGER,
     flags TEXT,                   -- JSON list of problems remaining ([] = none)
     lang TEXT NOT NULL DEFAULT 'pt'
@@ -1208,9 +1208,11 @@ def timeline(con, person_id: int, lang: str = "pt") -> str:
     return "\n".join(lines)
 
 
-def resumptions(con, person_id: int, lang: str = "pt") -> str:
-    """Contact resumptions after a gap of 1 year (365 days) or more of complete silence."""
-    interactions.ensure(con)
+def resumptions(con, person_id: int, lang: str = "pt", ready: bool = False) -> str:
+    """Contact resumptions after a gap of 1 year (365 days) or more of complete silence.
+    `ready`: the caller already ran `interactions.ensure`."""
+    if not ready:
+        interactions.ensure(con)
     rows = con.execute(
         "SELECT day, channel, direction FROM interactions WHERE person_id = ? AND day IS NOT NULL"
         " ORDER BY day ASC, ts ASC",
@@ -1758,34 +1760,33 @@ def input_hash(model: str, prompt: str, last_day: str, today: str, lang: str = "
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
-def freshness_state(
-    con,
-    person_id: int,
-    *,
-    model: str,
-    today: str,
-    about: str = "",
-    lang: str = "pt",
-    prepared: story_notes.PreparedPerson | None = None,
-) -> tuple[str, int, int, str]:
-    """Compute `(core_hash, n_blocks, kept_chars, last_day)` without calling any model.
-    Routine messages within the same quarter/block that add fewer than `RELEVANT_NEW_CHARS`
-    leave `core_hash` and `n_blocks` unchanged so stories are not rewritten every day, whereas
-    changes to `still_key`, roles, notes, kinship, names, merges/splits, cards, public bio,
-    circles, relations, resumptions, closeness band, or a new block trigger a rewrite."""
+def _steady(circles_text: str, bio_text: str) -> tuple[str, str]:
+    """The two sections without what moves on every update though nothing happened (a circle's
+    size, the day a profile was read), for the freshness hash."""
+    return (re.sub(r", \d+ (?:pessoas|people)\)", ")", circles_text),
+            re.sub(r", (?:lido em|read on) [\d-]+|(?<=[a-z]) \(\d{4}[\d-]*\)(?=:)", "", bio_text))
+
+
+def freshness_state(con, person_id: int, *, model: str, today: str, about: str = "",
+                    lang: str = "pt") -> tuple[str, int, str]:
+    """`(core_hash, written_chars, last_day)`, in a few milliseconds: no model, and no message
+    is read. `core_hash` moves with `still_key`, roles, notes, kinship and relations the owner
+    stated, names, merges and splits, cards, public bio, circles, silences and the closeness
+    band. `written_chars` is all that was written one to one: under `RELEVANT_NEW_CHARS` more
+    of it, routine messages leave the story alone. The caller runs `interactions.ensure` once."""
     out_lang, _ = output_language(lang)
     row = con.execute("SELECT name, uid FROM people WHERE id = ?", (person_id,)).fetchone()
-    name = (row[0] if row else "") or ""
-    uid = (row[1] if row else "") or ""
+    name, uid = (row[0] or "", row[1] or "") if row else ("", "")
     ident_ids = [r[0] for r in con.execute(
         "SELECT identity_id FROM person_identities WHERE person_id = ? ORDER BY identity_id", (person_id,)
     )] if _has(con, "person_identities") else []
     said_text, tags_text, _supported = roles(con, person_id, lang=out_lang)
-    cards_text = cards(con, person_id, lang=out_lang)
-    bio_text = public_bio(con, person_id, uid, lang=out_lang)
-    circles_text = person_circles(con, person_id, uid, lang=out_lang)
-    relations_text = people_and_relations(con, person_id, lang=out_lang)
-    resumptions_text = resumptions(con, person_id, lang=out_lang)
+    circles_text, bio_text = _steady(person_circles(con, person_id, uid, lang=out_lang),
+                                     public_bio(con, person_id, uid, lang=out_lang))
+    stated = con.execute(
+        "SELECT ident_a, ident_b, relation, holder FROM owner_relations"
+        " WHERE ident_a IN (SELECT value FROM json_each(:ids)) OR ident_b IN (SELECT value FROM json_each(:ids))"
+        " ORDER BY 1, 2", {"ids": json.dumps(ident_ids)}).fetchall() if _has(con, "owner_relations") else []
     close = con.execute(
         "SELECT today, peak, peak_from, peak_to, first_day, last_day FROM closeness WHERE person_id = ?",
         (person_id,),
@@ -1795,49 +1796,37 @@ def freshness_state(
         f"{close[4]}|{close[2]}|{close[3]}|{_level(close[1], out_lang)}|{_level(close[0], out_lang)}"
         if close else ""
     )
-    still = tags.still_key(last_day or None, today)
-    prep = prepared if prepared is not None else story_notes.prepare_person(con, person_id, today=today)
     core_payload = "\n--\n".join([
         f"v:{VERSION}",
         f"m:{model}",
-        f"still:{still}",
+        f"still:{tags.still_key(last_day or None, today)}",
         f"name:{name}",
         f"ids:{','.join(str(i) for i in ident_ids)}",
         f"about:{about}",
         f"said:{said_text}",
         f"tags:{tags_text}",
-        f"cards:{cards_text}",
+        f"cards:{cards(con, person_id, lang=out_lang)}",
         f"bio:{bio_text}",
         f"circles:{circles_text}",
-        f"rels:{relations_text}",
-        f"resump:{resumptions_text}",
+        f"rels:{stated}",
+        f"resump:{resumptions(con, person_id, lang=out_lang, ready=True)}",
         f"close:{close_band}",
     ])
     if out_lang != "pt":
         core_payload += f"\nlang:{out_lang}"
-    core_hash = hashlib.sha256(core_payload.encode()).hexdigest()[:16]
-    return core_hash, len(prep.blocks), prep.kept_chars, last_day
+    written = con.execute("SELECT COALESCE(SUM(chars), 0) FROM interactions WHERE person_id = ?", (person_id,)).fetchone()[0]
+    return hashlib.sha256(core_payload.encode()).hexdigest()[:16], written, last_day
 
 
-def format_freshness_token(core_hash: str, n_blocks: int, kept_chars: int) -> str:
-    return f"{core_hash}/{n_blocks}/{kept_chars}"
+def format_freshness_token(core_hash: str, written_chars: int) -> str:
+    return f"{core_hash}/{written_chars}"
 
 
-def is_story_fresh(stored_token: str | None, core_hash: str, n_blocks: int, kept_chars: int) -> bool:
-    """True when `stored_token` matches `core_hash`, has the same block count, and new
-    correspondence since writing is below `RELEVANT_NEW_CHARS`."""
-    if not stored_token or "/" not in stored_token:
-        return False
-    parts = stored_token.split("/")
-    if len(parts) != 3 or parts[0] != core_hash:
-        return False
-    try:
-        prev_blocks, prev_chars = int(parts[1]), int(parts[2])
-    except ValueError:
-        return False
-    if n_blocks != prev_blocks:
-        return False
-    return abs(kept_chars - prev_chars) < RELEVANT_NEW_CHARS
+def is_story_fresh(stored_token: str | None, core_hash: str, written_chars: int) -> bool:
+    """True when `stored_token` has the same `core_hash` and less than `RELEVANT_NEW_CHARS` was
+    written since."""
+    core, _, before = (stored_token or "").partition("/")
+    return core == core_hash and before.isdigit() and abs(written_chars - int(before)) < RELEVANT_NEW_CHARS
 
 
 def _person_only_sql(con) -> str:
@@ -1908,6 +1897,7 @@ def story_status(
         (json.dumps(sorted(known)),),
     ).fetchall()) if known else {}
 
+    interactions.ensure(con)
     abouts: dict[str, str] = {}
     current = outdated = 0
     outdated_uids: list[str] = []
@@ -1919,10 +1909,10 @@ def story_status(
         p_lang = row_lang if has_safety_filters(row_lang) else "pt"
         if p_lang not in abouts:
             abouts[p_lang] = _owner_facts(p_lang)
-        core, n_blocks, kept_chars, _last = freshness_state(
+        core, written_chars, _last = freshness_state(
             con, pid, model=w_model, today=today_iso, about=abouts[p_lang], lang=p_lang,
         )
-        if is_story_fresh(stored_hash, core, n_blocks, kept_chars):
+        if is_story_fresh(stored_hash, core, written_chars):
             current += 1
         else:
             outdated += 1
@@ -2065,6 +2055,7 @@ def write_stories(
             top=i18n.fmt_num(len(top)), model=model_desc,
         ), flush=True)
 
+    interactions.ensure(con)
     started = time.monotonic()
     done = skipped = failed = flagged = words = rechecked = capped_people = 0
     active_note_hashes: set[str] = set()
@@ -2090,17 +2081,12 @@ def write_stories(
         if p_lang not in abouts:
             abouts[p_lang] = _owner_facts(p_lang)
 
-        prep = story_notes.prepare_person(con, person_id, today=today_iso)
-        if prep.capped:
-            capped_people += 1
-        active_note_hashes.update(b.digest(r_model, p_lang) for b in prep.blocks)
-
-        core, n_blocks, kept_chars, _last = freshness_state(
-            con, person_id, model=w_model, today=today_iso, about=abouts[p_lang], lang=p_lang, prepared=prep,
+        core, written_chars, _last = freshness_state(
+            con, person_id, model=w_model, today=today_iso, about=abouts[p_lang], lang=p_lang,
         )
-        token = format_freshness_token(core, n_blocks, kept_chars)
+        token = format_freshness_token(core, written_chars)
 
-        if uid in known and (lang is None or known[uid][3] == p_lang) and is_story_fresh(known[uid][0], core, n_blocks, kept_chars):
+        if uid in known and (lang is None or known[uid][3] == p_lang) and is_story_fresh(known[uid][0], core, written_chars):
             # Re-verify guarded claims against current roles/support without calling any model.
             _s_txt, _t_txt, supported = roles(con, person_id, lang=known[uid][3])
             prior_flags = list(known[uid][2])
@@ -2112,6 +2098,11 @@ def write_stories(
                 rechecked += 1
             skipped += 1
             continue
+
+        prep = story_notes.prepare_person(con, person_id, today=today_iso)
+        if prep.capped:
+            capped_people += 1
+        active_note_hashes.update(b.digest(r_model, p_lang) for b in prep.blocks)
 
         header = f"HOJE: {today_iso}\n\n" if p_lang == "pt" else f"TODAY: {today_iso}\n\n"
         try:

@@ -292,8 +292,8 @@
   "Modelo local no Ollama que lê os blocos de mensagens para tirar notas datadas e confere cada frase escrita.": "Local Ollama model that reads message blocks into dated notes and checks each written sentence.",
   "Modelo escritor das histórias": "Story writer model",
   "Modelo local no Ollama que redige a história da relação a partir das notas e fichas.": "Local Ollama model that writes the relationship story from the notes and contact cards.",
-  "Refazer histórias atrasadas ao fim da atualização rápida": "Refresh outdated stories at the end of a fast update",
-  "Quando ligado, o fim da atualização sem GPU refaz só as histórias que ficaram atrasadas se o Ollama estiver respondendo; se não estiver, segue sem erro.": "When on, the end of a no-GPU update refreshes only the stories that went out of date if Ollama is answering; if not, it continues without error.",
+  "Manter as histórias em dia ao fim da atualização rápida": "Keep stories up to date at the end of a fast update",
+  "Quando ligado, o fim da atualização sem GPU refaz as histórias que ficaram atrasadas e escreve as que faltam, se o Ollama estiver respondendo; se não estiver, segue sem erro.": "When on, the end of a no-GPU update rewrites outdated stories and writes missing ones if Ollama is responding; if not, it carries on without an error.",
   "{n} atrasada · {missing} sem história|{n} atrasadas · {missing} sem história": {
     "one": "{n} outdated · {missing} without a story",
     "other": "{n} outdated · {missing} without a story"

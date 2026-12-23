@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from contacts import classify, db, evaluate, i18n, ollama, owner, settings, story, story_notes, topics
+from contacts import classify, db, evaluate, i18n, interactions, ollama, owner, settings, story, story_notes, topics
 
 
 @pytest.fixture(autouse=True)
@@ -1132,3 +1132,34 @@ def test_write_stories_reports_how_many_people_exceeded_the_cap(tmp_path, monkey
     )
     out = capsys.readouterr().out
     assert "1 pessoa passou do teto de correspondência" in out
+
+
+def test_what_moves_on_every_update_does_not_make_a_story_outdated():
+    old = story._steady("- Coral Quimera (membro central, 40 pessoas)", "- twitter (@quimera, lido em 2025-01-02): bio: canto")
+    new = story._steady("- Coral Quimera (membro central, 41 pessoas)", "- twitter (@quimera, lido em 2025-03-04): bio: canto")
+    assert old == new
+    assert story._steady("- Outro (membro central, 40 pessoas)", "") != story._steady("- Coral (membro central, 40 pessoas)", "")
+
+
+def test_a_story_is_outdated_by_how_much_was_written_not_by_what_fits_the_reading_cap():
+    token = story.format_freshness_token("abc", 400_000)
+    assert story.is_story_fresh(token, "abc", 401_000)
+    assert not story.is_story_fresh(token, "abc", 405_000)
+    assert not story.is_story_fresh(token, "abd", 400_000)
+    assert not story.is_story_fresh("0123456789abcdef", "0123456789abcdef", 0)   # stories from before
+
+
+def test_a_relation_the_owner_stated_reaches_the_story_and_backs_it(con):
+    """His word on the tie between him and her, and between her and someone else."""
+    from contacts import relations
+
+    interactions.ensure(con)
+    before = story.freshness_state(con, 2, model="m", today="2025-01-01")[0]
+    db.ddl(con, relations.SCHEMA)
+    con.execute("INSERT INTO owner_relations(ident_a, ident_b, relation, created_at, holder) VALUES (1, 2, 'prima', 5, 2)")
+    con.execute("INSERT INTO owner_relations(ident_a, ident_b, relation, created_at, holder) VALUES (2, 3, 'irma', 6, 2)")
+    con.commit()
+    prompt, _name, supported, _last = story.build_prompt(con, 2, about="", notes="- nota")
+    assert "vínculo específico confirmado por você: prima" in prompt and "familia" in supported
+    assert "confirmado por você: irmã de Paulo" in prompt
+    assert story.freshness_state(con, 2, model="m", today="2025-01-01")[0] != before

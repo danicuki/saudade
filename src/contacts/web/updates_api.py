@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import date
 from pathlib import Path
 
 from .. import db, i18n, settings
@@ -122,6 +123,30 @@ def _step(key: str, *, status: str, detail: str, ts: int | None = None, now: int
 def _model_name(module_name: str, attr: str = "MODEL") -> str | None:
     mod = data.optional(module_name)
     return getattr(mod, attr, None) if mod is not None else None
+
+
+_story_counts: dict[tuple, dict] = {}
+
+
+def _story_status(con, story_mod, limit: int) -> dict:
+    """`story.story_status`, kept while nothing it reads has changed: it takes about 2 s on a
+    large archive, and the screen asks again on every visit and while a job runs."""
+    from .. import interactions
+
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    counts = tuple(tuple(con.execute(f"SELECT COUNT(*), {what} FROM {table}").fetchone())
+                   for table, what in (("person_story", "TOTAL(created_at)"), ("person_tags", "TOTAL(created_at)"),
+                                       ("profile_overrides", "TOTAL(LENGTH(COALESCE(roles, '') || COALESCE(note, '') || COALESCE(relation, '')))"),
+                                       ("owner_relations", "TOTAL(created_at)"), ("twitter_profiles", "0"),
+                                       ("person_enrichment", "0")) if table in tables)
+    key = (con.execute("PRAGMA database_list").fetchone()[2], interactions.fingerprint(con), counts, date.today().isoformat(),
+           limit, story_mod.reader_model(), story_mod.writer_model(),
+           *(db.get_meta(con, k) for k in ("people_built_at", "closeness_built_on", "circles_built_at")))
+    if not key[0] or key not in _story_counts:
+        found = story_mod.story_status(con, limit=limit)
+        _story_counts.clear()      # one archive at a time: the last answer is enough
+        _story_counts[key] = found
+    return _story_counts[key]
 
 
 def steps_status(con, sources_list: list[dict] | None = None, now: int | None = None) -> list[dict]:
@@ -275,7 +300,7 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
     if stories_at is None and "person_story" in have:
         stories_at = _max_col(con, "person_story", "created_at")
     if story_mod is not None and has_closeness:
-        st = story_mod.story_status(con, limit=story_limit)
+        st = _story_status(con, story_mod, story_limit)
         n_stories = int(st["written"])
         outdated_stories = int(st["outdated"])
         missing_stories = int(st["missing"])

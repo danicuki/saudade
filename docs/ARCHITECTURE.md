@@ -822,7 +822,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `story_people` | `300` | Stories: Number of top-ranked people (today or peak) who receive a written relationship story (anyone who already has a story continues to be updated). | `contacts story` |
 | `story_reader_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that reads correspondence blocks into dated notes and checks each written sentence (`:cloud` rejected). | `contacts story` |
 | `story_writer_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that writes the relationship story from notes and profile cards (`:cloud` rejected). | `contacts story` |
-| `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, refresh outdated stories if local Ollama responds (continuing without error when offline). | next fast update |
+| `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, rewrite outdated stories and write missing ones if local Ollama responds (continuing without error when offline). | next fast update |
 | `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |
 | `online.gravatar` | `false` | Online lookups: Look up public Gravatar photo and profile by email hash. | `contacts enrich --provider gravatar` |
 | `online.github` | `false` | Online lookups: Look up public GitHub profile by email or username. | `contacts enrich --provider github` |

@@ -268,8 +268,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("story_writer_model", "text", DEFAULT_STORY_MODEL, "historias", N_("Modelo escritor das histórias"),
             N_("Modelo local no Ollama que redige a história da relação a partir das notas e fichas."),
             pattern=r"\S+"),
-    Setting("story_auto", "bool", False, "historias", N_("Refazer histórias atrasadas ao fim da atualização rápida"),
-            N_("Quando ligado, o fim da atualização sem GPU refaz só as histórias que ficaram atrasadas se o Ollama estiver respondendo; se não estiver, segue sem erro.")),
+    Setting("story_auto", "bool", False, "historias", N_("Manter as histórias em dia ao fim da atualização rápida"),
+            N_("Quando ligado, o fim da atualização sem GPU refaz as histórias que ficaram atrasadas e escreve as que faltam, se o Ollama estiver respondendo; se não estiver, segue sem erro.")),
     # --- online
     Setting("online.dns", "bool", False, "online", N_("DNS dos domínios de e-mail"),
             N_("Pergunta ao DNS se os domínios dos e-mails ainda recebem mensagem (só o domínio, em lotes) "
