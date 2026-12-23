@@ -672,14 +672,17 @@ def get_news(
                     )
                 }
                 p1_ok -= older_soc
-            if p1_ok and "chat_messages" in have:
+            if p1_ok and {"chat_messages", "chat_members"} <= have:
                 older_grp = {
                     r[0]
                     for r in con.execute(
+                        # Through the threads they are in: chat_messages has no index on its sender,
+                        # and looking for it there reads every message of the archive.
                         "SELECT DISTINCT pi.person_id FROM json_each(?) j"
-                        " JOIN person_identities pi ON pi.person_id = j.value"
-                        " JOIN chat_messages m ON m.sender_id = pi.identity_id"
-                        " WHERE m.ts IS NOT NULL AND m.ts >= ? AND m.ts < ?",
+                        " CROSS JOIN person_identities pi ON pi.person_id = j.value"
+                        " CROSS JOIN chat_members cm ON cm.identity_id = pi.identity_id"
+                        " CROSS JOIN chat_messages m ON m.thread_id = cm.thread_id"
+                        " WHERE m.ts >= ? AND m.ts < ? AND m.sender_id = pi.identity_id",
                         (data._ids(p1_ok), interactions.MIN_TS, since_ts),
                     )
                 }

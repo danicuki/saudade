@@ -1658,7 +1658,8 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 
 /* ---------------------------------------------------------------- what's new (#/novidades) */
 
-.news-periods { display: flex; flex-wrap: wrap; gap: 6px; }
+.news-periods { align-self: flex-start; width: fit-content; }
+.news-periods button { padding: 5px 11px; }
 .news-empty { font-size: 13.5px; padding: 4px 2px; }
 .news-card { display: flex; flex-direction: column; gap: 0; }
 .news-list { display: flex; flex-direction: column; }

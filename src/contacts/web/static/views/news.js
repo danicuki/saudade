@@ -173,10 +173,10 @@ function pageHtml(state, busyMore) {
       </div>` : ""}
     </div>
 
-    <div class="saved-views news-periods" role="tablist" aria-label="${t("Período")}">
+    <div class="seg news-periods" role="tablist" aria-label="${t("Período")}">
       ${PERIODS.map(([code, labelKey]) => {
         const on = d.period === code;
-        return html`<button type="button" role="tab" class="view-chip ${on ? "on" : ""}" data-period="${code}" aria-selected="${on ? "true" : "false"}">${t(labelKey)}</button>`;
+        return html`<button type="button" role="tab" class="${on ? "on" : ""}" data-period="${code}" aria-selected="${on ? "true" : "false"}">${t(labelKey)}</button>`;
       })}
     </div>
 
