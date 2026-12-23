@@ -54,7 +54,7 @@ from itertools import combinations
 import phonenumbers
 
 from . import db, i18n, kinds, lexicon
-from .i18n import N_
+from .i18n import N_, fmt_num, fmt_pct
 from .identity import is_machine, norm_name
 from .people import (_PHONE_TEXT, EXCLUSIVE_KINDS, STALE_MAIL, Exclusive, _list_key, chat_spans, email_communities,
                      mail_is_stale, own_text, person_name, rarity_class, signature_phones, via_reply_names)
@@ -2973,7 +2973,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
     from .evaluate import noul
 
     if "cloud" in model.lower():
-        raise SystemExit(f"Modelo '{model}' roda fora desta máquina; recusado.")
+        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     own = con is None
     con = con or db.connect()
     ensure_schema(con)
@@ -3014,7 +3014,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
         except Exception as exc:
             counts["failed"] += 1
             if counts["failed"] <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
             continue
         if pending:
             status = "auto" if auto_ok(f, prior, p) else "pending"
@@ -3027,7 +3027,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
         counts["yes"] += p >= 0.5
         if counts["judged"] % 10 == 0:
             rate = (time.monotonic() - started) / counts["judged"]
-            print(f"  {counts['judged']:,} julgados, {rate:.0f}s cada", flush=True)
+            print("  " + i18n.t("{n} julgados, {seconds} s cada", n=fmt_num(counts["judged"]), seconds=fmt_num(rate)), flush=True)
     counts["seconds"] = round(time.monotonic() - started)
     if own:
         con.close()
@@ -3042,18 +3042,18 @@ _KIND_PT = {
     "twitter": "Twitter/X", "instagram": "Instagram", "sms": "SMS",
 }
 _EVIDENCE_PT = {
-    "written": "contato escrito",
-    "name": "mesmo nome / parecido",
-    "first_only": "só primeiro nome",
-    "local_part": "nome no e-mail",
-    "handle": "@ igual ao endereço",
-    "other": "outro",
+    "written": N_("contato escrito"),
+    "name": N_("mesmo nome / parecido"),
+    "first_only": N_("só primeiro nome"),
+    "local_part": N_("nome no e-mail"),
+    "handle": N_("@ igual ao endereço"),
+    "other": N_("outro"),
 }
 _WRITTEN_NAMES_PT = {
-    "agree": "nomes batem (agree)",
-    "unknown": "um lado sem nome (unknown)",
-    "profile_clash": "nome de perfil diferente (profile_clash)",
-    "clash": "nomes diferentes (clash)",
+    "agree": N_("nomes batem (agree)"),
+    "unknown": N_("um lado sem nome (unknown)"),
+    "profile_clash": N_("nome de perfil diferente (profile_clash)"),
+    "clash": N_("nomes diferentes (clash)"),
 }
 _PRIOR_BANDS = (
     ("<25%", 0.25), ("25-35%", 0.35), ("35-50%", 0.50), ("50-65%", 0.65),
@@ -3063,7 +3063,14 @@ _JUDGE_BANDS = (
     ("<5%", 0.05), ("5-20%", 0.20), ("20-50%", 0.50),
     ("50-80%", 0.80), ("80-95%", 0.95), (">=95%", 2.0),
 )
-_CLOSENESS_ORDER = ("ambos zero", "um lado (<8)", "um lado (>=8)", "ambos > 0", "já juntos (>0)")
+_CLOSENESS_PT = {
+    "ambos zero": N_("ambos zero"),
+    "um lado (<8)": N_("um lado (menos de 8)"),
+    "um lado (>=8)": N_("um lado (8 ou mais)"),
+    "ambos > 0": N_("ambos acima de zero"),
+    "já juntos (>0)": N_("já juntos (acima de zero)"),
+}
+_CLOSENESS_ORDER = tuple(_CLOSENESS_PT)
 
 
 def ident_kind_pair(kind_a: str | None, kind_b: str | None) -> str:
@@ -3357,34 +3364,34 @@ def queue_xray(con, include_distant: bool | None = None) -> dict:
         "by_kind_pair": _rows(by_kind_pair, kp_order, {k: _kind_pair_label(k) for k in kp_order}),
         "by_prior": _rows(by_prior, [label for label, _ in _PRIOR_BANDS], keep_empty=True),
         "by_judge": _rows(by_judge, ["sem juiz", *(label for label, _ in _JUDGE_BANDS)], keep_empty=True),
-        "by_closeness": _rows(by_closeness, list(_CLOSENESS_ORDER)),
+        "by_closeness": _rows(by_closeness, list(_CLOSENESS_ORDER), _CLOSENESS_PT),
         "stars": stars,
         "homonyms": homonyms,
         "calibration": cal_state,
     }
 
 
+def _xray_label(label: str) -> str:
+    """A row's label in the interface language ("e-mail × telefone": each side by itself)."""
+    return " × ".join(i18n.t(part) for part in label.split(" × "))
+
+
 def _print_xray_table(title: str, rows: list[dict], queue_total: int) -> None:
     if not rows:
         return
     print(f"\n{title}")
-    headers = ("recorte", "pendentes", "% fila", "decididos", "sim", "não", "% sim")
-    table = []
-    for r in rows:
-        pct_q = f"{r['pending'] / queue_total:.0%}" if queue_total else "—"
-        pct_s = f"{r['agree_rate']:.0%}" if r["agree_rate"] is not None else "—"
-        table.append((
-            r["label"],
-            f"{r['pending']:,}",
-            pct_q,
-            f"{r['decided']:,}",
-            f"{r['same']:,}",
-            f"{r['diff']:,}",
-            pct_s,
-        ))
+    headers = (i18n.t("recorte"), i18n.t("pendentes"), i18n.t("% fila"), i18n.t("decididos"), i18n.t("sim"), i18n.t("não"), i18n.t("% sim"))
+    table = [(
+        _xray_label(r["label"]),
+        fmt_num(r["pending"]),
+        fmt_pct(r["pending"] / queue_total) if queue_total else "—",
+        fmt_num(r["decided"]),
+        fmt_num(r["same"]),
+        fmt_num(r["diff"]),
+        fmt_pct(r["agree_rate"]) if r["agree_rate"] is not None else "—",
+    ) for r in rows]
     widths = [max(len(h), *(len(row[i]) for row in table)) for i, h in enumerate(headers)]
-    print("  " + "  ".join(h.ljust(widths[0]) if i == 0 else h.rjust(widths[i]) for i, h in enumerate(headers)))
-    for row in table:
+    for row in (headers, *table):
         print("  " + "  ".join(v.ljust(widths[0]) if i == 0 else v.rjust(widths[i]) for i, v in enumerate(row)))
 
 
@@ -3392,58 +3399,61 @@ def print_xray(con) -> dict:
     """Print the aggregate-only queue x-ray (`contacts revisar --raio-x`)."""
     report = queue_xray(con)
     if not report["available"]:
-        print("Nenhum candidato na base ainda (rode contacts matches).")
+        print(i18n.t("Nenhum candidato na base ainda (rode contacts matches)."))
         return report
-    s = report["summary"]
-    dec_n = s["decided_candidates"]
-    rate = f"{s['decided_candidates_same'] / dec_n:.0%}" if dec_n else "—"
-    print("RAIO-X DA FILA DE DUPLICATAS (só contagens)")
-    print(f"  fila ativa (pares de pessoas pendentes): {s['queue']:,}")
-    print(f"  candidatos no banco: {s['candidates_total']:,} "
-          f"(pendentes: {s['pending_raw']:,} · automáticos: {s['auto']:,} · "
-          f"confirmados: {s['confirmed']:,} · rejeitados: {s['rejected']:,})")
-    print(f"  fora da fila ativa entre os pendentes: "
-          f"{s['pending_distant']:,} sem proximidade · "
-          f"{s['pending_unlikely']:,} provav. diferentes · "
-          f"{s['pending_orgs']:,} empresas/outros · "
-          f"{s['pending_same_or_gone']:,} já juntos/sumidos · "
-          f"{s['pending_already_decided']:,} já decididos · "
-          f"{s['pending_duplicate_pairs']:,} pares repetidos")
-    print(f"  decisões do dono (link_decisions): {s['decisions_total']:,} "
-          f"({s['decisions_same']:,} sim · {s['decisions_diff']:,} não)")
-    print(f"  decisões com candidato registrado: {dec_n:,} "
-          f"({s['decided_candidates_same']:,} sim · {s['decided_candidates_diff']:,} não · {rate} sim)")
 
-    _print_xray_table("POR EVIDÊNCIA", report["by_evidence"], s["queue"])
-    _print_xray_table("EVIDÊNCIA ESCRITA, POR BATEÇÃO DE NOMES", report["by_written_names"], s["queue"])
-    _print_xray_table("POR PAR DE TIPOS DE IDENTIDADE", report["by_kind_pair"], s["queue"])
-    _print_xray_table("POR FAIXA DE PRIOR (REGRAS)", report["by_prior"], s["queue"])
-    _print_xray_table("POR FAIXA DO JUIZ LOCAL", report["by_judge"], s["queue"])
-    _print_xray_table("POR PROXIMIDADE DOS DOIS LADOS", report["by_closeness"], s["queue"])
+    def line(text: str) -> None:
+        print("  " + text)
 
-    st = report["stars"]
-    hm = report["homonyms"]
-    print("\nESTRELAS E HOMÔNIMOS (na fila ativa)")
-    b = st["single_name_bands"]
-    print(f"  perfis com um nome só (>=2 pares): {st['single_name_hubs']:,} perfis somam "
-          f"{st['single_name_pairs']:,} pares (máx. {st['single_name_max_degree']:,} pares/perfil; "
-          f"2-4: {b['2-4']:,} · 5-9: {b['5-9']:,} · 10-19: {b['10-19']:,} · 20+: {b['20+']:,})")
-    print(f"  qualquer perfil na fila com muitos pares: "
-          f">=5: {st['any_hubs_5plus']:,} · >=10: {st['any_hubs_10plus']:,} · >=20: {st['any_hubs_20plus']:,} "
-          f"(máx. {st['any_max_degree']:,})")
-    print(f"  grupos de homônimos (>=3 perfis com o mesmo nome completo): {hm['groups_3plus']:,} grupos, "
-          f"{hm['profiles_in_groups']:,} perfis, {hm['pairs_in_groups']:,} pares "
-          f"(maior grupo: {hm['max_group_size']:,} perfis)")
+    s = {k: fmt_num(v) for k, v in report["summary"].items() if isinstance(v, (int, float))}
+    dec_n = report["summary"]["decided_candidates"]
+    rate = fmt_pct(report["summary"]["decided_candidates_same"] / dec_n) if dec_n else "—"
+    print(i18n.t("RAIO-X DA FILA DE DUPLICATAS (só contagens)"))
+    line(i18n.t("fila ativa (pares de pessoas pendentes): {n}", n=s["queue"]))
+    line(i18n.t("candidatos no banco: {total} (pendentes: {pending} · automáticos: {auto} · confirmados: {confirmed} ·"
+           " rejeitados: {rejected})", total=s["candidates_total"], pending=s["pending_raw"], auto=s["auto"],
+           confirmed=s["confirmed"], rejected=s["rejected"]))
+    line(i18n.t("fora da fila ativa entre os pendentes: {distant} sem proximidade · {unlikely} provav. diferentes ·"
+           " {orgs} empresas/outros · {gone} já juntos/sumidos · {decided} já decididos · {repeated} pares repetidos",
+           distant=s["pending_distant"], unlikely=s["pending_unlikely"], orgs=s["pending_orgs"],
+           gone=s["pending_same_or_gone"], decided=s["pending_already_decided"], repeated=s["pending_duplicate_pairs"]))
+    line(i18n.t("decisões do dono (link_decisions): {total} ({same} sim · {diff} não)",
+           total=s["decisions_total"], same=s["decisions_same"], diff=s["decisions_diff"]))
+    line(i18n.t("decisões com candidato registrado: {total} ({same} sim · {diff} não · {rate} sim)",
+           total=s["decided_candidates"], same=s["decided_candidates_same"], diff=s["decided_candidates_diff"], rate=rate))
+
+    queue = report["summary"]["queue"]
+    _print_xray_table(i18n.t("POR EVIDÊNCIA"), report["by_evidence"], queue)
+    _print_xray_table(i18n.t("EVIDÊNCIA ESCRITA, POR BATEÇÃO DE NOMES"), report["by_written_names"], queue)
+    _print_xray_table(i18n.t("POR PAR DE TIPOS DE IDENTIDADE"), report["by_kind_pair"], queue)
+    _print_xray_table(i18n.t("POR FAIXA DE PRIOR (REGRAS)"), report["by_prior"], queue)
+    _print_xray_table(i18n.t("POR FAIXA DO JUIZ LOCAL"), report["by_judge"], queue)
+    _print_xray_table(i18n.t("POR PROXIMIDADE DOS DOIS LADOS"), report["by_closeness"], queue)
+
+    st = {k: fmt_num(v) for k, v in report["stars"].items() if isinstance(v, (int, float))}
+    hm = {k: fmt_num(v) for k, v in report["homonyms"].items() if isinstance(v, (int, float))}
+    b = {k: fmt_num(v) for k, v in report["stars"]["single_name_bands"].items()}
+    print("\n" + i18n.t("ESTRELAS E HOMÔNIMOS (na fila ativa)"))
+    line(i18n.t("perfis com um nome só (>=2 pares): {profiles} perfis somam {pairs} pares (máx. {most} pares/perfil;"
+           " 2-4: {b2} · 5-9: {b5} · 10-19: {b10} · 20+: {b20})", profiles=st["single_name_hubs"],
+           pairs=st["single_name_pairs"], most=st["single_name_max_degree"],
+           b2=b["2-4"], b5=b["5-9"], b10=b["10-19"], b20=b["20+"]))
+    line(i18n.t("qualquer perfil na fila com muitos pares: >=5: {n5} · >=10: {n10} · >=20: {n20} (máx. {most})",
+           n5=st["any_hubs_5plus"], n10=st["any_hubs_10plus"], n20=st["any_hubs_20plus"], most=st["any_max_degree"]))
+    line(i18n.t("grupos de homônimos (>=3 perfis com o mesmo nome completo): {groups} grupos, {profiles} perfis,"
+           " {pairs} pares (maior grupo: {most} perfis)", groups=hm["groups_3plus"], profiles=hm["profiles_in_groups"],
+           pairs=hm["pairs_in_groups"], most=hm["max_group_size"]))
     cal = report.get("calibration")
     if cal and cal.get("active"):
         m = cal.get("metrics") or {}
-        low_s = f"{cal['low_cutoff']:.0%}" if cal.get("low_cutoff") is not None else "—"
-        high_s = f"{cal['high_cutoff']:.0%}" if cal.get("high_cutoff") is not None else "—"
-        print("\nCALIBRAÇÃO NAS SUAS DECISÕES")
-        print(f"  treino: {cal['n_pos']:,} sim · {cal['n_neg']:,} não · "
-              f"AUC {cal['auc']:.2f} · Brier {cal['brier']:.3f}")
-        print(f"  limiares (validação cruzada): abaixo de {low_s} → provav. diferentes ({m.get('low', 0):,}); "
-              f"acima de {high_s} → alta certeza ({m.get('high', 0):,}); fila calibrada: {m.get('mid', 0):,}")
+        print("\n" + i18n.t("CALIBRAÇÃO NAS SUAS DECISÕES"))
+        line(i18n.t("treino: {same} sim · {diff} não · AUC {auc} · Brier {brier}", same=fmt_num(cal["n_pos"]),
+               diff=fmt_num(cal["n_neg"]), auc=fmt_num(cal["auc"], 2), brier=fmt_num(cal["brier"], 3)))
+        line(i18n.t("limiares (validação cruzada): abaixo de {low} → provav. diferentes ({n_low}); acima de {high} →"
+               " alta certeza ({n_high}); fila calibrada: {n_mid}",
+               low=fmt_pct(cal["low_cutoff"]) if cal.get("low_cutoff") is not None else "—",
+               high=fmt_pct(cal["high_cutoff"]) if cal.get("high_cutoff") is not None else "—",
+               n_low=fmt_num(m.get("low", 0)), n_high=fmt_num(m.get("high", 0)), n_mid=fmt_num(m.get("mid", 0))))
     return report
 
 
@@ -3477,25 +3487,27 @@ def run(args) -> None:
         counts = generate(con)
         con.close()
         total = sum(n for key, n in counts.items() if isinstance(key, tuple) and key[0] == "status")
-        evidence = {"written": "escritos", "name": "nome", "first_only": "só o primeiro nome",
-                    "local_part": "nome no endereço de e-mail", "handle": "@ do X igual ao endereço"}
-        print(f"Candidatos: {total:,} pares (" + ", ".join(
-            f"{label}: {counts[('evidence', key)]:,}" for key, label in evidence.items()) + ").")
+        n = {key: fmt_num(counts[key]) for key in ("dropped", "reopened", "skipped_blocks", "conflict", "ambiguous",
+                                                   "written_pairs", "written_chat", "written_email", "written_strong")}
+        status = {key: fmt_num(counts[("status", key)]) for key in ("auto", "pending", "confirmed", "rejected")}
+        found = {key: fmt_num(counts[("evidence", key)]) for key in ("written", "name", "first_only", "local_part", "handle")}
+        print(i18n.t("Candidatos: {total} pares (escritos: {written}, nome: {name}, só o primeiro nome: {first_only},"
+                " nome no endereço de e-mail: {local_part}, @ do X igual ao endereço: {handle}).",
+                total=fmt_num(total), **found))
         bands = ["<25%", "25-50%", "50-75%", f"75-{AUTO:.0%}", f">={AUTO:.0%}"]
-        print("Por probabilidade: " + " · ".join(f"{b}: {counts[('band', b)]:,}" for b in bands) + ".")
-        print(f"Estado: {counts[('status', 'auto')]:,} automáticos, {counts[('status', 'pending')]:,} a revisar, "
-              f"{counts[('status', 'confirmed')]:,} confirmados, {counts[('status', 'rejected')]:,} rejeitados; "
-              f"{counts['dropped']:,} pares antigos descartados; "
-              f"{counts['reopened']:,} junções automáticas voltaram a esperar o juiz; "
-              f"{counts['skipped_blocks']:,} nomes comuns demais não foram comparados.")
-        print(f"Para você decidir: {counts['conflict']:,} pares em que cada lado tem o que uma pessoa só tem um "
-              f"(duas contas, dois números da agenda, conversas em paralelo); {counts['ambiguous']:,} que juntariam "
-              f"uma pessoa a duas outras que não podem ser a mesma.")
-        print(f"Contatos escritos: {counts['written_pairs']:,} pares de pessoas ({counts['written_chat']:,} em conversas, "
-              f"{counts['written_email']:,} em e-mails), {counts['written_strong']:,} fortes "
-              f"(quem escreveu só citou essa pessoa, e só ela foi citada com esse contato).")
+        print(i18n.t("Por probabilidade: {bands}.", bands=" · ".join(f"{b}: {fmt_num(counts[('band', b)])}" for b in bands)))
+        print(i18n.t("Estado: {auto} automáticos, {pending} a revisar, {confirmed} confirmados, {rejected} rejeitados;"
+                " {dropped} pares antigos descartados; {reopened} junções automáticas voltaram a esperar o juiz;"
+                " {skipped} nomes comuns demais não foram comparados.",
+                **status, dropped=n["dropped"], reopened=n["reopened"], skipped=n["skipped_blocks"]))
+        print(i18n.t("Para você decidir: {conflict} pares em que cada lado tem o que uma pessoa só tem um (duas contas,"
+                " dois números da agenda, conversas em paralelo); {ambiguous} que juntariam uma pessoa a duas outras"
+                " que não podem ser a mesma.", conflict=n["conflict"], ambiguous=n["ambiguous"]))
+        print(i18n.t("Contatos escritos: {pairs} pares de pessoas ({chat} em conversas, {email} em e-mails), {strong} fortes"
+                " (quem escreveu só citou essa pessoa, e só ela foi citada com esse contato).",
+                pairs=n["written_pairs"], chat=n["written_chat"], email=n["written_email"], strong=n["written_strong"]))
     elif args.cmd == "judge":
         counts = judge(args.model, args.limit)
-        print(f"Juiz ({args.model}): {counts['judged']:,} pares julgados em {counts['seconds']:,}s "
-              f"({counts['yes']:,} 'mesma pessoa', {counts['auto']:,} viraram automáticos); "
-              f"{counts['unchanged']:,} já em dia, {counts['gone']:,} já juntos ou sumidos, {counts['failed']:,} falhas.")
+        n = {key: fmt_num(counts[key]) for key in ("judged", "seconds", "yes", "auto", "unchanged", "gone", "failed")}
+        print(i18n.t("Juiz ({model}): {judged} pares julgados em {seconds} s ({yes} 'mesma pessoa', {auto} viraram"
+                " automáticos); {unchanged} já em dia, {gone} já juntos ou sumidos, {failed} falhas.", model=args.model, **n))

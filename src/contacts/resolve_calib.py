@@ -10,7 +10,9 @@ on three kinds of signal:
   written contacts, mutual contacts, the local judge's answer...);
 - what each side does (`_side_context`): whether both write to the owner, whether the owner
   writes to both, whether their periods overlap, whether they appear in the same e-mails or
-  groups (two people), free or corporate mail, a LinkedIn or address-book entry on a side.
+  groups (two people), free or corporate mail, a LinkedIn or address-book entry on a side, how
+  many other people in the base could answer to the same name (`_Names`), and whether one side's
+  own words name the company in the other's profile;
   A side is the pair's anchor identity plus the identities sharing an address-book entry with
   it, so a confirmed pair (one person now) is described like a pending one;
 - the sorted pair of identity kinds (`email+email`, `linkedin+phone`, ...).
@@ -40,7 +42,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
+import unicodedata
 from collections import Counter
 
 import numpy as np
@@ -48,7 +52,7 @@ import numpy as np
 from . import db, i18n, settings
 from .i18n import N_
 
-VERSION = "3"
+VERSION = "4"
 MIN_TOTAL = 30
 MIN_CLASS = 10
 MIN_SLICE = 5
@@ -63,6 +67,7 @@ REPEATS = 3   # repeated cross-validation for the out-of-fold predictions
 _MONOTONE = {
     "prior_logit": 1, "judge_logit": 1, "written_strong": 1,
     "names_clash": -1, "suffix_clash": -1, "conflict": -1, "log_same_email": -1, "log_same_group": -1,
+    "log_rivals_min": -1, "org_named": 1,
 }
 
 SCHEMA = """
@@ -137,6 +142,8 @@ _FEATURE_PT = {
     "log_same_group": N_("estão juntos nos mesmos grupos"),
     "linkedin_side": N_("um lado é do LinkedIn"),
     "agenda_side": N_("um lado está na sua agenda"),
+    "names_in_common": N_("várias partes do nome iguais"),
+    "org_named": N_("um lado cita a empresa do outro"),
 }
 _FEATURE_MSGIDS = frozenset(_FEATURE_PT.values())
 _KIND_MSGIDS = frozenset({N_("e-mail"), N_("telefone")})
@@ -254,8 +261,80 @@ _SIDE_NAMES = (
     "both_active", "one_silent", "log_wrote_min", "log_owner_wrote_min", "overlap_years", "gap_years",
     "log_same_email", "log_same_group", "both_email", "free_mail", "corp_domains_differ",
     "linkedin_side", "agenda_side", "log_side_size",
+    "log_rivals_min", "log_rivals_max", "names_in_common", "org_named",
 )
+SIGNED_MAILS = 40        # a sender's latest emails whose endings are searched for the other side's company
+ORG_MIN = 5              # a shorter company name ("Oi", "Itau") turns up inside other words
 _YEAR = 365.25 * 86400
+
+
+class _Names:
+    """Who else in the base could answer to a name: the people whose full name is the same as a
+    side's, contains it or is contained in it. A pair with no such rival has nobody else to be;
+    one with several is a guess, however well the two names agree."""
+
+    def __init__(self, con) -> None:
+        from . import resolve
+
+        self.names: dict[int, set[tuple[str, ...]]] = {}     # identity -> its full names
+        self.holders: dict[int, set[int]] = {}               # identity -> people holding it now
+        for pid, iid in con.execute("SELECT person_id, identity_id FROM person_identities"):
+            self.holders.setdefault(iid, set()).add(pid)
+        raw = []
+        if _has(con, "cards") and _has(con, "card_identities"):
+            for iid, origin, name, nickname in con.execute(
+                    "SELECT ci.identity_id, c.origin, c.name, c.nickname FROM card_identities ci"
+                    " JOIN cards c ON c.id = ci.card_id"):
+                raw.append((iid, name))
+                if origin != "twitter":     # there the nickname is the @
+                    raw.append((iid, nickname))
+        if _has(con, "addresses") and _has(con, "message_addresses"):
+            shown: Counter[int] = Counter()
+            for iid, name, _n in con.execute(
+                    "SELECT i.id, a.name, COUNT(*) AS n FROM message_addresses a JOIN addresses ad ON ad.id = a.address_id"
+                    " JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
+                    " WHERE a.name IS NOT NULL AND a.name != '' GROUP BY i.id, a.name ORDER BY i.id, n DESC, a.name"):
+                if shown[iid] < 3:
+                    shown[iid] += 1
+                    raw.append((iid, name))
+        self.by_first: dict[str, set[tuple[tuple[str, ...], int]]] = {}
+        for iid, text in raw:
+            name = resolve.tokens(text)[0] if text else ()
+            if len(name) >= 2:
+                self.names.setdefault(iid, set()).add(name)
+                for pid in self.holders.get(iid, ()):
+                    self.by_first.setdefault(name[0], set()).add((name, pid))
+        self.relation = resolve.relation
+
+    def of(self, ids: set[int]) -> set[tuple[str, ...]]:
+        return set().union(*(self.names.get(i, set()) for i in ids))
+
+    def people(self, ids: set[int]) -> set[int]:
+        return set().union(*(self.holders.get(i, set()) for i in ids))
+
+    def rivals(self, names: set[tuple[str, ...]], own: set[int]) -> int:
+        return len({pid for name in names for other, pid in self.by_first.get(name[0], ())
+                    if pid not in own and self.relation(name, other) in ("same", "contained")})
+
+
+# Company lines that name no company; found in anyone's text, they would prove nothing.
+_NO_COMPANY = frozenset({"freelancer", "freelance", "autonomo", "autonoma", "independent", "independente", "selfemployed",
+                         "consultant", "consultor", "consultora", "empresa", "company", "aposentado", "aposentada",
+                         "retired", "student", "estudante", "brasil", "brazil", "startup", "stealthstartup"})
+
+
+def _plain(text: str | None) -> str:
+    """Letters and digits only, without accents: how a company is looked for in running text."""
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", text or "").lower())
+
+
+def _org_keys(org: str | None) -> set[str]:
+    """The company names in a profile's company line, as they would be found in running text:
+    whole, without accents, spaces or punctuation. Everyday words are no company."""
+    from .roles_estimate import GENERIC_WORDS
+
+    return {key for part in re.split(r"[|/,(]| [-–] ", org or "")
+            if len(key := _plain(part)) >= ORG_MIN and key not in GENERIC_WORDS and key not in _NO_COMPANY}
 
 
 def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
@@ -339,6 +418,57 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
                 old = span.get(iid)
                 span[iid] = [min(old[0], first), max(old[1], last)] if old else [first, last]
 
+    # names: who else could be either side; companies: whether one side's own words name the other's
+    known = _Names(con) if _has(con, "person_identities") else None
+    orgs_of: dict[int, set[str]] = {}
+    said: dict[int, str] = {}
+    if _has(con, "cards"):
+        for iid, org, title in con.execute(
+                f"SELECT ci.identity_id, c.org, c.title FROM card_identities ci JOIN cards c ON c.id = ci.card_id"
+                f" WHERE ci.identity_id IN ({marks})", tuple(wanted)):
+            orgs_of.setdefault(iid, set()).update(_org_keys(org))
+            said[iid] = said.get(iid, "") + " " + _plain(title)
+    if _has(con, "twitter_profiles"):
+        for iid, bio, site in con.execute(
+                f"SELECT identity_id, bio, website FROM twitter_profiles WHERE identity_id IN ({marks})", tuple(wanted)):
+            said[iid] = said.get(iid, "") + " " + _plain(bio) + " " + _plain(site)
+    for iid, (kind, value) in ident.items():
+        if kind == "email":
+            said[iid] = said.get(iid, "") + " " + _plain(value.rpartition("@")[2])
+
+    def signed(iid: int) -> str:
+        """The endings of the emails this address sent, where a signature names a company."""
+        if iid not in address_of or not wrote.get(iid):
+            return ""
+        return " ".join(_plain(resolve.own_text(body or "")[-resolve.SIGNATURE_TAIL:]) for (body,) in con.execute(
+            "SELECT m.body FROM message_addresses a JOIN message_flags f ON f.message_id = a.message_id"
+            " AND f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 JOIN messages m ON m.id = a.message_id"
+            " WHERE a.address_id = ? AND a.role = 'from' ORDER BY m.ts DESC LIMIT ?", (address_of[iid], SIGNED_MAILS)))
+
+    signatures: dict[int, str] = {}
+
+    def names_org(orgs: set[str], ids: set[int]) -> bool:
+        """Whether what these identities say of themselves names one of these companies."""
+        if not orgs:
+            return False
+        for iid in ids:
+            if iid not in signatures:
+                signatures[iid] = signed(iid)
+            if any(org in said.get(iid, "") or org in signatures[iid] for org in orgs):
+                return True
+        return False
+
+    def about_names(ids_a: set[int], ids_b: set[int]) -> list[float]:
+        rivals, common = (0, 0), 0
+        if known:
+            own = known.people(ids_a | ids_b)
+            na, nb = known.of(ids_a), known.of(ids_b)
+            rivals = sorted((known.rivals(na, own), known.rivals(nb, own)))
+            common = max((len(set(x) & set(y)) for x in na for y in nb), default=0)
+        orgs_a, orgs_b = (set().union(*(orgs_of.get(i, set()) for i in ids)) for ids in (ids_a, ids_b))
+        return [math.log1p(rivals[0]), math.log1p(rivals[1]), float(common),
+                float(names_org(orgs_a, ids_b) or names_org(orgs_b, ids_a))]
+
     def summary(ids: set[int]) -> dict:
         s = {"wrote": 0, "owner": 0, "first": None, "last": None, "addresses": set(), "groups": set(),
              "free": 0, "corp": set(), "email": 0, "origins": set()}
@@ -392,6 +522,7 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
             float("linkedin" in a["origins"] | b["origins"]),
             float("agenda" in a["origins"] | b["origins"]),
             math.log1p(max(len(ids_a), len(ids_b))),
+            *about_names(ids_a, ids_b),
         ]
     return out
 
@@ -440,14 +571,17 @@ def _shift_weights(X_decided: np.ndarray, X_waiting: np.ndarray) -> np.ndarray:
 
 
 def _make_model(names: list[str]):
-    """Shallow boosted trees: the owner's verdicts depend on combinations (a usual name is fine
-    between a LinkedIn profile and a phone, not between two addresses), which a linear model
-    cannot express."""
-    from sklearn.ensemble import HistGradientBoostingClassifier
+    """Trees: the owner's verdicts depend on combinations (a usual name is fine between a
+    LinkedIn profile and a phone, not between two addresses), which a linear model cannot
+    express. Two kinds, averaged: shallow boosted ones, and a forest of random ones, which
+    errs in other places, so the average orders the pairs better than either on few decisions."""
+    from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, VotingClassifier
 
-    return HistGradientBoostingClassifier(
+    boosted = HistGradientBoostingClassifier(
         max_depth=3, learning_rate=0.05, max_iter=200, l2_regularization=1.0,
         monotonic_cst=[_MONOTONE.get(n, 0) for n in names], random_state=0)
+    forest = ExtraTreesClassifier(400, min_samples_leaf=3, max_features=0.3, random_state=0, n_jobs=-1)
+    return VotingClassifier([("boosted", boosted), ("forest", forest)], voting="soft")
 
 
 def _measure_cutoffs(oof: np.ndarray, y: np.ndarray, low_target: float, high_target: float,
