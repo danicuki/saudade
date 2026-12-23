@@ -462,6 +462,28 @@ def test_with_the_copy_app_python_never_opens_whatsapp_and_keeps_no_conversation
     assert [p.name for p in out.iterdir()] == ["Profile"]
 
 
+def test_installing_the_app_replaces_the_one_with_the_old_name(relay, tmp_path, monkeypatch, capsys):
+    app, old = tmp_path / "Saudade Sync.app", tmp_path / "Old.app"
+    old.mkdir()
+    built, opened = [], []
+
+    def build(target):
+        built.append(target)
+        target.mkdir()
+
+    for name, value in (("APP", app), ("OLD_APP", old), ("SCRIPT", tmp_path / "none.py"), ("PLIST", tmp_path / "none.plist"),
+                        ("build_app", build), ("app_is_current", app.exists)):
+        monkeypatch.setattr(relay, name, value)
+    monkeypatch.setattr(relay.sys, "platform", "darwin")
+    monkeypatch.setattr(relay.subprocess, "run", lambda command, **kw: opened.append(command))
+    assert relay.whatsapp_app({"lang": "en"}) == 0
+    assert app.exists() and not old.exists() and len(built) == 1
+    assert relay.whatsapp_app({"lang": "en"}) == 0 and len(built) == 1    # the same app keeps its permission
+    assert str(app) in capsys.readouterr().out
+    relay.uninstall({"lang": "en"})
+    assert not app.exists()
+
+
 def test_safe_storage_key_decrypts_as_electron_writes_it(relay):
     import hashlib
 

@@ -1,4 +1,4 @@
-/* Saudade WhatsApp Copy: the one program of the relay that needs Full Disk Access on macOS.
+/* Saudade Sync: the one program of the relay that needs Full Disk Access on macOS.
  *
  * It copies, for the user who runs it, WhatsApp Desktop's two databases and the profile pictures
  * into ~/Library/Caches/contacts-relay/out/whatsapp, and nothing else. Giving Full Disk Access to
