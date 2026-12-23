@@ -907,8 +907,6 @@ _NON_PROSE = re.compile(
     r"^[\s\d\W]*(?:GB|MB|KB|min|ms|s|h|MRR|contacts|dns|\[web\])[\s\d\W]*$"
 )
 _SHELL_TEMPLATE = re.compile(r"^\s*(?:scp|python3)\s+")
-# Handled in the separate `resolve` workstream.
-_TERMINAL_SKIP = {"resolve.py", "resolve_calib.py"}
 
 
 def _any_call_name(func) -> str | None:
@@ -975,8 +973,6 @@ def test_terminal_prints_and_exits_go_through_t():
     """Every print() and SystemExit() with literal prose passes through t()/tn()/tx()."""
     problems = []
     for file in sorted(SRC.rglob("*.py")):
-        if file.name in _TERMINAL_SKIP:
-            continue
         problems.extend(untranslated_terminal_calls_in(file.read_text(), str(file.relative_to(ROOT))))
     assert not problems, "\n".join(problems)
 
