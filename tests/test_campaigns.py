@@ -1759,3 +1759,35 @@ def test_evidence_does_not_mutate_classify_globals_and_surnames_are_per_db(tmp_p
     finally:
         con_a.close()
         con_b.close()
+
+
+
+def test_multi_paragraph_story_strips_sensitive_sentences_and_withholds_low_support_in_drafts(archive, monkeypatch):
+    con, ids, _ = archive
+    prompts = []
+    monkeypatch.setattr(campaigns, "_generate", lambda m, s, p, t=0.4: prompts.append(p) or _reply())
+    ana = ids["Ana Lima"][1]
+    con.execute(
+        "CREATE TABLE person_story (uid TEXT PRIMARY KEY, text TEXT NOT NULL, model TEXT NOT NULL,"
+        " input_hash TEXT NOT NULL, created_at INTEGER, flags TEXT)"
+    )
+    multi = (
+        "Ana trabalha com tecnologia e vocês trocaram ideias sobre sistemas distribuídos.\n\n"
+        "Em 2021 ela passou por uma cirurgia delicada no hospital e ficou em luto na família.\n\n"
+        "Hoje vocês conversam com frequência sobre artigos técnicos e livros."
+    )
+    con.execute("INSERT INTO person_story VALUES (?, ?, 'm', 'h', 1, '[]')", (ana, multi))
+    cid = campaigns.create(con, "Meditação e IA", "artigo")
+    campaigns.suggest(con, cid)
+    campaigns.draft(con, cid, ana)
+    assert "sistemas distribuídos" in prompts[-1]
+    assert "artigos técnicos" in prompts[-1]
+    assert "cirurgia" not in prompts[-1] and "hospital" not in prompts[-1] and "luto" not in prompts[-1]
+    # Single clean line inside FATOS (no blank lines breaking the section)
+    story_line = next(ln for ln in prompts[-1].splitlines() if ln.startswith("História da relação (resumo): "))
+    assert "sistemas distribuídos" in story_line and "artigos técnicos" in story_line
+
+    # A story flagged "pouco_apoio" (more than 1/3 of sentences removed in verification) is withheld entirely.
+    con.execute("UPDATE person_story SET flags = ? WHERE uid = ?", (json.dumps(["pouco_apoio"]), ana))
+    campaigns.draft(con, cid, ana)
+    assert "História da relação (resumo):" not in prompts[-1]

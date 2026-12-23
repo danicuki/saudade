@@ -2620,15 +2620,19 @@ def draft_language(requested: str | None) -> tuple[str, str | None]:
     return "pt", requested
 
 
-def _unhedged(text: str) -> str:
-    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s and not HEDGED.search(s))
+def _unhedged(text: str, output: str = "pt") -> str:
+    flat = " ".join(text.split())
+    return " ".join(
+        s for s in re.split(r"(?<=[.!?])\s+", flat)
+        if s and not HEDGED.search(s) and not _draft_sensitive(s, output)
+    )
 
 
-def _story(con, pid: int, uid: str) -> str:
-    """The relationship's history as text (person_story, story.py), without its hedged
-    sentences: those carry the classifier's guesses. A story whose own check still found a
-    kinship, romance or partnership claim with no evidence (flags "sem_prova:...") is not
-    passed on at all. Nothing else stands in for it: the older profile summary never went
+def _story(con, pid: int, uid: str, *, output: str = "pt") -> str:
+    """The relationship's history as text (person_story, story.py), without hedged or sensitive
+    sentences (`evidence.is_sensitive`). A story whose own check still found an unsupported
+    guarded claim (`sem_prova:...`) or removed over a third of its sentences (`pouco_apoio`) is
+    not passed on at all. Nothing else stands in for it: the older profile summary never went
     through that check (and was written with the owner's note in view)."""
     row = None
     if _has(con, "person_story"):
@@ -2644,8 +2648,9 @@ def _story(con, pid: int, uid: str) -> str:
             found = json.loads(row[1] or "[]")
         except (TypeError, ValueError):
             found = []
-        if not any(str(f).startswith("sem_prova:") for f in (found if isinstance(found, list) else [])):
-            return _unhedged(row[0])
+        flag_list = found if isinstance(found, list) else []
+        if not any(str(f).startswith(("sem_prova:", "pouco_apoio")) for f in flag_list):
+            return _unhedged(row[0], output=output)
     return ""
 
 
@@ -2811,7 +2816,7 @@ def _draft_input_full(con, campaign: dict, entry: dict) -> tuple[str, str, str, 
     if person.get("last_day"):
         facts.append(f"Last contact between us: {person['last_day']}."
                      + (f" Closest period: {person['peak_from']} to {person['peak_to']}." if person.get("peak_from") else ""))
-    if not _owner_private(con, pid) and (story := _story(con, pid, entry["uid"])):
+    if not _owner_private(con, pid) and (story := _story(con, pid, entry["uid"], output=language)):
         facts.append("Relationship history (summary): " + story[:1500])
     content = [f"TASK: {KIND_TASK_EN[campaign['kind']]}"]
     if campaign["kind"] != "reconectar":
