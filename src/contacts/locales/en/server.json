@@ -293,5 +293,13 @@
   "Modelo escritor das histórias": "Story writer model",
   "Modelo local no Ollama que redige a história da relação a partir das notas e fichas.": "Local Ollama model that writes the relationship story from the notes and contact cards.",
   "Refazer histórias atrasadas ao fim da atualização rápida": "Refresh outdated stories at the end of a fast update",
-  "Quando ligado, o fim da atualização sem GPU refaz só as histórias que ficaram atrasadas se o Ollama estiver respondendo; se não estiver, segue sem erro.": "When on, the end of a no-GPU update refreshes only the stories that went out of date if Ollama is answering; if not, it continues without error."
+  "Quando ligado, o fim da atualização sem GPU refaz só as histórias que ficaram atrasadas se o Ollama estiver respondendo; se não estiver, segue sem erro.": "When on, the end of a no-GPU update refreshes only the stories that went out of date if Ollama is answering; if not, it continues without error.",
+  "{n} atrasada · {missing} sem história|{n} atrasadas · {missing} sem história": {
+    "one": "{n} outdated · {missing} without a story",
+    "other": "{n} outdated · {missing} without a story"
+  },
+  "{n} história atrasada|{n} histórias atrasadas": {
+    "one": "{n} outdated story",
+    "other": "{n} outdated stories"
+  }
 }

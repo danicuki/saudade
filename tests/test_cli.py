@@ -94,6 +94,10 @@ EQUIVALENT_INVOCATIONS = [
     (["sincronizador", "instalar", "--sem-ativar"], ["relay", "install", "--no-enable"]),
     (["sincronizador", "receber"], ["relay", "receive"]),
     (["sincronizador", "estado"], ["relay", "status"]),
+    (
+        ["story", "--atrasadas", "--estado", "--leitor", "m-leitor"],
+        ["story", "--outdated", "--status", "--reader", "m-leitor"],
+    ),
 ]
 
 
@@ -133,6 +137,7 @@ def test_all_direct_and_already_english_commands_parse_in_both_languages():
         (["embed", "--limit", "10"], "embed"),
         (["tags", "Ana", "-n", "5"], "tags"),
         (["stats"], "stats"),
+        (["status"], "status"),
         (["me", "--add", "a@example.com", "--reject", "b@example.com", "--confirm-all"], "me"),
         (["facebook"], "facebook"),
         (["twitter"], "twitter"),

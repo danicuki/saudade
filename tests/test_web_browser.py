@@ -3778,3 +3778,76 @@ def test_news_screen_periods_reload_leave_mark_seen_and_mobile(app):
         api(browser, "/api/news/seen", {"restore": None})
 
     assert [e for e in browser.run("window.__errors || []") if "ResizeObserver" not in e] == []
+
+
+
+def test_story_paragraphs_and_low_support_render_on_profile_and_drawer(app):
+    from contacts import db, story
+
+    browser, _, _ = app
+    con = db.connect()
+    uid = None
+    saved = None
+    try:
+        story.ensure_schema(con)
+        row = con.execute(
+            "SELECT p.uid FROM people p JOIN closeness c ON c.person_id = p.id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' ORDER BY c.today DESC LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        uid = row[0]
+        saved = con.execute(
+            "SELECT text, model, input_hash, created_at, flags, lang FROM person_story WHERE uid = ?",
+            (uid,),
+        ).fetchone()
+        multi_text = (
+            "Primeiro parágrafo com como se conheceram na universidade e os primeiros projetos juntos.\n\n"
+            "Segundo parágrafo com as viagens, os grupos em comum e a retomada depois de anos.\n\n"
+            "Terceiro parágrafo fechando no presente, com conversas ativas nesta semana."
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO person_story(uid, text, model, input_hash, created_at, flags, lang)"
+            " VALUES (?, ?, 'gemma-local', 'h', 1795000000, ?, 'pt')",
+            (uid, multi_text, json.dumps(["pouco_apoio"])),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    try:
+        show(browser, f"#/p/{uid}", "document.querySelector('#story-card .story p')")
+        n_paras = browser.run("document.querySelectorAll('#story-card .story p').length")
+        assert n_paras == 3
+        paras = browser.run("[...document.querySelectorAll('#story-card .story p')].map(p => p.textContent)")
+        assert paras[0].startswith("Primeiro parágrafo")
+        assert paras[1].startswith("Segundo parágrafo")
+        assert paras[2].startswith("Terceiro parágrafo")
+        assert browser.run("!!document.querySelector('#story-card [data-low-support]')")
+        assert "mais de um terço" in browser.run("document.querySelector('#story-card [data-low-support]').textContent")
+
+        # Side drawer on People also renders all 3 paragraphs cleanly
+        show(browser, f"#/pessoas?p={uid}", "document.querySelector('#drawer:not([hidden]) #story-card .story p')")
+        assert browser.run("document.querySelectorAll('#drawer #story-card .story p').length") == 3
+
+        # Mobile width (390 px): zero horizontal overflow
+        show(browser, f"#/p/{uid}", "document.querySelector('#story-card .story p')")
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        con2 = db.connect()
+        try:
+            if saved:
+                con2.execute(
+                    "INSERT OR REPLACE INTO person_story(uid, text, model, input_hash, created_at, flags, lang)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (uid, *saved),
+                )
+            elif uid:
+                con2.execute("DELETE FROM person_story WHERE uid = ?", (uid,))
+            con2.commit()
+        finally:
+            con2.close()
+
+    assert [e for e in browser.run("window.__errors || []") if "ResizeObserver" not in e] == []

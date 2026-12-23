@@ -74,12 +74,22 @@ def gpu_models() -> dict[str, list[str]]:
     """Each local model the GPU steps use -> the commands that use it."""
     from . import circles, embed, orgs, relations, resolve, story, tags, topics
 
-    uses = {"embed": embed.MODEL, "topics": topics.LABEL_MODEL, "judge": resolve.MODEL, "orgs": orgs.MODEL,
-            "circulos": circles.NAME_MODEL, "tag": tags.MODEL, "story": story.MODEL,
-            "relacoes-modelo": relations.MODEL}
+    uses = [
+        ("embed", embed.MODEL),
+        ("topics", topics.LABEL_MODEL),
+        ("judge", resolve.MODEL),
+        ("orgs", orgs.MODEL),
+        ("circulos", circles.NAME_MODEL),
+        ("tag", tags.MODEL),
+        ("story", story.reader_model()),
+        ("story", story.writer_model()),
+        ("relacoes-modelo", relations.MODEL),
+    ]
     out: dict[str, list[str]] = {}
-    for command, model in uses.items():
-        out.setdefault(model, []).append(command)
+    for command, model in uses:
+        cmds = out.setdefault(model, [])
+        if command not in cmds:
+            cmds.append(command)
     return out
 
 
@@ -112,6 +122,27 @@ def _resume(n: int, gpu: bool, dns: bool, relations_model: bool = False) -> str:
     return f"uv run contacts update {' '.join(flags)} --from {n}"
 
 
+def _auto_refresh_stories(main) -> None:
+    """When `story_auto` is enabled, refresh outdated stories at the end of a `--no-gpu` run
+    if local Ollama answers; if Ollama is offline or lacks the model, continue without error."""
+    from . import story
+
+    try:
+        with urllib.request.urlopen(OLLAMA_TAGS, timeout=5) as response:
+            listed = json.load(response).get("models", [])
+    except (OSError, ValueError):
+        print(t("Histórias atrasadas mantidas para depois: o Ollama não respondeu."), flush=True)
+        return
+    if listed:
+        have = {_tag(m[key]) for m in listed for key in ("name", "model") if m.get(key)}
+        needed = [m for m in dict.fromkeys((story.reader_model(), story.writer_model())) if _tag(m) not in have]
+        if needed:
+            print(t("Histórias atrasadas mantidas para depois: faltam modelos no Ollama ({models}).",
+                    models=", ".join(needed)), flush=True)
+            return
+    label = t("refazendo histórias atrasadas (story_auto)")
+    print(f"\n=== {label}", flush=True)
+    _call(main, ["story", "--atrasadas"])
 def _call(main, argv: list[str]) -> str | None:
     """Run one command; None when it went well, else a short reason (no names: messages are not printed)."""
     try:
@@ -128,6 +159,7 @@ def _call(main, argv: list[str]) -> str | None:
 
 def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, backup: bool = True,
             start: int = 1, relations_model: bool = False) -> None:
+    from . import settings
     from .cli import display_argv, main
 
     steps = plan(gpu, skip_import, start, {"relacoes-modelo"} if relations_model else set())
@@ -153,6 +185,8 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
     import_failed = None
     for n, command, what in steps:
         args = list(ARGS.get(command, []))
+        if command == "story":
+            args = ["--limit", str(settings.get("story_people"))]
         if command == "emails" and dns:
             args = ["--dns"]  # still only when "online": {"dns": true} in config
         if command == "circulos" and n <= len(FAST):
@@ -172,6 +206,8 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
                 n=n, failed=failed, cmd=_resume(n, gpu, dns, relations_model),
             ))
         print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
+    if not gpu and settings.get("story_auto"):
+        _auto_refresh_stories(main)
     if getattr(main, "__module__", "") == "contacts.cli":
         from pathlib import Path
 

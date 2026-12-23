@@ -597,5 +597,11 @@
   "que também têm conversa por e-mail nos dois sentidos": "who also have two-way email conversation",
   "sem nenhum rastro no e-mail": "with no email trace",
   "pessoas só de grupos (sem conversa individual)": "group-only people (no direct chat)",
-  "CONVERSAS INDIVIDUAIS, POR VOLUME": "DIRECT CONVERSATIONS, BY VOLUME"
+  "CONVERSAS INDIVIDUAIS, POR VOLUME": "DIRECT CONVERSATIONS, BY VOLUME",
+  "mostra o estado das etapas e quantas histórias estão atrasadas, sem chamar modelo": "show step freshness and how many stories are outdated, without calling a model",
+  "histórias: {written} escritas ({outdated} atrasadas, {missing} sem história nas {target} do topo)": "stories: {written} written ({outdated} outdated, {missing} without a story among the top {target})",
+  "ETAPAS": "STEPS",
+  "Histórias atrasadas mantidas para depois: o Ollama não respondeu.": "Outdated stories left for later: Ollama did not respond.",
+  "Histórias atrasadas mantidas para depois: faltam modelos no Ollama ({models}).": "Outdated stories left for later: missing models in Ollama ({models}).",
+  "refazendo histórias atrasadas (story_auto)": "refreshing outdated stories (story_auto)"
 }

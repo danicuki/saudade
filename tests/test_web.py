@@ -2168,3 +2168,30 @@ def test_owner_add_and_remove_email_api(base):
             con.commit()
         finally:
             con.close()
+
+
+
+def test_sources_steps_status_reports_outdated_stories_without_calling_model(base, monkeypatch):
+    from contacts import db, evaluate, settings, story, topics
+    from contacts.web import updates_api
+
+    # Block any model call to guarantee steps_status and `contacts status` never touch Ollama.
+    monkeypatch.setattr(topics, "chat", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("model called")))
+    monkeypatch.setattr(evaluate, "noul", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("model called")))
+
+    settings.save({"story_reader_model": "leitor:1b", "story_writer_model": "escritor:2b"})
+    src = get(base, "/api/sources")
+    hist = next(s for s in src["steps"] if s["key"] == "historias")
+    assert hist["status"] == "desatualizado"
+    assert "atrasad" in hist["detail"]
+    assert hist["model"] == "leitor:1b · escritor:2b"
+    assert hist["pending"] > 0
+
+    con = db.connect()
+    try:
+        st = story.story_status(con)
+        assert st["outdated"] > 0
+        steps_en = updates_api.steps_status(con)
+    finally:
+        con.close()
+    assert any(s["key"] == "historias" for s in steps_en)
