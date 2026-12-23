@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import urllib.error
 import urllib.request
 
 import pytest
@@ -235,3 +236,52 @@ def test_empty_model_replies_raise_instead_of_returning_half_or_empty_text(monke
     monkeypatch.setattr(urllib.request, "urlopen", make_urlopen(unclosed_only))
     with pytest.raises(ollama.EmptyResponse):
         evaluate.noul("reasoner:20b", "trecho", "pergunta?")
+
+
+def _crowded_ollama(monkeypatch, loaded, room=1):
+    """A pretend Ollama with room for `room` models: a chat with one more answers 500, as the real one
+    does when a model cannot start -> (models in memory, unload requests, chats asked)."""
+    memory, unloaded, chats = set(loaded), [], []
+
+    class Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout=0):
+        url = request if isinstance(request, str) else request.full_url
+        body = {} if isinstance(request, str) else json.loads(request.data)
+        if url == ollama.LOADED_URL:
+            return Reply(json.dumps({"models": [{"model": m} for m in sorted(memory)]}).encode())
+        if url == ollama.UNLOAD_URL:
+            assert body["keep_alive"] == 0
+            unloaded.append(body["model"])
+            memory.discard(body["model"])
+            return Reply(b"{}")
+        if url == ollama.SHOW_URL:
+            return Reply(b"{}")
+        chats.append(body["model"])
+        if len(memory - {body["model"]}) >= room:
+            raise urllib.error.HTTPError(url, 500, "out of memory", None, io.BytesIO(b"{}"))
+        memory.add(body["model"])
+        return Reply(json.dumps({"message": {"content": "oi"}}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return memory, unloaded, chats
+
+
+def test_a_model_that_does_not_fit_makes_room_and_tries_again(monkeypatch):
+    from contacts import tags
+
+    memory, unloaded, chats = _crowded_ollama(monkeypatch, [tags.MODEL])
+    assert topics.chat("writer:1b", [{"role": "user", "content": "oi"}]) == "oi"
+    assert unloaded == [tags.MODEL] and chats == ["writer:1b"] * 2 and memory == {"writer:1b"}
+
+
+def test_a_model_of_another_program_is_never_unloaded(monkeypatch):
+    memory, unloaded, chats = _crowded_ollama(monkeypatch, ["someone-elses:7b"])
+    with pytest.raises(urllib.error.HTTPError):
+        topics.chat("writer:1b", [{"role": "user", "content": "oi"}])
+    assert unloaded == [] and chats == ["writer:1b"] and memory == {"someone-elses:7b"}

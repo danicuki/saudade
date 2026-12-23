@@ -370,6 +370,8 @@ def build_prompt(con, person_id: int) -> tuple[str, int]:
 def ask(model: str, prompt: str) -> dict:
     if "cloud" in model.lower():
         raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
     body = json.dumps({
         "model": model,
         "stream": False,
@@ -379,7 +381,7 @@ def ask(model: str, prompt: str) -> dict:
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
     }).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with ollama.open_model(request, timeout=600) as response:
         return normalize(json.loads(json.load(response)["message"]["content"]))
 
 

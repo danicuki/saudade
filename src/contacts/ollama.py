@@ -14,12 +14,17 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
+import urllib.error
 import urllib.request
 
 from .i18n import t
 
 CHAT_URL = "http://127.0.0.1:11434/api/chat"
 SHOW_URL = "http://127.0.0.1:11434/api/show"
+LOADED_URL = "http://127.0.0.1:11434/api/ps"
+UNLOAD_URL = "http://127.0.0.1:11434/api/generate"
+UNLOAD_WAIT = 60         # seconds: a model still answering another request leaves when it ends
 THINK_HEADROOM = 1024
 
 _OFF_LEVELS = frozenset({"false", "none", "off", "0", "no"})
@@ -40,6 +45,46 @@ def check_local(model: str) -> None:
     """Refuse any model tag routed outside this machine (`:cloud`)."""
     if "cloud" in model.lower():
         raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+
+
+def _loaded() -> set[str]:
+    with urllib.request.urlopen(LOADED_URL, timeout=10) as response:
+        return {m.get("model") or m.get("name") for m in json.load(response).get("models", [])} - {None}
+
+
+def make_room(keep: str) -> bool:
+    """Unload the other models Saudade itself uses, never one another program loaded -> whether
+    any of them was in memory."""
+    from . import campaigns, memoria, pipeline
+
+    def tag(name: str) -> str:
+        return name if ":" in name else f"{name}:latest"
+
+    ours = {tag(m) for m in (*pipeline.gpu_models(), campaigns.DRAFT_MODEL, memoria.ANSWER_MODEL)} - {tag(keep)}
+    try:
+        leaving = {m for m in _loaded() if tag(m) in ours}
+        for model in leaving:
+            body = json.dumps({"model": model, "keep_alive": 0}).encode()
+            request = urllib.request.Request(UNLOAD_URL, body, {"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=UNLOAD_WAIT):
+                pass
+        deadline = time.monotonic() + UNLOAD_WAIT
+        while leaving & _loaded() and time.monotonic() < deadline:
+            time.sleep(0.5)
+    except (OSError, ValueError):
+        return False
+    return bool(leaving)
+
+
+def open_model(request: urllib.request.Request, timeout: float):
+    """`urlopen` for a request to a local model. Ollama answers 500 when a model does not fit beside
+    the ones already loaded (roles, notes and stories each have their own): make room, try once more."""
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 500 or not make_room(json.loads(request.data)["model"]):
+            raise
+        return urllib.request.urlopen(request, timeout=timeout)
 
 
 def reset_cache() -> None:

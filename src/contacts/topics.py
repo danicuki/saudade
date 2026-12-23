@@ -224,7 +224,7 @@ def chat(model: str, messages: list[dict], num_predict: int = 400, num_ctx: int 
         "options": {"temperature": temperature, "num_predict": predict, "num_ctx": num_ctx},
     }).encode()
     request = urllib.request.Request(OLLAMA_CHAT, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with ollama.open_model(request, timeout=900) as response:
         return ollama.require_text(json.load(response))
 
 
@@ -235,13 +235,15 @@ def generate(model: str, system: str, prompt: str, **options) -> str:
 def embed_text(text: str, prefix: str = QUERY_PREFIX) -> np.ndarray:
     """One unit-length float32 vector for a piece of writing. A long text is cut
     into unit-sized chunks (the size the archive was embedded at) and averaged."""
+    from . import ollama
+
     if "cloud" in embed.MODEL.lower():
         raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=embed.MODEL))
     flat = " ".join(text.split())
     chunks = [flat[i:i + embed.UNIT_CHARS] for i in range(0, min(len(flat), 12 * embed.UNIT_CHARS), embed.UNIT_CHARS)]
     body = json.dumps({"model": embed.MODEL, "input": [prefix + c for c in chunks or [""]], "truncate": True}).encode()
     request = urllib.request.Request(embed.OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=300) as response:
+    with ollama.open_model(request, timeout=300) as response:
         vectors = np.asarray(json.load(response)["embeddings"], dtype=np.float32)[:, :embed.DIM]
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True) + 1e-9
     vector = vectors.mean(0)
