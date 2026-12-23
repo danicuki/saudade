@@ -273,8 +273,8 @@ def test_merging_old_people_or_attaching_new_identity_to_old_person_creates_no_n
         name="R. Duarte",
     )
     # Another old person who will later receive a brand-new phone identity.
-    _add_personal_mail(con, me_aid, "lucas@antigo.example", "Lucas Siqueira", BASE_NOW - 600 * DAY, from_me=False)
-    _add_personal_mail(con, me_aid, "lucas@antigo.example", "Lucas Siqueira", BASE_NOW - 600 * DAY + 300, from_me=True)
+    _add_personal_mail(con, me_aid, "lucas@antigo.example", "Lucas Quimerino", BASE_NOW - 600 * DAY, from_me=False)
+    _add_personal_mail(con, me_aid, "lucas@antigo.example", "Lucas Quimerino", BASE_NOW - 600 * DAY + 300, from_me=True)
     con.commit()
     con.close()
 
@@ -302,7 +302,7 @@ def test_merging_old_people_or_attaching_new_identity_to_old_person_creates_no_n
 
     # Also add a brand-new WhatsApp number for Lucas today and merge it with old Lucas.
     _, iid_lucas_wa = _add_chat(
-        con, "whatsapp", "phone", "+5511900000399", "Lucas Siqueira",
+        con, "whatsapp", "phone", "+5511900000399", "Lucas Quimerino",
         [(BASE_NOW - 2 * DAY, False), (BASE_NOW - 2 * DAY + 120, True)],
     )
     la, lb = sorted((iid_lucas, iid_lucas_wa))
@@ -326,7 +326,7 @@ def test_merging_old_people_or_attaching_new_identity_to_old_person_creates_no_n
     # Neither the merged old Renata nor old Lucas (who gained a new WhatsApp number) is a new person.
     assert res["new_people"]["total"] == 0
     # Lucas's conversation moved (and resumed after > 1 year of silence!).
-    assert [p["name"] for p in res["conversations"]["items"]] == ["Lucas Siqueira"]
+    assert [p["name"] for p in res["conversations"]["items"]] == ["Lucas Quimerino"]
     assert res["conversations"]["items"][0]["silence_years"] >= 1
     con.close()
 
