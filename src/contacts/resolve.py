@@ -2504,6 +2504,68 @@ def side_text(con, ids: list[int], label: str) -> str:
     return "\n".join(lines)
 
 
+def more_text(con, ids: list[int], label: str, both: list[int]) -> str:
+    """What surrounds one side, for the local judge only, and only what there is: the titles of
+    its groups, how its emails usually end (a repeated ending is a signature: job, company),
+    who else is in its emails and what they are about. `both` is the two sides' identities:
+    the people holding them are never listed as company, so a pair reads the same before and
+    after the owner joins it."""
+    marks = ",".join("?" * len(ids))
+    lines = []
+    if _has(con, "chat_threads"):
+        titles = [title for (title,) in con.execute(
+            f"SELECT DISTINCT t.title FROM chat_members cm JOIN chat_threads t ON t.id = cm.thread_id AND t.is_group = 1"
+            f" WHERE cm.identity_id IN ({marks}) AND t.title IS NOT NULL AND t.title != '' ORDER BY t.id LIMIT 8", ids)]
+        if titles:
+            lines.append("- grupos de que participa: " + "; ".join(_clip(x, 50) for x in titles))
+    addresses = [aid for (aid,) in con.execute(
+        f"SELECT ad.id FROM identities i JOIN addresses ad ON ad.email = i.value WHERE i.kind = 'email'"
+        f" AND i.id IN ({marks}) ORDER BY ad.id LIMIT 4", ids)] if _has(con, "addresses") else []
+    if addresses:
+        amarks = ",".join("?" * len(addresses))
+        endings: Counter[str] = Counter()
+        for (body,) in con.execute(
+            f"SELECT m.body FROM message_addresses a JOIN message_flags f ON f.message_id = a.message_id AND f.from_me = 0"
+            f" AND f.is_bulk = 0 AND f.is_spam = 0 JOIN messages m ON m.id = a.message_id"
+            f" WHERE a.role = 'from' AND a.address_id IN ({amarks}) ORDER BY m.ts DESC, m.id LIMIT 60", addresses):
+            mine = [x.strip() for x in own_text(body or "").split("\n") if x.strip()][-4:]
+            if len(mine) > 1:
+                endings[" / ".join(mine)[-220:]] += 1
+        if endings:
+            lines.append("- fim dos e-mails dela: " + " || ".join(_clip(x, 220) for x, _ in endings.most_common(3)))
+        bmarks = ",".join("?" * len(both))
+        company = [name for (name,) in con.execute(
+            f"SELECT p.name FROM message_addresses x JOIN message_flags f ON f.message_id = x.message_id AND f.is_bulk = 0"
+            f" AND f.is_spam = 0 JOIN message_addresses y ON y.message_id = x.message_id AND y.address_id != x.address_id"
+            f" JOIN addresses ad ON ad.id = y.address_id JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
+            f" JOIN person_identities pi ON pi.identity_id = i.id JOIN people p ON p.id = pi.person_id AND p.is_me = 0"
+            f" WHERE x.address_id IN ({amarks}) AND p.name IS NOT NULL AND p.id NOT IN"
+            f" (SELECT person_id FROM person_identities WHERE identity_id IN ({bmarks}))"
+            f" GROUP BY p.id ORDER BY COUNT(DISTINCT x.message_id) DESC, p.uid LIMIT 7", (*addresses, *both))]
+        if company:
+            lines.append("- aparece nos mesmos e-mails que: " + "; ".join(_clip(x, 50) for x in company))
+        subjects = list(dict.fromkeys(_clip(subject, 60) for (subject,) in con.execute(
+            f"SELECT m.subject FROM message_addresses a JOIN message_flags f ON f.message_id = a.message_id"
+            f" AND f.is_bulk = 0 AND f.is_spam = 0 JOIN messages m ON m.id = a.message_id"
+            f" WHERE a.address_id IN ({amarks}) AND m.subject != '' ORDER BY m.ts, m.id LIMIT 400", addresses)))
+        if len(subjects) >= 3:
+            lines.append("- alguns assuntos: " + "; ".join(_spread(subjects, 7)))
+    return f"\n\nMAIS SOBRE {label}:\n" + "\n".join(lines) if lines else ""
+
+
+def rivals_text(names, side_a: list[int], side_b: list[int]) -> str:
+    """How many other people in the base could answer to each side's name (`resolve_calib.Names`),
+    in rough steps: an exact count would change, and the pair be judged again, at every import."""
+    own = names.people(set(side_a) | set(side_b))
+    said = []
+    for label, ids in (("A", side_a), ("B", side_b)):
+        n = names.rivals(names.of(set(ids)), own) if names.of(set(ids)) else None
+        if n is not None:
+            many = "nenhuma outra pessoa" if n == 0 else "mais uma ou duas pessoas" if n <= 2 else "várias outras pessoas"
+            said.append(f"para o nome de {label}, {many}")
+    return "\n\nQuem mais no arquivo de EU tem um nome que serviria: " + "; ".join(said) + "." if said else ""
+
+
 CONFLICT_FACTS = {
     "linkedin": "A e B têm, cada um, a sua própria conta no LinkedIn.",
     "twitter": "A e B têm, cada um, a sua própria conta no Twitter.",
@@ -2951,8 +3013,9 @@ def written_lines(con, writer: list[int], iid: int, other: str, limit: int = 2) 
     return _spread(found, limit)
 
 
-def pair_state(con, ident_a: int, ident_b: int, features: dict) -> str:
-    """What the judge reads about one pair: both sides (`anchor_side`) and the facts."""
+def pair_state(con, ident_a: int, ident_b: int, features: dict, names=None) -> str:
+    """What the judge reads about one pair: both sides (`anchor_side`), the facts, what
+    surrounds each side and, given `names` (`resolve_calib.Names`), who else has such a name."""
     side_a, side_b = anchor_side(con, ident_a), anchor_side(con, ident_b)
     facts = pair_facts(features)
     if (w := features.get("written")) and "ident" in w:
@@ -2961,7 +3024,9 @@ def pair_state(con, ident_a: int, ident_b: int, features: dict) -> str:
                   for line in written_lines(con, writer, w["ident"], other)]
     return ("Duas fichas do arquivo de EU que talvez sejam da mesma pessoa.\n\n"
             + side_text(con, side_a, "A") + "\n\n" + side_text(con, side_b, "B")
-            + ("\n\nFATOS SOBRE O PAR:\n" + "\n".join("- " + x for x in facts) if facts else ""))
+            + ("\n\nFATOS SOBRE O PAR:\n" + "\n".join("- " + x for x in facts) if facts else "")
+            + more_text(con, side_a, "A", side_a + side_b) + more_text(con, side_b, "B", side_a + side_b)
+            + (rivals_text(names, side_a, side_b) if names else ""))
 
 
 def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
@@ -2971,6 +3036,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
     after his verdict. Resumable: a pair whose dossier and model are unchanged is not asked
     again. Only a pending pair's status follows the answer."""
     from .evaluate import noul
+    from .resolve_calib import Names
 
     if "cloud" in model.lower():
         raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
@@ -2982,6 +3048,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
         "SELECT id, ident_a, ident_b, features, prior, p_judge, input_hash, status FROM match_candidates"
         " WHERE (status = 'pending' AND prior >= ?) OR status IN ('confirmed', 'rejected')"
         " ORDER BY status = 'pending', prior DESC", (JUDGE_MIN,)).fetchall()
+    names = Names(con)
     counts: Counter = Counter()
     started = time.monotonic()
     for cid, ia, ib, features, prior, p_old, old_hash, status in rows:
@@ -3002,7 +3069,7 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
                 counts["org"] += 1
                 continue
         f = json.loads(features)
-        state = pair_state(con, ia, ib, f)
+        state = pair_state(con, ia, ib, f, names)
         digest = hashlib.sha256(f"{VERSION}|{model}|{state}".encode()).hexdigest()[:16]
         if digest == old_hash and p_old is not None:
             counts["unchanged"] += 1

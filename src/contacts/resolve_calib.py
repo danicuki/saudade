@@ -11,7 +11,7 @@ on three kinds of signal:
 - what each side does (`_side_context`): whether both write to the owner, whether the owner
   writes to both, whether their periods overlap, whether they appear in the same e-mails or
   groups (two people), free or corporate mail, a LinkedIn or address-book entry on a side, how
-  many other people in the base could answer to the same name (`_Names`), and whether one side's
+  many other people in the base could answer to the same name (`Names`), and whether one side's
   own words name the company in the other's profile;
   A side is the pair's anchor identity plus the identities sharing an address-book entry with
   it, so a confirmed pair (one person now) is described like a pending one;
@@ -268,7 +268,7 @@ ORG_MIN = 5              # a shorter company name ("Oi", "Itau") turns up inside
 _YEAR = 365.25 * 86400
 
 
-class _Names:
+class Names:
     """Who else in the base could answer to a name: the people whose full name is the same as a
     side's, contains it or is contained in it. A pair with no such rival has nobody else to be;
     one with several is a guess, however well the two names agree."""
@@ -419,7 +419,7 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
                 span[iid] = [min(old[0], first), max(old[1], last)] if old else [first, last]
 
     # names: who else could be either side; companies: whether one side's own words name the other's
-    known = _Names(con) if _has(con, "person_identities") else None
+    known = Names(con) if _has(con, "person_identities") else None
     orgs_of: dict[int, set[str]] = {}
     said: dict[int, str] = {}
     if _has(con, "cards"):

@@ -353,3 +353,39 @@ def test_cutoffs_are_measured_on_pairs_that_look_like_the_waiting_ones():
     y = np.r_[np.ones(20, dtype=int), np.zeros(20, dtype=int)]
     low, high, _ = resolve_calib._measure_cutoffs(oof, y, 0.95, 0.98, min_support=10)
     assert low == 0.0047 and high == 0.9953
+
+
+def test_side_context_counts_who_else_has_the_name_and_reads_the_company_in_the_other_sides_words(tmp_path):
+    from contacts import identity
+
+    con = _make_db(tmp_path)
+    con.executescript(identity._DERIVED_SCHEMA)
+    db.add_card(con, "linkedin", "linkedin", [("linkedin", "bruna-tavolari", "", "")], name="Bruna Tavolari",
+                org="Oficina Quimera Ltda")
+    db.add_card(con, "linkedin", "linkedin", [("linkedin", "caio-menotti", "", "")], name="Caio Menotti", org="Freelancer")
+    for n in (1, 2, 3):      # three others who could be "Caio Menotti"
+        db.add_card(con, "whatsapp", "whatsapp", [("phone", f"+551190000000{n}", "", "")], name=f"Caio {'Xyz'[n - 1]}avier Menotti")
+    mails = {}
+    for value in ("bt@correio.example", "caio@correio.example"):
+        mails[value] = db.identity_id(con, "email", value)
+        con.execute("INSERT INTO addresses(email, domain) VALUES (?, 'correio.example')", (value,))
+    for pid, (iid,) in enumerate(con.execute("SELECT id FROM identities ORDER BY id").fetchall(), start=1):
+        con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (?, ?, 'x', 0, 'pessoa')", (pid, f"u{pid}"))
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (pid, iid))
+    for mid, (value, name, body) in enumerate((
+            ("bt@correio.example", "Bruna Tavolari", "Segue o projeto.\n--\nBruna Tavolari\nOFICINA QUIMERA LTDA"),
+            ("caio@correio.example", "Caio Menotti", "Sou freelancer, falamos amanhã.")), start=1):
+        con.execute("INSERT INTO messages(id, ts, body) VALUES (?, ?, ?)", (mid, mid * 86400, body))
+        con.execute("INSERT INTO message_flags(message_id, from_me, is_bulk, is_spam, n_rcpt) VALUES (?, 0, 0, 0, 1)", (mid,))
+        con.execute("INSERT INTO message_addresses SELECT ?, id, 'from', ? FROM addresses WHERE email = ?", (mid, name, value))
+    con.commit()
+
+    def pair(cid, slug, value):
+        return {"id": cid, "ident_a": db.identity_id(con, "linkedin", slug), "ident_b": mails[value]}
+    ctx = resolve_calib._side_context(con, [pair(1, "bruna-tavolari", "bt@correio.example"),
+                                            pair(2, "caio-menotti", "caio@correio.example")])
+    bruna, caio = (dict(zip(resolve_calib._SIDE_NAMES, ctx[i])) for i in (1, 2))
+    assert bruna["log_rivals_max"] == 0 and bruna["org_named"] == 1 and bruna["names_in_common"] == 2
+    assert round(2.718281828 ** caio["log_rivals_min"]) == 1 + 3   # the three, not the pair itself
+    assert caio["org_named"] == 0                                  # "freelancer" is no company
+    con.close()

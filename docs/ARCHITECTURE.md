@@ -205,6 +205,10 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   carry them (names, e-mail addresses, LinkedIn or Facebook contact since, years per channel,
   a few lines written), never by the people they are in now, so it also reads the pairs the
   user already decided and its answer means the same before and after a verdict.
+  Besides names, accounts, periods and a few lines, it reads what surrounds each side, when
+  there is any: group titles, how the emails usually end (signatures), who else is in them,
+  their subjects, and whether other people in the base could answer to the same name. The
+  people of the pair itself are never listed, so a pair reads the same before and after a merge.
 - `resolve_calib.py` learns from the user's verdicts (shallow boosted trees over the stored
   features, the judge's answer, and what each side does: who writes to whom, when, in which
   e-mails and groups). Its cutoffs are measured out of fold on decided pairs weighted to look
@@ -215,6 +219,9 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   below it (`CALIB_KEEP_MARGIN`) or new evidence speaks against it. Pairs at
   least `resolve.LIKELY_BATCH` likely are also offered in **Review → In bulk**, a list where
   every row starts as "same person" and the user flips only the wrong ones.
+  It also counts the rivals (`resolve_calib.Names`: other people whose full name would fit) and
+  whether one side's own words name the company in the other's profile. The score is the
+  average of shallow boosted trees and a forest of random ones.
 
 #### Person or company (`kinds.py`)
 

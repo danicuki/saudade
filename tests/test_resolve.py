@@ -1925,3 +1925,32 @@ def test_what_an_x_profile_shows_and_a_signature_link_are_written_evidence(base)
     assert "assina os próprios e-mails com o link do perfil" in text and "@zu_ka" in text
     assert "[contato de" in text                                              # the link itself is masked where it was written
     assert "um e-mail ou telefone que pertence" not in text
+
+
+def test_the_judge_reads_what_surrounds_each_side_the_same_before_and_after_a_merge(monkeypatch):
+    from contacts.resolve_calib import Names
+
+    monkeypatch.setattr(resolve, "_region_default", lambda: "BR")
+    b = Base()
+    b.person(3, "eu@x.com", mail=True, me=True)
+    b.person(70, "ivo@casa.example", mail=True)
+    b.person(71, "ivo.balsemin@obra.example", mail=True)
+    b.person(72, "socia@obra.example", mail=True)
+    b.person(73, "+5511900000073", cards=[{"origin": "whatsapp", "name": "Ivo Rocco Balsemin"}])
+    b.con.execute("UPDATE people SET name = 'Sócia Fictícia' WHERE id = 72")
+    b.con.execute("UPDATE people SET name = 'Ivo Balsemin' WHERE id IN (70, 71)")
+    for n, subject in enumerate(("Telhado", "Orçamento da laje", "Visita")):
+        b.mail("ivo.balsemin@obra.example", "Ivo Balsemin", ["eu@x.com", "socia@obra.example", "ivo@casa.example"],
+               "Segue em anexo.\nabraço\nIvo Balsemin\nmestre de obras", ts=T0 + n * DAY)
+        b.con.execute("UPDATE messages SET subject = ? WHERE id = ?", (subject, b.n_msg))
+    b.mail("ivo@casa.example", "Ivo Balsemin", ["eu@x.com"])
+    b.con.commit()
+    a, z = sorted((b.ident["ivo@casa.example"], b.ident["ivo.balsemin@obra.example"]))
+    before = resolve.pair_state(b.con, a, z, {}, Names(b.con))
+    assert "- fim dos e-mails dela: Segue em anexo. / abraço / Ivo Balsemin / mestre de obras" in before
+    assert "- alguns assuntos: Telhado; Orçamento da laje; Visita" in before
+    assert before.count("Sócia Fictícia") == 2 and "que: Ivo Balsemin" not in before   # never each other, by name
+    assert "para o nome de A, mais uma ou duas pessoas" in before                      # Ivo Rocco Balsemin
+    b.con.execute("UPDATE person_identities SET person_id = 70 WHERE person_id = 71")  # the owner joins them
+    assert resolve.pair_state(b.con, a, z, {}, Names(b.con)) == before
+    b.con.close()
