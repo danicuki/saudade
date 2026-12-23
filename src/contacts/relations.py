@@ -1312,16 +1312,22 @@ def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, ge
     suggest = _suggest(ranked, view, genders.get(other))
     if said:
         v = view(said["relation"], said["holder"])
-        old = [view(c["relation"], c["holder"])["label"] for c in said["conflict"]]
+        old_views = [view(c["relation"], c["holder"]) for c in said["conflict"]]
+        old = [ov["label"] for ov in old_views]
         notes = [f"você marcou {' e '.join(old)} antes e {v['label']} depois"] if old else []
+        ccodes = [{"code": "merge_conflict", "old": [ov["relation"] for ov in old_views], "current": v["relation"]}] if old_views else []
         if said["relation"] not in ("nenhuma", "parente", "familia"):
-            for (rel, holder), (p, source, reason, *_) in ranked:   # logic that says otherwise: shown, not applied
+            for (rel, holder), (p, source, reason, rcodes) in ranked:   # logic that says otherwise: shown, not applied
                 if source == DEDUCED and view(rel, holder)["relation"] != v["relation"]:
-                    notes.append(f"pela lógica seria {view(rel, holder)['label']} ({reason})")
+                    logic_view = view(rel, holder)
+                    notes.append(f"pela lógica seria {logic_view['label']} ({reason})")
+                    ccodes.append({"code": "logic_conflict", "relation": logic_view["relation"],
+                                   "reason_codes": rcodes, "reason": reason})
                     break
         conflict = "; ".join(notes) or None
         return {**v, "p": 1.0, "band": "dono", "source": "dono", "reason": "você disse",
                 "reason_codes": [{"code": "dono"}], "conflict": conflict,
+                "conflict_codes": ccodes,
                 "others": [o for o in others if o["relation"] != v["relation"]], "suggest": suggest,
                 "_kind": said["relation"], "_holder": said["holder"]}
     if not ranked:
@@ -1775,7 +1781,8 @@ def deduce(con, use_guesses: bool = True) -> dict:
             continue
         reason = "porque " + _join([_say(x, names, genders, me) for x in prem])
         rcodes = [{"code": "deducao", "premises": [
-            {"kind": x[0], "a": "me" if x[1] in me else names.get(x[1]) or "",
+            {"kind": x[0], "rel": kin_key(CAT_OF_FACT[x[0]], genders.get(x[1])),
+             "a": "me" if x[1] in me else names.get(x[1]) or "",
              "b": "me" if x[2] in me else names.get(x[2]) or ""} for x in prem]}]
         ua, ub = sorted((uid[a], uid[b]))
         rows.append((ua, ub, kin_key(CAT_OF_FACT[kind], genders.get(a)), round(min(p, P_MAX), 4), DEDUCED, reason,
@@ -2165,13 +2172,18 @@ def show(con, n: int = 50) -> None:
         band_lbl = i18n.t(_BAND_LABEL[e["band"]]) if e["band"] in _BAND_LABEL else e["band"]
         tag = i18n.t("você disse") if e["band"] == "dono" else f"{band_lbl}, {100 * e['p']:.0f}%"
         lbl = _rel_label(e["relation"]) if e.get("relation") in LABEL else e["label"]
+        reason_str = e["reason"]
+        if i18n.current() != i18n.DEFAULT:
+            from .web import relations_api
+
+            reason_str = relations_api.render_reason_codes(e.get("reason_codes"), reason_str or "")
         print(i18n.t(
             "{b} é {label} de {a} ({tag}) · {reason}",
             b=name.get(b) or "?",
             label=lbl,
             a=name.get(a) or "?",
             tag=tag,
-            reason=e["reason"],
+            reason=reason_str,
         ))
 
 

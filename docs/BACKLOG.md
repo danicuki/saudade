@@ -41,12 +41,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
 
 ### Leftovers from wave 2
 
-- **Re-slice message bodies when archive languages change:** `ingest.body_new_stale` and
-  `recut_bodies` currently run only during `contacts identify`; wire them into **Apply
-  changes** on Preferences (`updates_api.py`).
-- **Reasons still formatted in Portuguese:** `role_estimates.reason` (`roles_estimate.py`) and
-  relation reasons in `relations.py` (`reason_codes` are already stored; the UI still needs to
-  render them).
 - **Name lexicon cleanup (D3):** `COMPANY_NOISE` and `GENERIC_WORDS` (`roles_estimate.py`),
   `ORG_SUFFIXES` (`circles.py`), `memoria._CONNECT` (I7), and gendered given names in
   `relations.py` (`Andrea`, `Simone`, `Michele`, `Nicola` switch gender across languages);

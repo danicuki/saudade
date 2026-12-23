@@ -471,15 +471,20 @@ def estimates_by_person(con, ids=None, minimum: float = ESTIMATE_SHOW) -> dict[i
     model run, which win over any estimate (see effective_roles)."""
     if not _has_estimates(con):
         return {}
-    sql = ('SELECT p.id, e.tag, e.p, e."when", e.reason FROM role_estimates e JOIN people p ON p.uid = e.uid'
-           " WHERE e.p >= ?")
+    from . import roles_estimate
+
+    has_codes = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'role_estimate_reasons'").fetchone())
+    join_codes = " LEFT JOIN role_estimate_reasons r ON r.uid = e.uid AND r.tag = e.tag AND r.source = e.source" if has_codes else ""
+    code_col = "r.reason_code" if has_codes else "NULL"
+    sql = (f'SELECT p.id, e.tag, e.p, e."when", e.reason, {code_col}'
+           f" FROM role_estimates e JOIN people p ON p.uid = e.uid{join_codes} WHERE e.p >= ?")
     args: list = [minimum]
     if ids is not None:
         sql += " AND p.id IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(sorted(set(ids))))
     out: dict[int, dict[str, tuple]] = {}
-    for pid, tag, p, when, reason in con.execute(sql + " ORDER BY e.p", args):
-        out.setdefault(pid, {})[tag] = (p, when, reason)   # ordered by p: the likeliest stays
+    for pid, tag, p, when, reason, rcode in con.execute(sql + " ORDER BY e.p", args):
+        out.setdefault(pid, {})[tag] = (p, when, roles_estimate.render_reason(reason, rcode))   # ordered by p: the likeliest stays
     return out
 
 

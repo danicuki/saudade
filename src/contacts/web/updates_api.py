@@ -147,7 +147,10 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
         waiting = actions.decisions_waiting(con) if has_people else 0
     except actions.Unavailable:
         waiting = 0
+    from .. import ingest
+
     needs_id = _me_needs_identify(con) if "messages" in have else False
+    needs_recut = ingest.body_new_stale(con) if "messages" in have else False
 
     out: list[dict] = []
 
@@ -167,6 +170,9 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
                          ts=people_at, now=now, pending=waiting))
     elif needs_id:
         out.append(_step("pessoas", status="desatualizado", detail=t("novos endereços seus para reidentificar"),
+                         ts=people_at, now=now))
+    elif needs_recut:
+        out.append(_step("pessoas", status="desatualizado", detail=t("línguas do arquivo mudaram"),
                          ts=people_at, now=now))
     elif people_at is not None and newest_import is not None and people_at < newest_import - 60:
         out.append(_step("pessoas", status="desatualizado", detail=t("há fontes mais novas"),
@@ -396,6 +402,17 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
 # ---------------------------------------------------------------- execution
 
 
+def _recut_if_stale(con) -> int:
+    """Re-slice `messages.body_new` from stored bodies when `data_languages` changed."""
+    from .. import ingest
+
+    if "messages" not in data.tables(con):
+        return 0
+    if ingest.body_new_stale(con):
+        return ingest.recut_bodies(con)
+    return 0
+
+
 def _run_identify(con) -> None:
     from .. import cli, identity
 
@@ -409,6 +426,7 @@ def _run_identify(con) -> None:
         if (db.get_meta(con, "ingest_state") in (None, "done")
                 and "label_kinds" in tables
                 and con.execute(f"SELECT 1 FROM me WHERE {identity.MINE} LIMIT 1").fetchone()):
+            _recut_if_stale(con)
             identity._derive(con)
         else:
             raise
@@ -434,8 +452,10 @@ def run_step(con, key: str) -> None:
         _run_identify(con)
         cli.main(["people"])
     elif key == "pessoas":
-        if "messages" in data.tables(con) and _me_needs_identify(con):
-            _run_identify(con)
+        if "messages" in data.tables(con):
+            _recut_if_stale(con)
+            if _me_needs_identify(con):
+                _run_identify(con)
         cli.main(["people"])
     elif key == "matches":
         if data.optional("resolve") is not None:
@@ -459,8 +479,10 @@ def run_step(con, key: str) -> None:
                 cli.main(["import"])
             except SystemExit:
                 pass  # keep previously imported sources if one file is missing or broken
-        if "messages" in data.tables(con) and _me_needs_identify(con):
-            _run_identify(con)
+        if "messages" in data.tables(con):
+            _recut_if_stale(con)
+            if _me_needs_identify(con):
+                _run_identify(con)
         cli.main(["people"])
         if data.optional("resolve") is not None:
             cli.main(["matches"])
