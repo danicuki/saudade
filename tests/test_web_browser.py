@@ -3192,6 +3192,32 @@ def test_owner_adds_and_removes_email_in_dossier(app):
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
 
+def test_a_long_list_of_conversations_scrolls_and_keeps_its_pager_in_sight(app):
+    browser, _, _ = app
+    show(browser, "#/messages", "document.querySelectorAll('.msg-thr-list .msg-thr-item').length > 10"
+                                " && !document.querySelector('#msg-reader-pane .loading')")
+    total = api(browser, "/api/messages/threads?size=1")["total"]
+    assert total > 50   # more than one page
+    fits = browser.run("""(() => { const l = document.querySelector('.msg-thr-list'), p = document.querySelector('#msg-pager');
+        const card = document.querySelector('#msg-list-pane').getBoundingClientRect(), box = p.getBoundingClientRect();
+        return { overflow: getComputedStyle(l).overflowY, longer: l.scrollHeight > l.clientHeight + 100, pager: box.height > 0 && box.bottom <= card.bottom + 1 }; })()""")
+    assert fits == {"overflow": "auto", "longer": True, "pager": True}
+    # The last conversation can be reached and opened, and opening it leaves the list where it was.
+    browser.run("(() => { const l = document.querySelector('.msg-thr-list'); l.scrollTop = l.scrollHeight; })()")
+    reached = """(() => { const l = document.querySelector('.msg-thr-list').getBoundingClientRect();
+        const i = [...document.querySelectorAll('.msg-thr-item')].at(-1).getBoundingClientRect(); return i.bottom <= l.bottom + 1 && i.top >= l.top - 1; })()"""
+    assert browser.run(reached)
+    before = browser.run("document.querySelector('.msg-thr-list').scrollTop")
+    browser.run("[...document.querySelectorAll('.msg-thr-item')].at(-1).click()")
+    browser.wait("[...document.querySelectorAll('.msg-thr-item')].at(-1).classList.contains('active') && !document.querySelector('#msg-reader-pane .loading')")
+    assert before > 0 and abs(browser.run("document.querySelector('.msg-thr-list').scrollTop") - before) <= 1
+    # The next page is another list: back to its top.
+    click(browser, "#msg-pager #next")
+    browser.wait("location.hash.includes('page=2') && document.querySelector('#msg-pager .pager-range')?.textContent.startsWith('51')"
+                 " && !document.querySelector('#msg-reader-pane .loading')")
+    assert browser.run("document.querySelector('.msg-thr-list').scrollTop") == 0
+
+
 def test_messages_screen_filters_search_highlight_and_mobile_back(app):
     """#/messages: nav placement after People, links from Profile and Sources, source facets,
     opening ICQ and email threads, safe <mark> search highlighting + hit navigation, person
