@@ -339,3 +339,27 @@ def test_fallback_when_incomplete_missing_or_unsupported(idx_con, monkeypatch):
     assert not text_index.chat_ready(idx_con)
     assert messages_api.list_threads(idx_con, q="São Paulo")["total"] == 1
     assert messages_api.get_thread(idx_con, "chat:10", q="São Paulo")["total_matches"] == 1
+
+
+def test_another_process_writing_during_the_build_does_not_break_it(idx_con):
+    path = idx_con.execute("PRAGMA database_list").fetchone()[2]
+    idx_con.commit()
+    idx_con.execute("PRAGMA journal_mode = WAL")
+    other = sqlite3.connect(path, timeout=0, isolation_level=None)
+    other.execute("CREATE TABLE elsewhere(n)")
+    tried = []
+
+    def meanwhile(sql):     # another program tries to write right before each batch is written
+        if sql.lstrip().startswith("INSERT INTO") and "_text_fts" in sql:
+            try:
+                other.execute("INSERT INTO elsewhere VALUES (1)")
+                tried.append("wrote")
+            except sqlite3.OperationalError:
+                tried.append("waits")
+
+    idx_con.set_trace_callback(meanwhile)
+    out = text_index.sync(idx_con, batch_size=1)
+    idx_con.set_trace_callback(None)
+    assert tried and out["chat_rows"] and out["email_rows"]
+    assert text_index.is_present(idx_con)
+    other.close()

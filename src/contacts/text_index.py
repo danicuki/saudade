@@ -313,8 +313,10 @@ def status(con: sqlite3.Connection) -> dict:
 
 
 def _begin_if_needed(con: sqlite3.Connection, outer_tx: bool) -> None:
+    """IMMEDIATE: each batch reads before it writes, and SQLite refuses at once (no waiting) to
+    turn a read into a write when another process has written in between."""
     if not outer_tx and not con.in_transaction:
-        con.execute("BEGIN")
+        con.execute("BEGIN IMMEDIATE")
 
 
 def _commit_if_needed(con: sqlite3.Connection, outer_tx: bool) -> None:
