@@ -1,0 +1,34 @@
+{
+  "Novidades": "What's new",
+  "Desde a última visita": "Since last visit",
+  "7 dias": "7 days",
+  "30 dias": "30 days",
+  "90 dias": "90 days",
+  "Últimos 30 dias (primeira visita) · desde {date}": "Last 30 days (first visit) · since {date}",
+  "Desde a última visita ({date})": "Since last visit ({date})",
+  "Desde {date}": "Since {date}",
+  "primeira conversa": "first conversation",
+  "importado · {source}": "imported · {source}",
+  "importado agora": "imported now",
+  "Última mensagem anterior em {date}": "Previous message on {date}",
+  "depois de {n} ano|depois de {n} anos": {
+    "one": "after {n} year",
+    "other": "after {n} years"
+  },
+  "{n} grupo ativo no período|{n} grupos ativos no período": {
+    "one": "{n} active group in this period",
+    "other": "{n} active groups in this period"
+  },
+  "(grupo sem título)": "(untitled group)",
+  "Ver mais ({n})": "Show more ({n})",
+  "Pessoas novas": "New people",
+  "Conversas que andaram": "Conversations that moved",
+  "mais próximas primeiro": "closest first",
+  "Marcar tudo como visto": "Mark all as seen",
+  "Nada novo desde {date}.": "Nothing new since {date}.",
+  "Marcado como visto.": "Marked as seen.",
+  "parâmetros incompatíveis": "incompatible parameters",
+  "limite inválido (1 a 50)": "invalid limit (1 to 50)",
+  "deslocamento inválido": "invalid offset",
+  "parâmetro inválido": "invalid parameter"
+}

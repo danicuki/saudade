@@ -79,7 +79,7 @@ def click(browser, selector):
 def test_every_screen_renders(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
-    for hash_ in ("#/", "#/pessoas", f"#/p/{uid}", "#/mensagens", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
+    for hash_ in ("#/", "#/novidades", "#/pessoas", f"#/p/{uid}", "#/mensagens", "#/mapa", "#/revisar/duplicatas", "#/revisar/papeis",
                   "#/revisar/juncoes", "#/divulgar", "#/fontes", "#/preferencias", "#/pessoas?q=%2B55", "#/lacos", "#/listas"):
         show(browser, hash_, "document.querySelector('#view .page, #view .empty')")
         assert not browser.run("!!document.querySelector('.error-box')"), hash_
@@ -331,12 +331,12 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     labels = "[...document.querySelectorAll('#nav .label')].map(e => e.textContent)"
     show(browser, "#/pessoas", "document.querySelector('#q')")
     assert browser.run("document.documentElement.lang") == "pt-BR"
-    assert browser.run(labels)[:4] == ["Início", "Pessoas", "Mensagens", "Mapa"]
+    assert browser.run(labels)[:5] == ["Início", "Novidades", "Pessoas", "Mensagens", "Mapa"]
     browser.run("window.__samePage = true")
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en'")
     assert browser.run("window.__samePage") is True   # no reload
-    assert browser.run(labels) == ["Home", "People", "Messages", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
+    assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
                                    "Sources", "Preferences"]
     foot = browser.run("document.querySelector('#side-foot').textContent")
     assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
@@ -358,7 +358,7 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
 
     click(browser, '.lang-switch [data-lang="pt"]')
     browser.wait("document.documentElement.lang === 'pt-BR'")
-    assert browser.run(labels)[:4] == ["Início", "Pessoas", "Mensagens", "Mapa"] and browser.run("document.title") == "Saudade"
+    assert browser.run(labels)[:5] == ["Início", "Novidades", "Pessoas", "Mensagens", "Mapa"] and browser.run("document.title") == "Saudade"
     assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
     assert "Comentar" in browser.run("document.querySelector('#side-foot').textContent")
     browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
@@ -3308,3 +3308,90 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
 
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_news_screen_periods_reload_leave_mark_seen_and_mobile(app):
+    """#/novidades: nav placement right after Home, two lists linked to #/p/<uid> and
+    #/mensagens?pessoa=<uid>, both new-person proofs, long-silence badge, collapsed groups row,
+    reload never emptying the screen, period hash chips, 'Marcar tudo como visto' with Undo,
+    advancing last_seen on leaving the screen, English localization, and 390 px zero overflow."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    # 1. Nav rail places "#/novidades" immediately after "#/"
+    nav_hrefs = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
+    assert nav_hrefs.index("#/novidades") == nav_hrefs.index("#/") + 1
+
+    # Reset last_seen to simulate first visit (30-day window).
+    api(browser, "/api/news/seen", {"restore": None})
+    show(browser, "#/novidades", "document.querySelector('#news-people') && document.querySelector('#news-conversations')")
+
+    people_count = browser.run("document.querySelectorAll('#news-people [data-news-person]').length")
+    conv_count = browser.run("document.querySelectorAll('#news-conversations [data-news-conv]').length")
+    assert people_count >= 4 and conv_count >= 5
+
+    # Both proofs render in distinct badges, and every row links to #/p/<uid> and #/mensagens?pessoa=<uid>.
+    assert browser.run("!!document.querySelector('#news-people [data-proof=\"conversa\"]')")
+    assert browser.run("!!document.querySelector('#news-people [data-proof=\"importacao\"]')")
+    assert browser.run(
+        "[...document.querySelectorAll('#news-people .news-row, #news-conversations .news-row')].every("
+        "r => r.querySelector('a[href^=\"#/p/\"]') && r.querySelector('a[href^=\"#/mensagens?pessoa=\"]'))"
+    )
+    # Long-silence badge ("depois de N anos") and collapsed groups row.
+    assert browser.run("document.querySelector('#news-conversations [data-silence-years]')?.textContent.includes('depois de')")
+    assert browser.run("document.querySelector('#news-groups')?.open === false")
+    click(browser, "#news-groups summary")
+    browser.wait("document.querySelector('#news-groups').open === true")
+    assert browser.run("!!document.querySelector('#news-groups a[href^=\"#/mensagens?grupos=so&conversa=chat\"]')")
+
+    # 2. Reloading must NOT advance last_seen or empty the screen.
+    browser.run("window.__beforeNewsReload = true; location.reload()")
+    browser.wait(
+        "!window.__beforeNewsReload && document.querySelector('#news-people') && document.querySelector('#news-conversations')"
+    )
+    assert browser.run("document.querySelectorAll('#news-people [data-news-person]').length") == people_count
+    assert api(browser, "/api/news")["first_visit"] is True
+
+    # 3. Period chips update hash without advancing last_seen.
+    click(browser, '[data-period="7d"]')
+    browser.wait("location.hash === '#/novidades?periodo=7d' && document.querySelector('[data-period=\"7d\"].on')")
+    click(browser, '[data-period="90d"]')
+    browser.wait("location.hash === '#/novidades?periodo=90d' && document.querySelector('[data-period=\"90d\"].on')")
+    click(browser, '[data-period="visita"]')
+    browser.wait("location.hash === '#/novidades' && document.querySelector('[data-period=\"visita\"].on')")
+    assert api(browser, "/api/news")["first_visit"] is True
+
+    # 4. "Marcar tudo como visto" empties the 'visita' view in place, and Undo restores it.
+    click(browser, "#news-mark-seen")
+    browser.wait("document.querySelector('#news-empty') && document.querySelector('#toast.show button')")
+    assert "Nada novo desde" in browser.run("document.querySelector('#news-empty').textContent")
+    click(browser, "#toast button")
+    browser.wait("document.querySelector('#news-people') && document.querySelector('#news-conversations')")
+
+    # 5. Leaving the screen advances last_seen; coming back shows 'Nada novo desde ...', while 30d still shows history.
+    show(browser, "#/pessoas", "document.querySelector('#q')")
+    browser.wait("fetch('/api/news').then(r => r.json()).then(d => d.first_visit === false)")
+    show(browser, "#/novidades", "document.querySelector('#news-empty')")
+    assert "Nada novo desde" in browser.run("document.querySelector('#news-empty').textContent")
+    click(browser, '[data-period="30d"]')
+    browser.wait("location.hash === '#/novidades?periodo=30d' && document.querySelector('#news-conversations')")
+
+    # 6. English UI & 390 px mobile viewport with zero horizontal scroll.
+    try:
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('h1')?.textContent === \"What's new\"")
+        page_text = browser.run("document.querySelector('#view').textContent")
+        assert "New people" in page_text and "Conversations that moved" in page_text
+        assert "first conversation" in page_text and "imported ·" in page_text and "after " in page_text
+
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        api(browser, "/api/news/seen", {"restore": None})
+
+    assert [e for e in browser.run("window.__errors || []") if "ResizeObserver" not in e] == []
