@@ -7,7 +7,7 @@ from test_interactions import (
     DAY, I_ANA_FACEBOOK, I_ANA_PHONE, I_ANA_WORK, I_BETO, I_BETO_TELEGRAM, I_DORA, I_LOJA, I_ME, NOW, synthetic_db,
 )
 
-from contacts import db, dossier, feedback
+from contacts import db, dossier, feedback, paths, settings
 
 CONTRACT_KEYS = {
     "uid", "person_id", "name", "aliases", "is_me", "is_org", "kind", "identities", "facts", "closeness", "timeline",
@@ -245,6 +245,42 @@ def test_reach_ranks_channels_by_recency_and_validity():
     assert all(0 <= r["score"] <= 1 and r["why"] for r in d["reach"])
     beto = dossier.by_uid(con, "pbeto00001", now=NOW)
     assert next(r for r in beto["reach"] if r["channel"] == "telegram")["link"] == "tg://user?id=777"
+
+
+def test_an_address_of_a_preferred_provider_is_the_one_shown_to_write_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "CONFIG", tmp_path / "config.json")
+    con = synthetic_db()
+    person = 70
+    con.execute("INSERT INTO people(id, uid, name) VALUES (?, 'pteo000001', 'Teo Brasão')", (person,))
+    addresses = ("teo@oficina.example", "teo@correio.example", "teo@caixa.example")
+    for address in addresses:
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (person, db.identity_id(con, "email", address)))
+    con.execute("CREATE TABLE IF NOT EXISTS email_status (email TEXT PRIMARY KEY, status TEXT, rule TEXT, reason TEXT,"
+                " last_inbound INTEGER, last_outbound INTEGER, last_bounce INTEGER, checked_at INTEGER)")
+
+    def judge(**rules):
+        for name, (status, rule) in rules.items():
+            con.execute("INSERT OR REPLACE INTO email_status(email, status, rule, reason) VALUES (?, ?, ?, '')",
+                        (f"teo@{name}.example", status, rule))
+
+    def shown():
+        return next(r for r in dossier.build(con, person, now=NOW)["reach"] if r["channel"] == "email")
+
+    judge(oficina=("active", "inbound"), correio=("stale", "superseded"), caixa=("unknown", "old"))
+    by_evidence = shown()
+    assert by_evidence["value"] == "teo@oficina.example"          # no preference: the best evidence
+    settings.save({"preferred_email_domains": ["correio.example"]})
+    assert shown()["value"] == "teo@correio.example"              # writes from elsewhere, still receives
+    assert shown()["score"] == by_evidence["score"]               # e-mail keeps its place among the channels
+    for rule in ("full", "purge"):                                # nobody reads it any more: does not move up
+        judge(correio=("stale", rule))
+        assert shown()["value"] == "teo@oficina.example"
+    judge(correio=("dead", "bounce"))
+    assert shown()["value"] == "teo@oficina.example"
+    judge(correio=("valid", "ok"))
+    con.execute("CREATE TABLE IF NOT EXISTS email_owner (email TEXT PRIMARY KEY, verdict TEXT, at INTEGER)")
+    con.execute("INSERT INTO email_owner(email, verdict) VALUES ('teo@caixa.example', 'ok')")
+    assert shown()["value"] == "teo@caixa.example"                # the user's own word beats the provider
 
 
 def test_reach_never_offers_what_the_owner_blocked():

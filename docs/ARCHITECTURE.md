@@ -805,6 +805,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `photo_sources` | `["agenda", "whatsapp", "linkedin", "twitter", "pasta"]` | Photos: Priority order when multiple local sources have a photo for the same person; uncheck a source to hide its photos. | next action |
 | `campaign_channels` | all (`email`, `whatsapp`, `signal`, `telegram`, `linkedin`, `sms`) | Channels: Channels campaigns may suggest (SMS/iMessage is suggested only for close contacts with no other channel). | next action |
 | `apps_left` | `[]` (from `whatsapp`, `signal`, `telegram`, `facebook`, `linkedin`, `twitter`, `instagram`) | Channels: Apps you no longer use. History still counts for closeness and stories, but never as a way to reach someone, campaign channel, or suggested group. | next action |
+| `preferred_email_domains` | `[]` | Channels: Preferred email providers (`gmail.com`). An address there is the one "How to reach" shows, ahead of better evidence; one you confirmed still comes first, and a dead, full or abandoned mailbox never moves up. Campaigns keep choosing by evidence. | next action |
 | `campaign_fatigue_days` | `30` | Campaign pace: Cooldown days between messages to the same person (family and very close contacts today excepted). | next action |
 | `campaign_max_unanswered` | `2` | Campaign pace: Unanswered campaign sends before stopping (outside your closest contacts). | next action |
 | `max_groups` | `3` | Campaign pace: Maximum suggested group chats per campaign (`0` disables groups). | next action |

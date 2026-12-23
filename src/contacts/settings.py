@@ -158,6 +158,11 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("apps_left", "multi", [], "canais", N_("Aplicativos que você não usa mais"),
             N_("O histórico deles continua valendo para a proximidade e as histórias, mas eles não aparecem como "
                "forma de chegar na pessoa, nem como canal de campanha, nem com grupos sugeridos."), choices=APPS),
+    Setting("preferred_email_domains", "list", [], "canais", N_("Provedores de e-mail preferidos"),
+            N_("Quando a pessoa tem um endereço de um destes provedores (\"gmail.com\"), é ele que aparece em "
+               "\"Como chegar\", na frente dos outros. Um e-mail que você confirmou continua na frente, e um que "
+               "não funciona mais não sobe."),
+            pattern=r"[a-z0-9-]+(\.[a-z0-9-]+)+", example="gmail.com"),
     # --- pace
     Setting("campaign_fatigue_days", "int", 30, "ritmo", N_("Dias de descanso entre duas mensagens"),
             N_("Quem recebeu algo seu há menos dias que isto não é sugerido de novo (família e quem está muito "
