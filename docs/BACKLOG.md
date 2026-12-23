@@ -119,12 +119,6 @@ wave 3.
   hours, spent mostly on role classification and the four passes of `people` (including
   rebuilding `interactions`, which takes seconds when nothing changed). Roles and stories
   should reuse existing results for people whose underlying evidence did not change.
-- **FTS5 index for message text search (`messages_api.py`):** SQLite `LIKE` over ~600k chat
-  messages and ~200k emails currently answers in ~0.34–0.38 s for ASCII terms and ~0.85 s for
-  accented terms; an optional FTS5 table (with `unicode61 remove_diacritics 2` over
-  `chat_messages.text` and personal `messages.subject`/`body_new`, rebuilt incrementally on
-  import) would add diacritic-insensitive token/phrase matching in < 20 ms even on multi-million
-  message archives.
 
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)
 
@@ -137,8 +131,6 @@ Remaining ideas:
   Desktop stores its data differently. Same output format, same rrsync write-only delivery.
 - **Server side without systemd.** Let `contacts relay install` also set up a launchd agent, so
   a Mac can be the server too (today the inbox watcher needs Linux with systemd).
-- **What's new.** A screen (or **People** filter) showing people who appeared since the last
-  delivery and conversations that moved, so new connections surface without searching.
 - **Newer ICQ clients.** `sources_icq.py` reads ICQ 99a–2003a (`.idx` + `.dat`). ICQ Lite and
   ICQ 5–8 kept history in other formats (`Messages.mdb`, `.qdb`, SQLite); read them the same
   way when someone has such a copy.

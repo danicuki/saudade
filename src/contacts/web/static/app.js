@@ -6,6 +6,7 @@ import {
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import * as home from "./views/home.js";
+import * as news from "./views/news.js";
 import * as people from "./views/people.js";
 import * as person from "./views/person.js";
 import * as messages from "./views/messages.js";
@@ -32,8 +33,9 @@ window.addEventListener("unhandledrejection", (e) => report(e.reason?.message ||
 
 const ROUTES = [
   [/^\/?$/, home, "home"],
+  [/^\/novidades$/, news, "news"],
   [/^\/pessoas$/, people, "people"],
-  [/^\/p\/([\w-]+)$/, person, "people"],
+  [/^\/(?:p|pessoa)\/([\w-]+)$/, person, "people"],
   [/^\/mensagens$/, messages, "messages"],
   [/^\/mapa$/, map, "map"],
   [/^\/circulos(?:\/([\w-]+))?$/, circles, "circles"],
@@ -47,7 +49,8 @@ const ROUTES = [
   [/^\/preferencias$/, prefs, "settings"],
 ];
 const NAV = [
-  ["#/", "home", N_("Início")], ["#/pessoas", "people", N_("Pessoas")], ["#/mensagens", "messages", N_("Mensagens")], ["#/mapa", "map", N_("Mapa")],
+  ["#/", "home", N_("Início")], ["#/novidades", "news", N_("Novidades")],
+  ["#/pessoas", "people", N_("Pessoas")], ["#/mensagens", "messages", N_("Mensagens")], ["#/mapa", "map", N_("Mapa")],
   ["#/circulos", "circles", N_("Círculos")], ["#/listas", "list", N_("Listas")], ["#/lacos", "ties", N_("Laços")], ["#/empresas", "orgs", N_("Empresas")],
   ["#/revisar", "review", N_("Revisar")], ["#/divulgar", "share", N_("Divulgar")], ["#/perguntar", "ask", N_("Perguntar")],
   ["#/fontes", "sources", N_("Fontes")], ["#/preferencias", "settings", N_("Preferências")],
@@ -164,7 +167,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
   const typed = keep ? (pendingTyped || keepTyped($("#view"))) : null;
   pendingTyped = typed;
   // "Back to the list" holds only while the owner goes from that list into people and back.
-  if (!path.startsWith("/p/") && path !== "/pessoas") {
+  if (!path.startsWith("/p/") && !path.startsWith("/pessoa/") && path !== "/pessoas") {
     try { sessionStorage.removeItem("voltar"); } catch { /* storage off: nothing kept */ }
   }
   const view = $("#view");
@@ -249,7 +252,7 @@ const KINDS = [
   ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
 ];
 const SCREEN = {
-  home: N_("Início"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"), circles: N_("Círculos"),
+  home: N_("Início"), news: N_("Novidades"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"), circles: N_("Círculos"),
   list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
   sources: N_("Fontes"), ask: N_("Perguntar"), settings: N_("Preferências"),
 };
@@ -258,7 +261,7 @@ function where() {
   const drawerUid = activeDrawerUid();
   if (drawerUid) return { screen: "person", uid: drawerUid };
   const path = (location.hash.slice(1) || "/").split("?")[0];
-  const person = path.match(/^\/p\/([\w-]+)$/);
+  const person = path.match(/^\/(?:p|pessoa)\/([\w-]+)$/);
   return { screen: person ? "person" : ctx.active || "home", uid: person ? person[1] : null };
 }
 

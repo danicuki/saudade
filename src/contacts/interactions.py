@@ -172,6 +172,7 @@ def build(con, quiet: bool = False) -> dict[str, int]:
         con.execute(CHAT_SQL.format(pairs=chat_pairs(con)), params)
         con.execute("CREATE INDEX idx_interactions_person ON interactions(person_id, ts)")
         con.execute(CHANNELS_SQL)
+        con.execute("CREATE INDEX idx_ic_last ON interaction_channels(last_ts, person_id)")
         db.set_meta(con, "interactions_fingerprint", fingerprint(con))
         con.commit()
     except BaseException:

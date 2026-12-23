@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCREENS = ("inicio", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
+SCREENS = ("inicio", "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
            "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar", "rev-lote",
            "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
@@ -79,7 +79,7 @@ def main() -> None:
         circle = browser.run("fetch('/api/circles').then(r => r.json()).then(j => (j.circles || [])[0]?.key || '')")
         icq_tid = browser.run("fetch('/api/messages/threads?fonte=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hit_tid = browser.run("fetch('/api/messages/threads?q=disquete&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
-        hashes = {"inicio": "#/", "pessoas": "#/pessoas", "gaveta": f"#/pessoas?p={uid}", "dossie": f"#/p/{uid}",
+        hashes = {"inicio": "#/", "novidades": "#/novidades", "pessoas": "#/pessoas", "gaveta": f"#/pessoas?p={uid}", "dossie": f"#/p/{uid}",
                   "mensagens": "#/mensagens",
                   "msg-conversa": f"#/mensagens?fonte=icq&conversa={icq_tid}",
                   "msg-busca": f"#/mensagens?q=disquete&conversa={hit_tid}",

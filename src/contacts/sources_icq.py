@@ -501,8 +501,14 @@ def import_icq(con) -> bool | None:
         rows += [(cur.lastrowid, m.ts, None if m.from_me else partner, m.from_me, m.kind, m.text) for m in chat]
     con.executemany("INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (?, ?, ?, ?, ?, ?)",
                     rows)
-    db.set_meta(con, "imported_at:icq", int(time.time()))
+    now = int(time.time())
+    db.set_meta(con, "imported_at:icq", now)
+    db.record_seen(con, now)
     con.commit()
+    from . import sources as _sources, text_index
+
+    if not _sources._IN_IMPORT_ALL:
+        text_index.sync_if_present(con, chat=True, email=False)
     mine_n = sum(m.from_me for m in messages)
     print(t(
         "ICQ: {dbs} bancos ({yours} seus, {others} de outras pessoas), "

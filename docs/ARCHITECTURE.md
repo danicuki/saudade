@@ -465,18 +465,47 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
 comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
-Screens: **Home**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
+Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
 **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
-**Messages** (`#/mensagens`, `web/messages_api.py`): read-only conversation browser across
-personal email and all messenger archives (`whatsapp`, `signal`, `telegram`, `facebook`,
-`linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
+**What's new** (`#/novidades`, `web/news_api.py`): people who appeared and conversations that
+moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on
+the first visit — or `7d`, `30d`, `90d`), restricted to real people (`kinds.PERSON_ONLY`).
+Because `people` is rebuilt from scratch and merges can shift `uid`s, arrival dates are tracked
+by stable identity in `identity_seen(identity_id, first_seen)` (populated at the end of source
+imports and `contacts people`; on the first run over an existing database, pre-existing
+identities enter with `first_seen = NULL` so the existing archive is never shown as newly
+imported, and merging old identities never creates a new person). `GET /api/news` returns up to
+50 rows per list (`people_offset`, `conv_offset`, `groups_offset`): `new_people` distinguishes
+a first-ever conversation in the window (`proof = "conversa"`) from a newly imported contact
+(`proof = "importacao"`, including old archives imported now without filling moved
+conversations); `conversations` ranks active people by `closeness`, with per-channel counts,
+last date, a long-silence badge (`silence_years >= 1`) when resuming after a year or more, and
+active group chats folded separately in `groups`. `last_seen` never advances on `GET /api/news`
+(reloading does not clear the screen) and advances only via `POST /api/news/seen` when leaving
+the screen or clicking **Mark all as seen** (with **Undo**).
+
+**Messages** (`#/mensagens`, `web/messages_api.py`, `text_index.py`): read-only conversation
+browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
+`facebook`, `linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
 returns paginated conversations (up to 100 per page, ordered by the latest message matching the
 filters) alongside per-source message counts (`facets`) computed with all non-source filters
 applied. Personal email threads group by `gm_thrid` (falling back to normalized subject) using
 the personal-mail criteria (`is_spam = 0`, `is_bulk = 0`, `is_draft = 0`; inbound to the user,
 or sent by the user to at most 5 recipients), and text queries search `subject` and `body_new`
-only (never raw quoted `body`). `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
+only (never raw quoted `body`). Text search uses an in-database FTS5 trigram index
+(`chat_text_fts` over `chat_messages.text` and `email_text_fts` over personal
+`messages.subject`/`body_new`, with `trigram remove_diacritics 1`, `content=''`, and
+`contentless_delete=1` on SQLite ≥ 3.45), preserving substring and phrase matching while
+ignoring case and diacritics (`"joao"` matches `"João"` and vice versa) across search,
+snippets, and browser highlights; user queries are quoted as literal phrases so quotes, `*`,
+`-`, `AND`, and `:` never trigger FTS syntax. Lightweight triggers on `chat_messages`,
+`messages`, and `message_flags` log modified row IDs into `text_index_dirty`, and
+`text_index.sync` updates the index incrementally after imports, `identify`, `recut_bodies`,
+relay deliveries, and `contacts update` (building in chunked transactions so the write lock is
+released every few tens of thousands of rows). Queries under 3 folded characters — or any run
+where the index is absent, mid-build, dirty, or unsupported by SQLite — fall back transparently
+to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
 returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
 cursors, active months, and in-thread search match positions; message text is rendered in the
 browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters
@@ -663,6 +692,7 @@ before every click while keeping the day's first full `.db` copy intact.
 |---|---|
 | `me` | Email addresses confirmed (or rejected) as belonging to the user |
 | `me_identities` | Non-email identities claimed as belonging to the user ("This is me") |
+| `identity_seen` | First-seen timestamp per identity (`NULL` for identities already present when tracking began) |
 | `owner_identities` | Identities (currently email addresses) added by hand to a person, anchored to an existing identity |
 | `link_decisions` | Same person / different people decisions |
 | `profile_overrides` | User-assigned roles, primary relation, closeness override, and personal notes |
