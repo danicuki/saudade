@@ -29,15 +29,28 @@ const KIND_LABEL = vocab({
 
 // ---------------------------------------------------------------- safe text & <mark> nodes
 
+const MN_RE = /\p{Mn}/gu;
+const FOLD_EXTRA = { "\u00b5": "\u03bc", "\u017f": "s", "\u1e9b": "s" };
+
+function foldChar(ch) {
+  const stripped = ch.normalize("NFD").replace(MN_RE, "");
+  if (!stripped) return "";
+  let out = "";
+  for (const c of stripped.toLowerCase()) {
+    out += FOLD_EXTRA[c] || c;
+  }
+  return out;
+}
+
 function foldWithMap(str) {
   let folded = "";
   const map = [];
   for (let i = 0; i < str.length;) {
     const cp = str.codePointAt(i);
     const ch = String.fromCodePoint(cp);
-    const low = ch.toLowerCase();
-    for (let k = 0; k < low.length; k++) map.push(i);
-    folded += low;
+    const base = cp < 128 ? ch.toLowerCase() : foldChar(ch);
+    for (let k = 0; k < base.length; k++) map.push(i);
+    folded += base;
     i += ch.length;
   }
   map.push(str.length);
@@ -50,7 +63,7 @@ export function fillHighlighted(node, value, query = "") {
   node.replaceChildren();
   const str = String(value ?? "");
   if (!str) return;
-  const needle = String(query ?? "").trim().toLowerCase();
+  const needle = foldWithMap(String(query ?? "").trim()).folded;
   if (!needle) {
     node.append(document.createTextNode(str));
     return;

@@ -138,11 +138,14 @@ def _ingest_gmail() -> dict:
         prev_at = db.get_meta(con, "ingested_at")
         info = ingest.ingest_incremental(con, folder=inbox() / "gmail")
         if info["messages"] or info["touched_messages"]:
+            from . import text_index
+
             identity.identify_incremental(
                 con,
                 touched_messages=info["touched_messages"],
                 prev_ingested_at=prev_at,
             )
+            text_index.sync(con, chat=False, email=True)
         if info["files"]:
             print(t(
                 "Gmail do sincronizador: {files} arquivo(s), {messages} mensagem(ns) nova(s), {merged} já existente(s).",
