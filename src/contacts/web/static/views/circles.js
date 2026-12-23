@@ -1,4 +1,4 @@
-// Circles (#/circulos, #/circulos/<key>): the large groups of the owner's life (a community, a
+// Circles (#/circles, #/circles/<key>): the large groups of the owner's life (a community, a
 // university, a company, the parents at school), each a set of groups, e-mail lists, domains and
 // organisations that hold the same people (circles.py). A big one is split into sub-circles (its
 // groups, its teams). The owner renames or hides each one; that is kept.
@@ -66,17 +66,17 @@ function subChips(c, showHidden) {
   const subs = (c.subs || []).filter((s) => showHidden || !s.hidden);
   if (!subs.length) return "";
   return html`<div class="chips circle-chips"><span class="k">${t("Subcírculos")}</span>${subs.slice(0, 6).map((s) => html`<a
-    class="chip circle-chip ${s.hidden ? "weak" : ""}" href="#/circulos/${s.key}" title="${s.hidden
+    class="chip circle-chip ${s.hidden ? "weak" : ""}" href="#/circles/${s.key}" title="${s.hidden
       ? tn(s.size, "{n} pessoa · oculto", "{n} pessoas · oculto")
       : tn(s.size, "{n} pessoa", "{n} pessoas")}">${icon("circles")}${nameOf(s)}</a>`)}${subs.length > 6
-    ? html`<a class="chip circle-chip weak" href="#/circulos/${c.key}">+${num(subs.length - 6)}</a>` : ""}</div>`;
+    ? html`<a class="chip circle-chip weak" href="#/circles/${c.key}">+${num(subs.length - 6)}</a>` : ""}</div>`;
 }
 
 function card(c, editing, showHidden) {
   const more = c.size - c.faces.length;
   return html`<article class="card circle-card ${c.hidden ? "is-hidden" : ""}" data-key="${c.key}">
     <div class="circle-head">
-      ${editing ? nameForm(c) : html`<a class="circle-name" href="#/circulos/${c.key}"><h2>${nameOf(c)}</h2></a>
+      ${editing ? nameForm(c) : html`<a class="circle-name" href="#/circles/${c.key}"><h2>${nameOf(c)}</h2></a>
         <button class="btn ghost sm" type="button" data-rename="${c.key}" title="${t("renomear")}" aria-label="${t("renomear {name}", { name: nameOf(c) })}">${icon("edit")}</button>`}
     </div>
     <p class="circle-meta">${meta(c)}${c.other_language ? html`<span class="flag warn">${t("outra língua")}</span>` : ""}${c.hidden ? html`<span class="flag">${icon("eyeOff")}${t("oculto")}</span>` : ""}</p>
@@ -87,7 +87,7 @@ function card(c, editing, showHidden) {
       const faceTitle = p.today != null ? t("{name} · hoje {score}", { name: faceName, score: score(p.today) }) : faceName;
       return html`<a href="#/p/${p.uid}" title="${faceTitle}">${avatar(p.name, p.main_role, "", p)}</a>`;
     })}
-      ${more > 0 ? html`<a class="more" href="#/circulos/${c.key}">+${num(more)}</a>` : ""}</div>
+      ${more > 0 ? html`<a class="more" href="#/circles/${c.key}">+${num(more)}</a>` : ""}</div>
   </article>`;
 }
 
@@ -248,7 +248,7 @@ function subsCard(c) {
   return html`<section class="card">
     <div class="card-head"><h2>${t("Subcírculos")}</h2><span class="hint">${num(c.subs.length)}</span></div>
     <p class="tag-note" style="margin-bottom:8px">${t("As partes deste círculo: grupos que se misturam pouco entre si. Uma pessoa pode estar em mais de uma.")}</p>
-    <ul class="list-plain">${c.subs.map((s) => html`<li><a href="#/circulos/${s.key}">${nameOf(s)}</a>
+    <ul class="list-plain">${c.subs.map((s) => html`<li><a href="#/circles/${s.key}">${nameOf(s)}</a>
       <span class="meta">${tn(s.size, "{n} pessoa", "{n} pessoas")}${s.n_close ? ` · ${tn(s.n_close, "{n} próxima hoje", "{n} próximas hoje")}` : ""}${s.hidden ? ` · ${t("oculto")}` : ""}</span></li>`)}</ul>
   </section>`;
 }
@@ -282,7 +282,7 @@ async function renderOne(el, key, ctx) {
   } catch (err) {
     if (oldServer(err)) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
     if (err instanceof ApiError && err.status === 404) {
-      return mount(el, html`<div class="page"><a class="back" href="#/circulos">${icon("arrowLeft")}${t("Círculos")}</a>
+      return mount(el, html`<div class="page"><a class="back" href="#/circles">${icon("arrowLeft")}${t("Círculos")}</a>
         ${empty(t("Círculo não encontrado."), t("Ele pode ter mudado no último cálculo dos círculos."))}</div>`);
     }
     throw err;
@@ -434,7 +434,7 @@ async function renderOne(el, key, ctx) {
         : t("mais {n} sem conversa", { n: num(quiet.length) })}</button></div>` : "";
     mount(el, html`<div class="page">
       <section class="card">
-        <a class="back" href="#/circulos">${icon("arrowLeft")}${t("Círculos")}</a>${c.parent ? html` <a class="back" href="#/circulos/${c.parent.key}">· ${tHtml("parte de <b>{name}</b>", { name: nameOf(c.parent) })}</a>` : ""}
+        <a class="back" href="#/circles">${icon("arrowLeft")}${t("Círculos")}</a>${c.parent ? html` <a class="back" href="#/circles/${c.parent.key}">· ${tHtml("parte de <b>{name}</b>", { name: nameOf(c.parent) })}</a>` : ""}
         <div class="circle-top">
           <div class="who">
             ${editing ? nameForm(c) : html`<h1>${nameOf(c)}</h1>`}
@@ -452,7 +452,7 @@ async function renderOne(el, key, ctx) {
             <div class="row" style="margin-top:10px">
               ${editing ? "" : html`<button class="btn sm" type="button" id="circle-rename">${icon("edit")}${t("Renomear")}</button>`}
               <button class="btn sm ${c.hidden ? "on" : ""}" type="button" id="circle-hide">${icon(c.hidden ? "eye" : "eyeOff")}${c.hidden ? t("Mostrar de novo") : t("Ocultar")}</button>
-              <a class="btn sm" href="#/lacos?c=${c.key}">${icon("ties")}${t("Ver como grafo")}</a>
+              <a class="btn sm" href="#/ties?c=${c.key}">${icon("ties")}${t("Ver como grafo")}</a>
             </div>
           </div>
           <div class="figures">
@@ -503,7 +503,7 @@ async function renderOne(el, key, ctx) {
   draw();
 
   const unbindDrawer = bindDrawer({
-    path: `/circulos/${key}`,
+    path: `/circles/${key}`,
     param: "p",
     ctx,
     label: c.name || N_("Círculo sem nome"),

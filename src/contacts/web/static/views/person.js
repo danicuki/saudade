@@ -101,11 +101,11 @@ function header(d, isDrawer = false) {
           ${flags}
         </div>
         ${(d.web.circles || []).length ? html`<div class="chips circle-chips"><span class="k">${t("Círculos")}</span>${d.web.circles.slice(0, 6).map((c) => html`<a
-          class="chip circle-chip ${c.core ? "" : "weak"}" href="#/circulos/${c.key}" title="${c.core
+          class="chip circle-chip ${c.core ? "" : "weak"}" href="#/circles/${c.key}" title="${c.core
             ? tn(c.size, "convive mais neste círculo · {n} pessoa", "convive mais neste círculo · {n} pessoas")
             : tn(c.size, "está num grupo deste círculo · {n} pessoa", "está num grupo deste círculo · {n} pessoas")}">${icon("circles")}${c.name || t("círculo sem nome")}</a>`)}</div>` : ""}
-        ${d.uid && !d.is_me && talked(d) ? html`<p class="person-msgs"><a class="btn sm" href="#/mensagens?pessoa=${encodeURIComponent(d.uid)}">${icon("messages")}${t("Ver mensagens")}</a></p>` : ""}
-        ${d.uid ? html`<p class="ties-link"><a href="#/lacos?p=${d.uid}">${icon("ties")}${t("ver laços")}</a> <span class="muted small">${t("com quem esta pessoa aparece junto no seu arquivo")}</span></p>` : ""}
+        ${d.uid && !d.is_me && talked(d) ? html`<p class="person-msgs"><a class="btn sm" href="#/messages?person=${encodeURIComponent(d.uid)}">${icon("messages")}${t("Ver mensagens")}</a></p>` : ""}
+        ${d.uid ? html`<p class="ties-link"><a href="#/ties?p=${d.uid}">${icon("ties")}${t("ver laços")}</a> <span class="muted small">${t("com quem esta pessoa aparece junto no seu arquivo")}</span></p>` : ""}
       </div>
       <div class="figures">
         <span class="k" title="${t("todo o contato, cada dia valendo metade a cada 2 anos")}">${t("hoje")}</span><span class="k" title="${t("os 2 anos com mais contato, na mesma escala")}">${t("auge")}</span><span class="k">${t("desde")}</span><span class="k">${t("último contato")}</span>
@@ -305,7 +305,7 @@ function backTo() {
     const back = JSON.parse(sessionStorage.getItem("voltar") || "null");
     if (back?.hash?.startsWith("#/")) return { hash: back.hash, label: back.label ? t(back.label) : t("Voltar") };
   } catch { /* fall through */ }
-  return { hash: "#/pessoas", label: t("Pessoas") };
+  return { hash: "#/people", label: t("Pessoas") };
 }
 
 /** Where an identity leads: the mail, the phone, the app or the profile. WhatsApp and Signal
@@ -656,13 +656,13 @@ function canSave(d, draft) {
 
 const ROLE_SIGNAL_MIN = 0.05;
 
-/** The owner's own lists (#/listas), each a chip to put this person in or take them out at
+/** The owner's own lists (#/lists), each a chip to put this person in or take them out at
  *  once, and a new list made here with them already in it. */
 function listsCard(d, adding = false) {
   if (d.is_me) return "";
   const lists = d.web.lists || [];
   return html`<section class="card lists-card">
-    <div class="card-head"><h2>${t("Suas listas")}</h2><a class="hint" href="#/listas">${t("ver todas")}</a></div>
+    <div class="card-head"><h2>${t("Suas listas")}</h2><a class="hint" href="#/lists">${t("ver todas")}</a></div>
     <div class="chips">${lists.map((l) => html`<button type="button" class="filter-chip ${l.member ? "on" : ""}" data-list-toggle="${l.id}"
         aria-pressed="${l.member ? "true" : "false"}" title="${l.member ? t("Tirar desta lista") : t("Pôr nesta lista")}">${l.member ? icon("check") : ""}${l.name}</button>`)}
       ${adding ? "" : html`<button type="button" class="filter-chip" id="list-new-open">${icon("plus")}${t("Nova lista")}</button>`}</div>
@@ -914,7 +914,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     const wrap = $("#recent-wrap", el);
     const hasAny = Boolean(r?.items?.length || r?.n_groups || d.groups?.length);
     const more = !d.is_me && hasAny
-      ? html`<a class="hint msg-all-link" href="#/mensagens?pessoa=${encodeURIComponent(uid)}">${t("Ver todas as mensagens")}</a>`
+      ? html`<a class="hint msg-all-link" href="#/messages?person=${encodeURIComponent(uid)}">${t("Ver todas as mensagens")}</a>`
       : "";
     if (wrap) mount(wrap, dossierRecentCard(r, { more }));
   }).catch(() => {});
@@ -992,7 +992,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     e.preventDefault();
     const q = ($("#ask-person-q", el)?.value || "").trim();
     if (q.length < 3) return toast(t("Escreva a pergunta"), "bad");
-    location.hash = `#/perguntar?${new URLSearchParams({ uid, q, go: "1" })}`;
+    location.hash = `#/ask?${new URLSearchParams({ uid, q, go: "1" })}`;
   });
   el.addEventListener("submit", async (e) => {
     if (e.target.id !== "add-email-form" || !addingEmail || addingEmail.saving) return;
@@ -1042,7 +1042,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   // The owner on how a person in common relates to this one: saved at once, the row redrawn in place.
   // One click saves the owner's word on a person in common; "Desfazer" puts back what was there.
   const setRelation = async (other, relation, previous, undoing = false) => {
-    const r = await api.post("/api/relacoes", { a: uid, b: other, relation });
+    const r = await api.post("/api/relations", { a: uid, b: other, relation });
     const m = (d.mutual || []).find((x) => x.uid === other);
     if (m) {
       m.relation = r.relation;
@@ -1167,7 +1167,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       const deduceButton = e.target.closest("#deduce");
       if (deduceButton) {
         deduceButton.disabled = true;
-        const r = await api.post("/api/relacoes/deduzir", {}).finally(() => { deduceButton.disabled = false; });
+        const r = await api.post("/api/relations/deduce", {}).finally(() => { deduceButton.disabled = false; });
         toast(r.found
           ? tn(r.found, "{n} parentesco deduzido: aparece como “provável”; um clique confirma", "{n} parentescos deduzidos: aparecem como “provável”; um clique confirma")
           : t("Nada novo a deduzir dos parentescos que você marcou"));

@@ -1,4 +1,4 @@
-"""What's new (#/novidades): people who appeared and conversations that moved.
+"""What's new (#/news): people who appeared and conversations that moved.
 
 Two lists over a chosen window ("visita" = since the owner's last visit, 30 days on the first
 visit; or 7d, 30d, 90d), strictly real people (`kinds.PERSON_ONLY`, never companies, bots,
@@ -49,7 +49,7 @@ SILENCE_MIN_DAYS = 365
 SILENCE_MIN_SECONDS = SILENCE_MIN_DAYS * 86400
 FUTURE_TOLERANCE = 60
 
-_ALLOWED_GET_PARAMS = frozenset({"period", "periodo", "limit", "people_offset", "conv_offset", "groups_offset"})
+_ALLOWED_GET_PARAMS = frozenset({"period", "limit", "people_offset", "conv_offset", "groups_offset"})
 _ALLOWED_POST_KEYS = frozenset({"at", "restore"})
 _UNSET = object()
 
@@ -844,12 +844,9 @@ def http_get_news(con, query, body):
     unknown = set(query) - _ALLOWED_GET_PARAMS
     if unknown:
         raise actions.BadRequest(t("parâmetro inválido"), code="invalid_param")
-    if "period" in query and "periodo" in query and query["period"] != query["periodo"]:
-        raise actions.BadRequest(t("período inválido"), code="invalid_period")
-    raw_period = query.get("period") if "period" in query else query.get("periodo", "visita")
     return get_news(
         con,
-        period=raw_period,
+        period=query.get("period", "visita"),
         limit=query.get("limit", MAX_LIMIT),
         people_offset=query.get("people_offset", 0),
         conv_offset=query.get("conv_offset", 0),

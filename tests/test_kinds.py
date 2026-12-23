@@ -356,21 +356,21 @@ def test_the_organisations_screen(demo_file, tmp_path):
         # Home shows the layers, and the organisations and lists apart.
         show("#/", "document.querySelector('.layers .layer')")
         assert browser.run("document.querySelectorAll('.layers .layer').length") == len(kinds.LAYERS) + 2
-        assert browser.run("!!document.querySelector('a.layer[href=\"#/empresas\"]')")
-        assert browser.run("!!document.querySelector('#nav a[href=\"#/empresas\"]')")
+        assert browser.run("!!document.querySelector('a.layer[href=\"#/companies\"]')")
+        assert browser.run("!!document.querySelector('#nav a[href=\"#/companies\"]')")
         # The list, then one organisation.
-        show("#/empresas", "document.querySelector('table.orgs tr[data-uid]')")
+        show("#/companies", "document.querySelector('table.orgs tr[data-uid]')")
         uid = browser.run("document.querySelector('table.orgs tr[data-uid]').dataset.uid")
         browser.run("document.querySelector('table.orgs tr[data-uid]').click()")
         browser.wait("document.querySelector('#is-person')")
-        assert browser.run("location.hash") == f"#/empresas/{uid}"
+        assert browser.run("location.hash") == f"#/companies/{uid}"
         browser.run("document.querySelector('#is-person').click()")
         browser.wait("!document.querySelector('#is-person') && document.querySelector('#is-org')")
         con = db.connect()
         assert con.execute("SELECT kind, kind_by FROM people WHERE uid = ?", (uid,)).fetchone() == ("pessoa", "dono")
         con.close()
         # The people list shows it now, and filters by layer.
-        show("#/pessoas?layer=conversou", "document.querySelector('#layer')")
+        show("#/people?layer=conversou", "document.querySelector('#layer')")
         assert browser.run("document.querySelector('#layer').value") == "conversou"
         assert not browser.run("!!document.querySelector('.error-box')")
         time.sleep(0.2)

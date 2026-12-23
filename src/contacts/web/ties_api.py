@@ -1,9 +1,9 @@
 """Ties: routes of the graph of the people of the owner's life and how tied they are to each
 other, as his archive shows them (contacts.ties). Everything is read; nothing is changed here.
 
-- GET /api/lacos?circle=<key> | uid=<uid> &n=  -> nodes and ties to draw
-- GET /api/lacos/pessoa/<uid>                  -> a person's strongest ties, and the owner among them
-- GET /api/lacos/caminho?a=<uid>&b=<uid>       -> the direct tie of two people and the strongest chain
+- GET /api/ties?circle=<key> | uid=<uid> &n=  -> nodes and ties to draw
+- GET /api/ties/person/<uid>                  -> a person's strongest ties, and the owner among them
+- GET /api/ties/path?a=<uid>&b=<uid>       -> the direct tie of two people and the strongest chain
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def _named(tie: dict | None, labels: dict[str, str]) -> dict | None:
     return tie
 
 
-@route("GET", "/api/lacos")
+@route("GET", "/api/ties")
 def get_graph(con, query, body):
     """The people to draw and their ties: the `n` closest to the owner, a circle's members
     (`circle`), or a person with their strongest ties (`uid`)."""
@@ -73,7 +73,7 @@ def get_graph(con, query, body):
     return {**out, "circle": circle, "focus": focus, "n": n, "built_at": int(built_at) if built_at else None}
 
 
-@route("GET", r"/api/lacos/pessoa/(?P<uid>[\w-]{1,40})")
+@route("GET", r"/api/ties/person/(?P<uid>[\w-]{1,40})")
 def get_person(con, query, body, uid):
     """A person's strongest ties (what they share, each one's closeness to the owner) and where
     the owner stands among them."""
@@ -87,7 +87,7 @@ def get_person(con, query, body, uid):
     return {**found, "built": ties.built(con)}
 
 
-@route("GET", "/api/lacos/caminho")
+@route("GET", "/api/ties/path")
 def get_path(con, query, body):
     """How two people are tied: {found, direct, chain, links}, each link with what they share."""
     ties = _module("path")

@@ -1,4 +1,4 @@
-// What's new (#/novidades): people who appeared in the period (first conversation ever vs
+// What's new (#/news): people who appeared in the period (first conversation ever vs
 // imported contact) and conversations that moved (closest first, with long-silence badges and
 // group chats folded on their own quiet line).
 //
@@ -21,7 +21,7 @@ const PERIOD_SET = new Set(PERIODS.map(([k]) => k));
 
 function readPeriod() {
   const q = hashQuery();
-  const raw = (q.get("periodo") || q.get("period") || "").trim();
+  const raw = (q.get("period") || "").trim();
   return PERIOD_SET.has(raw) ? raw : "visita";
 }
 
@@ -62,7 +62,7 @@ function newPersonRowHtml(p) {
       </div>
     </div>
     <div class="news-actions">
-      <a class="btn ghost sm" data-news-msgs href="#/mensagens?pessoa=${uidEnc}" title="${t("Ver mensagens")}" aria-label="${t("Ver mensagens")}">${icon("messages")}<span class="news-act-label">${t("Mensagens")}</span></a>
+      <a class="btn ghost sm" data-news-msgs href="#/messages?person=${uidEnc}" title="${t("Ver mensagens")}" aria-label="${t("Ver mensagens")}">${icon("messages")}<span class="news-act-label">${t("Mensagens")}</span></a>
       <a class="btn ghost sm" data-news-open href="#/p/${uidEnc}" title="${t("Abrir ficha")}" aria-label="${t("Abrir ficha")}"><span class="news-act-label">${t("Abrir ficha")}</span>${icon("arrowRight", "news-act-arrow")}</a>
     </div>
   </div>`;
@@ -96,7 +96,7 @@ function convRowHtml(p) {
       </div>
     </div>
     <div class="news-actions">
-      <a class="btn ghost sm" data-news-msgs href="#/mensagens?pessoa=${uidEnc}" title="${t("Ver mensagens")}" aria-label="${t("Ver mensagens")}">${icon("messages")}<span class="news-act-label">${t("Mensagens")}</span></a>
+      <a class="btn ghost sm" data-news-msgs href="#/messages?person=${uidEnc}" title="${t("Ver mensagens")}" aria-label="${t("Ver mensagens")}">${icon("messages")}<span class="news-act-label">${t("Mensagens")}</span></a>
       <a class="btn ghost sm" data-news-open href="#/p/${uidEnc}" title="${t("Abrir ficha")}" aria-label="${t("Abrir ficha")}"><span class="news-act-label">${t("Abrir ficha")}</span>${icon("arrowRight", "news-act-arrow")}</a>
     </div>
   </div>`;
@@ -111,7 +111,7 @@ function groupsDisclosureHtml(state, busyMore) {
       <span class="muted small num">${tn(state.groupsTotalMessages, "{n} mensagem", "{n} mensagens")}</span>
     </summary>
     <div class="news-groups-list">
-      ${state.groupItems.map((g) => html`<a class="news-group-row" data-news-group="${g.thread_id}" href="#/mensagens?grupos=so&conversa=${encodeURIComponent(g.thread_id)}">
+      ${state.groupItems.map((g) => html`<a class="news-group-row" data-news-group="${g.thread_id}" href="#/messages?groups=only&thread=${encodeURIComponent(g.thread_id)}">
         <span class="news-group-who">${channelIcon(g.channel)}<span class="news-group-title">${g.title || t("(grupo sem título)")}</span></span>
         <span class="news-group-meta muted small num">
           <span>${tn(g.messages, "{n} mensagem", "{n} mensagens")}</span>
@@ -222,7 +222,7 @@ export async function render(el) {
     fetchAc = ac;
     state.period = period;
     const res = await api.get("/api/news", {
-      periodo: period,
+      period,
       limit: PAGE_LIMIT,
     }, { signal: ac.signal });
     if (!alive || ac.signal.aborted) return;
@@ -246,7 +246,7 @@ export async function render(el) {
     busyMore = true;
     draw();
     try {
-      const params = { periodo: state.period, limit: PAGE_LIMIT };
+      const params = { period: state.period, limit: PAGE_LIMIT };
       if (which === "people") params.people_offset = state.peopleItems.length;
       else if (which === "conv") params.conv_offset = state.convItems.length;
       else if (which === "groups") params.groups_offset = state.groupItems.length;
@@ -304,7 +304,7 @@ export async function render(el) {
   function onHashChange() {
     if (!alive) return;
     const path = (location.hash.slice(1) || "/").split("?")[0];
-    if (path !== "/novidades") return;
+    if (path !== "/news") return;
     const next = readPeriod();
     if (next !== state.period) {
       loadPeriod(next).catch((err) => {
@@ -318,7 +318,7 @@ export async function render(el) {
     if (pBtn) {
       const code = pBtn.dataset.period;
       if (!PERIOD_SET.has(code) || code === state.period) return;
-      setHashQuery("/novidades", { periodo: code === "visita" ? "" : code }, false);
+      setHashQuery("/news", { period: code === "visita" ? "" : code }, false);
       onHashChange();
       return;
     }
@@ -354,7 +354,7 @@ export async function render(el) {
     window.removeEventListener("hashchange", onHashChange);
     fetchAc?.abort();
     const nextPath = (location.hash.slice(1) || "/").split("?")[0];
-    if (nextPath !== "/novidades" && highWaterNow && !markedExplicitly) {
+    if (nextPath !== "/news" && highWaterNow && !markedExplicitly) {
       api.post("/api/news/seen", { at: highWaterNow }).catch(() => {});
     }
   };

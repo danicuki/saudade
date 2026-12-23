@@ -77,19 +77,19 @@ def main() -> None:
         browser.wait("document.querySelector('#view .page')")
         uid = browser.run("fetch('/api/people?size=1&circle=ranking').then(r => r.json()).then(j => j.rows[0].uid)")
         circle = browser.run("fetch('/api/circles').then(r => r.json()).then(j => (j.circles || [])[0]?.key || '')")
-        icq_tid = browser.run("fetch('/api/messages/threads?fonte=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
+        icq_tid = browser.run("fetch('/api/messages/threads?source=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hit_tid = browser.run("fetch('/api/messages/threads?q=disquete&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
-        hashes = {"inicio": "#/", "novidades": "#/novidades", "pessoas": "#/pessoas", "gaveta": f"#/pessoas?p={uid}", "dossie": f"#/p/{uid}",
-                  "mensagens": "#/mensagens",
-                  "msg-conversa": f"#/mensagens?fonte=icq&conversa={icq_tid}",
-                  "msg-busca": f"#/mensagens?q=disquete&conversa={hit_tid}",
-                  "msg-pessoa": f"#/mensagens?pessoa={uid}",
-                  "mapa": "#/mapa", "circulos": "#/circulos", "circulo": f"#/circulos/{circle}", "lacos": "#/lacos",
-                  "listas": "#/listas", "lista": f"#/listas/{made['id']}",
-                  "empresas": "#/empresas", "revisar": "#/revisar", "rev-papeis": "#/revisar/papeis",
-                  "rev-lote": "#/revisar/duplicatas?modo=lote", "rev-juncoes": "#/revisar/juncoes", "rev-relacoes": "#/revisar/relacoes",
-                  "divulgar": "#/divulgar", "perguntar": "#/perguntar",
-                  "fontes": "#/fontes", "prefs": "#/preferencias"}
+        hashes = {"inicio": "#/", "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
+                  "mensagens": "#/messages",
+                  "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
+                  "msg-busca": f"#/messages?q=disquete&thread={hit_tid}",
+                  "msg-pessoa": f"#/messages?person={uid}",
+                  "mapa": "#/map", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
+                  "listas": "#/lists", "lista": f"#/lists/{made['id']}",
+                  "empresas": "#/companies", "revisar": "#/review", "rev-papeis": "#/review/roles",
+                  "rev-lote": "#/review/duplicates?mode=batch", "rev-juncoes": "#/review/merged", "rev-relacoes": "#/review/relations",
+                  "divulgar": "#/outreach", "perguntar": "#/ask",
+                  "fontes": "#/sources", "prefs": "#/preferences"}
         for name in SCREENS:
             if name not in only:
                 continue

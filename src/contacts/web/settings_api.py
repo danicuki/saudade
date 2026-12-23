@@ -4,7 +4,7 @@ GET returns every setting with its explanation, value and default, grouped as th
 shows them; POST takes {"values": {key: value}}, checks them all (nothing is written
 when one is wrong) and writes the preferences file atomically, readable by the owner
 only. When changed settings affect stored derived tables, the answer returns structured
-`apply_steps` (plain Portuguese labels + step keys), and POST /api/preferencias/aplicar
+`apply_steps` (plain Portuguese labels + step keys), and POST /api/preferences/apply
 runs only those steps in a single background job.
 """
 
@@ -63,12 +63,12 @@ def _payload(con=None) -> dict:
             "running_job": running}
 
 
-@route("GET", "/api/preferencias")
+@route("GET", "/api/preferences")
 def get_settings(con, query, body):
     return _payload(con)
 
 
-@route("POST", "/api/preferencias")
+@route("POST", "/api/preferences")
 def post_settings(con, query, body):
     values = body.get("values")
     if not isinstance(values, dict) or not values:
@@ -81,7 +81,7 @@ def post_settings(con, query, body):
     return {**_payload(con), **result, "apply_steps": apply_steps}
 
 
-@route("POST", "/api/preferencias/aplicar")
+@route("POST", "/api/preferences/apply")
 def post_apply_settings(con, query, body):
     """Run only the recomputation steps needed by the preferences just saved (1 job at a time)."""
     steps = body.get("steps")

@@ -82,12 +82,12 @@ async function list(el) {
     <div class="page-head"><div><h1>${t("Divulgar")}</h1>
       <p class="sub">${t("Leve o que você cria às pessoas certas, uma mensagem pessoal de cada vez. Nada é enviado sozinho.")}</p>${pace(data.pace)}</div>
       <div class="actions">${data.accepted ? html`<button class="btn" data-export-all title="${t("Um arquivo .csv só com os e-mails de quem aceitou, em qualquer campanha: nada mais sai daqui")}">${icon("email")}${t("Exportar todos que aceitaram ({n})", { n: num(data.accepted) })}</button>` : ""}
-      <a class="btn" href="#/divulgar/nova?tipo=reconectar">${icon("heart")}${t("Reconectar")}</a>
-      <a class="btn primary" href="#/divulgar/nova">${icon("share")}${t("Nova campanha")}</a></div></div>
+      <a class="btn" href="#/outreach/new?kind=reconnect">${icon("heart")}${t("Reconectar")}</a>
+      <a class="btn primary" href="#/outreach/new">${icon("share")}${t("Nova campanha")}</a></div></div>
     <div id="export-note"></div>
     ${data.items.length ? html`<div class="camp-list">${data.items.map((c) => {
       const sent = (c.by_status.enviado || 0) + (c.by_status.respondeu || 0) + (c.by_status.aceitou || 0);
-      return html`<a class="card camp" href="#/divulgar/${c.id}">
+      return html`<a class="card camp" href="#/outreach/${c.id}">
         <span class="kind">${KIND_LABEL[c.kind] || c.kind} · ${timestamp(c.created_at)}</span>
         <h2>${c.title}</h2>
         ${progress(c.by_status)}
@@ -112,9 +112,9 @@ const LANG_LABEL = vocab({
 async function form(el) {
   const meta = await api.get("/api/campaigns");
   if (meta.available === false) return mount(el, html`<div class="page"><h1>${t("Nova campanha")}</h1>${unavailable(t("A divulgação"))}</div>`);
-  const preset = hashQuery().get("tipo") || "artigo";
+  const preset = hashQuery().get("kind") || "artigo";
   mount(el, html`<div class="page">
-    <a class="back" href="#/divulgar">${icon("arrowLeft")}${t("Divulgar")}</a>
+    <a class="back" href="#/outreach">${icon("arrowLeft")}${t("Divulgar")}</a>
     <div class="page-head"><div><h1>${t("Nova campanha")}</h1><p class="sub">${t("Diga o que é. O sistema escolhe quem deve receber, por quê e por qual canal; você revisa cada pessoa.")}</p></div></div>
     <form class="card" id="new" autocomplete="off">
       <div class="form-grid">
@@ -193,7 +193,7 @@ async function form(el) {
     button.disabled = true;
     try {
       const r = await api.post("/api/campaigns", Object.fromEntries(f.entries()));
-      location.hash = `#/divulgar/${r.id}?job=${r.job}`;
+      location.hash = `#/outreach/${r.id}?job=${r.job}`;
     } catch (err) {
       toast(err.message, "bad");
       button.disabled = false;
@@ -383,7 +383,7 @@ async function detail(el, cid) {
     const notice = state.notice;
     const mainUrl = webUrl(c.url);
     mount(el, html`<div class="page">
-      <a class="back" href="#/divulgar">${icon("arrowLeft")}${t("Divulgar")}</a>
+      <a class="back" href="#/outreach">${icon("arrowLeft")}${t("Divulgar")}</a>
       <div class="page-head"><div>
         <span class="section-title">${t("{kind} · criada em {date}", { kind: KIND_LABEL[c.kind] || c.kind, date: timestamp(c.created_at) })}</span>
         <h1>${c.title}</h1>
@@ -537,7 +537,7 @@ async function detail(el, cid) {
     if (!alive) return;
     if (job?.status === "error") toast(t("O trabalho falhou ({error})", { error: job.error }), "bad");
     state.notice = noticeFor(job);
-    history.replaceState(null, "", `#/divulgar/${cid}`);
+    history.replaceState(null, "", `#/outreach/${cid}`);
     await saveAll();
     await reload();
   }
@@ -789,7 +789,7 @@ async function detail(el, cid) {
 }
 
 export async function render(el, [id]) {
-  if (id === "nova") return form(el);
+  if (id === "new") return form(el);
   if (id) return detail(el, Number(id));
   return list(el);
 }

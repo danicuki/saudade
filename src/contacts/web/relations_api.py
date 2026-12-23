@@ -331,7 +331,7 @@ def _person(con, uid) -> int:
     return pid
 
 
-@route("POST", "/api/relacoes")
+@route("POST", "/api/relations")
 def post_relation(con, query, body):
     """The owner on how two people relate: {a, b, relation} with relation one of
     relations.OWNER_CHOICES ('nenhuma' hides the pair), or null to take his word back."""
@@ -348,7 +348,7 @@ def post_relation(con, query, body):
     return {"ok": True, "relation": localize_relation(relations.pair_view(con, a, b))}
 
 
-@route("POST", "/api/relacoes/deduzir")
+@route("POST", "/api/relations/deduce")
 def post_deduce(con, query, body):
     """Run the kinship logic now and list what it found, for one-click confirmation."""
     relations = actions.need("relations", "deduce", "deductions")
@@ -356,7 +356,7 @@ def post_deduce(con, query, body):
     return {**_localize_bundle(relations.deductions(con)), "found": found["found"], "disagree": found["conflicts"]}
 
 
-@route("GET", "/api/relacoes/deducoes")
+@route("GET", "/api/relations/deductions")
 def get_deductions(con, query, body):
     return _localize_bundle(actions.need("relations", "deductions").deductions(con, _int(query, "limit", 60, 1, 300)))
 
@@ -367,12 +367,12 @@ def post_kin(con, query, body, uid):
     return actions.set_kin(con, uid, body.get("kind"))
 
 
-@route("GET", "/api/review/relacoes")
+@route("GET", "/api/review/relations")
 def get_review(con, query, body):
     return _localize_bundle(_module().review_queue(con, _int(query, "limit", 30, 1, 200)))
 
 
-@route("GET", "/api/relacoes/grafo")
+@route("GET", "/api/relations/graph")
 def get_graph(con, query, body):
     """Nodes (people, with closeness) and edges (relation, p, weight) for a map of the circles."""
     try:
@@ -384,7 +384,7 @@ def get_graph(con, query, body):
     return {**raw, "edges": edges}
 
 
-@route("GET", r"/api/person/(?P<uid>[\w-]{1,40})/relacoes")
+@route("GET", r"/api/person/(?P<uid>[\w-]{1,40})/relations")
 def get_person_relations(con, query, body, uid):
     """The person's relations to show: the owner's words and the likely ones, with names."""
     found = _module().for_person(con, _person(con, uid))

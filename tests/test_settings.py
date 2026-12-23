@@ -214,10 +214,10 @@ def test_the_routes_show_and_save_settings():
         settings_api.post_settings(None, {}, {})
     from contacts.web import server
     assert {(verb, pattern.pattern) for verb, pattern, _ in server.ROUTES} >= {
-        ("GET", "^/api/preferencias$"), ("POST", "^/api/preferencias$")}
+        ("GET", "^/api/preferences$"), ("POST", "^/api/preferences$")}
     static = ROOT / "src" / "contacts" / "web" / "static"
     settings_js = (static / "views" / "settings.js").read_text()
-    assert "#/preferencias" in (static / "app.js").read_text()
+    assert "#/preferences" in (static / "app.js").read_text()
     assert "contacts " not in settings_js and "uv run" not in settings_js and "reinicie" not in settings_js.lower()
 
 

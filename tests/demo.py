@@ -1240,7 +1240,7 @@ def _write_demo_photos(con, photos_mod, now: int) -> None:
 
 
 def _write_demo_news(con, live_ts: int) -> dict[tuple[str, str], int]:
-    """Simulate a fresh incremental delivery on top of the baseline demo archive so `#/novidades`
+    """Simulate a fresh incremental delivery on top of the baseline demo archive so `#/news`
     always has both kinds of new people (first conversation vs imported contact), moved
     conversations across single and multiple channels, long-silence resumptions, and active
     groups. Returns `{(kind, value): first_seen}` for the newly arrived identities."""
@@ -1435,7 +1435,7 @@ def _write_demo_news(con, live_ts: int) -> dict[tuple[str, str], int]:
 
 
 def _write_demo_merges(con) -> None:
-    """Add two realistic invented merges for `#/revisar/juncoes`:
+    """Add two realistic invented merges for `#/review/merged`:
     (1) a close person whose new WhatsApp-only phone (profile nickname = full name, no saved card)
         was joined by the judge, with sequential chats and one shared group;
     (2) a person mistakenly joined by name to a company desk address (`orgs_left_out`)."""

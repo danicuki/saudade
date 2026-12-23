@@ -1,4 +1,4 @@
-// Messages (#/mensagens): browse and search conversations across email and every messenger,
+// Messages (#/messages): browse and search conversations across email and every messenger,
 // filter by source (with live facets), person, text, period, direction, and groups.
 // Message text never touches innerHTML: excerpts, subjects, and bodies are mounted strictly
 // as DOM Text nodes and <mark> elements.
@@ -121,21 +121,21 @@ function formatDateSpan(firstDay, lastDay) {
 
 function readHashState() {
   const q = hashQuery();
-  const rawSrc = (q.get("fonte") || "").split(",").map((s) => s.trim().toLowerCase()).filter((s) => SOURCE_SET.has(s));
+  const rawSrc = (q.get("source") || "").split(",").map((s) => s.trim().toLowerCase()).filter((s) => SOURCE_SET.has(s));
   const sources = [...new Set(rawSrc)];
-  const pessoa = (q.get("pessoa") || "").trim();
+  const pessoa = (q.get("person") || "").trim();
   const text = (q.get("q") || "").trim().slice(0, 200);
-  const deRaw = (q.get("de") || "").trim();
-  const ateRaw = (q.get("ate") || "").trim();
+  const deRaw = (q.get("from") || "").trim();
+  const ateRaw = (q.get("to") || "").trim();
   const de = DATE_RE.test(deRaw) ? deRaw : "";
   const ate = DATE_RE.test(ateRaw) ? ateRaw : "";
   const dirRaw = (q.get("dir") || "").trim();
   const dir = DIRS.has(dirRaw) ? dirRaw : "";
-  const grpRaw = (q.get("grupos") || "").trim();
+  const grpRaw = (q.get("groups") || "").trim();
   const grupos = GROUPS.has(grpRaw) && grpRaw !== "incluir" ? grpRaw : "";
   const rawPage = Number.parseInt(q.get("page") || "1", 10);
   const page = Number.isFinite(rawPage) && rawPage > 1 ? rawPage : 1;
-  const conversa = (q.get("conversa") || "").trim();
+  const conversa = (q.get("thread") || "").trim();
   return { sources, pessoa, q: text, de, ate, dir, grupos, page, conversa };
 }
 
@@ -145,15 +145,15 @@ function listKeyOf(st) {
 
 function toHashParams(st) {
   return {
-    fonte: st.sources.length ? st.sources.join(",") : "",
-    pessoa: st.pessoa || "",
+    source: st.sources.length ? st.sources.join(",") : "",
+    person: st.pessoa || "",
     q: st.q || "",
-    de: st.de || "",
-    ate: st.ate || "",
+    from: st.de || "",
+    to: st.ate || "",
     dir: st.dir || "",
-    grupos: st.grupos && st.grupos !== "incluir" ? st.grupos : "",
+    groups: st.grupos && st.grupos !== "incluir" ? st.grupos : "",
     page: st.page > 1 ? String(st.page) : "",
-    conversa: st.conversa || "",
+    thread: st.conversa || "",
   };
 }
 
@@ -642,7 +642,7 @@ export async function render(el) {
 
   function navigate(nextState, replace = false) {
     state = nextState;
-    setHashQuery("/mensagens", toHashParams(state), replace);
+    setHashQuery("/messages", toHashParams(state), replace);
     syncFromState();
   }
 
@@ -715,13 +715,13 @@ export async function render(el) {
 
     try {
       const res = await api.get("/api/messages/threads", {
-        fonte: state.sources.length ? state.sources.join(",") : "",
-        pessoa: state.pessoa || "",
+        source: state.sources.length ? state.sources.join(",") : "",
+        person: state.pessoa || "",
         q: state.q || "",
-        de: state.de || "",
-        ate: state.ate || "",
+        from: state.de || "",
+        to: state.ate || "",
         dir: state.dir || "",
-        grupos: state.grupos || "",
+        groups: state.grupos || "",
         page: state.page,
         size: PAGE_SIZE,
       }, { signal: ac.signal });
@@ -961,7 +961,7 @@ export async function render(el) {
   });
 
   const onHash = () => {
-    if ((location.hash.slice(1) || "/").split("?")[0] !== "/mensagens") return;
+    if ((location.hash.slice(1) || "/").split("?")[0] !== "/messages") return;
     state = readHashState();
     const qIn = $("#msg-q", el);
     if (qIn && qIn.value !== state.q) qIn.value = state.q;

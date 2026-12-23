@@ -1,7 +1,7 @@
 // People: saved views, filter chips, "Mais filtros", sortable headers, quick row actions,
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
-  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, mount, N_,
+  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, link, mount, N_,
   num, NX_, pagerHtml, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
@@ -28,7 +28,7 @@ const COLUMNS = [
   ["peak", N_("Auge"), "desc"],
   ["last", N_("Último contato"), "desc"],
 ];
-const STATE_KEY = "pessoas.state";
+const STATE_KEY = "people.state";
 
 if (typeof document !== "undefined") {
   document.addEventListener("load", (e) => {
@@ -278,7 +278,7 @@ function row(p, isSelected) {
         : t("revisar par")))
     : "";
   const dup = p.duplicate
-    ? html`<div class="dup-line"><a class="dup-badge" href="#/revisar/duplicatas?par=${p.duplicate.id}"
+    ? html`<div class="dup-line"><a class="dup-badge" href="#/review/duplicates?pair=${p.duplicate.id}"
         title="${t("Abrir este par em Revisar")}">${icon("merge")}${dupLabel}</a></div>`
     : "";
   return html`<tr data-uid="${p.uid}" class="${isSelected ? "row-selected" : ""}">
@@ -315,18 +315,17 @@ function listParams(state) {
 }
 
 function listHash(state) {
-  const qs = new URLSearchParams(Object.entries(listParams(state)).filter(([, v]) => v !== "" && v != null && v !== false)).toString();
-  return `#/pessoas${qs ? "?" + qs : ""}`;
+  return link("/people", listParams(state));
 }
 
 function stripDrawerParam(hash) {
-  if (!hash || !hash.startsWith("#/pessoas")) return hash || "";
+  if (!hash || !hash.startsWith("#/people")) return hash || "";
   const i = hash.indexOf("?");
-  if (i < 0) return "#/pessoas";
+  if (i < 0) return "#/people";
   const q = new URLSearchParams(hash.slice(i + 1));
   q.delete("p");
   const qs = q.toString();
-  return `#/pessoas${qs ? "?" + qs : ""}`;
+  return `#/people${qs ? "?" + qs : ""}`;
 }
 
 export async function render(el, _params, ctx) {
@@ -365,7 +364,7 @@ export async function render(el, _params, ctx) {
 
   mount(el, html`<div class="page">
     <div class="page-head"><div><h1>${t("Pessoas")}</h1><p class="sub" id="count">&nbsp;</p></div>
-      <div class="actions"><a class="btn ghost sm" href="#/empresas" title="${t("empresas, lojas e serviços ficam fora desta lista")}">${icon("orgs")}${t("Empresas")}</a></div></div>
+      <div class="actions"><a class="btn ghost sm" href="#/companies" title="${t("empresas, lojas e serviços ficam fora desta lista")}">${icon("orgs")}${t("Empresas")}</a></div></div>
     <div class="saved-views" id="saved-views" role="group" aria-label="${t("Visões prontas")}"></div>
     <div class="people-controls">
       <div class="filters">
@@ -498,7 +497,7 @@ export async function render(el, _params, ctx) {
     const mine = ++seq;
     drawFilterControls();
     const p = activeDrawerUid() || hashQuery().get("p") || "";
-    setHashQuery("/pessoas", { ...listParams(state), p });
+    setHashQuery("/people", { ...listParams(state), p });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
     const data = await api.get("/api/people", { ...state, list_out: state.list && state.list_out ? "1" : "", dir, size: SIZE });
     if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
@@ -806,7 +805,7 @@ export async function render(el, _params, ctx) {
   }
 
   const unbindDrawer = bindDrawer({
-    path: "/pessoas",
+    path: "/people",
     param: "p",
     ctx,
     label: N_("Pessoas"),

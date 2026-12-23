@@ -5,6 +5,7 @@ import {
   $, api, BRAND, currentLang, html, icon, mount, N_, pageTitle, ROLE_LABEL, setCircleThresholds, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
+import { adoptOldLink } from "./links.js";
 import * as home from "./views/home.js";
 import * as news from "./views/news.js";
 import * as people from "./views/people.js";
@@ -33,27 +34,27 @@ window.addEventListener("unhandledrejection", (e) => report(e.reason?.message ||
 
 const ROUTES = [
   [/^\/?$/, home, "home"],
-  [/^\/novidades$/, news, "news"],
-  [/^\/pessoas$/, people, "people"],
-  [/^\/(?:p|pessoa)\/([\w-]+)$/, person, "people"],
-  [/^\/mensagens$/, messages, "messages"],
-  [/^\/mapa$/, map, "map"],
-  [/^\/circulos(?:\/([\w-]+))?$/, circles, "circles"],
-  [/^\/listas(?:\/(\d+))?$/, lists, "list"],
-  [/^\/lacos$/, ties, "ties"],
-  [/^\/empresas(?:\/([\w-]+))?$/, orgs, "orgs"],
-  [/^\/revisar(?:\/(duplicatas|papeis|juncoes|relacoes|qualidade))?$/, review, "review"],
-  [/^\/divulgar(?:\/(\d+|nova))?$/, share, "share"],
-  [/^\/fontes$/, sources, "sources"],
-  [/^\/perguntar$/, ask, "ask"],
-  [/^\/preferencias$/, prefs, "settings"],
+  [/^\/news$/, news, "news"],
+  [/^\/people$/, people, "people"],
+  [/^\/p\/([\w-]+)$/, person, "people"],
+  [/^\/messages$/, messages, "messages"],
+  [/^\/map$/, map, "map"],
+  [/^\/circles(?:\/([\w-]+))?$/, circles, "circles"],
+  [/^\/lists(?:\/(\d+))?$/, lists, "list"],
+  [/^\/ties$/, ties, "ties"],
+  [/^\/companies(?:\/([\w-]+))?$/, orgs, "orgs"],
+  [/^\/review(?:\/(duplicates|roles|merged|relations|quality))?$/, review, "review"],
+  [/^\/outreach(?:\/(\d+|new))?$/, share, "share"],
+  [/^\/sources$/, sources, "sources"],
+  [/^\/ask$/, ask, "ask"],
+  [/^\/preferences$/, prefs, "settings"],
 ];
 const NAV = [
-  ["#/", "home", N_("Início")], ["#/novidades", "news", N_("Novidades")],
-  ["#/pessoas", "people", N_("Pessoas")], ["#/mensagens", "messages", N_("Mensagens")], ["#/mapa", "map", N_("Mapa")],
-  ["#/circulos", "circles", N_("Círculos")], ["#/listas", "list", N_("Listas")], ["#/lacos", "ties", N_("Laços")], ["#/empresas", "orgs", N_("Empresas")],
-  ["#/revisar", "review", N_("Revisar")], ["#/divulgar", "share", N_("Divulgar")], ["#/perguntar", "ask", N_("Perguntar")],
-  ["#/fontes", "sources", N_("Fontes")], ["#/preferencias", "settings", N_("Preferências")],
+  ["#/", "home", N_("Início")], ["#/news", "news", N_("Novidades")],
+  ["#/people", "people", N_("Pessoas")], ["#/messages", "messages", N_("Mensagens")], ["#/map", "map", N_("Mapa")],
+  ["#/circles", "circles", N_("Círculos")], ["#/lists", "list", N_("Listas")], ["#/ties", "ties", N_("Laços")], ["#/companies", "orgs", N_("Empresas")],
+  ["#/review", "review", N_("Revisar")], ["#/outreach", "share", N_("Divulgar")], ["#/ask", "ask", N_("Perguntar")],
+  ["#/sources", "sources", N_("Fontes")], ["#/preferences", "settings", N_("Preferências")],
 ];
 // Before /api/meta answers (the page without its key): the languages the interface offers.
 const LANGS = [{ code: "pt", name: "Português" }, { code: "en", name: "English" }];
@@ -167,7 +168,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
   const typed = keep ? (pendingTyped || keepTyped($("#view"))) : null;
   pendingTyped = typed;
   // "Back to the list" holds only while the owner goes from that list into people and back.
-  if (!path.startsWith("/p/") && !path.startsWith("/pessoa/") && path !== "/pessoas") {
+  if (!path.startsWith("/p/") && path !== "/people") {
     try { sessionStorage.removeItem("voltar"); } catch { /* storage off: nothing kept */ }
   }
   const view = $("#view");
@@ -261,7 +262,7 @@ function where() {
   const drawerUid = activeDrawerUid();
   if (drawerUid) return { screen: "person", uid: drawerUid };
   const path = (location.hash.slice(1) || "/").split("?")[0];
-  const person = path.match(/^\/(?:p|pessoa)\/([\w-]+)$/);
+  const person = path.match(/^\/p\/([\w-]+)$/);
   return { screen: person ? "person" : ctx.active || "home", uid: person ? person[1] : null };
 }
 
@@ -345,7 +346,7 @@ async function chooseLanguage(code) {
   relocalize();
   if (locked || now !== code) return;   // without the key the choice stays in this browser only
   try {
-    await api.post("/api/preferencias", { values: { interface_language: code } });
+    await api.post("/api/preferences", { values: { interface_language: code } });
   } catch (err) {
     toast(t("A língua mudou só nesta visita: não consegui gravar a preferência ({error}).", { error: err.message }), "bad");
   }
@@ -389,7 +390,8 @@ async function start() {
   if (started) return;
   started = true;
   Object.assign(ROLE_LABEL, ctx.meta.labels || {});  // one vocabulary: the server's role names
-  window.addEventListener("hashchange", () => route());
+  adoptOldLink();
+  window.addEventListener("hashchange", () => { adoptOldLink(); route(); });   // first: the screens listen too
   // A view can ask to be re-rendered (after a save) by dispatching "reroute".
   window.addEventListener("reroute", () => { current = ""; route(); });
   // A view that rewrote its own address (an old link that now opens another uid) says so.

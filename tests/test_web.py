@@ -101,6 +101,29 @@ def test_nothing_is_loaded_from_outside():
             assert not loads.search(file.read_text()), file.name
 
 
+def test_page_addresses_are_in_english():
+    """Addresses are technical: English in every language of the interface. links.js alone knows
+    the Portuguese codes behind the filters, so every code a filter can take needs its word there."""
+    from contacts import campaigns, kinds
+    from contacts.web import server
+    from contacts.web.data import ROLES
+
+    links = (STATIC / "links.js").read_text()
+    old = re.search(r"const OLD_PAGES = \{(.*?)\};", links, re.S)[1]
+    pages = [name for name in re.findall(r"(\w+): \"", old)]
+    assert len(pages) == 14
+    portuguese = re.compile(r"[#\"'`]/(?:api/)?(?:" + "|".join(pages) + r"|relacoes|memoria)\b")
+    for file in sorted([*STATIC.rglob("*.js"), *STATIC.parent.glob("*.py")]):
+        if file.name != "links.js":
+            assert not portuguese.findall(file.read_text()), file.name
+    assert not [p.pattern for _, p, _ in server.ROUTES if re.search(r"/(?:" + "|".join(pages) + r"|relacoes|memoria|aplicar)\b", p.pattern)]
+    words = lambda key: dict(re.findall(r"(\w+): \"(\w+)\"", re.search(rf"\n  {key}: \{{(.*?)\}}", links, re.S)[1]))  # noqa: E731
+    english = {"romance", "video", "substack"}
+    for key, codes in (("layer", [k for k, *_ in kinds.LAYERS]), ("role", ROLES), ("kind", campaigns.KINDS)):
+        assert set(codes) <= set(words(key)) | english, key
+        assert len(set(words(key).values())) == len(words(key)), key   # two codes never share a word
+
+
 def test_read_endpoints(base):
     home = get(base, "/api/home")
     assert home["people"]["total"] > 100 and home["people"]["ranked"] > 50
@@ -456,7 +479,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
     assert call(base, f"/api/person/{uid}/split", {"identities": [one]})[2] == {"available": False}
     assert get(base, f"/api/person/{uid}")["web"]["can_split"] is False
     js = (STATIC / "views" / "person.js").read_text()
-    assert "/split" in js and "#/revisar/duplicatas" not in js   # no more pointing at a screen that cannot split
+    assert "/split" in js and "#/review/duplicates" not in js   # no more pointing at a screen that cannot split
 
 
 def test_weak_merges_listed_for_review(base, monkeypatch):
@@ -822,7 +845,7 @@ def test_do_not_contact_is_flagged_in_the_people_list(base):
     call(base, f"/api/person/{uid}/dnc", {"value": False})
     assert {r["uid"]: r for r in get(base, "/api/people?size=500")["rows"]}[uid]["dnc"] is False
     home = (STATIC / "views" / "home.js").read_text()
-    assert "#/divulgar/nova?tipo=reconectar" in home and "circle=passado&sort=peak" not in home
+    assert "#/outreach/new?kind=reconnect" in home and "circle=passado&sort=peak" not in home
 
 
 def test_saving_one_holder_of_a_shared_identity_leaves_the_other_alone(base):
@@ -1525,7 +1548,7 @@ def test_saved_views_and_duplicate_pair_lookup(base):
     assert dups, "demo has pending duplicate candidates"
     first_dup = dups[0]["duplicate"]
     assert first_dup and isinstance(first_dup["id"], int) and first_dup["n"] >= 1
-    picked = get(base, f"/api/review/matches?limit=5&par={first_dup['id']}")
+    picked = get(base, f"/api/review/matches?limit=5&pair={first_dup['id']}")
     assert picked["items"] and picked["items"][0]["id"] == first_dup["id"]
 
 
@@ -1678,34 +1701,34 @@ def test_preferences_apply_runs_only_needed_steps(base, monkeypatch):
     from contacts.web import updates_api
 
     # Immediate setting (closeness band): empty apply_steps
-    status, _, saved = call(base, "/api/preferencias", {"values": {"closeness_close": 22}})
+    status, _, saved = call(base, "/api/preferences", {"values": {"closeness_close": 22}})
     assert status == 200 and saved["apply"] == [] and saved["apply_steps"] == []
 
     # Setting that needs recomputation: structured apply_steps in Portuguese, no terminal commands
-    status, _, saved = call(base, "/api/preferencias", {"values": {"circle_min_members": 10, "org_name_words": ["cooperativa"]}})
+    status, _, saved = call(base, "/api/preferences", {"values": {"circle_min_members": 10, "org_name_words": ["cooperativa"]}})
     assert status == 200
     assert [s["step"] for s in saved["apply_steps"]] == ["circulos", "orgs_regras"]
     for step in saved["apply_steps"]:
         assert "contacts " not in step["label"] and "uv run" not in step["label"]
         assert step["online"] is False
 
-    # Turning an online provider on flags online=True (and GET /api/preferencias exposes online too); turning off clears it
-    prefs = {s["key"]: s for s in get(base, "/api/preferencias")["settings"]}
+    # Turning an online provider on flags online=True (and GET /api/preferences exposes online too); turning off clears it
+    prefs = {s["key"]: s for s in get(base, "/api/preferences")["settings"]}
     assert prefs["online.gravatar"]["online"] is True and prefs["circle_min_members"]["online"] is False
-    status, _, on = call(base, "/api/preferencias", {"values": {"online.gravatar": True, "online.dns": True}})
+    status, _, on = call(base, "/api/preferences", {"values": {"online.gravatar": True, "online.dns": True}})
     assert status == 200
     assert {s["step"]: s["online"] for s in on["apply_steps"]} == {"enrich_gravatar": True, "emails_dns": True}
     assert next(s for s in get(base, "/api/sources")["steps"] if s["key"] == "emails")["online"] is True
-    status, _, off = call(base, "/api/preferencias", {"values": {"online.gravatar": False, "online.dns": False}})
+    status, _, off = call(base, "/api/preferences", {"values": {"online.gravatar": False, "online.dns": False}})
     assert status == 200 and off["apply_steps"] == []
 
     # Applying runs only the requested steps via JOBS
-    assert call(base, "/api/preferencias/aplicar", {})[0] == 400
-    assert call(base, "/api/preferencias/aplicar", {"steps": ["invalida"]})[0] == 400
+    assert call(base, "/api/preferences/apply", {})[0] == 400
+    assert call(base, "/api/preferences/apply", {"steps": ["invalida"]})[0] == 400
     ran = []
     monkeypatch.setattr(updates_api, "run_step", lambda con, key: ran.append(key))
     monkeypatch.setattr(updates_api, "run_backup", lambda: None)
-    status, _, r = call(base, "/api/preferencias/aplicar", {"steps": ["circulos", "orgs_regras"]})
+    status, _, r = call(base, "/api/preferences/apply", {"steps": ["circulos", "orgs_regras"]})
     assert status == 200
     job = wait(base, r["job"])
     assert job["status"] == "done" and ran == ["circulos", "orgs_regras"]
@@ -1750,7 +1773,7 @@ def test_with_dns_on_every_step_that_checks_emails_is_marked_online(base):
     """The "consulta a internet" mark follows what each step really runs: with online.dns on,
     the region change's "Atualizar fontes, pessoas e regras" and the E-mails step of
     "Atualizar tudo" ask the DNS, so both carry the mark; with it off, neither does."""
-    status, _, on = call(base, "/api/preferencias", {"values": {"online.dns": True, "default_region": "PT"}})
+    status, _, on = call(base, "/api/preferences", {"values": {"online.dns": True, "default_region": "PT"}})
     assert status == 200
     assert {s["step"]: s["online"] for s in on["apply_steps"]} == {"emails_dns": True, "atualizar_rapido": True}
     assert {s["key"]: s for s in on["settings"]}["default_region"]["online"] is True
@@ -1759,7 +1782,7 @@ def test_with_dns_on_every_step_that_checks_emails_is_marked_online(base):
     assert chain == {"importar": False, "pessoas": False, "matches": False, "emails": True, "circulos": False}
     assert get(base, "/api/sources/status")["fast_chain"] == src["fast_chain"]
 
-    status, _, off = call(base, "/api/preferencias", {"values": {"online.dns": False, "default_region": "BR"}})
+    status, _, off = call(base, "/api/preferences", {"values": {"online.dns": False, "default_region": "BR"}})
     assert status == 200
     assert [(s["step"], s["online"]) for s in off["apply_steps"]] == [("atualizar_rapido", False)]
     assert {s["key"]: s for s in off["settings"]}["default_region"]["online"] is False
@@ -1952,8 +1975,8 @@ def test_updates_and_data_endpoints_speak_english(base, monkeypatch):
     failed = wait(base, started["job"])
     assert failed["status"] == "error" and failed["error"] == "The backup failed (code 2); nothing was changed."
 
-    # 3. /api/preferencias and /api/home in English
-    status, _, prefs_en = call(base, "/api/preferencias", lang="en")
+    # 3. /api/preferences and /api/home in English
+    status, _, prefs_en = call(base, "/api/preferences", lang="en")
     assert status == 200 and prefs_en["groups"][0]["label"] == "You"
     assert any(s["key"] == "me" and s["label"] == "Your email addresses" for s in prefs_en["settings"])
     status, _, home_en = call(base, "/api/home", lang="en")

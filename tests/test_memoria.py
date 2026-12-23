@@ -524,11 +524,11 @@ def test_the_ask_page_route(tmp_path_factory):
         con.close()
         srv, base = test_web.start_server()
         try:
-            status = test_web.get(base, f"/api/memoria/status?uid={uid}")
+            status = test_web.get(base, f"/api/memory/status?uid={uid}")
             assert status["indexed"] and status["passages"] > 0 and status["person"]["uid"] == uid
-            code, _, payload = test_web.call(base, "/api/memoria/ask", {"question": ""})
+            code, _, payload = test_web.call(base, "/api/memory/ask", {"question": ""})
             assert code == 400
-            code, _, payload = test_web.call(base, "/api/memoria/ask", {"question": f"Quando conheci {name}?", "uid": uid})
+            code, _, payload = test_web.call(base, "/api/memory/ask", {"question": f"Quando conheci {name}?", "uid": uid})
             assert code == 200
             job = test_web.wait(base, payload["job"])
             assert job["status"] == "done", job

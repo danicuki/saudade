@@ -541,11 +541,11 @@ def test_http_endpoints_speak_english_with_header(tmp_path):
         assert [g["code"] for g in person["web"]["relations"]["choices"]] == ["familia", "outros", "nenhuma"]
         assert [g["group"] for g in person["web"]["relations"]["choices"]] == ["Family", "Other", ""]
 
-        queue = get_en("/api/review/relacoes?limit=5")
+        queue = get_en("/api/review/relations?limit=5")
         assert [g["code"] for g in queue["choices"]] == ["familia", "outros", "nenhuma"]
         assert [g["group"] for g in queue["choices"]] == ["Family", "Other", ""]
 
-        orgs_list = get_en("/api/empresas?size=10")
+        orgs_list = get_en("/api/companies?size=10")
         assert orgs_list["rows"]
         valid_en_why = {
             "you said", "the local model read the messages", "the name has a company word",

@@ -102,7 +102,7 @@ export async function render(el, _params, ctx) {
             <div class="lang-rewrite-status" id="map-topics-status"></div>` : ""}</div></div>` : ""}
         </section>
         <section class="card"><div class="card-head"><h2>${t("Círculos")}</h2></div>
-          <div class="ring-key">${RINGS.map((r) => html`<span class="ring-label"><i class="dot temp-dot temp-${r}"></i><b>${CIRCLE_LABEL[r]}</b></span><span class="muted">${CIRCLE_HINT[r]}</span><a class="num temp-link temp-${r}" href="#/pessoas?circle=${r}">${num(ringCounts[r])}</a>`)}</div>
+          <div class="ring-key">${RINGS.map((r) => html`<span class="ring-label"><i class="dot temp-dot temp-${r}"></i><b>${CIRCLE_LABEL[r]}</b></span><span class="muted">${CIRCLE_HINT[r]}</span><a class="num temp-link temp-${r}" href="#/people?circle=${r}">${num(ringCounts[r])}</a>`)}</div>
         </section>
       </aside>
     </div>
@@ -380,7 +380,7 @@ export async function render(el, _params, ctx) {
   size(true);
   draw();
   const unbindDrawer = bindDrawer({
-    path: "/mapa",
+    path: "/map",
     param: "p",
     ctx,
     label: N_("Mapa"),

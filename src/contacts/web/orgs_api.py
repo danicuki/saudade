@@ -194,7 +194,7 @@ def detail(con, uid: str) -> dict:
             "shut": reason is not None, "shut_reason": reason}
 
 
-@route("GET", "/api/empresas")
+@route("GET", "/api/companies")
 def get_orgs(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
@@ -203,7 +203,7 @@ def get_orgs(con, query, body):
     return {**out, "page": page, "size": size}
 
 
-@route("GET", r"/api/empresas/(?P<uid>[\w-]{1,40})")
+@route("GET", r"/api/companies/(?P<uid>[\w-]{1,40})")
 def get_org(con, query, body, uid):
     return detail(con, uid)
 

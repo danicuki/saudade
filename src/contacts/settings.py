@@ -4,7 +4,7 @@ Personal rules are not written into the code. Whether an ex-partner may be sugge
 campaign, whether a blocked account counts as "do not contact", which apps the user no
 longer uses, how often someone may be written to: each is a generic setting here, with a
 default that suits most people, a check, and a plain explanation in Portuguese that the
-Preferences screen (`#/preferencias`) shows. The user changes them on that screen or by
+Preferences screen (`#/preferences`) shows. The user changes them on that screen or by
 editing the file; anything else in the file (the "me" seeds, API keys under "online") is
 kept as it is.
 

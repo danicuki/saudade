@@ -275,7 +275,7 @@ def test_relation_routes(web):
     a, b = found[0][:2]
     ua, ub = (c.execute("SELECT uid FROM people WHERE id = ?", (p,)).fetchone()[0] for p in (a, b))
     c.close()
-    status, _, out = call(web, "/api/relacoes", {"a": ua, "b": ub, "relation": "conjuge"})
+    status, _, out = call(web, "/api/relations", {"a": ua, "b": ub, "relation": "conjuge"})
     assert status == 200 and out["relation"]["relation"] == "conjuge" and out["relation"]["band"] == "dono"
     person = get(web, f"/api/person/{ua}")
     assert person["web"]["relations"]["available"]
@@ -288,16 +288,16 @@ def test_relation_routes(web):
         assert "relation" in m
         if m["uid"] == ub:
             assert m["relation"]["band"] == "dono"
-    assert any(r["uid"] == ua for r in get(web, f"/api/person/{ub}/relacoes")["of"])   # and on the other's dossier
-    assert call(web, "/api/relacoes", {"a": ua, "b": ub, "relation": "inimigo"})[0] == 400
-    assert call(web, "/api/relacoes", {"a": ua, "b": "naoexiste", "relation": "amigos"})[0] == 404
-    assert call(web, "/api/relacoes", {"a": ua, "b": ua, "relation": "amigos"})[0] == 400
-    status, _, out = call(web, "/api/relacoes", {"a": ua, "b": ub, "relation": "nenhuma"})
+    assert any(r["uid"] == ua for r in get(web, f"/api/person/{ub}/relations")["of"])   # and on the other's dossier
+    assert call(web, "/api/relations", {"a": ua, "b": ub, "relation": "inimigo"})[0] == 400
+    assert call(web, "/api/relations", {"a": ua, "b": "naoexiste", "relation": "amigos"})[0] == 404
+    assert call(web, "/api/relations", {"a": ua, "b": ua, "relation": "amigos"})[0] == 400
+    status, _, out = call(web, "/api/relations", {"a": ua, "b": ub, "relation": "nenhuma"})
     assert out["relation"]["relation"] == "nenhuma"
     assert not any(r["uid"] == ub for r in get(web, f"/api/person/{ua}")["web"]["relations"]["of"])
-    status, _, out = call(web, "/api/relacoes", {"a": ua, "b": ub, "relation": None})     # taken back
+    status, _, out = call(web, "/api/relations", {"a": ua, "b": ub, "relation": None})     # taken back
     assert status == 200 and (out["relation"] is None or out["relation"]["band"] != "dono")
-    queue = get(web, "/api/review/relacoes?limit=5")
+    queue = get(web, "/api/review/relations?limit=5")
     assert queue["available"] and queue["total"] >= len(queue["items"])
     for item in queue["items"]:
         assert set(item) >= {"a", "b", "relation", "label", "p", "reason"}
@@ -306,10 +306,10 @@ def test_relation_routes(web):
     assert [{k: v for k, v in g.items() if k != "code"} for g in queue["choices"]] == [
         {k: v for k, v in g.items() if k != "code"} for g in rel.menu()
     ]
-    graph = get(web, "/api/relacoes/grafo?min_p=0.5&limit=50")
+    graph = get(web, "/api/relations/graph?min_p=0.5&limit=50")
     uids = {n["uid"] for n in graph["nodes"]}
     assert len(uids) <= 50 and all(e["a"] in uids and e["b"] in uids for e in graph["edges"])
-    assert get(web, "/api/relacoes/grafo?min_p=abc")["min_p"] == 0.5
+    assert get(web, "/api/relations/graph?min_p=abc")["min_p"] == 0.5
 
 
 def test_the_dossier_and_the_review_tab_in_a_browser(web):
@@ -358,7 +358,7 @@ def test_the_dossier_and_the_review_tab_in_a_browser(web):
         browser.wait("document.querySelector('.kin-block .rel-opt.on')")
         browser.run("document.querySelector('#deduce').click()")
         browser.wait("document.querySelector('#view .page') && !document.querySelector('#deduce[disabled]')")
-        browser.run("location.hash = '#/revisar/relacoes'")
+        browser.run("location.hash = '#/review/relations'")
         browser.wait("document.querySelector('#view .rel-card, #view .empty')")
         assert browser.run("[...document.querySelectorAll('.tabs a')].some(a => a.textContent.startsWith('Relações'))")
         if browser.run("!!document.querySelector('.rel-card .rel-opt[data-pick]')"):
@@ -778,13 +778,13 @@ def test_kinship_and_deduction_routes(web):
     ]
     assert call(web, f"/api/person/{other}/parentesco", {"kind": "inimigo"})[0] == 400
     assert call(web, f"/api/person/{me}/parentesco", {"kind": "pai"})[0] == 400
-    status, _, out = call(web, "/api/relacoes/deduzir", {})
+    status, _, out = call(web, "/api/relations/deduce", {})
     assert status == 200 and out["available"] and "found" in out
     assert [g["code"] for g in out["choices"]] == ["familia", "outros", "nenhuma"]
     assert [{k: v for k, v in g.items() if k != "code"} for g in out["choices"]] == [
         {k: v for k, v in g.items() if k != "code"} for g in rel.menu()
     ]
-    assert get(web, "/api/relacoes/deducoes")["available"]
+    assert get(web, "/api/relations/deductions")["available"]
     status, _, out = call(web, f"/api/person/{other}/parentesco", {"kind": "nenhuma"})
     assert status == 200 and out["kin"]["relation"] == "nenhuma" and out["kin"]["band"] == "dono"
     assert call(web, f"/api/person/{other}/parentesco", {"kind": None})[0] == 200
