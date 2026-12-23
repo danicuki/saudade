@@ -1,0 +1,594 @@
+"""Read a person's entire correspondence once into content-addressed dated notes.
+
+Instead of handing the story writer a small sample of truncated snippets, a fast local
+reader model reads the full one-to-one correspondence in deterministic ~24,000-character
+chronological blocks that never cross into an open year (and only merge adjacent small
+closed years). Adding a new message therefore changes only the last block.
+
+Each block's notes are stored in `story_notes` keyed purely by the SHA-256 of
+`(VERSION, model, lang, block_text)`. Merging, splitting, or renumbering people reuses
+every block already read without calling the model again. People above `PERSON_CAP_CHARS`
+(~300,000 characters) have their budget partitioned across active years with a per-year
+floor, preferring passages with relationship cues (`evidence.cue_patterns`) and longer
+exchanges within each year. When a person's assembled notes would still be too long for
+the writer, they are condensed by decade (also cached by content hash). Orphaned notes
+are pruned only at the end of a complete, failure-free story pass.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+
+from . import classify, db, evidence, markers, topics
+
+VERSION = 1
+MAX_ITEM_CHARS = 16_000      # uncut for normal messages; giant single emails/days are capped
+BLOCK_CHARS = 24_000         # target maximum characters per chronological reader block
+SMALL_YEAR_CHARS = 8_000     # adjacent closed years smaller than this may merge into one block
+PERSON_CAP_CHARS = 300_000   # per-person character budget across the correspondence
+YEAR_FLOOR_CHARS = 6_000     # minimum budget guaranteed to each active year above the cap
+MAX_NOTES_CHARS = 32_000     # above this, block notes are condensed by decade for the writer
+NOTE_CTX = 16384
+NOTE_PREDICT = 700
+DECADE_PREDICT = 900
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS story_notes (
+    block_hash TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    first_day TEXT,
+    last_day TEXT,
+    notes TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"""
+
+READER_SYSTEM_PT = (
+    "Você lê um bloco cronológico de mensagens privadas entre EU (o dono do arquivo) e CONTATO "
+    "e escreve notas curtas e datadas só com o que está escrito. Não invente nem deduza vínculos. "
+    "Responda só com as notas, em português do Brasil."
+)
+_READER_SYSTEM_EN = (
+    "You read a chronological block of private messages between {me} (the archive owner) and {contact} "
+    "and write short dated notes stating only what is written. Do not invent or infer ties. "
+    "Reply only with the notes, in {{lang_name}}."
+).format(me=markers.ME, contact=markers.CONTACT)
+
+READER_SYSTEM_BY_LANG: dict[str, str] = {
+    "pt": READER_SYSTEM_PT,
+    "en": _READER_SYSTEM_EN.format(lang_name="English"),
+    "it": _READER_SYSTEM_EN.format(lang_name="Italian"),
+    "es": _READER_SYSTEM_EN.format(lang_name="Spanish"),
+}
+
+READER_PROMPT_PT = f"""Tire notas curtas e factuais deste bloco de mensagens ({{period}}), uma por linha começando pela data ou mês ("- AAAA-MM: ..."):
+- Anote fatos concretos com data: como e onde se conheceram, projetos, trabalho e empresas, estudos, viagens, família citada, eventos, ajuda pedida ou oferecida, conflitos ou afastamentos e retomadas, planos e interesses em comum.
+- Diga sempre QUEM disse ou fez cada coisa ({markers.ME} ou {markers.CONTACT}) e cite pelo nome outras pessoas mencionadas no texto.
+- REGRAS: anote SÓ o que está escrito. Não deduza parentesco, namoro/casamento nem sociedade entre {markers.ME} e {markers.CONTACT} por palavras de carinho ("amor", "querida", "beijos", "saudades"), por sobrenome igual ou porque alguém falou do pai, cônjuge ou sócio de outra pessoa. Não copie e-mails, telefones nem endereços. Se o bloco só tiver cumprimentos ou combinações rápidas sem fatos relevantes, escreva uma única linha resumindo isso com o período.
+
+MENSAGENS ({markers.ME} = dono do arquivo; {markers.CONTACT} = contato):
+{{block}}"""
+
+_READER_PROMPT_EN = f"""Write short, factual notes from this message block ({{period}}), one per line starting with the date or month ("- YYYY-MM: ..."):
+- Record concrete dated facts: how and where they met, projects, work and companies, studies, trips, family mentioned, events, help asked or offered, disagreements or breaks and resumptions, plans, and shared interests.
+- Always state WHO said or did each thing ({markers.ME} or {markers.CONTACT}) and name any other people mentioned in the text.
+- RULES: record ONLY what is explicitly written. Do not infer kinship, dating/marriage, or business partnership between {markers.ME} and {markers.CONTACT} from affectionate words ("love", "dear", "hugs", "kisses", "miss you"), shared surnames, or mentions of someone else's father, spouse, or business partner. Do not copy email addresses, phone numbers, or street addresses. If the block contains only greetings or quick scheduling with no relationship facts, write a single line noting that for the period.
+
+MESSAGES ({markers.ME} = archive owner; {markers.CONTACT} = contact):
+{{block}}"""
+
+READER_PROMPT_BY_LANG: dict[str, str] = {
+    "pt": READER_PROMPT_PT,
+    "en": _READER_PROMPT_EN,
+    "it": _READER_PROMPT_EN + "\n\nWrite in Italian.",
+    "es": _READER_PROMPT_EN + "\n\nWrite in Spanish.",
+}
+
+CONDENSE_PROMPT_PT = f"""Condense as notas abaixo da década de {{decade}} em notas curtas e datadas ("- AAAA-MM: ..."), preservando todos os fatos concretos, datas, quem disse ou fez cada coisa ({markers.ME} ou {markers.CONTACT}) e as pessoas citadas pelo nome, sem inventar nem deduzir vínculos e sem repetir o mesmo fato:
+
+NOTAS DA DÉCADA DE {{decade}}:
+{{notes}}"""
+
+_CONDENSE_PROMPT_EN = f"""Condense the notes below from the {{decade}}s into concise dated notes ("- YYYY-MM: ..."), keeping every concrete fact, date, who said or did each thing ({markers.ME} or {markers.CONTACT}), and named people, without inventing or inferring ties and without repeating the same fact:
+
+NOTES FROM THE {{decade}}s:
+{{notes}}"""
+
+CONDENSE_PROMPT_BY_LANG: dict[str, str] = {
+    "pt": CONDENSE_PROMPT_PT,
+    "en": _CONDENSE_PROMPT_EN,
+    "it": _CONDENSE_PROMPT_EN + "\n\nWrite in Italian.",
+    "es": _CONDENSE_PROMPT_EN + "\n\nWrite in Spanish.",
+}
+
+
+@dataclass(frozen=True)
+class Block:
+    first_day: str
+    last_day: str
+    first_year: int
+    last_year: int
+    text: str
+
+    @property
+    def period(self) -> str:
+        if self.first_day and self.last_day and self.first_day != self.last_day:
+            return f"{self.first_day}..{self.last_day}"
+        return self.first_day or self.last_day or "?"
+
+    def digest(self, model: str, lang: str = "pt") -> str:
+        return block_hash(model, lang, self.text)
+
+
+@dataclass(frozen=True)
+class PreparedPerson:
+    raw_chars: int
+    kept_chars: int
+    capped: bool
+    blocks: list[Block]
+    first_conversation: list[str]
+
+
+def ensure_schema(con) -> None:
+    db.ddl(con, SCHEMA)
+
+
+def block_hash(model: str, lang: str, text: str, *, kind: str = "block") -> str:
+    tag = f"{VERSION}" if kind == "block" else f"{VERSION}:{kind}"
+    payload = f"{tag}|{model}|{lang}|{text}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:24]
+
+
+def _item_day(ts: int, text: str) -> str:
+    if text.startswith("[") and len(text) >= 11:
+        cand = text[1:11]
+        if cand[:4].isdigit() and cand[4] == "-" and cand[5:7].isdigit() and cand[7] == "-" and cand[8:10].isdigit():
+            return cand
+    if ts and ts > 0:
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+    return ""
+
+
+def _item_year(ts: int, text: str) -> int:
+    day = _item_day(ts, text)
+    return int(day[:4]) if len(day) >= 4 and day[:4].isdigit() else 0
+
+
+def cap_items(
+    items: list[tuple[int, str]],
+    *,
+    cap: int = PERSON_CAP_CHARS,
+    year_floor: int = YEAR_FLOOR_CHARS,
+    langs: tuple[str, ...] | None = None,
+) -> tuple[list[tuple[int, str]], bool]:
+    """Enforce `cap` total characters across `items`. When over `cap`, partition the budget by
+    year with at least `year_floor` per year, and within each capped year prefer items carrying
+    relationship cues (`evidence.cue_patterns`) and longer texts, returning items in chronological order."""
+    total = sum(len(text) for _, text in items)
+    if total <= cap:
+        return sorted(items, key=lambda r: r[0]), False
+    if cap <= 0 or not items:
+        return [], bool(items)
+
+    ordered = sorted(enumerate(items), key=lambda r: (r[1][0], r[0]))
+    by_year: dict[int, list[tuple[int, int, str]]] = {}
+    for pos, (_, (ts, text)) in enumerate(ordered):
+        by_year.setdefault(_item_year(ts, text), []).append((pos, ts, text))
+
+    years = sorted(by_year)
+    year_totals = {y: sum(len(text) for _, _, text in by_year[y]) for y in years}
+    floor = min(year_floor, cap // max(len(years), 1))
+    budget = {y: min(year_totals[y], floor) for y in years}
+    rem = cap - sum(budget.values())
+    active = [y for y in years if year_totals[y] > budget[y]]
+    while rem > 0 and active:
+        need = sum(year_totals[y] - budget[y] for y in active)
+        if need <= 0:
+            break
+        added_any = 0
+        next_active = []
+        for y in active:
+            room = year_totals[y] - budget[y]
+            give = min(room, max(1, int(rem * room / need)))
+            budget[y] += give
+            added_any += give
+            if budget[y] < year_totals[y]:
+                next_active.append(y)
+        rem -= added_any
+        if added_any == 0:
+            break
+        active = next_active
+
+    patterns = evidence.cue_patterns(langs)
+    kept_indexed: list[tuple[int, int, str]] = []
+    for y in years:
+        y_items = by_year[y]
+        y_budget = budget[y]
+        if year_totals[y] <= y_budget:
+            kept_indexed.extend(y_items)
+            continue
+        if y_budget <= 0:
+            continue
+        scored = []
+        for idx, ts, text in y_items:
+            flat = evidence.plain(text)
+            cues = sum(1 for pat in patterns.values() if pat.search(flat))
+            scored.append(((cues > 0, cues, len(text), -idx), idx, ts, text))
+        scored.sort(key=lambda r: r[0], reverse=True)
+        picked: list[tuple[int, int, str]] = []
+        used = 0
+        for _, idx, ts, text in scored:
+            if used + len(text) <= y_budget:
+                picked.append((idx, ts, text))
+                used += len(text)
+        if not picked:
+            _, idx, ts, text = scored[0]
+            clipped = text[: max(1, y_budget - 1)] + "…" if len(text) > y_budget else text
+            picked.append((idx, ts, clipped))
+        picked.sort(key=lambda r: r[0])
+        kept_indexed.extend(picked)
+
+    kept_indexed.sort(key=lambda r: r[0])
+    return [(ts, text) for _, ts, text in kept_indexed], True
+
+
+def cut_blocks(
+    items: list[tuple[int, str]],
+    *,
+    today: str | None = None,
+    block_chars: int = BLOCK_CHARS,
+    small_year_chars: int = SMALL_YEAR_CHARS,
+) -> list[Block]:
+    """Cut chronological `(ts, text)` items into ~`block_chars` blocks that NEVER cross into
+    an open year (`>= open_year`) or out of a large year. Consecutive small closed years
+    (`< small_year_chars`, `y == prev_year + 1`, `< open_year`) join deterministically while
+    their combined size stays within `block_chars`."""
+    if not items:
+        return []
+    today_iso = (today or date.today().isoformat())[:10]
+    open_year = int(today_iso[:4]) if today_iso[:4].isdigit() else date.today().year
+
+    by_year: dict[int, list[tuple[str, str]]] = {}
+    for ts, raw_text in items:
+        if not raw_text:
+            continue
+        text = raw_text if len(raw_text) <= block_chars else raw_text[: max(1, block_chars - 1)] + "…"
+        day = _item_day(ts, text)
+        year = int(day[:4]) if len(day) >= 4 and day[:4].isdigit() else 0
+        by_year.setdefault(year, []).append((day, text))
+
+    per_year: list[tuple[Block, bool]] = []
+    for year in sorted(by_year):
+        entries = by_year[year]
+        year_blocks: list[Block] = []
+        lines: list[str] = []
+        days: list[str] = []
+        size = 0
+        for day, line in entries:
+            extra = len(line) + (1 if lines else 0)
+            if lines and size + extra > block_chars:
+                dated = [d for d in days if d]
+                year_blocks.append(Block(
+                    first_day=dated[0] if dated else "",
+                    last_day=dated[-1] if dated else "",
+                    first_year=year,
+                    last_year=year,
+                    text="\n".join(lines),
+                ))
+                lines, days, size = [], [], 0
+            lines.append(line)
+            days.append(day)
+            size += len(line) + (1 if len(lines) > 1 else 0)
+        if lines:
+            dated = [d for d in days if d]
+            year_blocks.append(Block(
+                first_day=dated[0] if dated else "",
+                last_day=dated[-1] if dated else "",
+                first_year=year,
+                last_year=year,
+                text="\n".join(lines),
+            ))
+        mergeable = (
+            0 < year < open_year
+            and len(year_blocks) == 1
+            and len(year_blocks[0].text) < small_year_chars
+        )
+        for blk in year_blocks:
+            per_year.append((blk, mergeable))
+
+    merged: list[Block] = []
+    prev_mergeable = False
+    for blk, mergeable in per_year:
+        if (
+            mergeable
+            and prev_mergeable
+            and merged
+            and blk.first_year == merged[-1].last_year + 1
+            and len(merged[-1].text) + 1 + len(blk.text) <= block_chars
+        ):
+            prev = merged[-1]
+            merged[-1] = Block(
+                first_day=prev.first_day or blk.first_day,
+                last_day=blk.last_day or prev.last_day,
+                first_year=prev.first_year,
+                last_year=blk.last_year,
+                text=prev.text + "\n" + blk.text,
+            )
+        else:
+            merged.append(blk)
+            prev_mergeable = mergeable
+    return merged
+
+
+def _first_conversation(items: list[tuple[int, str]], max_items: int = 3, max_chars: int = 1200) -> list[str]:
+    """Earliest 1..`max_items` exchanges within 30 days of first contact, capped at `max_chars`."""
+    if not items:
+        return []
+    first_ts = items[0][0] or 0
+    out: list[str] = []
+    used = 0
+    for ts, text in items[:max_items]:
+        if out and first_ts and ts and (ts - first_ts) > 30 * 86400:
+            break
+        line = text if len(text) <= 500 else text[:499] + "…"
+        if out and used + 1 + len(line) > max_chars:
+            break
+        if len(line) > max_chars:
+            line = line[: max_chars - 1] + "…"
+        out.append(line)
+        used += len(line) + (1 if len(out) > 1 else 0)
+    return out
+
+
+def prepare_person(
+    con,
+    person_id: int,
+    *,
+    today: str | None = None,
+    cap: int = PERSON_CAP_CHARS,
+    block_chars: int = BLOCK_CHARS,
+    small_year_chars: int = SMALL_YEAR_CHARS,
+) -> PreparedPerson:
+    """Cut a person's correspondence into deterministic blocks without calling any model."""
+    has_mail = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'message_flags'").fetchone())
+    has_chat = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'chat_messages'").fetchone())
+    if not has_mail and not has_chat:
+        return PreparedPerson(0, 0, False, [], [])
+    if not has_mail:
+        # Chat-only synthetic DB lacking `message_flags`
+        raw_items = _chat_only_snippets(con, person_id)
+    else:
+        raw_items = classify.snippets(con, person_id, snippet_chars=MAX_ITEM_CHARS)
+    raw_chars = sum(len(t) for _, t in raw_items)
+    first_conv = _first_conversation(raw_items)
+    kept, capped = cap_items(raw_items, cap=cap)
+    kept_chars = sum(len(t) for _, t in kept)
+    blocks = cut_blocks(kept, today=today, block_chars=block_chars, small_year_chars=small_year_chars)
+    return PreparedPerson(
+        raw_chars=raw_chars,
+        kept_chars=kept_chars,
+        capped=capped,
+        blocks=blocks,
+        first_conversation=first_conv,
+    )
+
+
+def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
+    from . import interactions
+
+    out: list[tuple[int, str]] = []
+    run: list[str] = []
+    key = None
+    run_ts = 0
+    rows = con.execute(
+        f"""
+        SELECT pr.source, m.ts, m.from_me, m.text
+        FROM ({interactions.chat_pairs(con, ":person_id")}) pr
+        JOIN chat_messages m ON m.thread_id = pr.thread_id
+        WHERE pr.person_id = :person_id AND m.text IS NOT NULL
+        ORDER BY pr.thread_id, m.ts
+        """,
+        {"person_id": person_id},
+    ).fetchall()
+    for source, ts, from_me, text in [*rows, (None, None, None, None)]:
+        day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if (source and ts) else "????-??-??"
+        this = (source, day, from_me) if source else None
+        if this != key and run:
+            who = markers.who(key[2])
+            joined = " ".join(" / ".join(run).split())
+            clipped = joined if len(joined) <= MAX_ITEM_CHARS else joined[:MAX_ITEM_CHARS] + "…"
+            out.append((run_ts, f"[{key[1]} {key[0]}] {who}: {clipped}"))
+            run = []
+        if source:
+            if not run:
+                run_ts = ts or 0
+            run.append(text)
+            key = this
+    out.sort()
+    return out
+
+
+def _clean_notes(text: str) -> str:
+    lines = [" ".join(line.split()) for line in text.strip().splitlines() if line.strip()]
+    return "\n".join(lines)
+
+
+def _stored_map(con, hashes: list[str]) -> dict[str, str]:
+    if not hashes:
+        return {}
+    return dict(con.execute(
+        "SELECT block_hash, notes FROM story_notes WHERE block_hash IN (SELECT value FROM json_each(?))",
+        (json.dumps(hashes),),
+    ).fetchall())
+
+
+def cached_notes(con, prepared: PreparedPerson, *, model: str, lang: str = "pt") -> str | None:
+    """Return formatted notes if EVERY block in `prepared` is already stored in `story_notes`,
+    without calling any model; `None` if any block is missing or `prepared` has no blocks."""
+    if not prepared.blocks:
+        return ""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'story_notes'").fetchone():
+        return None
+    hashes = [b.digest(model, lang) for b in prepared.blocks]
+    known = _stored_map(con, hashes)
+    if any(h not in known for h in hashes):
+        return None
+    return _format_sections([(b.period, known[h]) for b, h in zip(prepared.blocks, hashes)], lang=lang)
+
+
+def _format_sections(parts: list[tuple[str, str]], lang: str = "pt") -> str:
+    chunks = []
+    for period, notes in parts:
+        head = f"[{period}]" if lang == "pt" else f"[{period}]"
+        chunks.append(f"{head}\n{notes}")
+    return "\n\n".join(chunks)
+
+
+def read_person_notes(
+    con,
+    person_id: int,
+    *,
+    model: str,
+    lang: str = "pt",
+    today: str | None = None,
+    max_notes_chars: int = MAX_NOTES_CHARS,
+    chat=None,
+    prepared: PreparedPerson | None = None,
+) -> tuple[str, PreparedPerson, set[str]]:
+    """Read any uncached blocks of `person_id` with `model`, store them in `story_notes`,
+    condense by decade if assembled notes exceed `max_notes_chars`, and return
+    `(notes_text, prepared, used_hashes)`."""
+    ensure_schema(con)
+    eff_lang = lang if lang in READER_SYSTEM_BY_LANG else "en"
+    ask_chat = chat or topics.chat
+    prep = prepared if prepared is not None else prepare_person(con, person_id, today=today)
+    if not prep.blocks:
+        return "", prep, set()
+
+    hashes = [b.digest(model, eff_lang) for b in prep.blocks]
+    known = _stored_map(con, hashes)
+    used_hashes: set[str] = set(hashes)
+
+    block_notes: list[tuple[Block, str]] = []
+    for blk, h in zip(prep.blocks, hashes):
+        if h in known:
+            block_notes.append((blk, known[h]))
+            continue
+        messages = [
+            {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
+            {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.text)},
+        ]
+        note_text = _clean_notes(ask_chat(model, messages, num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
+        con.execute(
+            "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (h, model, eff_lang, blk.first_day or None, blk.last_day or None, note_text, int(time.time())),
+        )
+        con.commit()
+        known[h] = note_text
+        block_notes.append((blk, note_text))
+
+    formatted = _format_sections([(blk.period, txt) for blk, txt in block_notes], lang=eff_lang)
+    if len(formatted) <= max_notes_chars or len(block_notes) <= 1:
+        return formatted, prep, used_hashes
+
+    # Condense older/multi-block decades until the notes fit for the writer.
+    by_decade: dict[int, list[tuple[Block, str]]] = {}
+    for blk, txt in block_notes:
+        decade = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
+        by_decade.setdefault(decade, []).append((blk, txt))
+
+    decades = sorted(by_decade)
+    decade_sections: dict[int, tuple[str, str]] = {}
+    for dec in decades:
+        entries = by_decade[dec]
+        raw_dec = _format_sections([(b.period, t) for b, t in entries], lang=eff_lang)
+        label = f"{dec}–{dec + 9}" if dec else "?"
+        decade_sections[dec] = (label, raw_dec)
+
+    for dec in decades:
+        current_total = sum(len(lbl) + len(txt) + 4 for lbl, txt in decade_sections.values())
+        if current_total <= max_notes_chars:
+            break
+        entries = by_decade[dec]
+        raw_dec = decade_sections[dec][1]
+        if len(raw_dec) <= 600 and len(entries) == 1:
+            continue
+        dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
+        dec_hash = block_hash(model, eff_lang, raw_dec, kind=f"decade:{dec_label}")
+        used_hashes.add(dec_hash)
+        cached = _stored_map(con, [dec_hash]).get(dec_hash)
+        if cached is None:
+            messages = [
+                {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
+                {"role": "user", "content": CONDENSE_PROMPT_BY_LANG[eff_lang].format(decade=dec_label, notes=raw_dec[:24000])},
+            ]
+            cached = _clean_notes(ask_chat(model, messages, num_predict=DECADE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
+            first_d = entries[0][0].first_day or None
+            last_d = entries[-1][0].last_day or None
+            con.execute(
+                "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (dec_hash, model, eff_lang, first_d, last_d, cached, int(time.time())),
+            )
+            con.commit()
+        span_label = f"{dec}s" if eff_lang != "pt" and dec else (f"década de {dec}" if dec else "?")
+        decade_sections[dec] = (span_label, cached)
+
+    assembled = _format_sections([decade_sections[d] for d in decades], lang=eff_lang)
+    if len(assembled) > max_notes_chars:
+        assembled = assembled[: max_notes_chars - 4].rstrip() + "\n[…]"
+    return assembled, prep, used_hashes
+
+
+def active_hashes_for(con, person_ids: list[int], *, model: str, langs_by_pid: dict[int, str],
+                      today: str | None = None) -> set[str]:
+    """All block hashes currently referenced by `person_ids` (plus any cached decade hashes
+    already in `story_notes` for those people), computed without calling any model."""
+    keep: set[str] = set()
+    for pid in person_ids:
+        lang = langs_by_pid.get(pid, "pt")
+        eff_lang = lang if lang in READER_SYSTEM_BY_LANG else "en"
+        prep = prepare_person(con, pid, today=today)
+        hashes = [b.digest(model, eff_lang) for b in prep.blocks]
+        keep.update(hashes)
+        if len(prep.blocks) > 1 and con.execute("SELECT 1 FROM sqlite_master WHERE name = 'story_notes'").fetchone():
+            known = _stored_map(con, hashes)
+            if len(known) == len(hashes):
+                by_decade: dict[int, list[tuple[Block, str]]] = {}
+                for blk, h in zip(prep.blocks, hashes):
+                    dec = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
+                    by_decade.setdefault(dec, []).append((blk, known[h]))
+                for dec, entries in by_decade.items():
+                    raw_dec = _format_sections([(b.period, t) for b, t in entries], lang=eff_lang)
+                    dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
+                    keep.add(block_hash(model, eff_lang, raw_dec, kind=f"decade:{dec_label}"))
+    return keep
+
+
+def prune_orphans(con, active_hashes: set[str], *, langs: set[str] | None = None) -> int:
+    """Delete `story_notes` rows no longer referenced by `active_hashes` (scoped to `langs`
+    when given, so notes written in untouched output languages stay intact). Call ONLY at the
+    end of a complete, failure-free pass."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'story_notes'").fetchone():
+        return 0
+    if langs is not None:
+        if not langs:
+            return 0
+        rows = con.execute(
+            "SELECT block_hash FROM story_notes WHERE lang IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(langs)),),
+        ).fetchall()
+    else:
+        rows = con.execute("SELECT block_hash FROM story_notes").fetchall()
+    stale = [h for (h,) in rows if h not in active_hashes]
+    if not stale:
+        return 0
+    con.execute("DELETE FROM story_notes WHERE block_hash IN (SELECT value FROM json_each(?))", (json.dumps(stale),))
+    con.commit()
+    return len(stale)
