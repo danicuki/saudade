@@ -45,7 +45,7 @@ import time
 from collections import Counter, defaultdict
 from itertools import repeat
 
-from . import db, interactions, lexicon
+from . import db, i18n, interactions, lexicon
 
 VERSION = "2"            # bump when the rows change meaning, so the table is redone
 LANGS = ("pt", "en", "it", "es", "fr", "de")    # the codes people_query.LANGUAGES accepts
@@ -534,9 +534,14 @@ def build(con, quiet: bool = False, now: int | None = None) -> dict[str, int]:
         raise
     by_lang = dict(Counter(row[1] for row in rows).most_common())
     if not quiet:
-        said = ", ".join(f"{lang} {n:,}" for lang, n in by_lang.items()) or "nenhuma"
-        print(f"Línguas: {len(rows):,} pessoas com a língua da conversa ({said}); "
-              f"{max(0, considered - len(rows)):,} com pouco texto para dizer; em {time.monotonic() - started:.1f} s.")
+        said = ", ".join(f"{lang} {i18n.fmt_num(n)}" for lang, n in by_lang.items()) or i18n.t("nenhuma")
+        print(i18n.t(
+            "Línguas: {n} pessoas com a língua da conversa ({said}); {few} com pouco texto para dizer; em {sec} s.",
+            n=i18n.fmt_num(len(rows)),
+            said=said,
+            few=i18n.fmt_num(max(0, considered - len(rows))),
+            sec=f"{time.monotonic() - started:.1f}",
+        ))
     return by_lang
 
 

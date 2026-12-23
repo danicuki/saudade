@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import db, enrich, paths
+from . import db, enrich, i18n, paths
 from .mbox import GMAIL_FROM
 from .paths import MBOX
 from .text import html_to_text, smart_decode
@@ -228,16 +228,29 @@ def set_owner_verdict(con, email: str, verdict: str | None) -> dict:
     return {"email": email, "verdict": verdict}
 
 STATUSES = ("active", "valid", "unknown", "stale", "dead")  # best first
-LABEL = {"active": "ativo", "valid": "válido", "stale": "velho", "dead": "morto", "unknown": "incerto"}
+LABEL = {
+    "active": i18n.N_("ativo"),
+    "valid": i18n.N_("válido"),
+    "stale": i18n.N_("velho"),
+    "dead": i18n.N_("morto"),
+    "unknown": i18n.N_("incerto"),
+}
 RULES = {
-    "bounce": "erro permanente de entrega", "no_domain": "domínio não existe mais",
-    "no_mx": "domínio não recebe e-mail", "invalid": "domínio inválido",
-    "inbound": "escreveu nos últimos 3 anos", "superseded": "a pessoa usa outro endereço mais novo",
-    "full": "caixa cheia e nada depois", "purge": "provedor apaga contas paradas",
-    "ok": "domínio funciona, sem erro, sinal nos últimos 10 anos", "no_history": "nunca trocaram e-mail",
-    "unanswered": "você escreveu sem resposta antes de a caixa guardar os erros",
-    "old": "último sinal há mais de 10 anos", "dns_error": "DNS não respondeu (ou não foi consultado)",
-    "owner_added": "adicionado por você",
+    "bounce": i18n.N_("erro permanente de entrega"),
+    "no_domain": i18n.N_("domínio não existe mais"),
+    "no_mx": i18n.N_("domínio não recebe e-mail"),
+    "invalid": i18n.N_("domínio inválido"),
+    "inbound": i18n.N_("escreveu nos últimos 3 anos"),
+    "superseded": i18n.N_("a pessoa usa outro endereço mais novo"),
+    "full": i18n.N_("caixa cheia e nada depois"),
+    "purge": i18n.N_("provedor apaga contas paradas"),
+    "ok": i18n.N_("domínio funciona, sem erro, sinal nos últimos 10 anos"),
+    "no_history": i18n.N_("nunca trocaram e-mail"),
+    "unanswered": i18n.N_("você escreveu sem resposta antes de a caixa guardar os erros"),
+    "old": i18n.N_("último sinal há mais de 10 anos"),
+    "dns_error": i18n.N_("DNS não respondeu (ou não foi consultado)"),
+    "owner_added": i18n.N_("adicionado por você"),
+    "owner": i18n.N_("marcado por você"),
 }
 
 # --- recognising a delivery-failure notice ------------------------------------
@@ -508,12 +521,15 @@ def dns_on(config: dict | None = None) -> bool:
 
 
 def how_to_enable_dns() -> str:
-    return ("DNS desligado: nenhum domínio foi consultado; valem só as respostas já guardadas.\n"
-            "Ligado, `contacts emails --dns` envia o domínio de cada endereço pessoal (o que vem depois do @, "
-            "nunca o endereço) ao resolvedor de DNS do sistema, que fica sabendo, pelo seu IP, com que "
-            "domínios você se corresponde.\n"
-            f'Para ligar, ponha em {paths.CONFIG}:  "online": {{"dns": true}}\n'
-            "Cada lote fica registrado em outbound_log (quantos domínios, nunca quais).")
+    return i18n.t(
+        "DNS desligado: nenhum domínio foi consultado; valem só as respostas já guardadas.\n"
+        "Ligado, `contacts emails --dns` envia o domínio de cada endereço pessoal (o que vem depois do @, "
+        "nunca o endereço) ao resolvedor de DNS do sistema, que fica sabendo, pelo seu IP, com que "
+        "domínios você se corresponde.\n"
+        'Para ligar, ponha em {config}:  "online": {"dns": true}\n'
+        "Cada lote fica registrado em outbound_log (quantos domínios, nunca quais).",
+        config=paths.CONFIG,
+    )
 
 
 def check_domains(con, domains, resolver=resolve, now: int | None = None, config: dict | None = None) -> int:
@@ -533,7 +549,7 @@ def check_domains(con, domains, resolver=resolve, now: int | None = None, config
     if not todo:
         return 0
     enrich.ensure_schema(con)
-    print(f"  consultando o DNS de {len(todo):,} domínios...", flush=True)
+    print("  " + i18n.t("consultando o DNS de {n} domínios...", n=i18n.fmt_num(len(todo))), flush=True)
     asked = 0
     with ThreadPoolExecutor(DNS_THREADS) as pool:
         for start in range(0, len(todo), DNS_BATCH):
@@ -558,12 +574,16 @@ def check_domains(con, domains, resolver=resolve, now: int | None = None, config
             enrich.log_status(con, row, f"{answered} com resposta, {len(batch) - answered} sem")
             asked += len(batch)
             if not answered and asked < len(todo):
-                print(f"  o DNS não respondeu a nenhum dos {len(batch):,} domínios deste lote (sem rede, ou o "
-                      "resolvedor parou de responder): parei aqui. Rode de novo mais tarde; as respostas já "
-                      "guardadas continuam valendo.", flush=True)
+                print("  " + i18n.t(
+                    "o DNS não respondeu a nenhum dos {n} domínios deste lote (sem rede, ou o "
+                    "resolvedor parou de responder): parei aqui. Rode de novo mais tarde; as respostas já "
+                    "guardadas continuam valendo.",
+                    n=i18n.fmt_num(len(batch)),
+                ), flush=True)
                 break
             if asked < len(todo):
-                print(f"  DNS: {asked:,} de {len(todo):,}", flush=True)
+                print("  " + i18n.t("DNS: {asked} de {todo}",
+                                    asked=i18n.fmt_num(asked), todo=i18n.fmt_num(len(todo))), flush=True)
     return asked
 
 
@@ -769,12 +789,13 @@ def refresh(con, resolver=resolve, mbox: Path | None = MBOX, today: date | None 
     logged in outbound_log). Writes only this module's tables (and that log). Returns
     aggregate counts."""
     if not _has(con, "address_stats"):
-        raise SystemExit("Faltam os números por endereço: rode `contacts identify` primeiro.")
+        raise SystemExit(i18n.t("Faltam os números por endereço: rode `contacts identify` primeiro."))
     ensure_schema(con)
     con.commit()
     now = int(datetime.combine(today, datetime.min.time(), timezone.utc).timestamp()) if today else int(time.time())
     emails, person_of = candidates(con)
-    print(f"{len(emails):,} endereços pessoais. Lendo avisos de erro de entrega...", flush=True)
+    print(i18n.t("{n} endereços pessoais. Lendo avisos de erro de entrega...",
+                 n=i18n.fmt_num(len(emails))), flush=True)
     found, n_notices = find_bounces(con, mbox)
     kept_since = _kept_since({notice: ts for _a, ts, _k, _c, notice in found}.values())
     found = [row for row in found if row[0] in emails]  # only the people's addresses matter
@@ -916,23 +937,31 @@ def _people_line(con, person_ids: list[int]) -> str:
         "SELECT DISTINCT pi.person_id FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
         " WHERE i.kind = 'email'")}
     counts = Counter(b[1] if b else ("só mortos" if p in has_email else "sem e-mail") for p, b in best.items())
-    parts = [f"{LABEL[s]} {counts[s]:,}" for s in STATUSES if s != "dead"]
-    return ", ".join(parts + [f"só e-mails mortos {counts['só mortos']:,}", f"sem e-mail {counts['sem e-mail']:,}"])
+    parts = [f"{i18n.t(LABEL[s])} {i18n.fmt_num(counts[s])}" for s in STATUSES if s != "dead"]
+    return ", ".join(parts + [
+        i18n.t("só e-mails mortos {n}", n=i18n.fmt_num(counts["só mortos"])),
+        i18n.t("sem e-mail {n}", n=i18n.fmt_num(counts["sem e-mail"])),
+    ])
 
 
 def report(con, summary: dict | None = None) -> None:
     total = con.execute("SELECT COUNT(*) FROM email_status").fetchone()[0]
     by_status = dict(con.execute("SELECT status, COUNT(*) FROM email_status GROUP BY status"))
-    print(f"\nE-MAILS PESSOAIS: {total:,}")
+    print("\n" + i18n.t("E-MAILS PESSOAIS: {total}", total=i18n.fmt_num(total)))
     for status in ("active", "valid", "stale", "dead", "unknown"):
-        print(f"  {LABEL[status]:<8} {by_status.get(status, 0):>7,}")
-    print("  por motivo:")
+        print(f"  {i18n.t(LABEL[status]):<8} {i18n.fmt_num(by_status.get(status, 0)):>7}")
+    print("  " + i18n.t("por motivo:"))
     for rule, n in con.execute("SELECT rule, COUNT(*) FROM email_status GROUP BY rule ORDER BY 2 DESC"):
-        print(f"    {RULES.get(rule, rule)}: {n:,}")
+        rule_lbl = i18n.t(RULES[rule]) if rule in RULES else rule
+        print(f"    {rule_lbl}: {i18n.fmt_num(n)}")
 
-    print("\nERROS DE ENTREGA NA SUA CAIXA (endereços pessoais)")
+    print("\n" + i18n.t("ERROS DE ENTREGA NA SUA CAIXA (endereços pessoais)"))
     if summary:
-        print(f"  avisos de erro lidos: {summary['notices']:,}; endereços pessoais com erro: {summary['bounced']:,}")
+        print("  " + i18n.t(
+            "avisos de erro lidos: {notices}; endereços pessoais com erro: {bounced}",
+            notices=i18n.fmt_num(summary["notices"]),
+            bounced=i18n.fmt_num(summary["bounced"]),
+        ))
     rows = con.execute(
         """
         SELECT strftime('%Y', b.ts, 'unixepoch') AS y, COUNT(DISTINCT b.notice),
@@ -942,39 +971,61 @@ def report(con, summary: dict | None = None) -> None:
         """
     ).fetchall()
     if rows:
-        print(f"  {'ano':<5} {'avisos':>6} {'permanente':>10} {'caixa cheia':>11} {'temporário':>10}")
+        print(f"  {i18n.t('ano'):<5} {i18n.t('avisos'):>6} {i18n.t('permanente'):>10} {i18n.t('caixa cheia'):>11} {i18n.t('temporário'):>10}")
         for year, notices, hard, full, soft in rows:
-            print(f"  {year or '?':<5} {notices:>6,} {hard:>10,} {full:>11,} {soft:>10,}")
+            print(f"  {year or '?':<5} {i18n.fmt_num(notices):>6} {i18n.fmt_num(hard):>10} {i18n.fmt_num(full):>11} {i18n.fmt_num(soft):>10}")
     revived = con.execute(  # a later send can also lift a full mailbox: that is not writing again
         "SELECT COUNT(*) FROM email_status WHERE last_bounce IS NOT NULL AND status != 'dead' AND rule != 'full'"
         " AND last_inbound > last_bounce"
     ).fetchone()[0]
-    print(f"  endereços com erro que voltaram a escrever depois: {revived:,}")
+    print("  " + i18n.t("endereços com erro que voltaram a escrever depois: {n}", n=i18n.fmt_num(revived)))
 
-    print("\nDOMÍNIOS")
+    print("\n" + i18n.t("DOMÍNIOS"))
     dns_rows = {d: r for d, *r in con.execute("SELECT domain, has_mx, has_a, null_mx, rcode FROM domain_dns")}
     domains = {ascii_domain(e.rsplit("@", 1)[1]) for (e,) in con.execute("SELECT email FROM email_status")}
     state = Counter("invalid" if d is None else domain_state(dns_rows.get(d)) for d in domains)
-    print(f"  distintos: {len(domains):,}; recebem e-mail: {state['ok']:,}; não existem mais: {state['gone']:,}; "
-          f"existem mas sem servidor de e-mail (sem MX nem A): {state['no_mx']:,}; "
-          f"inválidos: {state['invalid']:,}; DNS sem resposta ou não consultado: {state['unknown']:,}")
+    print("  " + i18n.t(
+        "distintos: {domains}; recebem e-mail: {ok}; não existem mais: {gone}; "
+        "existem mas sem servidor de e-mail (sem MX nem A): {no_mx}; "
+        "inválidos: {invalid}; DNS sem resposta ou não consultado: {unknown}",
+        domains=i18n.fmt_num(len(domains)),
+        ok=i18n.fmt_num(state["ok"]),
+        gone=i18n.fmt_num(state["gone"]),
+        no_mx=i18n.fmt_num(state["no_mx"]),
+        invalid=i18n.fmt_num(state["invalid"]),
+        unknown=i18n.fmt_num(state["unknown"]),
+    ))
     if summary:
         if summary.get("dns"):
-            print(f"  consultados agora: {summary['dns_asked']:,} (os demais vêm do cache de {DNS_MAX_AGE_DAYS} dias)")
+            print("  " + i18n.t(
+                "consultados agora: {asked} (os demais vêm do cache de {days} dias)",
+                asked=i18n.fmt_num(summary["dns_asked"]),
+                days=DNS_MAX_AGE_DAYS,
+            ))
         else:
-            print("  DNS não consultado agora: só as respostas já guardadas (veja `contacts emails --dns`)")
-        print(f"  provedores que apagam contas paradas: {summary['purging_known']:,} domínio(s) pela política "
-              f"conhecida (Microsoft, Yahoo, AOL), {summary['purging_evidence']:,} pelas evidências na sua caixa")
-        print(f"    nesses provedores conhecidos, {summary['known_failed']:,} de {summary['known_tested']:,} "
-              f"endereços que você escreveu após um ano de silêncio voltaram com erro")
+            print("  " + i18n.t("DNS não consultado agora: só as respostas já guardadas (veja `contacts emails --dns`)"))
+        print("  " + i18n.t(
+            "provedores que apagam contas paradas: {known} domínio(s) pela política "
+            "conhecida (Microsoft, Yahoo, AOL), {evidence} pelas evidências na sua caixa",
+            known=i18n.fmt_num(summary["purging_known"]),
+            evidence=i18n.fmt_num(summary["purging_evidence"]),
+        ))
+        print("    " + i18n.t(
+            "nesses provedores conhecidos, {failed} de {tested} "
+            "endereços que você escreveu após um ano de silêncio voltaram com erro",
+            failed=i18n.fmt_num(summary["known_failed"]),
+            tested=i18n.fmt_num(summary["known_tested"]),
+        ))
 
     if _has(con, "closeness") and _has(con, "people"):
         ranked = [p for (p,) in con.execute("SELECT person_id FROM closeness")]
         top = [p for (p,) in con.execute(
             "SELECT person_id FROM closeness ORDER BY MAX(today, peak * 0.6) DESC LIMIT 300")]
-        print("\nMELHOR E-MAIL DE CADA PESSOA")
-        print(f"  no ranking de proximidade ({len(ranked):,}): {_people_line(con, ranked)}")
-        print(f"  as 300 mais próximas, hoje ou no auge: {_people_line(con, top)}")
+        print("\n" + i18n.t("MELHOR E-MAIL DE CADA PESSOA"))
+        print("  " + i18n.t("no ranking de proximidade ({n}): {line}",
+                            n=i18n.fmt_num(len(ranked)), line=_people_line(con, ranked)))
+        print("  " + i18n.t("as 300 mais próximas, hoje ou no auge: {line}",
+                            line=_people_line(con, top)))
 
 
 def register(sub) -> list[str]:
@@ -993,5 +1044,5 @@ def run(args) -> None:
     started = time.monotonic()
     summary = refresh(con, dns=bool(getattr(args, "dns", False)))
     report(con, summary)
-    print(f"\nPronto em {time.monotonic() - started:.0f}s.")
+    print("\n" + i18n.t("Pronto em {secs}s.", secs=f"{time.monotonic() - started:.0f}"))
     con.close()

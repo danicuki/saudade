@@ -889,3 +889,93 @@ def test_a_background_thread_keeps_the_language_of_its_start():
         time.sleep(0.02)
     assert seen["lang"] == "en" and job["detail"] == "rebuilding people…" and job["result"]["message"] == "done"
     assert i18n.current() == "pt"
+
+
+# ---------------------------------------------------------------- terminal output (T2 AST)
+
+_TERMINAL_CALLS = {"print", "SystemExit"}
+_TERMINAL_TRANSLATORS = {
+    "t", "tx", "tn", "render", "label", "fmt_num", "fmt_pct", "fmt_date",
+    "fmt_month", "fmt_ago", "join", "display_argv",
+}
+_TERMINAL_LOOKUP_METHODS = {
+    "get", "pop", "setdefault", "replace", "split", "rsplit", "strip",
+    "lstrip", "rstrip", "removeprefix", "removesuffix", "strftime",
+}
+# Universal units, program/log tags, and shell command templates that are not natural-language prose.
+_NON_PROSE = re.compile(
+    r"^[\s\d\W]*(?:GB|MB|KB|min|ms|s|h|MRR|contacts|dns|\[web\])[\s\d\W]*$"
+)
+_SHELL_TEMPLATE = re.compile(r"^\s*(?:scp|python3)\s+")
+# Handled in the separate `resolve` workstream.
+_TERMINAL_SKIP = {"resolve.py", "resolve_calib.py"}
+
+
+def _any_call_name(func) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _untranslated_prose(node) -> list[str]:
+    """String literals inside a print/SystemExit argument that carry prose outside t()/tn()/tx()."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        s = node.value
+        return [s] if any(c.isalpha() for c in s) and not _NON_PROSE.match(s) else []
+    if isinstance(node, ast.JoinedStr):
+        first = node.values[0] if node.values else None
+        if isinstance(first, ast.Constant) and isinstance(first.value, str) and _SHELL_TEMPLATE.match(first.value):
+            return []
+        return [lit for v in node.values for lit in _untranslated_prose(v)]
+    if isinstance(node, ast.FormattedValue):
+        return _untranslated_prose(node.value)   # skip format_spec (e.g. ":>10", ":.2f")
+    if isinstance(node, ast.Subscript):
+        return []   # row["key"]: subscript keys are lookups, not printed prose
+    if isinstance(node, ast.Call):
+        fn = _any_call_name(node.func)
+        if fn in _TERMINAL_TRANSLATORS:
+            return []
+        if fn in _TERMINAL_LOOKUP_METHODS and isinstance(node.func, ast.Attribute):
+            return _untranslated_prose(node.func.value)
+        if fn == "join" and isinstance(node.func, ast.Attribute):
+            return _untranslated_prose(node.func.value) + [lit for a in node.args for lit in _untranslated_prose(a)]
+        return []
+    return [lit for child in ast.iter_child_nodes(node) for lit in _untranslated_prose(child)]
+
+
+def untranslated_terminal_calls_in(text: str, name: str) -> list[str]:
+    """Lines in one Python module where print() or SystemExit() prints literal text outside t()."""
+    found = []
+    for node in ast.walk(ast.parse(text, name)):
+        if isinstance(node, ast.Call) and _any_call_name(node.func) in _TERMINAL_CALLS:
+            lits = [lit for arg in node.args for lit in _untranslated_prose(arg)]
+            if lits:
+                found.append(f"{name}:{node.lineno}: {_any_call_name(node.func)} fora de t(): {lits!r}")
+    return sorted(found)
+
+
+def test_the_terminal_ast_check_catches_untranslated_prints_and_exits():
+    sample = """from contacts.i18n import t, tn
+print(t("Pronto."))
+print(tn(n, "{n} pessoa", "{n} pessoas"))
+print(f"  {row['name']}  ({score:.2f})")
+raise SystemExit(t("Falhou: {err}", err=code))
+print("Esqueci de traduzir")
+print(f"Feitos: {done} itens")
+print("sim" if ok else t("não"))
+raise SystemExit("Erro fixo em texto")
+"""
+    got = untranslated_terminal_calls_in(sample, "sample.py")
+    assert [line.split(":", 2)[1] for line in got] == ["6", "7", "8", "9"]
+
+
+def test_terminal_prints_and_exits_go_through_t():
+    """Every print() and SystemExit() with literal prose passes through t()/tn()/tx()."""
+    problems = []
+    for file in sorted(SRC.rglob("*.py")):
+        if file.name in _TERMINAL_SKIP:
+            continue
+        problems.extend(untranslated_terminal_calls_in(file.read_text(), str(file.relative_to(ROOT))))
+    assert not problems, "\n".join(problems)

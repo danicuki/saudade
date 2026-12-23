@@ -16,7 +16,8 @@ import uuid
 import zipfile
 from collections import Counter, defaultdict
 
-from . import db, markers
+from . import db, i18n, markers
+from .i18n import N_, t
 from .paths import SOURCES
 from .phones import normalize_phone
 from .vcard import parse_vcards
@@ -62,12 +63,15 @@ def import_agenda(con) -> bool | None:
     region = _region()
     files = sorted((SOURCES / "contacts").glob("*.vcf"))
     if not files:
-        print("Agenda: nenhum .vcf em sources/contacts/")
+        print(t("Agenda: nenhum .vcf em sources/contacts/"))
         return None
     if len(files) > 1:
-        print(f"Agenda: aviso: {len(files)} arquivos .vcf em sources/contacts/, lidos juntos. Se um deles é uma "
-              "exportação antiga, remova a exportação antiga: contatos apagados voltariam e números antigos "
-              "virariam fichas à parte.")
+        print(t(
+            "Agenda: aviso: {n} arquivos .vcf em sources/contacts/, lidos juntos. Se um deles é uma "
+            "exportação antiga, remova a exportação antiga: contatos apagados voltariam e números antigos "
+            "virariam fichas à parte.",
+            n=len(files),
+        ))
     db.clear_cards(con, "agenda")
     n_cards = n_phones = n_bad_phones = n_emails = 0
     for path in files:
@@ -94,10 +98,15 @@ def import_agenda(con) -> bool | None:
             )
             n_cards += 1
     _done(con, "agenda")
-    print(
-        f"Agenda: {n_cards:,} contatos de {len(files)} arquivo(s); {n_phones:,} telefones, "
-        f"{n_emails:,} e-mails; {n_bad_phones:,} telefones incompletos (sem DDD/país) ficaram de fora."
-    )
+    print(t(
+        "Agenda: {cards} contatos de {files} arquivo(s); {phones} telefones, "
+        "{emails} e-mails; {bad_phones} telefones incompletos (sem DDD/país) ficaram de fora.",
+        cards=i18n.fmt_num(n_cards),
+        files=len(files),
+        phones=i18n.fmt_num(n_phones),
+        emails=i18n.fmt_num(n_emails),
+        bad_phones=i18n.fmt_num(n_bad_phones),
+    ))
     return True
 
 
@@ -127,7 +136,7 @@ def import_signal(con) -> bool | None:
         key = _signal_key()
         problem = None
         if key is None:
-            problem = "sem chave em sources/signal/key.txt"
+            problem = t("sem chave em sources/signal/key.txt")
         else:
             try:
                 stream = open_backup(folder, key)
@@ -135,12 +144,13 @@ def import_signal(con) -> bool | None:
                 problem = str(exc)
         if problem is not None:
             if desktop is None:
-                print(f"Signal: {problem}; mantendo o que já foi importado")
+                print(t("Signal: {problem}; mantendo o que já foi importado", problem=problem))
                 return None
-            print(f"Signal: {problem}; o que veio do backup fica, e entra só o que é novo no Signal Desktop")
+            print(t("Signal: {problem}; o que veio do backup fica, e entra só o que é novo no Signal Desktop",
+                    problem=problem))
             return _signal_desktop_on_top(con, desktop)
     elif desktop is None:
-        print("Signal: nenhum backup em sources/signal/ (nem do sincronizador)")
+        print(t("Signal: nenhum backup em sources/signal/ (nem do sincronizador)"))
         return None
     # Only now, with everything there opening, replace what was imported before.
     db.clear_chats(con, "signal")
@@ -270,14 +280,29 @@ def import_signal(con) -> bool | None:
     _done(con, "signal")
     n_threads = con.execute("SELECT COUNT(*), SUM(is_group) FROM chat_threads WHERE source = 'signal'").fetchone()
     n_groups = n_threads[1] or 0
-    print(
-        f"Signal: {counts['contatos']:,} contatos ({counts['contatos com telefone']:,} com telefone, "
-        f"{counts['bloqueados']:,} bloqueados, {counts['fora do Signal']:,} que saíram do Signal), "
-        f"{n_threads[0] - n_groups:,} conversas individuais, {n_groups:,} grupos, "
-        f"{counts['suas']:,} mensagens suas e {counts['recebidas']:,} recebidas."
-        + (f" Do Signal Desktop: {counts['desktop']:,} mensagens a mais ({counts['repetidas']:,} já estavam no backup)."
-           if desktop is not None else "")
+    base_msg = t(
+        "Signal: {contacts} contatos ({with_phone} com telefone, "
+        "{blocked} bloqueados, {left} que saíram do Signal), "
+        "{direct} conversas individuais, {groups} grupos, "
+        "{mine} mensagens suas e {received} recebidas.",
+        contacts=i18n.fmt_num(counts["contatos"]),
+        with_phone=i18n.fmt_num(counts["contatos com telefone"]),
+        blocked=i18n.fmt_num(counts["bloqueados"]),
+        left=i18n.fmt_num(counts["fora do Signal"]),
+        direct=i18n.fmt_num(n_threads[0] - n_groups),
+        groups=i18n.fmt_num(n_groups),
+        mine=i18n.fmt_num(counts["suas"]),
+        received=i18n.fmt_num(counts["recebidas"]),
     )
+    if desktop is not None:
+        extra_msg = " " + t(
+            "Do Signal Desktop: {desktop} mensagens a mais ({repeated} já estavam no backup).",
+            desktop=i18n.fmt_num(counts["desktop"]),
+            repeated=i18n.fmt_num(counts["repetidas"]),
+        )
+    else:
+        extra_msg = ""
+    print(base_msg + extra_msg)
     return True
 
 
@@ -322,9 +347,23 @@ def _signal_desktop_on_top(con, path) -> bool:
         rows,
     )
     _done(con, "signal")
-    known = f"; {counts['grupos reconhecidos']:,} grupos de antes reconhecidos" if counts["grupos reconhecidos"] else ""
-    print(f"Signal: do Signal Desktop, {counts['desktop']:,} mensagens novas e {counts['contatos']:,} contatos novos "
-          f"({counts['repetidas']:,} mensagens já estavam aqui{known}).")
+    if counts["grupos reconhecidos"]:
+        print(t(
+            "Signal: do Signal Desktop, {desktop} mensagens novas e {contacts} contatos novos "
+            "({repeated} mensagens já estavam aqui; {known} grupos de antes reconhecidos).",
+            desktop=i18n.fmt_num(counts["desktop"]),
+            contacts=i18n.fmt_num(counts["contatos"]),
+            repeated=i18n.fmt_num(counts["repetidas"]),
+            known=i18n.fmt_num(counts["grupos reconhecidos"]),
+        ))
+    else:
+        print(t(
+            "Signal: do Signal Desktop, {desktop} mensagens novas e {contacts} contatos novos "
+            "({repeated} mensagens já estavam aqui).",
+            desktop=i18n.fmt_num(counts["desktop"]),
+            contacts=i18n.fmt_num(counts["contatos"]),
+            repeated=i18n.fmt_num(counts["repetidas"]),
+        ))
     return True
 
 
@@ -520,7 +559,7 @@ def import_whatsapp(con) -> bool | None:
 
     folders = whatsapp_folders()
     if not folders:
-        print("WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)")
+        print(t("WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)"))
         return None
     srcs = [(f, sqlite3.connect(f"file:{f / 'ChatStorage.sqlite'}?mode=ro", uri=True)) for f in folders]
     db.clear_chats(con, "whatsapp")
@@ -701,15 +740,33 @@ def import_whatsapp(con) -> bool | None:
     for _folder, src in srcs:
         src.close()
     n_groups = con.execute("SELECT COUNT(*) FROM chat_threads WHERE source = 'whatsapp' AND is_group = 1").fetchone()[0]
-    print(
-        f"WhatsApp: {n_cards:,} contatos ({len(book):,} com nome na agenda), "
-        f"{len(thread_of) - n_groups:,} conversas individuais, {n_groups:,} grupos, "
-        f"{counts['suas']:,} mensagens suas e {counts['recebidas']:,} recebidas, {counts['ligações']:,} ligações."
-        + (f" {len(folders)} cópias lidas; {counts['repetidas']:,} mensagens estavam nas duas." if len(folders) > 1 else "")
+    wa_msg = t(
+        "WhatsApp: {cards} contatos ({in_book} com nome na agenda), "
+        "{direct} conversas individuais, {groups} grupos, "
+        "{mine} mensagens suas e {received} recebidas, {calls} ligações.",
+        cards=i18n.fmt_num(n_cards),
+        in_book=i18n.fmt_num(len(book)),
+        direct=i18n.fmt_num(len(thread_of) - n_groups),
+        groups=i18n.fmt_num(n_groups),
+        mine=i18n.fmt_num(counts["suas"]),
+        received=i18n.fmt_num(counts["recebidas"]),
+        calls=i18n.fmt_num(counts["ligações"]),
     )
+    if len(folders) > 1:
+        wa_msg += " " + t(
+            "{copies} cópias lidas; {repeated} mensagens estavam nas duas.",
+            copies=len(folders),
+            repeated=i18n.fmt_num(counts["repetidas"]),
+        )
+    print(wa_msg)
     if blocks is not None:
-        print(f"WhatsApp: {sum(blocks.values()):,} números bloqueados; {blocks['ligados']:,} ligados a alguém "
-              f"conhecido, {blocks['sem ligação']:,} sem ficha em nenhuma fonte ficaram de fora.")
+        print(t(
+            "WhatsApp: {total} números bloqueados; {linked} ligados a alguém "
+            "conhecido, {unlinked} sem ficha em nenhuma fonte ficaram de fora.",
+            total=i18n.fmt_num(sum(blocks.values())),
+            linked=i18n.fmt_num(blocks["ligados"]),
+            unlinked=i18n.fmt_num(blocks["sem ligação"]),
+        ))
     return True
 
 
@@ -749,17 +806,18 @@ def import_linkedin(con) -> bool | None:
     recent = SOURCES / "linkedin" / "recentes"
     has_recent = any((recent / name).is_file() for name in ("connections.jsonl", "messages.jsonl"))
     if not files and not has_recent:
-        print("LinkedIn: nenhum zip em sources/linkedin/")
+        print(t("LinkedIn: nenhum zip em sources/linkedin/"))
         return None
     z, label = None, "recentes"
     if files:
         newest = files[-1]
         if len(files) > 1:  # export names hold no personal data
-            print(f"LinkedIn: {len(files)} zips em sources/linkedin/; lido só o mais recente, {newest.name}.")
+            print(t("LinkedIn: {n} zips em sources/linkedin/; lido só o mais recente, {name}.",
+                    n=len(files), name=newest.name))
         try:
             z = zipfile.ZipFile(newest)
         except (zipfile.BadZipFile, OSError):
-            print("LinkedIn: o zip não abre (download incompleto?); mantendo o que já foi importado")
+            print(t("LinkedIn: o zip não abre (download incompleto?); mantendo o que já foi importado"))
             return None
         label = newest.name
     db.clear_chats(con, "linkedin")
@@ -842,10 +900,25 @@ def import_linkedin(con) -> bool | None:
     mine = sum(r[3] for r in rows)
     n_threads, n_groups = con.execute(
         "SELECT COUNT(*), COALESCE(SUM(is_group), 0) FROM chat_threads WHERE source = 'linkedin'").fetchone()
-    print(f"LinkedIn: {n_connections:,} conexões ({n_email:,} com e-mail), {n_threads - n_groups:,} conversas "
-          f"individuais, {n_groups:,} em grupo, {mine:,} mensagens suas e {len(rows) - mine:,} recebidas."
-          + (f" Das visitas de todo dia: {recent_counts['conexões']:,} conexões e {recent_counts['mensagens']:,} "
-             f"mensagens a mais ({recent_counts['repetidas']:,} já estavam no export)." if recent_counts else ""))
+    li_msg = t(
+        "LinkedIn: {connections} conexões ({with_email} com e-mail), {direct} conversas "
+        "individuais, {groups} em grupo, {mine} mensagens suas e {received} recebidas.",
+        connections=i18n.fmt_num(n_connections),
+        with_email=i18n.fmt_num(n_email),
+        direct=i18n.fmt_num(n_threads - n_groups),
+        groups=i18n.fmt_num(n_groups),
+        mine=i18n.fmt_num(mine),
+        received=i18n.fmt_num(len(rows) - mine),
+    )
+    if recent_counts:
+        li_msg += " " + t(
+            "Das visitas de todo dia: {connections} conexões e {messages} "
+            "mensagens a mais ({repeated} já estavam no export).",
+            connections=i18n.fmt_num(recent_counts["conexões"]),
+            messages=i18n.fmt_num(recent_counts["mensagens"]),
+            repeated=i18n.fmt_num(recent_counts["repetidas"]),
+        )
+    print(li_msg)
     return True
 
 
@@ -954,10 +1027,10 @@ def import_telegram(con) -> bool | None:
     try:
         data = _telegram_result(SOURCES / "telegram")
     except (OSError, ValueError, zipfile.BadZipFile):
-        print("Telegram: o export não abre (download incompleto?); mantendo o que já foi importado")
+        print(t("Telegram: o export não abre (download incompleto?); mantendo o que já foi importado"))
         return None
     if data is None:
-        print("Telegram: nenhum result.json (nem zip com ele) em sources/telegram/")
+        print(t("Telegram: nenhum result.json (nem zip com ele) em sources/telegram/"))
         return None
     db.clear_chats(con, "telegram")
     db.clear_cards(con, "telegram")
@@ -1036,15 +1109,23 @@ def import_telegram(con) -> bool | None:
         rows,
     )
     _done(con, "telegram")
-    print(f"Telegram: {n_contacts:,} contatos com telefone, {counts['conversas']:,} conversas individuais "
-          f"({counts['com telefone']:,} ligadas a um telefone pelo nome), {counts['suas']:,} mensagens suas, "
-          f"{counts['recebidas']:,} recebidas e {counts['ligações']:,} ligações.")
+    print(t(
+        "Telegram: {contacts} contatos com telefone, {direct} conversas individuais "
+        "({with_phone} ligadas a um telefone pelo nome), {mine} mensagens suas, "
+        "{received} recebidas e {calls} ligações.",
+        contacts=i18n.fmt_num(n_contacts),
+        direct=i18n.fmt_num(counts["conversas"]),
+        with_phone=i18n.fmt_num(counts["com telefone"]),
+        mine=i18n.fmt_num(counts["suas"]),
+        received=i18n.fmt_num(counts["recebidas"]),
+        calls=i18n.fmt_num(counts["ligações"]),
+    ))
     if counts["recebidas"] and not counts["suas"]:
-        print("Telegram: aviso: nenhuma mensagem foi reconhecida como sua; o formato do export mudou?")
+        print(t("Telegram: aviso: nenhuma mensagem foi reconhecida como sua; o formato do export mudou?"))
     return True
 
 
-SOURCE_NAMES = {"agenda": "Agenda", "signal": "Signal", "whatsapp": "WhatsApp", "linkedin": "LinkedIn",
+SOURCE_NAMES = {"agenda": N_("Agenda"), "signal": "Signal", "whatsapp": "WhatsApp", "linkedin": "LinkedIn",
                 "telegram": "Telegram", "facebook": "Facebook", "twitter": "Twitter", "icq": "ICQ"}
 
 
@@ -1065,11 +1146,14 @@ def import_all() -> None:
         except Exception as exc:
             con.rollback()  # whatever it had started: its previous rows stay
             # the error type only: a parse error's message can quote names or text from the export
-            print(f"{SOURCE_NAMES[origin]}: falhou ({type(exc).__name__}); mantendo o que já foi importado")
+            source_label = t(SOURCE_NAMES[origin]) if origin == "agenda" else SOURCE_NAMES[origin]
+            print(t("{source}: falhou ({error}); mantendo o que já foi importado",
+                    source=source_label, error=type(exc).__name__))
             failed.append(origin)
     from .photos import import_photos
 
     import_photos(con, SOURCES)  # people's photos, from the sources just read
     con.close()
     if failed:
-        raise SystemExit(f"Importação: {len(failed)} fonte(s) falharam: {', '.join(failed)}")
+        raise SystemExit(t("Importação: {n} fonte(s) falharam: {sources}",
+                           n=len(failed), sources=", ".join(failed)))

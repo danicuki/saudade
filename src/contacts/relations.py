@@ -52,7 +52,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
-from . import closeness, db, kinds, lexicon, roles_estimate, tags
+from . import closeness, db, i18n, kinds, lexicon, roles_estimate, tags
 from .identity import norm_name
 from .roles_estimate import COMPANY_NOISE, domain_key, org_tokens, owner_surnames
 
@@ -1968,7 +1968,7 @@ def ask_model(con=None, limit: int = 40, model: str = MODEL, ask=None, quiet: bo
     `ask(model, state, question, num_ctx, system=...)`, evaluate.noul by default (a stub in
     tests). -> counts."""
     if "cloud" in model.lower():
-        raise SystemExit(f"Modelo '{model}' roda fora desta máquina; recusado.")
+        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     if ask is None:
         from .evaluate import noul as ask
     own = con is None
@@ -1997,7 +1997,7 @@ def ask_model(con=None, limit: int = 40, model: str = MODEL, ask=None, quiet: bo
         except Exception as exc:
             failed += 1
             if not quiet and failed <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
             continue
         now = int(time.time())
         why = "o modelo local leu os grupos em comum"
@@ -2016,8 +2016,15 @@ def ask_model(con=None, limit: int = 40, model: str = MODEL, ask=None, quiet: bo
         con.close()
     out = {"asked": done, "skipped": skipped, "failed": failed, "queue": len(queue)}
     if not quiet:
-        print(f"Modelo local ({model}): {done:,} pares perguntados, {skipped:,} já em dia, {failed:,} falhas, "
-              f"de {len(queue):,} pares em dúvida entre pessoas próximas.")
+        print(i18n.t(
+            "Modelo local ({model}): {done} pares perguntados, {skipped} já em dia, {failed} falhas, "
+            "de {queue} pares em dúvida entre pessoas próximas.",
+            model=model,
+            done=i18n.fmt_num(done),
+            skipped=i18n.fmt_num(skipped),
+            failed=i18n.fmt_num(failed),
+            queue=i18n.fmt_num(len(queue)),
+        ))
     return out
 
 
@@ -2092,21 +2099,53 @@ def build(con=None, quiet: bool = False) -> dict:
     return summary
 
 
+_BAND_LABEL = {
+    "provável": i18n.N_("provável"),
+    "talvez": i18n.N_("talvez"),
+    "baixo": i18n.N_("baixo"),
+    "só grupo": i18n.N_("só grupo"),
+}
+
+
+def _rel_label(rel: str) -> str:
+    return i18n.t(LABEL[rel]) if rel in LABEL else rel
+
+
 def print_summary(s: dict) -> None:
-    print(f"Relações entre pessoas: {s['pairs']:,} pares candidatos (só quem aparece junto), {s['rows']:,} linhas; "
-          f"{s['answers']:,} respostas suas usadas para ajustar as regras; {s['seconds']:.0f}s.")
+    print(i18n.t(
+        "Relações entre pessoas: {pairs} pares candidatos (só quem aparece junto), {rows} linhas; "
+        "{answers} respostas suas usadas para ajustar as regras; {secs}s.",
+        pairs=i18n.fmt_num(s["pairs"]),
+        rows=i18n.fmt_num(s["rows"]),
+        answers=i18n.fmt_num(s["answers"]),
+        secs=f"{s['seconds']:.0f}",
+    ))
     if s.get("deduced"):
         d = s["deduced"]
-        print(f"  parentescos deduzidos por lógica: {d['found']:,} (de {d['premises']:,} premissas; "
-              f"{d['conflicts']:,} discordam de uma resposta sua e só aparecem como aviso)")
-    print("  pares por origem: " + ", ".join(f"{k} {n:,}" for k, n in s["generated"].most_common()))
-    print("  relação mais provável de cada par (o que aparece no dossiê):")
+        print("  " + i18n.t(
+            "parentescos deduzidos por lógica: {found} (de {premises} premissas; "
+            "{conflicts} discordam de uma resposta sua e só aparecem como aviso)",
+            found=i18n.fmt_num(d["found"]),
+            premises=i18n.fmt_num(d["premises"]),
+            conflicts=i18n.fmt_num(d["conflicts"]),
+        ))
+    origins = ", ".join(f"{k} {i18n.fmt_num(n)}" for k, n in s["generated"].most_common())
+    print("  " + i18n.t("pares por origem: {origins}", origins=origins))
+    print("  " + i18n.t("relação mais provável de cada par (o que aparece no dossiê):"))
     for rel in sorted({r for r, _ in s["best"]}, key=lambda r: (r not in RELATIONS, r)):
         sure, maybe = s["best"][(rel, "provável")], s["best"][(rel, "talvez")]
         if sure or maybe:
-            print(f"    {LABEL.get(rel, rel):16} provável {sure:6,} · talvez {maybe:6,}")
-    print("  todas as linhas por tipo e faixa: " + "; ".join(
-        f"{LABEL.get(r, r)} {b} {n:,}" for (r, b), n in sorted(s["by"].items(), key=lambda kv: (kv[0][0] not in RELATIONS, kv[0]))))
+            print("    " + i18n.t(
+                "{rel} provável {sure} · talvez {maybe}",
+                rel=f"{_rel_label(rel):16}",
+                sure=f"{i18n.fmt_num(sure):>6}",
+                maybe=f"{i18n.fmt_num(maybe):>6}",
+            ))
+    all_lines = "; ".join(
+        f"{_rel_label(r)} {i18n.t(_BAND_LABEL[b]) if b in _BAND_LABEL else b} {i18n.fmt_num(n)}"
+        for (r, b), n in sorted(s["by"].items(), key=lambda kv: (kv[0][0] not in RELATIONS, kv[0]))
+    )
+    print("  " + i18n.t("todas as linhas por tipo e faixa: {lines}", lines=all_lines))
 
 
 def show(con, n: int = 50) -> None:
@@ -2123,8 +2162,17 @@ def show(con, n: int = 50) -> None:
             items.append((e["band"] != "dono", -e["p"], key, e))
     items.sort(key=lambda x: x[:2])
     for _, _, (a, b), e in items[:n]:
-        tag = "você disse" if e["band"] == "dono" else f"{e['band']}, {100 * e['p']:.0f}%"
-        print(f"{name.get(b) or '?'} é {e['label']} de {name.get(a) or '?'} ({tag}) · {e['reason']}")
+        band_lbl = i18n.t(_BAND_LABEL[e["band"]]) if e["band"] in _BAND_LABEL else e["band"]
+        tag = i18n.t("você disse") if e["band"] == "dono" else f"{band_lbl}, {100 * e['p']:.0f}%"
+        lbl = _rel_label(e["relation"]) if e.get("relation") in LABEL else e["label"]
+        print(i18n.t(
+            "{b} é {label} de {a} ({tag}) · {reason}",
+            b=name.get(b) or "?",
+            label=lbl,
+            a=name.get(a) or "?",
+            tag=tag,
+            reason=e["reason"],
+        ))
 
 
 # --- command line ---------------------------------------------------------------------------------

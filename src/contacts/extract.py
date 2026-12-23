@@ -11,6 +11,7 @@ import time
 import zipfile
 from pathlib import Path
 
+from .i18n import t
 from .paths import MBOX, ROOT, SOURCES, TAKEOUT
 
 CHUNK = 16 * 1024 * 1024
@@ -20,15 +21,15 @@ def find_zip() -> Path:
     """The Takeout zip, in the project folder or in data/takeout/."""
     zips = sorted({*ROOT.glob("*takeout*.zip"), *TAKEOUT.glob("*.zip")})
     if not zips:
-        raise SystemExit(f"Nenhum zip de Takeout encontrado em {ROOT} nem em {TAKEOUT}")
+        raise SystemExit(t("Nenhum zip de Takeout encontrado em {root} nem em {takeout}", root=ROOT, takeout=TAKEOUT))
     if len(zips) > 1:
-        raise SystemExit("Mais de um zip de Takeout encontrado; passe o caminho com --zip")
+        raise SystemExit(t("Mais de um zip de Takeout encontrado; passe o caminho com --zip"))
     return zips[0]
 
 
 def _copy(z: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) -> None:
     if target.exists() and target.stat().st_size == info.file_size:
-        print(f"  já extraído: {target.name}")
+        print("  " + t("já extraído: {name}", name=target.name))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".part")
@@ -43,7 +44,8 @@ def _copy(z: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) -> None:
                 next_report += 1 << 30
     tmp.rename(target)
     secs = time.monotonic() - started
-    print(f"  extraído: {target.name} ({done / 2**30:.2f} GB em {secs:.0f}s)")
+    print("  " + t("extraído: {name} ({gb} GB em {secs}s)",
+                   name=target.name, gb=f"{done / 2**30:.2f}", secs=f"{secs:.0f}"))
 
 
 def _one_mbox(z: zipfile.ZipFile) -> zipfile.ZipInfo:
@@ -51,7 +53,7 @@ def _one_mbox(z: zipfile.ZipFile) -> zipfile.ZipInfo:
     mboxes = [i for i in z.infolist() if i.filename.endswith(".mbox") and not i.filename.startswith("__MACOSX/")
               and not Path(i.filename).name.startswith("._")]
     if len(mboxes) != 1:
-        raise SystemExit(f"Esperava 1 arquivo .mbox no zip, encontrei {len(mboxes)}")
+        raise SystemExit(t("Esperava 1 arquivo .mbox no zip, encontrei {n}", n=len(mboxes)))
     return mboxes[0]
 
 
@@ -62,7 +64,7 @@ def account_zips() -> list[tuple[Path, Path]]:
     for folder in sorted(p for p in SOURCES.glob("gmail-*") if p.is_dir()):
         zips = sorted(folder.glob("*.zip"))
         if len(zips) > 1:
-            raise SystemExit(f"Mais de um zip em {folder}: deixe só o da conta")
+            raise SystemExit(t("Mais de um zip em {folder}: deixe só o da conta", folder=folder))
         if zips:
             out.append((zips[0], TAKEOUT / f"{folder.name}.mbox"))
     return out
@@ -81,11 +83,12 @@ def extract(zip_path: Path | None = None) -> Path:
                     _copy(z, other, TAKEOUT / "settings" / Path(other.filename).name)
             _copy(z, info, MBOX)
     else:
-        print(f"  já extraído: {MBOX.name}")
+        print("  " + t("já extraído: {name}", name=MBOX.name))
     for source, target in account_zips():
         try:
             with zipfile.ZipFile(source) as z:
                 _copy(z, _one_mbox(z), target)
         except zipfile.BadZipFile:
-            raise SystemExit(f"{source.name} não é um zip completo (o download ou a cópia terminou?)") from None
+            raise SystemExit(t("{name} não é um zip completo (o download ou a cópia terminou?)",
+                               name=source.name)) from None
     return MBOX

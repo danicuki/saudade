@@ -35,7 +35,7 @@ import time
 from collections import Counter, defaultdict
 from itertools import combinations
 
-from . import db, lexicon
+from . import db, i18n, lexicon
 from .identity import MINE, norm_name
 
 # A full name on more addresses than this is a generic sender ("Atendimento Loja"),
@@ -190,7 +190,7 @@ def signature_phones(con, min_n: int = 2) -> dict[int, dict[str, int]]:
     if not exists or db.get_meta(con, "signature_phones_version") != "2" or \
             db.get_meta(con, "signature_phones_ingest", "") != stamp:
         if _flags_stale(con):  # who wrote each message (from_me) is another ingest's: wait for identify
-            raise SystemExit(STALE_MAIL)
+            raise SystemExit(i18n.t(STALE_MAIL))
         if not con.in_transaction:  # sqlite3 opens transactions only before DML: DROP would autocommit
             con.execute("BEGIN")
         con.execute("DROP TABLE IF EXISTS signature_phones")  # another ingest, or built from quoted text too
@@ -454,7 +454,7 @@ def _merge_rows(pid: int, nodes: list, edges: list, node_idents) -> list[tuple]:
     return rows
 
 
-STALE_MAIL = "Rode `contacts identify` antes (o e-mail foi reindexado)."
+STALE_MAIL = i18n.N_("Rode `contacts identify` antes (o e-mail foi reindexado).")
 
 
 def _flags_stale(con) -> bool:
@@ -1260,7 +1260,7 @@ def build_people() -> None:
     con = db.connect()
     if mail_is_stale(con):
         con.close()
-        raise SystemExit(STALE_MAIL)
+        raise SystemExit(i18n.t(STALE_MAIL))
     has_cards = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cards'").fetchone())
     # Before the reset: a cache rebuilt here lands with the people, or neither does.
     written = signature_phones(con) if has_cards else {}
@@ -1950,20 +1950,35 @@ def build_people() -> None:
     layers = kinds.summary(con)
     con.close()
     vetoed = dict(groups.vetoed)
-    print(
-        f"Contatos reunidos (pessoas e empresas): {len(people):,} (a partir de {len(universe):,} endereços,"
-        f" {len(admitted):,} admitido(s) só de listas de uma mesma comunidade, e {len(cards):,} contatos da agenda). "
-        f"{n_name_joined:,} junção(ões) por nome completo raro; nomes deixados para `contacts matches`: "
-        f"{dict(left) or 0}; {skipped_names:,} nome(s) com endereços demais não foram fundidos; "
-        f"{n_approx:,} ponte(s) telefone-e-mail por nome aproximado; "
-        f"{n_signature:,} por telefone escrito na assinatura de e-mails; "
-        f"ligações de `contacts matches`: {dict(n_links) or 0}; "
-        f"uniões fracas vetadas (duas contas, dois números, conversas em paralelo, você): {vetoed or 0}; "
-        f"{guard.refused:,} união(ões) recusada(s) por decisão sua"
-        f" ({n_split_cards:,} contato(s) com duas pessoas que você separou, divididos); "
-        f"{n_contested:,} e-mail(s) listado(s) em contatos com nomes diferentes ficaram fora deles; "
-        f"{n_owner_cards:,} contato(s) com um número ou e-mail seu sob outro nome deixaram de levá-lo."
-    )
+    print(i18n.t(
+        "Contatos reunidos (pessoas e empresas): {people} (a partir de {addresses} endereços,"
+        " {admitted} admitido(s) só de listas de uma mesma comunidade, e {cards} contatos da agenda). "
+        "{name_joined} junção(ões) por nome completo raro; nomes deixados para `contacts matches`: "
+        "{left}; {skipped_names} nome(s) com endereços demais não foram fundidos; "
+        "{approx} ponte(s) telefone-e-mail por nome aproximado; "
+        "{signature} por telefone escrito na assinatura de e-mails; "
+        "ligações de `contacts matches`: {links}; "
+        "uniões fracas vetadas (duas contas, dois números, conversas em paralelo, você): {vetoed}; "
+        "{refused} união(ões) recusada(s) por decisão sua"
+        " ({split_cards} contato(s) com duas pessoas que você separou, divididos); "
+        "{contested} e-mail(s) listado(s) em contatos com nomes diferentes ficaram fora deles; "
+        "{owner_cards} contato(s) com um número ou e-mail seu sob outro nome deixaram de levá-lo.",
+        people=i18n.fmt_num(len(people)),
+        addresses=i18n.fmt_num(len(universe)),
+        admitted=i18n.fmt_num(len(admitted)),
+        cards=i18n.fmt_num(len(cards)),
+        name_joined=i18n.fmt_num(n_name_joined),
+        left=dict(left) or 0,
+        skipped_names=i18n.fmt_num(skipped_names),
+        approx=i18n.fmt_num(n_approx),
+        signature=i18n.fmt_num(n_signature),
+        links=dict(n_links) or 0,
+        vetoed=vetoed or 0,
+        refused=i18n.fmt_num(guard.refused),
+        split_cards=i18n.fmt_num(n_split_cards),
+        contested=i18n.fmt_num(n_contested),
+        owner_cards=i18n.fmt_num(n_owner_cards),
+    ))
     print(layers)
 
 
@@ -2008,7 +2023,7 @@ def print_top(limit: int = 50, by: str = "today") -> None:
         """,
         (limit,),
     ).fetchall()
-    print(f"{'#':>3}  {'hoje':>4}  {'auge':>4}  {'período do auge':<15}  {'último':<10}  nome  [o que você disse]  <contatos>")
+    print(f"{'#':>3}  {i18n.t('hoje'):>4}  {i18n.t('auge'):>4}  {i18n.t('período do auge'):<15}  {i18n.t('último'):<10}  {i18n.t('nome')}  [{i18n.t('o que você disse')}]  <{i18n.t('contatos')}>")
     for rank, (pid, name, today, peak, peak_from, peak_to, last_day) in enumerate(rows, start=1):
         idents = con.execute(
             "SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
@@ -2016,8 +2031,10 @@ def print_top(limit: int = 50, by: str = "today") -> None:
             (pid,),
         ).fetchall()
         told = tags.owner_said(con, pid)
-        yours = ", ".join(("ex-" if when == "passado" else "") + tags.ROLE_LABEL.get(tag, tag.replace("_", " "))
-                          for tag, when in (told or {}).get("roles", {}).items())
+        yours = ", ".join(
+            i18n.t("ex-{role}", role=tags.role_label(tag)) if when == "passado" else tags.role_label(tag)
+            for tag, when in (told or {}).get("roles", {}).items()
+        )
         print(f"{rank:>3}  {today:>4.0f}  {peak:>4.0f}  {peak_from}/{peak_to[:4]:<7}  {last_day:<10}  "
-              f"{name or '(sem nome)'}  [{yours or '?'}]  <{', '.join(v for (v,) in idents)}>")
+              f"{name or i18n.t('(sem nome)')}  [{yours or '?'}]  <{', '.join(v for (v,) in idents)}>")
     con.close()

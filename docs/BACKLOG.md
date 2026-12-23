@@ -75,8 +75,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
 
 ### Wave 4
 
-- **T2, terminal output**, module by module (wrap remaining `print` and `SystemExit` strings
-  in `t()`).
 - **D3, non-English app exports:** `sources.py` and `sources_facebook.py` (requires real
   format samples per language).
 - **Complete `it` and `es` UI catalogs.**

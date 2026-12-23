@@ -41,7 +41,7 @@ from datetime import date, datetime, timezone
 
 import numpy as np
 
-from . import db, kinds, lexicon, settings, tags
+from . import db, i18n, kinds, lexicon, settings, tags
 from .evaluate import EVIDENCE_QUESTIONS
 from .identity import norm_name
 
@@ -515,7 +515,6 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
     ensure_schema(con)
     now = now or int(time.time())
     started = time.monotonic()
-    say = (lambda *a, **k: None) if quiet else (lambda *a, **k: print(*a, **k, flush=True))
 
     found, flags = rules(con, now=now)
     uid = dict(con.execute(f"SELECT p.id, p.uid FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"))
@@ -581,21 +580,40 @@ def build(con=None, now: int | None = None, quiet: bool = False) -> dict:
     if own:
         con.close()
 
-    say(f"Rótulos para treinar: {summary['labels']['dono']:,} pessoas com a sua palavra (peso {OWNER_WEIGHT:g}), "
-        f"{summary['labels']['modelo']:,} com o modelo local.")
-    say("Regras: " + ", ".join(f"{k} → {n:,}" for k, n in sorted(summary["rules"].items())) + ".")
-    say(f"Classificador ({summary['predicted']:,} pessoas com conversa), validação cruzada:")
-    for tag, m in metrics.items():
-        if m.get("skipped"):
-            say(f"  {tag:10} poucos exemplos ({m['pos']} sim, {m['neg']} não): sem classificador")
-        else:
-            say(f"  {tag:10} {m['pos']:4} sim / {m['neg']:4} não ({m['owner']} seus) · AUC {m['auc']:.2f} · "
-                f"precisão média {m['ap']:.2f} (acaso {m['base']:.2f}) · Brier {m['brier']:.3f}"
-                + (" · fraco: só dúvidas, nada mostrado" if m.get("capped") else ""))
-    say("Estimativas mostradas (p ≥ 0,7, só para quem você e o modelo ainda não viram): "
-        + (", ".join(f"{t} {n:,}" for t, n in sorted(summary["shown"].items(), key=lambda kv: -kv[1])) or "nenhuma") + ".")
-    say(f"Para o modelo local (contacts tag --incertos N): {summary['needs_llm']:,} pessoas em dúvida. "
-        f"{(time.monotonic() - started):.0f}s.")
+    if not quiet:
+        print(i18n.t(
+            "Rótulos para treinar: {owner} pessoas com a sua palavra (peso {weight}), {model} com o modelo local.",
+            owner=i18n.fmt_num(summary["labels"]["dono"]),
+            weight=f"{OWNER_WEIGHT:g}",
+            model=i18n.fmt_num(summary["labels"]["modelo"]),
+        ), flush=True)
+        rules_str = ", ".join(f"{k} → {i18n.fmt_num(n)}" for k, n in sorted(summary["rules"].items()))
+        print(i18n.t("Regras: {rules}.", rules=rules_str), flush=True)
+        print(i18n.t("Classificador ({n} pessoas com conversa), validação cruzada:",
+                     n=i18n.fmt_num(summary["predicted"])), flush=True)
+        for tag, m in metrics.items():
+            if m.get("skipped"):
+                print("  " + i18n.t("{tag} poucos exemplos ({pos} sim, {neg} não): sem classificador",
+                                    tag=f"{tag:10}", pos=m["pos"], neg=m["neg"]), flush=True)
+            elif m.get("capped"):
+                print("  " + i18n.t(
+                    "{tag} {pos} sim / {neg} não ({owner} seus) · AUC {auc} · precisão média {ap} (acaso {base}) · Brier {brier} · fraco: só dúvidas, nada mostrado",
+                    tag=f"{tag:10}", pos=f"{m['pos']:4}", neg=f"{m['neg']:4}", owner=m["owner"],
+                    auc=f"{m['auc']:.2f}", ap=f"{m['ap']:.2f}", base=f"{m['base']:.2f}", brier=f"{m['brier']:.3f}",
+                ), flush=True)
+            else:
+                print("  " + i18n.t(
+                    "{tag} {pos} sim / {neg} não ({owner} seus) · AUC {auc} · precisão média {ap} (acaso {base}) · Brier {brier}",
+                    tag=f"{tag:10}", pos=f"{m['pos']:4}", neg=f"{m['neg']:4}", owner=m["owner"],
+                    auc=f"{m['auc']:.2f}", ap=f"{m['ap']:.2f}", base=f"{m['base']:.2f}", brier=f"{m['brier']:.3f}",
+                ), flush=True)
+        shown_str = (", ".join(f"{role_tag} {i18n.fmt_num(n)}"
+                               for role_tag, n in sorted(summary["shown"].items(), key=lambda kv: -kv[1]))
+                     or i18n.t("nenhuma"))
+        print(i18n.t("Estimativas mostradas (p ≥ 0,7, só para quem você e o modelo ainda não viram): {shown}.",
+                     shown=shown_str), flush=True)
+        print(i18n.t("Para o modelo local (contacts tag --incertos N): {n} pessoas em dúvida. {sec}s.",
+                     n=i18n.fmt_num(summary["needs_llm"]), sec=f"{(time.monotonic() - started):.0f}"), flush=True)
     return summary
 
 
@@ -644,8 +662,10 @@ def register(sub) -> list[str]:
 def run(args) -> None:
     if args.incertos:
         con = db.connect()
-        print(f"{len(needs_llm(con)):,} pessoas com 5+ dias de conversa e papel estimado em dúvida, "
-              "sem a sua palavra nem o modelo local.")
+        print(i18n.t(
+            "{n} pessoas com 5+ dias de conversa e papel estimado em dúvida, sem a sua palavra nem o modelo local.",
+            n=i18n.fmt_num(len(needs_llm(con))),
+        ))
         con.close()
         return
     build()
