@@ -117,8 +117,9 @@ wave 3.
   open write transaction, and reproduce in a test.
 - **Re-importing email rebuilds everything:** on a large archive the full chain takes many
   hours, spent mostly on role classification and the four passes of `people` (including
-  rebuilding `interactions`, which takes seconds when nothing changed). Roles and stories
-  should reuse existing results for people whose underlying evidence did not change.
+  rebuilding `interactions`, which takes seconds when nothing changed). Roles should reuse
+  existing results for people whose underlying evidence did not change (stories now reuse
+  content-addressed `story_notes` blocks across merges/rebuilds and skip routine daily messages).
 
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)
 
