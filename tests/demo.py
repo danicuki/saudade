@@ -1189,6 +1189,201 @@ def _write_demo_photos(con, photos_mod, now: int) -> None:
     photos_mod._prune_orphans(dest, {r[2] for r in rows})
 
 
+def _write_demo_news(con, live_ts: int) -> dict[tuple[str, str], int]:
+    """Simulate a fresh incremental delivery on top of the baseline demo archive so `#/novidades`
+    always has both kinds of new people (first conversation vs imported contact), moved
+    conversations across single and multiple channels, long-silence resumptions, and active
+    groups. Returns `{(kind, value): first_seen}` for the newly arrived identities."""
+    from contacts import db
+
+    owner_name, owner_emails = OWNERS[HOME]
+    me_email = owner_emails[0]
+    addr_cache: dict[str, int] = dict(con.execute("SELECT email, id FROM addresses"))
+
+    def addr_id(email: str) -> int:
+        if email not in addr_cache:
+            cur = con.execute("INSERT OR IGNORE INTO addresses(email, domain) VALUES (?, ?)",
+                              (email, email.split("@")[1]))
+            addr_cache[email] = cur.lastrowid or con.execute(
+                "SELECT id FROM addresses WHERE email = ?", (email,),
+            ).fetchone()[0]
+        return addr_cache[email]
+
+    me_aid = addr_id(me_email)
+    next_mid = (con.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]) + 1
+    lines = CHAT[HOME]
+    bodies = BODY[HOME]
+    subjects = SUBJECTS[HOME]
+
+    def add_mail_exchange(email: str, name: str, base_ts: int, count: int, thr_tag: str) -> None:
+        nonlocal next_mid
+        aid = addr_id(email)
+        subj_base = subjects[count % len(subjects)]
+        for k in range(count):
+            mine = (k % 2 == 1)
+            mid = next_mid
+            next_mid += 1
+            ts = base_ts + k * 3600
+            subj = ("Re: " if k else "") + subj_base
+            body = bodies[(count + k) % len(bodies)]
+            con.execute(
+                "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, internal_ts, subject,"
+                " body, body_new, body_kind, n_att, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'plain', 0, 420)",
+                (mid, f"g{mid}", thr_tag, f"<{mid}@demo.example>", ts, ts, subj, body, body),
+            )
+            if mine:
+                con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', ?)", (mid, me_aid, owner_name))
+                con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', ?)", (mid, aid, name))
+                con.execute("INSERT INTO message_labels VALUES (?, 'Sent')", (mid,))
+            else:
+                con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', ?)", (mid, aid, name))
+                con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', ?)", (mid, me_aid, owner_name))
+                con.execute("INSERT INTO message_labels VALUES (?, 'Inbox')", (mid,))
+
+    arrivals: dict[tuple[str, str], int] = {}
+
+    # 1. Two brand-new people whose very first conversation happened in the last few days.
+    p1_name, p1_first, p1_phone = (
+        ("Clara Monteiro", "Clara", "+5511998760301") if HOME == "pt"
+        else ("Clara Bennett", "Clara", "+447700900301")
+    )
+    p1_ts = live_ts - 2 * 86400
+    p1_iid = db.identity_id(con, "phone", p1_phone)
+    db.add_card(con, "whatsapp", "ChatStorage.sqlite", [("phone", p1_phone, "cell", p1_phone)],
+                name=p1_name, nickname=p1_first)
+    t1 = con.execute(
+        "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 'wa-news-clara', NULL, 0)"
+    ).lastrowid
+    con.execute("INSERT INTO chat_members VALUES (?, ?)", (t1, p1_iid))
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, 'text', ?, 0, 0)",
+        [(t1, p1_ts + k * 900, None if k % 2 else p1_iid, k % 2, lines[k % len(lines)]) for k in range(7)],
+    )
+    arrivals[("phone", p1_phone)] = p1_ts
+
+    p2_name, p2_email = (
+        ("Tomás Silveira", "tomas.silveira@caixa.example") if HOME == "pt"
+        else ("Thomas Fletcher", "thomas.fletcher@mail.example")
+    )
+    p2_ts = live_ts - 3 * 86400
+    add_mail_exchange(p2_email, p2_name, p2_ts, 4, "th-news-tomas")
+    arrivals[("email", p2_email)] = p2_ts
+
+    # 2. Two brand-new imported contacts (LinkedIn connection & address book), no recent chats.
+    p3_name, p3_slug, p3_email, p3_org, p3_title = (
+        ("Marina Vasconcelos", "marina-vasconcelos-demo", "marina.vasconcelos@instituto.example",
+         "Instituto Exemplo", "Pesquisadora")
+        if HOME == "pt"
+        else ("Marina Crawford", "marina-crawford-demo", "marina.crawford@institute.example",
+              "Example Institute", "Researcher")
+    )
+    p3_ts = live_ts - 2 * 86400 + 3600
+    db.add_card(
+        con, "linkedin", "Connections.csv",
+        [("linkedin", p3_slug, "", ""), ("email", p3_email, "linkedin", p3_email)],
+        name=p3_name, org=p3_org, title=p3_title,
+    )
+    arrivals[("linkedin", p3_slug)] = p3_ts
+    arrivals[("email", p3_email)] = p3_ts
+
+    p4_name, p4_first, p4_last, p4_phone, p4_email = (
+        ("Eduardo Queiroz", "Eduardo", "Queiroz", "+5521998760304", "eduardo.queiroz@correio.example")
+        if HOME == "pt"
+        else ("Edward Hughes", "Edward", "Hughes", "+447700900304", "edward.hughes@inbox.example")
+    )
+    p4_ts = live_ts - 86400
+    db.add_card(
+        con, "agenda", "contatos.vcf" if HOME == "pt" else EN["vcf"],
+        [("phone", p4_phone, "cell", p4_phone), ("email", p4_email, "", p4_email)],
+        name=p4_name, given=p4_first, family=p4_last, categories="[]",
+    )
+    arrivals[("phone", p4_phone)] = p4_ts
+    arrivals[("email", p4_email)] = p4_ts
+
+    # 3. Recent messages on 3 close existing people (first one across both WhatsApp and Email).
+    top_existing = con.execute(
+        "SELECT p.id, p.name,"
+        " (SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        "  WHERE pi.person_id = p.id AND i.kind = 'email' ORDER BY i.id LIMIT 1) AS email,"
+        " (SELECT t.id FROM chat_threads t JOIN chat_members cm ON cm.thread_id = t.id"
+        "  JOIN person_identities pi ON pi.identity_id = cm.identity_id"
+        "  WHERE pi.person_id = p.id AND t.is_group = 0 AND t.source IN ('whatsapp', 'signal')"
+        "  ORDER BY t.source != 'whatsapp', t.id LIMIT 1) AS tid"
+        " FROM people p JOIN closeness c ON c.person_id = p.id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa'"
+        " ORDER BY MAX(c.today, c.peak * 0.6) DESC, p.id LIMIT 6"
+    ).fetchall()
+    used_pids: set[int] = set()
+    picked_close = [r for r in top_existing if r[2] or r[3]][:3]
+    for idx, (pid, pname, pmail, tid) in enumerate(picked_close):
+        used_pids.add(pid)
+        base_t = live_ts - (idx + 1) * 43200
+        if tid is not None:
+            partner_iid = con.execute("SELECT identity_id FROM chat_members WHERE thread_id = ? LIMIT 1", (tid,)).fetchone()[0]
+            n_m = 4 if idx == 0 else 5
+            chat_base = base_t - 7200 if idx == 0 else base_t
+            con.executemany(
+                "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+                " VALUES (?, ?, ?, ?, 'text', ?, 0, 0)",
+                [(tid, chat_base + k * 420, None if k % 2 else partner_iid, k % 2, lines[(idx + k) % len(lines)])
+                 for k in range(n_m)],
+            )
+        if pmail and (idx == 0 or tid is None):
+            add_mail_exchange(pmail, pname, base_t, 2 if idx == 0 else 3, f"th-news-close-{pid}")
+
+    # 4. Two old friends silent for >= 3 years who just resumed contact.
+    silent_cutoff = min(int(NOW.timestamp()), live_ts) - 3 * 365 * 86400
+    silent_rows = con.execute(
+        "SELECT p.id, p.name,"
+        " MAX(COALESCE(p.last_ts, 0), COALESCE(p.chat_last_ts, 0)) AS last_any,"
+        " (SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+        "  WHERE pi.person_id = p.id AND i.kind = 'email' ORDER BY i.id LIMIT 1) AS email,"
+        " (SELECT t.id FROM chat_threads t JOIN chat_members cm ON cm.thread_id = t.id"
+        "  JOIN person_identities pi ON pi.identity_id = cm.identity_id"
+        "  WHERE pi.person_id = p.id AND t.is_group = 0 ORDER BY t.id LIMIT 1) AS tid"
+        " FROM people p JOIN closeness c ON c.person_id = p.id"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND c.peak BETWEEN 8 AND 24"
+        "   AND MAX(COALESCE(p.last_ts, 0), COALESCE(p.chat_last_ts, 0)) BETWEEN 800000000 AND ?"
+        " ORDER BY c.peak ASC, p.id LIMIT 6",
+        (silent_cutoff,),
+    ).fetchall()
+    picked_silent = [r for r in silent_rows if r[0] not in used_pids and (r[3] or r[4])][:2]
+    for s_idx, (pid, pname, _last_any, pmail, tid) in enumerate(picked_silent):
+        base_t = live_ts - (2 + s_idx) * 86400
+        if tid is not None:
+            partner_iid = con.execute("SELECT identity_id FROM chat_members WHERE thread_id = ? LIMIT 1", (tid,)).fetchone()[0]
+            con.executemany(
+                "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+                " VALUES (?, ?, ?, ?, 'text', ?, 0, 0)",
+                [(tid, base_t + k * 600, None if k % 2 else partner_iid, k % 2, lines[(5 + k) % len(lines)])
+                 for k in range(4)],
+            )
+        elif pmail:
+            add_mail_exchange(pmail, pname, base_t, 3, f"th-news-silent-{pid}")
+
+    # 5. Two existing group chats with fresh messages (shown in the collapsed groups row).
+    grp_rows = con.execute(
+        "SELECT id FROM chat_threads WHERE is_group = 1 AND title IS NOT NULL ORDER BY id LIMIT 2"
+    ).fetchall()
+    for g_idx, (gid,) in enumerate(grp_rows):
+        members = [r[0] for r in con.execute("SELECT identity_id FROM chat_members WHERE thread_id = ? ORDER BY identity_id", (gid,))]
+        if not members:
+            continue
+        base_t = live_ts - (g_idx + 1) * 54000
+        con.executemany(
+            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, ?, ?, ?, 'text', ?, 0, 0)",
+            [(gid, base_t + k * 500, None if k % 4 == 3 else members[k % len(members)],
+              1 if k % 4 == 3 else 0, lines[(g_idx * 3 + k) % len(lines)])
+             for k in range(9)],
+        )
+
+    for src_key in ("whatsapp", "linkedin", "agenda"):
+        db.set_meta(con, f"imported_at:{src_key}", live_ts - 3600)
+    return arrivals
+
+
 def _write_demo_merges(con) -> None:
     """Add two realistic invented merges for `#/revisar/juncoes`:
     (1) a close person whose new WhatsApp-only phone (profile nickname = full name, no saved card)
@@ -1283,6 +1478,7 @@ def _write_demo_merges(con) -> None:
             (uid, uid, a_lo, b_hi, json.dumps(feat), now_ts),
         )
         con.execute("UPDATE people SET n_phones = n_phones + 1, n_cards = n_cards + 1, merged_by = 'judge' WHERE id = ?", (pid,))
+        con.execute("INSERT OR REPLACE INTO identity_seen(identity_id, first_seen) VALUES (?, NULL)", (ib,))
 
     other = con.execute(
         "SELECT p.id FROM people p JOIN closeness c ON c.person_id = p.id"
@@ -1297,6 +1493,7 @@ def _write_demo_merges(con) -> None:
         if oside_a:
             desk_mail = "atendimento@clinica-modelo.example" if HOME == "pt" else "support@model-clinic.example"
             desk_iid = db.identity_id(con, "email", desk_mail)
+            con.execute("INSERT OR REPLACE INTO identity_seen(identity_id, first_seen) VALUES (?, NULL)", (desk_iid,))
             con.execute("INSERT OR IGNORE INTO addresses(email, domain) VALUES (?, ?)",
                         (desk_mail, desk_mail.split("@")[1]))
             con.execute("INSERT OR IGNORE INTO person_identities VALUES (?, ?)", (opid, desk_iid))
@@ -1454,6 +1651,22 @@ def _generate(out: Path, n_people: int, seed: int, quiet: bool) -> dict:
     con = db.connect()
     index = person_of(con, people)
     write_understanding(con, people, index, rnd)
+    live_ts = max(int(NOW.timestamp()), int(time.time()))
+    con.execute("DELETE FROM identity_seen")
+    con.execute("INSERT INTO identity_seen(identity_id, first_seen) SELECT id, NULL FROM identities")
+    db.set_meta(con, db.SEEN_INIT_KEY, live_ts - 14 * 86400)
+    arrivals = _write_demo_news(con, live_ts)
+    con.commit()
+    identity._derive(con)
+    con.close()
+    with contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext():
+        people_mod.build_people()
+    con = db.connect()
+    for (kind, value), arrived_ts in arrivals.items():
+        iid = db.identity_id(con, kind, value)
+        con.execute("INSERT OR REPLACE INTO identity_seen(identity_id, first_seen) VALUES (?, ?)", (iid, arrived_ts))
+    con.commit()
+    index = person_of(con, people)
     filled = write_optional(con, people, index, rnd)
     stats = {
         "people": con.execute("SELECT COUNT(*) FROM people WHERE is_me = 0").fetchone()[0],
