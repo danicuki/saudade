@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 
-from ..i18n import N_, NX_, t
+from .. import i18n
+from ..i18n import N_, NX_, t, tn
 from . import actions, data
 from .server import _int, route
 
@@ -111,8 +112,173 @@ def _localize_side(side: dict | None) -> dict | None:
     return side
 
 
+_FACT_REL = {
+    "parent": "genitor", "grand": "avo_a", "uncle": "tio_a", "inlaw": "sogro_a", "step": "padrasto_a",
+    "spouse": "conjuge", "ex": "ex_conjuge", "sib": "irmao_a", "half": "meio_irmao_a",
+    "stepsib": "irmao_criacao_a", "cousin": "primo_a", "siblaw": "cunhado_a",
+}
+_SYMMETRIC_FACTS = frozenset({"spouse", "ex", "sib", "half", "stepsib", "cousin", "siblaw"})
+
+
+def _render_premise(prem: dict) -> str:
+    kind = prem.get("kind") or ""
+    a = prem.get("a") or "?"
+    b = prem.get("b") or "?"
+    if a == "me" and kind in _SYMMETRIC_FACTS:
+        a, b = b, a
+    rel_code = prem.get("rel") or _FACT_REL.get(kind, kind)
+    rel_lbl = relation_label(rel_code)
+    if b == "me" and a != "me":
+        return t("{who} é seu(sua) {relation}", who=a or "?", relation=rel_lbl)
+    if a == "me":
+        return t("você é {relation} de {other}", relation=rel_lbl, other=b or "?")
+    return t("{who} é {relation} de {other}", who=a or "?", relation=rel_lbl, other=b or "?")
+
+
+def render_reason_code(spec: dict) -> str | None:
+    """Render one structured relation `reason_codes` entry in the active interface language."""
+    if not isinstance(spec, dict):
+        return None
+    code = spec.get("code") or ""
+    if code == "dono":
+        return t("você disse")
+    if code == "modelo_grupos":
+        return t("o modelo local leu os grupos em comum")
+    if code == "grupo_familia":
+        sz = i18n.fmt_num(spec.get("size", 0))
+        if spec.get("talk"):
+            return t("o mesmo grupo de família de {size} pessoas (os dois escrevem lá)", size=sz)
+        return t("o mesmo grupo de família de {size} pessoas", size=sz)
+    if code == "grupo_minimo":
+        return t("um grupo só de vocês três")
+    if code == "grupo_pequeno":
+        return t("conversam no mesmo grupo de {size} pessoas", size=i18n.fmt_num(spec.get("size", 0)))
+    if code == "mesmo_grupo":
+        count = int(spec.get("n") or 1)
+        sz = i18n.fmt_num(spec.get("size", 0))
+        if count == 1:
+            return t("no mesmo grupo de {size} pessoas", size=sz)
+        return t("em {count} grupos em comum (o menor com {size} pessoas)", count=i18n.fmt_num(count), size=sz)
+    if code == "emails_juntos":
+        return tn(int(spec.get("n") or 1), "{n} conversa de e-mail com vocês", "{n} conversas de e-mail com vocês")
+    if code in ("emails_so_os_dois", "emails_so_os_dois_mesmo_genero"):
+        return tn(int(spec.get("n") or 1), "{n} conversa de e-mail só com os dois", "{n} conversas de e-mail só com os dois")
+    if code == "dominio_familia":
+        return t("e-mails no domínio da família ({domain})", domain=spec.get("domain", ""))
+    if code == "mesmo_dominio":
+        domain = spec.get("domain", "")
+        uni = spec.get("place") == "universidade"
+        y0, y1 = spec.get("from"), spec.get("to")
+        if y0 is not None and y1 is not None:
+            if y0 == y1:
+                return (t("estiveram na mesma universidade ({domain}) em {year}", domain=domain, year=y0) if uni
+                        else t("trabalharam na mesma empresa ({domain}) em {year}", domain=domain, year=y0))
+            return (t("estiveram na mesma universidade ({domain}) de {start} a {end}", domain=domain, start=y0, end=y1) if uni
+                    else t("trabalharam na mesma empresa ({domain}) de {start} a {end}", domain=domain, start=y0, end=y1))
+        return (t("e-mails na mesma universidade ({domain})", domain=domain) if uni
+                else t("e-mails na mesma empresa ({domain})", domain=domain))
+    if code == "dominio_outra_epoca":
+        domain = spec.get("domain", "")
+        if spec.get("place") == "universidade":
+            return t("na mesma universidade ({domain}), em épocas diferentes", domain=domain)
+        return t("na mesma empresa ({domain}), em épocas diferentes", domain=domain)
+    if code == "org_ficha":
+        return t("a mesma empresa nas fichas ({org})", org=spec.get("org", ""))
+    if code == "org_dominio":
+        return t("a empresa da ficha de um é o domínio do outro ({domain})", domain=spec.get("domain", ""))
+    if code == "telefone_trabalho":
+        holders = i18n.fmt_num(spec.get("holders", 0))
+        if spec.get("what") == "email":
+            return t("o mesmo e-mail de {holders} pessoas (um escritório?)", holders=holders)
+        return t("o mesmo telefone de {holders} pessoas (um escritório?)", holders=holders)
+    if code == "fixo":
+        return t("dividem o mesmo telefone fixo")
+    if code == "email_comum":
+        return t("dividem o mesmo e-mail")
+    if code == "telefone":
+        return t("dividem o mesmo número de telefone")
+    if code == "sobrenome_casado_duplo":
+        return t("compartilham o último sobrenome ({surname}) com sobrenomes do meio diferentes",
+                 surname=spec.get("surname", ""))
+    if code in ("sobrenome_casado", "sobrenome_casado_incerto"):
+        return t("{who} usa o sobrenome de {other} ({surname})",
+                 who=spec.get("who", ""), other=spec.get("other", ""), surname=spec.get("surname", ""))
+    if code == "sobrenome":
+        return t("mesmo sobrenome ({surname})", surname=spec.get("surname", ""))
+    if code == "sobrenome_raro":
+        return t("mesmo sobrenome, raro ({surname})", surname=spec.get("surname", ""))
+    if code == "sobrenome_comum":
+        return t("mesmo sobrenome, muito comum ({surname})", surname=spec.get("surname", ""))
+    if code == "carrega_sobrenome":
+        return t("{who} carrega o sobrenome {surname}", who=spec.get("who", ""), surname=spec.get("surname", ""))
+    if code.startswith("ficha_"):
+        return t("a ficha de {who} na sua agenda diz “{word}” de {other}",
+                 who=spec.get("who", ""), word=spec.get("word", ""), other=spec.get("other", ""))
+    if code == "mesmos_sobrenomes":
+        return t("os mesmos dois sobrenomes ({surnames})", surnames=spec.get("surnames", ""))
+    if code == "dono_parentesco":
+        return t(
+            "você chama {who_a} de {rel_a} e {who_b} de {rel_b}",
+            who_a=spec.get("who_a", ""),
+            rel_a=relation_label(spec.get("rel_a", "")),
+            who_b=spec.get("who_b", ""),
+            rel_b=relation_label(spec.get("rel_b", "")),
+        )
+    if code == "dono_familia":
+        return t("os dois são da sua família")
+    if code == "dono_trabalho":
+        return t("os dois trabalharam com você")
+    if code == "dono_academico":
+        return t("os dois são da sua vida acadêmica")
+    if code == "dono_amigos":
+        return t("os dois são seus amigos")
+    if code == "dono_trabalho_negocios":
+        return t("um trabalhou com você e o outro foi cliente ou parceiro, nas mesmas conversas")
+    if code == "empresas_diferentes":
+        return t("de empresas diferentes ({domain_a}, {domain_b}) nas mesmas conversas de e-mail",
+                 domain_a=spec.get("domain_a", ""), domain_b=spec.get("domain_b", ""))
+    if code == "deducao":
+        prems = [ _render_premise(pr) for pr in (spec.get("premises") or ()) if isinstance(pr, dict) ]
+        return t("porque {premises}", premises=i18n.join(prems)) if prems else None
+    return None
+
+
+def render_reason_codes(codes: list[dict] | None, fallback: str = "") -> str:
+    """Render a relation's `reason_codes` list into a localized string (keeping exact PT
+    wording when in Portuguese and `fallback` is present)."""
+    if i18n.current() == i18n.DEFAULT and fallback:
+        return fallback
+    if not codes:
+        return t("você disse") if fallback == "você disse" else fallback
+    parts = [rendered for spec in codes if (rendered := render_reason_code(spec))]
+    return i18n.join(parts) if parts else (t("você disse") if fallback == "você disse" else fallback)
+
+
+def render_conflict_codes(codes: list[dict] | None, fallback: str | None = None) -> str | None:
+    if i18n.current() == i18n.DEFAULT and fallback is not None:
+        return fallback
+    if not codes:
+        return fallback
+    notes = []
+    for spec in codes:
+        if not isinstance(spec, dict):
+            continue
+        code = spec.get("code")
+        if code == "merge_conflict":
+            old_labels = [relation_label(r) for r in (spec.get("old") or ())]
+            cur_label = relation_label(spec.get("current") or "")
+            if old_labels:
+                notes.append(t("você marcou {old} antes e {current} depois",
+                               old=i18n.join(old_labels), current=cur_label))
+        elif code == "logic_conflict":
+            rel_lbl = relation_label(spec.get("relation") or "")
+            why = render_reason_codes(spec.get("reason_codes"), spec.get("reason") or "")
+            notes.append(t("pela lógica seria {relation} ({reason})", relation=rel_lbl, reason=why))
+    return "; ".join(notes) if notes else fallback
+
+
 def localize_relation(rel: dict | None) -> dict | None:
-    """Localize labels, suggestions, phrases and owner reasons of one relation view dict."""
+    """Localize labels, suggestions, phrases, conflicts and reasons of one relation view dict."""
     if not rel:
         return rel
     out = dict(rel)
@@ -123,8 +289,11 @@ def localize_relation(rel: dict | None) -> dict | None:
         out["label"] = relation_label(code, out.get("label"))
     if out.get("self_relation"):
         out["self_label"] = relation_label(out["self_relation"], out.get("self_label"))
-    if out.get("reason") == "você disse":
-        out["reason"] = t("você disse")
+    if "reason" in out or "reason_codes" in out:
+        out["reason"] = render_reason_codes(out.get("reason_codes"), out.get("reason") or "")
+    if out.get("conflict") is not None or out.get("conflict_codes"):
+        out["conflict"] = render_conflict_codes(out.get("conflict_codes"), out.get("conflict"))
+    out.pop("conflict_codes", None)
     if isinstance(out.get("suggest"), list):
         out["suggest"] = [{**c, "label": relation_label(c.get("relation", ""), c.get("label"))} for c in out["suggest"]]
     if isinstance(out.get("others"), list):

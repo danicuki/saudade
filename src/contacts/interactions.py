@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import time
 
-from . import db
+from . import db, i18n
 
 VERSION = "2"            # bump when the rows change meaning, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
@@ -182,9 +182,15 @@ def build(con, quiet: bool = False) -> dict[str, int]:
     if not quiet:
         n_people = con.execute("SELECT COUNT(DISTINCT person_id) FROM interaction_channels").fetchone()[0]
         n_calls = con.execute("SELECT TOTAL(n_calls) FROM interaction_channels").fetchone()[0]
-        print(f"Interações: {sum(by_channel.values()):,} mensagens e ligações com {n_people:,} pessoas "
-              f"({int(n_calls):,} ligações), em {time.monotonic() - started:.1f} s.")
-        print("  por canal: " + ", ".join(f"{channel} {n:,}" for channel, n in by_channel.items()))
+        print(i18n.t(
+            "Interações: {total} mensagens e ligações com {people} pessoas ({calls} ligações), em {sec} s.",
+            total=i18n.fmt_num(sum(by_channel.values())),
+            people=i18n.fmt_num(n_people),
+            calls=i18n.fmt_num(int(n_calls)),
+            sec=f"{time.monotonic() - started:.1f}",
+        ))
+        channels = ", ".join(f"{channel} {i18n.fmt_num(n)}" for channel, n in by_channel.items())
+        print("  " + i18n.t("por canal: {channels}", channels=channels))
     return by_channel
 
 

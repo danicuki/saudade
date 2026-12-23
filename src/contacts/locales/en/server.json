@@ -283,5 +283,6 @@
   "Mostrar fotos das pessoas": "Show people's photos",
   "Mostra a foto local de cada pessoa no lugar das iniciais. Desligado, todas as telas voltam a mostrar só as iniciais.": "Shows each person's local photo in place of initials. When off, every screen goes back to showing initials only.",
   "Ordem das fontes de fotos": "Order of photo sources",
-  "Quando alguém tem foto em mais de uma fonte local, a primeira desta ordem vence (e, dentro da mesma fonte, a mais recente). Desmarque uma fonte para não mostrar as fotos dela.": "When someone has a photo in more than one local source, the first one in this order wins (and within the same source, the newest one). Uncheck a source to hide its photos."
+  "Quando alguém tem foto em mais de uma fonte local, a primeira desta ordem vence (e, dentro da mesma fonte, a mais recente). Desmarque uma fonte para não mostrar as fotos dela.": "When someone has a photo in more than one local source, the first one in this order wins (and within the same source, the newest one). Uncheck a source to hide its photos.",
+  "línguas do arquivo mudaram": "archive languages changed"
 }

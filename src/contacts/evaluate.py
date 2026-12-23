@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from . import classify, db
+from . import classify, db, i18n
 
 # One yes/no question per tag, asked independently.
 QUESTIONS = {
@@ -58,42 +58,53 @@ def evaluate_laya(truth: dict[str, set[str]], size: int = 4000, limit: int = 12,
         found = classify.find_person(con, name)
         if len(found) == 1:
             people[name] = found[0][0]
-    print(f"pessoas do gabarito encontradas: {len(people)} de {len(truth)}", flush=True)
+    print(i18n.t("pessoas do gabarito encontradas: {found} de {total}",
+                 found=len(people), total=len(truth)), flush=True)
 
-    methods: dict[str, dict[str, dict[str, float]]] = {
-        "amostra única (40 trechos)": {}, "janelas: média": {}, "janelas: máximo": {},
-        "janelas: média das 3 maiores": {},
+    method_labels = {
+        "single": i18n.N_("amostra única (40 trechos)"),
+        "mean": i18n.N_("janelas: média"),
+        "max": i18n.N_("janelas: máximo"),
+        "top3": i18n.N_("janelas: média das 3 maiores"),
     }
+    methods: dict[str, dict[str, dict[str, float]]] = {k: {} for k in method_labels}
     started, calls = time.monotonic(), 0
     for name, person_id in people.items():
         items = classify.snippets(con, person_id)
         answers = agent.predict("\n".join(classify.sample(items)), questions, max_len=8192)["answers"]
         calls += 1
-        methods["amostra única (40 trechos)"][name] = {t: answers[t]["noul"] for t in QUESTIONS}
+        methods["single"][name] = {t: answers[t]["noul"] for t in QUESTIONS}
         rows = []
         for chunk in windows(items, size, limit):
             answers = agent.predict(chunk, questions, max_len=max_len)["answers"]
             calls += 1
             rows.append([answers[t]["noul"] for t in QUESTIONS])
         p = np.array(rows)
-        methods["janelas: média"][name] = dict(zip(QUESTIONS, p.mean(0)))
-        methods["janelas: máximo"][name] = dict(zip(QUESTIONS, p.max(0)))
-        methods["janelas: média das 3 maiores"][name] = dict(zip(QUESTIONS, np.sort(p, 0)[-3:].mean(0)))
-        print(f"  {len(methods['janelas: média'])}/{len(people)} pessoas, {calls} chamadas, "
-              f"{time.monotonic() - started:.0f}s", flush=True)
+        methods["mean"][name] = dict(zip(QUESTIONS, p.mean(0)))
+        methods["max"][name] = dict(zip(QUESTIONS, p.max(0)))
+        methods["top3"][name] = dict(zip(QUESTIONS, np.sort(p, 0)[-3:].mean(0)))
+        print("  " + i18n.t(
+            "{done}/{total} pessoas, {calls} chamadas, {secs}s",
+            done=len(methods["mean"]), total=len(people), calls=calls, secs=f"{time.monotonic() - started:.0f}",
+        ), flush=True)
     took = time.monotonic() - started
-    print(f"{calls} chamadas em {took:.0f}s ({took / max(calls, 1):.2f}s cada)")
+    print(i18n.t("{calls} chamadas em {secs}s ({each}s cada)",
+                 calls=calls, secs=f"{took:.0f}", each=f"{took / max(calls, 1):.2f}"))
 
-    for method, result in methods.items():
-        print("\n" + method)
+    for key, result in methods.items():
+        print("\n" + i18n.t(method_labels[key]))
         for tag in QUESTIONS:
             yes = [result[n][tag] for n in result if tag in truth[n]]
             no = [result[n][tag] for n in result if tag not in truth[n]]
             if not yes or not no:
                 continue
             ranked = np.mean([a > b for a, b in itertools.product(yes, no)])
-            print(f"  {tag:10} quem é: {np.mean(yes):.2f} (n={len(yes)}) | quem não é: {np.mean(no):.2f} "
-                  f"(n={len(no)}) | ordena certo {100 * ranked:.0f}% dos pares")
+            print("  " + i18n.tx(
+                "cli",
+                "{tag} quem é: {yes} (n={n_yes}) | quem não é: {no} (n={n_no}) | ordena certo {pct}% dos pares",
+                tag=f"{tag:10}", yes=f"{np.mean(yes):.2f}", n_yes=len(yes),
+                no=f"{np.mean(no):.2f}", n_no=len(no), pct=f"{100 * ranked:.0f}",
+            ))
     con.close()
 
 
@@ -117,7 +128,7 @@ def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: st
     import urllib.request
 
     if "cloud" in model.lower():
-        raise SystemExit(f"Modelo '{model}' roda fora desta máquina; recusado.")
+        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     body = json.dumps({
         "model": model, "stream": False, "think": False, "logprobs": True, "top_logprobs": 20,
         "options": {"temperature": 0, "num_predict": 1, "num_ctx": num_ctx},
@@ -165,7 +176,11 @@ def evaluate_llm(truth: dict[str, set[str]], model: str = "gemma4:26b-a4b-it-q8_
         found = classify.find_person(con, name)
         if len(found) == 1:
             people[name] = found[0][0]
-    print(f"pessoas do gabarito encontradas: {len(people)} de {len(truth)} | modelo {model} | {n_snippets} trechos", flush=True)
+    print(i18n.tx(
+        "cli",
+        "pessoas do gabarito encontradas: {found} de {total} | modelo {model} | {snippets} trechos",
+        found=len(people), total=len(truth), model=model, snippets=n_snippets,
+    ), flush=True)
     result: dict[str, dict[str, float]] = {}
     started = time.monotonic()
     keep, classify.MAX_SNIPPETS = classify.MAX_SNIPPETS, n_snippets
@@ -174,7 +189,8 @@ def evaluate_llm(truth: dict[str, set[str]], model: str = "gemma4:26b-a4b-it-q8_
             state = "\n".join(classify.sample(classify.snippets(con, person_id)))  # no owner notes: a fair test
             ctx = 12288 if len(state) < 30000 else 24576
             result[name] = {tag: noul(model, state, text, ctx) for tag, text in QUESTIONS.items()}
-            print(f"  {len(result)}/{len(people)} pessoas, {time.monotonic() - started:.0f}s", flush=True)
+            print("  " + i18n.t("{done}/{total} pessoas, {secs}s",
+                                done=len(result), total=len(people), secs=f"{time.monotonic() - started:.0f}"), flush=True)
     finally:
         classify.MAX_SNIPPETS = keep
     for tag in QUESTIONS:
@@ -184,9 +200,18 @@ def evaluate_llm(truth: dict[str, set[str]], model: str = "gemma4:26b-a4b-it-q8_
             continue
         ranked = np.mean([a > b for a, b in itertools.product(yes, no)])
         right = sum(p >= 0.5 for p in yes) + sum(p < 0.5 for p in no)
-        print(f"  {tag:10} quem é: {np.mean(yes):.2f} (n={len(yes)}) | quem não é: {np.mean(no):.2f} (n={len(no)}) "
-              f"| ordena certo {100 * ranked:.0f}% dos pares | acerto no corte de 50%: {right}/{len(yes) + len(no)}")
-        print(f"             probabilidades de quem é: {np.round(sorted(yes), 2).tolist()} | de quem não é: {np.round(sorted(no), 2).tolist()}")
+        print("  " + i18n.tx(
+            "cli",
+            "{tag} quem é: {yes} (n={n_yes}) | quem não é: {no} (n={n_no}) | ordena certo {pct}% dos pares | acerto no corte de 50%: {right}/{total}",
+            tag=f"{tag:10}", yes=f"{np.mean(yes):.2f}", n_yes=len(yes),
+            no=f"{np.mean(no):.2f}", n_no=len(no), pct=f"{100 * ranked:.0f}",
+            right=right, total=len(yes) + len(no),
+        ))
+        print("             " + i18n.tx(
+            "cli",
+            "probabilidades de quem é: {yes} | de quem não é: {no}",
+            yes=np.round(sorted(yes), 2).tolist(), no=np.round(sorted(no), 2).tolist(),
+        ))
     con.close()
 
 
@@ -217,14 +242,15 @@ def evaluate_evidence(truth: dict[str, set[str]], unsure: tuple[str, ...] = (), 
         found = classify.find_person(con, name)
         if len(found) == 1:
             people[name] = found[0][0]
-    print(f"pessoas do gabarito encontradas: {len(people)} de {len(truth)} | modelo {model}", flush=True)
+    print(i18n.tx("cli", "pessoas do gabarito encontradas: {found} de {total} | modelo {model}",
+                  found=len(people), total=len(truth), model=model), flush=True)
     surnames = classify._owner_surnames(con)
     about = ""
     if with_owner:
         from . import owner
 
         about = owner.facts()
-        print(f"com fatos sobre o dono: {len(about):,} chars", flush=True)
+        print(i18n.t("com fatos sobre o dono: {chars} chars", chars=i18n.fmt_num(len(about))), flush=True)
     result, started = {}, time.monotonic()
     for name, person_id in people.items():
         state, found = evidence.gather(con, person_id)
@@ -233,16 +259,23 @@ def evaluate_evidence(truth: dict[str, set[str]], unsure: tuple[str, ...] = (), 
         if about:
             state = about + "\n\n" + state
         result[name] = {tag: noul(model, state, text, 24576) for tag, text in EVIDENCE_QUESTIONS.items()}
-        print(f"  {len(result)}/{len(people)}  {time.monotonic() - started:.0f}s  texto {len(state):,} chars  "
-              f"trechos por tipo {list(found.values())}", flush=True)
+        print("  " + i18n.t(
+            "{done}/{total}  {secs}s  texto {chars} chars  trechos por tipo {counts}",
+            done=len(result), total=len(people), secs=f"{time.monotonic() - started:.0f}",
+            chars=i18n.fmt_num(len(state)), counts=list(found.values()),
+        ), flush=True)
     tags = list(EVIDENCE_QUESTIONS)
     print()
     for tag in tags:
         yes = [result[n][tag] for n in result if tag in truth[n]]
         no = [result[n][tag] for n in result if tag not in truth[n] and n not in unsure]
         right = sum(p >= 0.5 for p in yes) + sum(p < 0.5 for p in no)
-        print(f"  {tag:10} acerto {right}/{len(yes) + len(no)} | quem é: {np.round(sorted(yes), 2).tolist()} "
-              f"| maiores de quem não é: {np.round(sorted(no)[-4:], 2).tolist()}")
+        print("  " + i18n.tx(
+            "cli",
+            "{tag} acerto {right}/{total} | quem é: {yes} | maiores de quem não é: {no}",
+            tag=f"{tag:10}", right=right, total=len(yes) + len(no),
+            yes=np.round(sorted(yes), 2).tolist(), no=np.round(sorted(no)[-4:], 2).tolist(),
+        ))
     whole, wrong = 0, []
     judged = [n for n in result if n not in unsure]
     for name in judged:
@@ -250,8 +283,9 @@ def evaluate_evidence(truth: dict[str, set[str]], unsure: tuple[str, ...] = (), 
         if got == truth[name]:
             whole += 1
         else:
-            wrong.append(f"{name}: esperado {sorted(truth[name]) or '-'}, saiu {sorted(got) or '-'}")
-    print(f"\nPESSOA INTEIRA CERTA: {whole} de {len(judged)}")
+            wrong.append(i18n.t("{name}: esperado {expected}, saiu {got}",
+                                name=name, expected=sorted(truth[name]) or "-", got=sorted(got) or "-"))
+    print("\n" + i18n.t("PESSOA INTEIRA CERTA: {whole} de {total}", whole=whole, total=len(judged)))
     for line in wrong:
         print("   " + line)
     con.close()
@@ -298,6 +332,9 @@ def evaluate_time(cases: dict[str, dict[str, bool]], model: str = "gemma4:26b-a4
             p = still_true(model, state, tag, last[0] if last else None, today)
             total += 1
             right += (p >= 0.5) == truth
-            print(f"  {tag:10} esperado {'atual' if truth else 'passado':7} | P(atual) = {p:.2f}", flush=True)
-    print(f"atual vs passado: {right} de {total} certos ({model})")
+            exp_lbl = i18n.t("atual") if truth else i18n.tx("quando", "passado")
+            print("  " + i18n.tx("cli", "{tag} esperado {expected} | P(atual) = {p}",
+                                 tag=f"{tag:10}", expected=f"{exp_lbl:7}", p=f"{p:.2f}"), flush=True)
+    print(i18n.t("atual vs passado: {right} de {total} certos ({model})",
+                 right=right, total=total, model=model))
     con.close()

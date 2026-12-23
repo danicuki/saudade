@@ -362,3 +362,43 @@ def test_the_classifier_alone_never_says_family(con):
     alike = [f"u{100 + i}" for i in range(100) if i % 4 == 0]
     assert all(p[u] >= tags.ESTIMATE_SHOW for u in with_surname)            # a cue of kin: shown
     assert all(p[u] <= tags.ESTIMATE_DOUBT[1] for u in alike)              # alike, no cue: a doubt
+
+
+def test_role_estimate_reasons_render_in_english_from_codes_and_legacy_rows(con):
+    from contacts import i18n
+
+    truth = _separable_world(con, np.random.default_rng(7))
+    add_person(con, 2, "Tia Quaresmal", kinds=("whatsapp",))
+    add_person(con, 5, "Conexao Profissional", kinds=("linkedin",))
+    add_person(con, 7, "Colega Antigo")
+    con.execute("INSERT INTO chat_threads VALUES (1, 'whatsapp', 'x', 'Família Reunida', 1)")
+    con.execute("INSERT INTO chat_members VALUES (1, 20)")
+    con.execute("INSERT INTO addresses VALUES (1, 'email-7-0', 'acme.com.br')")
+    con.execute("UPDATE identities SET value = 'email-7-0' WHERE id = 70")
+    con.execute("INSERT INTO address_stats VALUES (1, 5, 5, 4, 4, 4, ?, ?, 0)",
+                (int(time.mktime((2007, 3, 1, 0, 0, 0, 0, 0, 0))), int(time.mktime((2009, 6, 1, 0, 0, 0, 0, 0, 0)))))
+    owner_says(con, 201, {"amigo": "atual"})  # user decision must survive intact
+    con.commit()
+
+    est.build(con, now=NOW, quiet=True)
+    # Also insert a legacy rule row without a `role_estimate_reasons` entry to prove fallback parsing.
+    con.execute(
+        "INSERT OR REPLACE INTO role_estimates VALUES ('u7', 'colega', 0.7, 'passado', 'regra',"
+        " 'colega: e-mail na empresa onde você trabalhou (2005–2010, seu LinkedIn)', '1', 0)"
+    )
+    con.execute("DELETE FROM role_estimate_reasons WHERE uid = 'u7'")
+    con.commit()
+
+    partner_pid = next(pid for pid in truth if pid >= 200 and truth[pid] and pid != 201)
+    with i18n.using("en"):
+        fam_roles = tags.effective_roles(con, 2)
+        assert fam_roles[0]["reason"] == "in a family group and shares your surname"
+        ln_roles = tags.effective_roles(con, 5)
+        assert ln_roles[0]["reason"] == "LinkedIn connection, with no conversation (professional)"
+        col_roles = tags.effective_roles(con, 7)
+        assert col_roles[0]["reason"] == "coworker: email at a company where you worked (2005–2010, your LinkedIn)"
+        clf_roles = tags.effective_roles(con, partner_pid)
+        assert clf_roles[0]["reason"].startswith("similar to people who are already business partner to you")
+        # Owner decision was preserved untouched.
+        owner_roles = tags.effective_roles(con, 201)
+        assert [(r["tag"], r["source"]) for r in owner_roles] == [("amigo", "owner")]

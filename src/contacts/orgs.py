@@ -13,7 +13,8 @@ from collections import defaultdict
 import re
 import time
 
-from . import classify, db, markers, settings, tags
+from . import classify, db, i18n, markers, settings, tags
+from .i18n import t
 from .evaluate import noul
 
 MODEL = "gemma4:26b-a4b-it-q8_0"  # 11 of 16 right on a small hand-labelled set, against 7 for qwen3.6:35b
@@ -275,14 +276,18 @@ def find_orgs(limit: int | None = 800, model: str = MODEL) -> None:
     if not settings.get("person_name_guard"):
         person_name_guard(con)
     by_rule = name_rules(con)
-    print(f"Empresas pelo nome ou pelo e-mail (sem modelo): {by_rule:,}.", flush=True)
+    print(t("Empresas pelo nome ou pelo e-mail (sem modelo): {n}.", n=i18n.fmt_num(by_rule)), flush=True)
     people = con.execute(POPULATION_SQL, (-1 if limit is None else limit,)).fetchall()
     judged = {r[0] for r in con.execute(JUDGED_SQL)}
     said = _owner_decided(con)
     own = dict(con.execute(tags.OWN_ANCHORS_SQL))
     todo = [(pid, own.get(pid)) for pid, _ in people if pid not in judged and pid not in said and own.get(pid) is not None]
-    where = "no topo do ranking" if limit is not None else "que uma campanha pode escolher"
-    print(f"{len(todo):,} contatos a examinar (de {len(people):,} {where}).", flush=True)
+    if limit is not None:
+        print(t("{todo} contatos a examinar (de {total} no topo do ranking).",
+                todo=i18n.fmt_num(len(todo)), total=i18n.fmt_num(len(people))), flush=True)
+    else:
+        print(t("{todo} contatos a examinar (de {total} que uma campanha pode escolher).",
+                todo=i18n.fmt_num(len(todo)), total=i18n.fmt_num(len(people))), flush=True)
     started = time.monotonic()
     for done, (person_id, anchor) in enumerate(todo, start=1):
         try:
@@ -293,12 +298,16 @@ def find_orgs(limit: int | None = 800, model: str = MODEL) -> None:
         con.commit()
         if done % 100 == 0:
             rate = (time.monotonic() - started) / done
-            print(f"  {done:,} feitos, {rate:.1f}s cada, faltam ~{(len(todo) - done) * rate / 60:.0f} min", flush=True)
+            print("  " + t("{done} feitos, {rate}s cada, faltam ~{mins} min",
+                           done=i18n.fmt_num(done), rate=f"{rate:.1f}",
+                           mins=f"{(len(todo) - done) * rate / 60:.0f}"), flush=True)
     n_org = con.execute("SELECT COUNT(*) FROM person_org WHERE p >= ?", (THRESHOLD,)).fetchone()[0]
     n_doubt = con.execute("SELECT COUNT(*) FROM person_org WHERE p >= 0.3 AND p < ?", (THRESHOLD,)).fetchone()[0]
     total = con.execute("SELECT COUNT(*) FROM person_org").fetchone()[0]
-    print(f"Examinados: {total:,}. Organizações: {n_org:,}. Em dúvida: {n_doubt:,}.")
-    print(f"Nomes de pessoa que tinham sido lidos como empresa, devolvidos a pessoa: {person_name_guard(con):,}.")
+    print(t("Examinados: {total}. Organizações: {orgs}. Em dúvida: {doubt}.",
+            total=i18n.fmt_num(total), orgs=i18n.fmt_num(n_org), doubt=i18n.fmt_num(n_doubt)))
+    print(t("Nomes de pessoa que tinham sido lidos como empresa, devolvidos a pessoa: {n}.",
+            n=i18n.fmt_num(person_name_guard(con))))
     from . import closeness
 
     closeness.build(con)

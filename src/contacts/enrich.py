@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.robotparser import RobotFileParser
 
-from . import db, paths
+from . import db, i18n, paths
 
 VERSION = 1                 # bump when what a provider reads changes, so lookups are redone
 REFRESH_DAYS = 365          # public profiles change: look again after a year
@@ -497,13 +497,17 @@ def parse_github(data: dict) -> list[tuple[str, str, str]]:
 
 class Gravatar:
     name = "gravatar"
-    sends = ("envia ao Gravatar (api.gravatar.com) o SHA-256 de cada e-mail da pessoa (até 3, os mais usados), "
-             "nunca o e-mail em si. O Gravatar fica sabendo, pelo seu IP, que alguém procurou aquele hash; "
-             "cada pedido leva um User-Agent que identifica este programa (saudade).")
-    returns = ("o perfil público que a pessoa criou no Gravatar, se existir: nome, cidade, 'sobre', cargo, "
-               "empresa, contas ligadas e o endereço da foto.")
-    unit = "e-mails"
-    extra = '"gravatar_api_key": "…" (opcional, chave da API do Gravatar: 1.000 consultas por hora em vez de 100, e mais campos)'
+    sends = i18n.N_(
+        "envia ao Gravatar (api.gravatar.com) o SHA-256 de cada e-mail da pessoa (até 3, os mais usados), "
+        "nunca o e-mail em si. O Gravatar fica sabendo, pelo seu IP, que alguém procurou aquele hash; "
+        "cada pedido leva um User-Agent que identifica este programa (saudade)."
+    )
+    returns = i18n.N_(
+        "o perfil público que a pessoa criou no Gravatar, se existir: nome, cidade, 'sobre', cargo, "
+        "empresa, contas ligadas e o endereço da foto."
+    )
+    unit = i18n.N_("e-mails")
+    extra = i18n.N_('"gravatar_api_key": "…" (opcional, chave da API do Gravatar: 1.000 consultas por hora em vez de 100, e mais campos)')
 
     def interval(self, config: dict) -> float:
         return 3.6 if (config.get("online") or {}).get("gravatar_api_key") else 36.0  # 1,000 or 100 an hour
@@ -529,13 +533,15 @@ class Gravatar:
 
 class GitHub:
     name = "github"
-    sends = ("envia ao GitHub (api.github.com) cada e-mail da pessoa em claro (até 3; a busca do GitHub não aceita "
-             "hash), primeiro na busca de usuários e depois na de commits; se achar uma conta, pede o perfil "
-             "público dela. O GitHub fica sabendo, pelo seu IP (e pelo token, se houver), quais e-mails você procurou; "
-             "cada pedido leva um User-Agent que identifica este programa (saudade).")
-    returns = "login, nome, empresa, site, cidade e bio da conta pública que usa aquele e-mail."
-    unit = "e-mails"
-    extra = '"github_token": "…" (opcional: busca 30 por minuto em vez de 10, perfis 5.000 por hora em vez de 60)'
+    sends = i18n.N_(
+        "envia ao GitHub (api.github.com) cada e-mail da pessoa em claro (até 3; a busca do GitHub não aceita "
+        "hash), primeiro na busca de usuários e depois na de commits; se achar uma conta, pede o perfil "
+        "público dela. O GitHub fica sabendo, pelo seu IP (e pelo token, se houver), quais e-mails você procurou; "
+        "cada pedido leva um User-Agent que identifica este programa (saudade)."
+    )
+    returns = i18n.N_("login, nome, empresa, site, cidade e bio da conta pública que usa aquele e-mail.")
+    unit = i18n.N_("e-mails")
+    extra = i18n.N_('"github_token": "…" (opcional: busca 30 por minuto em vez de 10, perfis 5.000 por hora em vez de 60)')
 
     def interval(self, config: dict) -> float:
         return 2.2 if (config.get("online") or {}).get("github_token") else 6.5  # search: 30 or 10 a minute
@@ -636,16 +642,18 @@ def _robots(client: Client, uid: str, url: str) -> RobotFileParser:
 
 class Website:
     name = "website"
-    sends = ("visita o próprio site, como um robô que respeita o robots.txt: primeiro o robots.txt e, só se ele "
-             "permitir, a página (até 2 sites por pessoa, os que ela mesma escreve na assinatura dos e-mails; no "
-             "máximo 200 KB e 5 s cada). Se o site redirecionar, cada salto é uma visita nova, registrada à parte e "
-             "feita só se o robots.txt do destino permitir (no máximo 5 saltos). Cada visita leva o endereço da "
-             "página e os cabeçalhos comuns de HTTP, entre eles um User-Agent que diz ser um robô "
-             "(saudade). O dono de cada site vê uma visita vinda do seu IP; e um serviço que hospeda "
-             "vários desses sites (GitHub Pages, Cloudflare, Wix, Medium...) vê todas essas visitas, em "
-             "sequência, vindas do mesmo IP.")
-    returns = "o título e a descrição da página."
-    unit = "sites"
+    sends = i18n.N_(
+        "visita o próprio site, como um robô que respeita o robots.txt: primeiro o robots.txt e, só se ele "
+        "permitir, a página (até 2 sites por pessoa, os que ela mesma escreve na assinatura dos e-mails; no "
+        "máximo 200 KB e 5 s cada). Se o site redirecionar, cada salto é uma visita nova, registrada à parte e "
+        "feita só se o robots.txt do destino permitir (no máximo 5 saltos). Cada visita leva o endereço da "
+        "página e os cabeçalhos comuns de HTTP, entre eles um User-Agent que diz ser um robô "
+        "(saudade). O dono de cada site vê uma visita vinda do seu IP; e um serviço que hospeda "
+        "vários desses sites (GitHub Pages, Cloudflare, Wix, Medium...) vê todas essas visitas, em "
+        "sequência, vindas do mesmo IP."
+    )
+    returns = i18n.N_("o título e a descrição da página.")
+    unit = i18n.N_("sites")
     extra = ""
 
     def interval(self, config: dict) -> float:
@@ -702,15 +710,15 @@ PROVIDERS = {p.name: p for p in (Gravatar(), GitHub(), Website())}
 # The owner's limits kept in tables, as subqueries on people p, with the reason shown when
 # he asks for one of these people by uid. Any source's block or mute counts.
 LEFT_OUT = (
-    ("do_not_contact", "marcada como não contatar",
+    ("do_not_contact", i18n.N_("marcada como não contatar"),
      "SELECT 1 FROM do_not_contact d JOIN person_identities pi ON pi.identity_id = d.identity_id"
      " WHERE pi.person_id = p.id"),
-    ("social_events", "bloqueada ou silenciada por você numa rede social",
+    ("social_events", i18n.N_("bloqueada ou silenciada por você numa rede social"),
      "SELECT 1 FROM social_events s JOIN person_identities pi ON pi.identity_id = s.identity_id"
      " WHERE pi.person_id = p.id AND s.kind IN ('block', 'mute')"),
 )
-PAST_ROMANCE = "relacionamento passado"
-NOT_PERSON = "não é pessoa"
+PAST_ROMANCE = i18n.N_("relacionamento passado")
+NOT_PERSON = i18n.N_("não é pessoa")
 
 
 def _left_out_rules() -> tuple:
@@ -764,11 +772,12 @@ def targets(con, limit: int | None, uid: str | None = None) -> list[tuple[int, s
     if uid:
         found = con.execute("SELECT id, uid FROM people WHERE uid = ? AND is_me = 0", (uid,)).fetchall()
         if found and (reason := left_out(con, found[0][0])):
-            print(f"Esta pessoa fica fora das consultas online ({reason}); nada foi enviado.")
+            print(i18n.t("Esta pessoa fica fora das consultas online ({reason}); nada foi enviado.",
+                         reason=i18n.t(reason)))
             return []
         return found
     if not _has(con, "closeness"):
-        raise SystemExit("Falta a proximidade: rode `contacts people` antes.")
+        raise SystemExit(i18n.t("Falta a proximidade: rode `contacts people` antes."))
     kept = "".join(f" AND NOT EXISTS ({sql})" for table, _reason, sql in _left_out_rules() if _has(con, table))
     out: list[tuple[int, str]] = []
     for person_id, person_uid in con.execute(
@@ -790,15 +799,18 @@ def _digest(provider: str, inputs: list[str]) -> str:
 def how_to_enable(provider: str) -> str:
     p = PROVIDERS[provider]
     lines = [
-        f'O provedor "{provider}" está desligado; nada foi enviado.',
-        f"Ligado, este provedor {p.sends}",
-        f"Volta: {p.returns}",
-        f'Para ligar, ponha em {paths.CONFIG}:  "online": {{"{provider}": true}}',
+        i18n.t('O provedor "{provider}" está desligado; nada foi enviado.', provider=provider),
+        i18n.t("Ligado, este provedor {sends}", sends=i18n.t(p.sends)),
+        i18n.t("Volta: {returns}", returns=i18n.t(p.returns)),
+        i18n.t('Para ligar, ponha em {config}:  "online": {"{provider}": true}',
+               config=paths.CONFIG, provider=provider),
     ]
     if p.extra:
-        lines.append(f"No mesmo bloco, {p.extra}.")
-    lines.append("Cada requisição fica registrada em outbound_log (o tipo de dado e um código curto, nunca o valor). "
-                 "Para desligar, tire a chave ou ponha false.")
+        lines.append(i18n.t("No mesmo bloco, {extra}.", extra=i18n.t(p.extra)))
+    lines.append(i18n.t(
+        "Cada requisição fica registrada em outbound_log (o tipo de dado e um código curto, nunca o valor). "
+        "Para desligar, tire a chave ou ponha false."
+    ))
     return "\n".join(lines)
 
 
@@ -830,25 +842,46 @@ def enrich(con, provider: str, limit: int | None = 100, uid: str | None = None, 
     counts = {"people": len(people), "without_input": empty, "up_to_date": fresh, "to_query": len(todo),
               "inputs": sum(len(t[1]) for t in todo), "found": 0, "none": 0, "failed": 0, "sent": False}
     on = enabled(config, provider)
+    unit_lbl = i18n.t(p.unit)
     if not on:
         print(how_to_enable(provider))
     if dry_run or not on:
-        print(f"Simulação, nada foi enviado. Das {len(people):,} pessoas escolhidas, {len(todo):,} seriam "
-              f"consultadas ({counts['inputs']:,} {p.unit}); {fresh:,} já consultadas e em dia; "
-              f"{empty:,} sem {p.unit}." + (f"\nEste provedor {p.sends}" if on else ""))
+        sim = i18n.t(
+            "Simulação, nada foi enviado. Das {people} pessoas escolhidas, {todo} seriam "
+            "consultadas ({inputs} {unit}); {fresh} já consultadas e em dia; "
+            "{empty} sem {unit}.",
+            people=i18n.fmt_num(len(people)),
+            todo=i18n.fmt_num(len(todo)),
+            inputs=i18n.fmt_num(counts["inputs"]),
+            unit=unit_lbl,
+            fresh=i18n.fmt_num(fresh),
+            empty=i18n.fmt_num(empty),
+        )
+        if on:
+            sim += "\n" + i18n.t("Este provedor {sends}", sends=i18n.t(p.sends))
+        print(sim)
         return counts
 
     client = Client(con, p, config, fetch or http_fetch, sleep, clock, max_wait)
     before = con.execute("SELECT COUNT(*) FROM outbound_log WHERE provider = ?", (provider,)).fetchone()[0]
-    print(f"{provider}: {len(todo):,} pessoas a consultar ({counts['inputs']:,} {p.unit}), "
-          f"{fresh:,} em dia, {empty:,} sem {p.unit}.", flush=True)
+    print(i18n.t(
+        "{provider}: {todo} pessoas a consultar ({inputs} {unit}), {fresh} em dia, {empty} sem {unit}.",
+        provider=provider,
+        todo=i18n.fmt_num(len(todo)),
+        inputs=i18n.fmt_num(counts["inputs"]),
+        unit=unit_lbl,
+        fresh=i18n.fmt_num(fresh),
+        empty=i18n.fmt_num(empty),
+    ), flush=True)
     for done, (person_uid, inputs, digest) in enumerate(todo, start=1):
         try:
             rows = p.lookup(client, person_uid, inputs)
             status = "found" if rows else "none"
         except RateLimited:
-            print("O provedor pediu para esperar mais do que o razoável; rode de novo mais tarde "
-                  "(continua de onde parou).", flush=True)
+            print(i18n.t(
+                "O provedor pediu para esperar mais do que o razoável; rode de novo mais tarde "
+                "(continua de onde parou)."
+            ), flush=True)
             break
         except PermissionError:
             raise
@@ -856,7 +889,7 @@ def enrich(con, provider: str, limit: int | None = 100, uid: str | None = None, 
             rows, status = [], "error"
             counts["failed"] += 1
             if counts["failed"] <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
         if status != "error":
             counts[status] += 1
             con.execute("DELETE FROM person_enrichment WHERE uid = ? AND provider = ?", (person_uid, provider))
@@ -867,12 +900,18 @@ def enrich(con, provider: str, limit: int | None = 100, uid: str | None = None, 
                     (person_uid, provider, digest, status, int(clock())))
         con.commit()
         if done % 10 == 0:
-            print(f"  {done:,} de {len(todo):,}", flush=True)
+            print("  " + i18n.t("{done} de {todo}", done=i18n.fmt_num(done), todo=i18n.fmt_num(len(todo))), flush=True)
     counts["sent"] = True
     counts["requests"] = con.execute(
         "SELECT COUNT(*) FROM outbound_log WHERE provider = ?", (provider,)).fetchone()[0] - before
-    print(f"Pronto: {counts['found']:,} com dados públicos, {counts['none']:,} sem nada, {counts['failed']:,} falhas; "
-          f"{counts['requests']:,} requisições, todas em outbound_log.")
+    print(i18n.t(
+        "Pronto: {found} com dados públicos, {none} sem nada, {failed} falhas; "
+        "{requests} requisições, todas em outbound_log.",
+        found=i18n.fmt_num(counts["found"]),
+        none=i18n.fmt_num(counts["none"]),
+        failed=i18n.fmt_num(counts["failed"]),
+        requests=i18n.fmt_num(counts["requests"]),
+    ))
     return counts
 
 
@@ -902,14 +941,28 @@ def print_status(con, config: dict) -> None:
         people = con.execute("SELECT COUNT(DISTINCT uid) FROM person_enrichment WHERE provider = ?", (name,)).fetchone()[0]
         sent, recent = con.execute(
             "SELECT COUNT(*), COALESCE(SUM(ts >= ?), 0) FROM outbound_log WHERE provider = ?", (month_ago, name)).fetchone()
-        print(f"{name:<9} {'LIGADO' if enabled(config, name) else 'desligado':<9}  {people:,} pessoas com dados · "
-              f"{sent:,} requisições registradas ({recent:,} nos últimos 30 dias)")
+        state_lbl = i18n.t("LIGADO") if enabled(config, name) else i18n.t("desligado")
+        detail = i18n.t(
+            "{people} pessoas com dados · {sent} requisições registradas ({recent} nos últimos 30 dias)",
+            people=i18n.fmt_num(people),
+            sent=i18n.fmt_num(sent),
+            recent=i18n.fmt_num(recent),
+        )
+        print(f"{name:<9} {state_lbl:<9}  {detail}")
     sent, recent = con.execute(
         "SELECT COUNT(*), COALESCE(SUM(ts >= ?), 0) FROM outbound_log WHERE provider = 'dns'", (month_ago,)).fetchone()
-    print(f"{'dns':<9} {'LIGADO' if enabled(config, 'dns') else 'desligado':<9}  domínios dos e-mails, só com "
-          f"`contacts emails --dns` · {sent:,} lotes registrados ({recent:,} nos últimos 30 dias)")
-    print(f'Cada provedor só roda se ligado em {paths.CONFIG}, ex.: "online": {{"gravatar": true}}. '
-          "Veja o que cada um envia com: contacts enrich --provider NOME --dry-run")
+    dns_state = i18n.t("LIGADO") if enabled(config, "dns") else i18n.t("desligado")
+    dns_detail = i18n.t(
+        "domínios dos e-mails, só com `contacts emails --dns` · {sent} lotes registrados ({recent} nos últimos 30 dias)",
+        sent=i18n.fmt_num(sent),
+        recent=i18n.fmt_num(recent),
+    )
+    print(f"{'dns':<9} {dns_state:<9}  {dns_detail}")
+    print(i18n.t(
+        'Cada provedor só roda se ligado em {config}, ex.: "online": {"gravatar": true}. '
+        "Veja o que cada um envia com: contacts enrich --provider NOME --dry-run",
+        config=paths.CONFIG,
+    ))
 
 
 # ---------------------------------------------------------------- command line

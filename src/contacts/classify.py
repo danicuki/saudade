@@ -19,7 +19,8 @@ import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import db, interactions, markers
+from . import db, i18n, interactions, markers
+from .i18n import t
 from .identity import norm_name
 from .paths import DATA
 
@@ -368,7 +369,7 @@ def build_prompt(con, person_id: int) -> tuple[str, int]:
 
 def ask(model: str, prompt: str) -> dict:
     if "cloud" in model.lower():
-        raise SystemExit(f"Modelo '{model}' roda fora desta máquina; recusado.")
+        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     body = json.dumps({
         "model": model,
         "stream": False,
@@ -399,7 +400,8 @@ def classify(model: str = DEFAULT_MODEL, limit: int | None = None, min_messages:
     started = time.monotonic()
     done = skipped = failed = 0
     relations: Counter[str] = Counter()
-    print(f"{len(people):,} pessoas a descrever com {model} (as de maior volume primeiro).", flush=True)
+    print(t("{n} pessoas a descrever com {model} (as de maior volume primeiro).",
+            n=i18n.fmt_num(len(people)), model=model), flush=True)
     for person_id, anchor in people:
         prompt, n_snippets = build_prompt(con, person_id)
         digest = hashlib.sha256(f"{PROMPT_VERSION}|{prompt}".encode()).hexdigest()[:16]
@@ -413,7 +415,7 @@ def classify(model: str = DEFAULT_MODEL, limit: int | None = None, min_messages:
         except Exception as exc:
             failed += 1
             if failed <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
             continue
         con.execute(
             "INSERT OR REPLACE INTO profiles(anchor, model, input_hash, relation, roles, kinship, context, topics,"
@@ -433,10 +435,13 @@ def classify(model: str = DEFAULT_MODEL, limit: int | None = None, min_messages:
         if done % 25 == 0:
             rate = (time.monotonic() - started) / done
             left = (len(people) - done - skipped - failed) * rate / 3600
-            print(f"  {done:,} feitas, {rate:.1f}s cada, faltam ~{left:.1f} h", flush=True)
+            print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
+                           done=i18n.fmt_num(done), rate=f"{rate:.1f}", left=f"{left:.1f}"), flush=True)
     con.close()
     took = time.monotonic() - started
-    print(f"Pronto: {done:,} descritas, {skipped:,} já estavam em dia, {failed:,} falhas, {took / 60:.1f} min.")
+    print(t("Pronto: {done} descritas, {skipped} já estavam em dia, {failed} falhas, {mins} min.",
+            done=i18n.fmt_num(done), skipped=i18n.fmt_num(skipped),
+            failed=i18n.fmt_num(failed), mins=f"{took / 60:.1f}"))
     if relations:
         print("  " + ", ".join(f"{k}: {n}" for k, n in relations.most_common()))
 
@@ -465,7 +470,8 @@ def set_override(name: str, relation: str | None = None, roles: list[str] | None
         parsed.append({"papel": role, "peso": weight.rstrip("%") or None})
     for role in [relation, *(i["papel"] for i in parsed)]:
         if role and role not in ROLES:
-            raise SystemExit(f"Papel inválido: {role}. Opções: " + ", ".join(ROLES))
+            raise SystemExit(t("Papel inválido: {role}. Opções: {options}",
+                               role=role, options=", ".join(ROLES)))
     weights = weigh(parsed) if parsed else None
     if weights and not relation:
         relation = next(iter(weights))
@@ -473,8 +479,8 @@ def set_override(name: str, relation: str | None = None, roles: list[str] | None
     if pick and 1 <= pick <= len(matches):
         matches = [matches[pick - 1]]
     if len(matches) != 1:
-        print(f"{name}: " + ("ninguém com esse nome." if not matches
-                             else "mais de uma pessoa; repita o comando com --pick N:"))
+        print(t("{name}: ninguém com esse nome.", name=name) if not matches
+              else t("{name}: mais de uma pessoa; repita o comando com --pick N:", name=name))
         for n, (pid, found, _) in enumerate(matches, start=1):
             volume, hint = con.execute(
                 f"SELECT {VOLUME}, (SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
@@ -482,7 +488,9 @@ def set_override(name: str, relation: str | None = None, roles: list[str] | None
                 " FROM people p WHERE p.id = ?",
                 (pid,),
             ).fetchone()
-            print(f"  {n}. {found}  ({volume:,} mensagens; {hint or 'sem e-mail nem telefone'})")
+            hint_str = hint or t("sem e-mail nem telefone")
+            print("  " + t("{n}. {found}  ({volume} mensagens; {hint})",
+                           n=n, found=found, volume=i18n.fmt_num(volume), hint=hint_str))
         con.close()
         return False
     _, found, anchor = matches[0]
@@ -495,7 +503,7 @@ def set_override(name: str, relation: str | None = None, roles: list[str] | None
     )
     con.commit()
     con.close()
-    print(f"Gravado para {found}.")
+    print(t("Gravado para {found}.", found=found))
     return True
 
 
@@ -523,19 +531,21 @@ def print_profiles(query: str | None = None, limit: int = 50) -> None:
         shares = json.loads(roles or "{}")
         if relation not in shares:  # your main role wins; the model's shares follow it
             shares = {relation: 100} if not shares else {relation: "?", **shares}
-        label = " · ".join(f"{r} {w}%" for r, w in shares.items())
-        mark = "  [corrigido por você]" if fixed else ""
-        print(f"\n{name}  [{label}, proximidade {closeness}, {volume:,} mensagens]{mark}")
+        label = " · ".join(f"{i18n.label('role', r)} {w}%" for r, w in shares.items())
+        mark = "  " + t("[corrigido por você]") if fixed else ""
+        header = t("{label}, proximidade {closeness}, {volume} mensagens",
+                   label=label, closeness=closeness, volume=i18n.fmt_num(volume))
+        print(f"\n{name}  [{header}]{mark}")
         details = [x for x in (kinship, context, place) if x]
         if details:
             print("  " + " | ".join(details))
         if topics and json.loads(topics):
-            print("  temas: " + ", ".join(json.loads(topics)))
+            print("  " + t("temas: {topics}", topics=", ".join(json.loads(topics))))
         print("  " + (summary or ""))
         if evidence:
-            print("  evidência: " + evidence)
+            print("  " + t("evidência: {evidence}", evidence=evidence))
         if note:
-            print("  sua nota: " + note)
+            print("  " + t("sua nota: {note}", note=note))
         shown += 1
         if shown >= limit:
             break

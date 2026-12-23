@@ -659,7 +659,8 @@ def index(con=None, mem=None, quiet: bool = False) -> dict:
             mem.executemany("INSERT OR IGNORE INTO passage_people(uid, ts, passage_id) VALUES (?, ?, ?)",
                             [(uid, p["ts"], p["id"]) for uid, _ in p["people"]])
             if not quiet and sum(counts[k] for k in ("email", "chat", "group")) % 50000 == 0:
-                print(f"  {sum(counts[k] for k in ('email', 'chat', 'group')):,} trechos…", flush=True)
+                print("  " + t("{n} trechos…",
+                               n=fmt_num(sum(counts[k] for k in ("email", "chat", "group")))), flush=True)
         gone = [(pid,) for key, (pid, _, _) in stored.items() if key not in produced]
         mem.executemany("DELETE FROM passages WHERE id = ?", gone)
         counts["gone"] = len(gone)
@@ -684,9 +685,21 @@ def index(con=None, mem=None, quiet: bool = False) -> dict:
     if own_mem:
         mem.close()
     if not quiet:
-        print(f"Trechos: {out['passages']:,} (e-mails {out['email']:,}, conversas {out['chat']:,}, grupos "
-              f"{out['group']:,}); novos {out['new']:,}, refeitos {out['changed']:,}, com dados novos "
-              f"{out['moved']:,}, apagados {out['gone']:,}. Índice: {out['size_mb']:,.0f} MB, em {out['seconds']:,.0f} s.")
+        print(t(
+            "Trechos: {passages} (e-mails {email}, conversas {chat}, grupos {group}); "
+            "novos {new}, refeitos {changed}, com dados novos {moved}, apagados {gone}. "
+            "Índice: {mb} MB, em {secs} s.",
+            passages=fmt_num(out["passages"]),
+            email=fmt_num(out["email"]),
+            chat=fmt_num(out["chat"]),
+            group=fmt_num(out["group"]),
+            new=fmt_num(out["new"]),
+            changed=fmt_num(out["changed"]),
+            moved=fmt_num(out["moved"]),
+            gone=fmt_num(out["gone"]),
+            mb=fmt_num(out["size_mb"]),
+            secs=fmt_num(out["seconds"]),
+        ))
     return out
 
 
@@ -766,7 +779,8 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     mem.commit()
     started = time.monotonic()
     if not quiet:
-        print(f"Vetores ({model}): {total:,} trechos sem vetor neste modelo; {len(todo):,} agora.", flush=True)
+        print(t("Vetores ({model}): {total} trechos sem vetor neste modelo; {todo} agora.",
+                model=model, total=fmt_num(total), todo=fmt_num(len(todo))), flush=True)
     done, next_report = 0, 0.05
 
     def work(texts):
@@ -786,8 +800,13 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
                 done += len(batch)
                 if not quiet and done / max(len(todo), 1) >= next_report:
                     rate = done / max(time.monotonic() - started, 1e-6)
-                    print(f"  {100 * done / len(todo):3.0f}%  {done:,} trechos  {rate:.0f}/s  "
-                          f"faltam ~{(len(todo) - done) / rate / 60:.0f} min", flush=True)
+                    print("  " + t(
+                        "{pct}%  {done} trechos  {rate}/s  faltam ~{mins} min",
+                        pct=f"{100 * done / len(todo):3.0f}",
+                        done=fmt_num(done),
+                        rate=f"{rate:.0f}",
+                        mins=f"{(len(todo) - done) / rate / 60:.0f}",
+                    ), flush=True)
                     next_report += 0.05
     if own:
         mem.close()
@@ -2874,6 +2893,18 @@ def no_model(model, messages, schema) -> dict:
     return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
 
 
+_EVAL_CASE_LABELS = {
+    "primeiro contato": i18n.N_("primeiro contato"),
+    "ano em que conheceu": i18n.N_("ano em que conheceu"),
+    "último contato": i18n.N_("último contato"),
+    "canal principal": i18n.N_("canal principal"),
+    "ano de pico": i18n.N_("ano de pico"),
+    "contagem por ano": i18n.N_("contagem por ano"),
+    "com quem mais falou no ano": i18n.N_("com quem mais falou no ano"),
+    "pessoa inventada": i18n.N_("pessoa inventada"),
+}
+
+
 def evaluate_structured(memoria: Memoria, n_people: int = 200, seed: int = 0, out=print) -> dict:
     """Part (a): SQL only. A question the router fails to send to SQL is a miss (and never
     reaches the model here)."""
@@ -2887,13 +2918,19 @@ def evaluate_structured(memoria: Memoria, n_people: int = 200, seed: int = 0, ou
         hits[case["type"]].append(score_case(case, result))
     total = sum(len(v) for v in hits.values())
     right = sum(sum(v) for v in hits.values())
-    out(f"(a) Perguntas estruturadas: {info['people']:,} pessoas sorteadas de {info['population']:,} com 20+ mensagens "
-        f"em 3+ anos ({info['homonyms_skipped']:,} com nome repetido ou incompleto ficaram de fora).")
+    out(t(
+        "(a) Perguntas estruturadas: {people} pessoas sorteadas de {population} com 20+ mensagens "
+        "em 3+ anos ({skipped} com nome repetido ou incompleto ficaram de fora).",
+        people=fmt_num(info["people"]),
+        population=fmt_num(info["population"]),
+        skipped=fmt_num(info["homonyms_skipped"]),
+    ))
     for kind, values in hits.items():
-        out(f"    {kind:<28} {sum(values):>5,}/{len(values):<5,} {100 * sum(values) / len(values):5.1f}%")
+        kind_lbl = t(_EVAL_CASE_LABELS[kind]) if kind in _EVAL_CASE_LABELS else kind
+        out(f"    {kind_lbl:<28} {fmt_num(sum(values)):>5}/{fmt_num(len(values)):<5} {100 * sum(values) / len(values):5.1f}%")
     if total:
-        out(f"    {'total':<28} {right:>5,}/{total:<5,} {100 * right / total:5.1f}%   "
-            f"(meta ≥ 95%; mediana {1000 * statistics.median(times):.0f} ms por pergunta)")
+        target_note = t("(meta ≥ 95%; mediana {ms} ms por pergunta)", ms=f"{1000 * statistics.median(times):.0f}")
+        out(f"    {t('total'):<28} {fmt_num(right):>5}/{fmt_num(total):<5} {100 * right / total:5.1f}%   {target_note}")
     return {"total": total, "right": right, "by_type": {k: (sum(v), len(v)) for k, v in hits.items()}}
 
 
@@ -2921,8 +2958,14 @@ def lexical_sanity(memoria: Memoria, n: int = 300, seed: int = 0, out=print) -> 
         found = fts_search(memoria, terms, {}, 20) if terms else []
         ranks.append(found.index(pid) + 1 if pid in found else None)
     at = {k: sum(1 for r in ranks if r and r <= k) / max(len(ranks), 1) for k in (1, 5, 10)}
-    out(f"(b0) Sanidade do índice de palavras ({len(ranks):,} trechos, buscados pelas 4 palavras mais raras de cada): "
-        f"no 1º lugar {100 * at[1]:.0f}%, entre os 5 primeiros {100 * at[5]:.0f}%, entre os 10 {100 * at[10]:.0f}%.")
+    out(t(
+        "(b0) Sanidade do índice de palavras ({n} trechos, buscados pelas 4 palavras mais raras de cada): "
+        "no 1º lugar {at1}%, entre os 5 primeiros {at5}%, entre os 10 {at10}%.",
+        n=fmt_num(len(ranks)),
+        at1=f"{100 * at[1]:.0f}",
+        at5=f"{100 * at[5]:.0f}",
+        at10=f"{100 * at[10]:.0f}",
+    ))
     return {"n": len(ranks), **{f"at{k}": v for k, v in at.items()}}
 
 
@@ -2973,8 +3016,10 @@ def generate_questions(memoria: Memoria, n: int = 300, model: str = ANSWER_MODEL
         mem.commit()
         kept += 1
         if kept % 25 == 0:
-            out(f"  {kept:,} perguntas guardadas ({tried:,} trechos lidos)…")
-    out(f"(b) Perguntas de conteúdo: {kept:,} novas guardadas de {tried:,} trechos lidos pelo modelo.")
+            out("  " + t("{kept} perguntas guardadas ({tried} trechos lidos)…",
+                         kept=fmt_num(kept), tried=fmt_num(tried)))
+    out(t("(b) Perguntas de conteúdo: {kept} novas guardadas de {tried} trechos lidos pelo modelo.",
+          kept=fmt_num(kept), tried=fmt_num(tried)))
     return {"kept": kept, "tried": tried}
 
 
@@ -2984,7 +3029,7 @@ def evaluate_recall(memoria: Memoria, ks=(1, 5, 10, 20), out=print) -> dict:
     rows = memoria.mem.execute(
         "SELECT q.question, q.passage_key FROM eval_questions q JOIN passages p ON p.key = q.passage_key").fetchall()
     if not rows:
-        out("(b) Recall da busca: nenhuma pergunta de conteúdo guardada (gere com --gerar N, usa a GPU).")
+        out(t("(b) Recall da busca: nenhuma pergunta de conteúdo guardada (gere com --gerar N, usa a GPU)."))
         return {}
     methods = ["palavras"] + (["vetores", "hibrida"] if memoria.has_vectors else [])
     found: dict[str, list] = {m: [] for m in methods}
@@ -2995,12 +3040,19 @@ def evaluate_recall(memoria: Memoria, ks=(1, 5, 10, 20), out=print) -> dict:
             ranked = hybrid(memoria, plan["text"], plan["terms"], plan["filt"], max(ks), method)
             found[method].append(ranked.index(target) + 1 if target in ranked else None)
     result = {}
-    out(f"(b) Recall da busca em {len(rows):,} perguntas de conteúdo (meta: recall@10 ≥ 85%):")
+    out(t("(b) Recall da busca em {n} perguntas de conteúdo (meta: recall@10 ≥ 85%):",
+          n=fmt_num(len(rows))))
+    method_names = {
+        "palavras": i18n.N_("palavras"),
+        "vetores": i18n.N_("vetores"),
+        "hibrida": i18n.N_("híbrida"),
+    }
     for method, ranks in found.items():
         at = {k: sum(1 for r in ranks if r and r <= k) / len(ranks) for k in ks}
         mrr = sum(1 / r for r in ranks if r) / len(ranks)
         result[method] = {**at, "mrr": mrr}
-        out(f"    {method:<9} " + "  ".join(f"@{k} {100 * v:4.1f}%" for k, v in at.items()) + f"  MRR {mrr:.3f}")
+        m_lbl = t(method_names[method]) if method in method_names else method
+        out(f"    {m_lbl:<9} " + "  ".join(f"@{k} {100 * v:4.1f}%" for k, v in at.items()) + f"  MRR {mrr:.3f}")
     return result
 
 
@@ -3037,12 +3089,13 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
     Without the model, only the questions the router answers from SQL run."""
     where = questions_path()
     if not where.exists():
-        out(f"(c) Suas perguntas: crie {where.name} (modelo: contacts memoria avaliar --criar-modelo).")
+        out(t("(c) Suas perguntas: crie {name} (modelo: contacts memoria avaliar --criar-modelo).",
+              name=where.name))
         return {}
     try:
         items = [q for q in json.loads(where.read_text()).get("perguntas", []) if str(q.get("pergunta", "")).strip()]
     except (ValueError, AttributeError):
-        out(f"(c) Suas perguntas: {where.name} não é um JSON válido.")
+        out(t("(c) Suas perguntas: {name} não é um JSON válido.", name=where.name))
         return {}
     run_at = int(time.time())
     tally: Counter[str] = Counter()
@@ -3093,12 +3146,43 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
              json.dumps([c["key"] for c in result["citations"]]), result["seconds"]))
     memoria.mem.commit()
     pct = lambda a, b: f"{100 * tally[a] / tally[b]:.0f}%" if tally[b] else "–"   # noqa: E731
-    out(f"(c) Suas perguntas: {len(items):,} no arquivo, {tally['rodadas']:,} rodadas "
-        f"({tally['sem_modelo_pulada']:,} abertas puladas sem o modelo); com resposta {tally['respondidas']:,}.")
-    out(f"    com gabarito certas {tally['com_gabarito_ok']:,}/{tally['com_gabarito']:,} ({pct('com_gabarito_ok', 'com_gabarito')});"
-        f" sem resposta com 'não encontrei' {tally['sem_resposta_ok']:,}/{tally['sem_resposta']:,} "
-        f"({pct('sem_resposta_ok', 'sem_resposta')}); trecho esperado citado {tally['trecho_citado']:,}/"
-        f"{tally['com_trechos']:,}" + (f"; mediana {statistics.median(times):.1f} s" if times else "") + ".")
+    out(t(
+        "(c) Suas perguntas: {total} no arquivo, {ran} rodadas "
+        "({skipped} abertas puladas sem o modelo); com resposta {answered}.",
+        total=fmt_num(len(items)),
+        ran=fmt_num(tally["rodadas"]),
+        skipped=fmt_num(tally["sem_modelo_pulada"]),
+        answered=fmt_num(tally["respondidas"]),
+    ))
+    if times:
+        out("    " + t(
+            "com gabarito certas {ok}/{with_key} ({pct_key});"
+            " sem resposta com 'não encontrei' {unans_ok}/{unans} ({pct_unans});"
+            " trecho esperado citado {cited}/{with_pass}; mediana {median} s.",
+            ok=fmt_num(tally["com_gabarito_ok"]),
+            with_key=fmt_num(tally["com_gabarito"]),
+            pct_key=pct("com_gabarito_ok", "com_gabarito"),
+            unans_ok=fmt_num(tally["sem_resposta_ok"]),
+            unans=fmt_num(tally["sem_resposta"]),
+            pct_unans=pct("sem_resposta_ok", "sem_resposta"),
+            cited=fmt_num(tally["trecho_citado"]),
+            with_pass=fmt_num(tally["com_trechos"]),
+            median=f"{statistics.median(times):.1f}",
+        ))
+    else:
+        out("    " + t(
+            "com gabarito certas {ok}/{with_key} ({pct_key});"
+            " sem resposta com 'não encontrei' {unans_ok}/{unans} ({pct_unans});"
+            " trecho esperado citado {cited}/{with_pass}.",
+            ok=fmt_num(tally["com_gabarito_ok"]),
+            with_key=fmt_num(tally["com_gabarito"]),
+            pct_key=pct("com_gabarito_ok", "com_gabarito"),
+            unans_ok=fmt_num(tally["sem_resposta_ok"]),
+            unans=fmt_num(tally["sem_resposta"]),
+            pct_unans=pct("sem_resposta_ok", "sem_resposta"),
+            cited=fmt_num(tally["trecho_citado"]),
+            with_pass=fmt_num(tally["com_trechos"]),
+        ))
     if tally["pessoas"]:
         no_model_said = (", " + t("{n} precisaram do modelo", n=fmt_num(tally["pessoas_sem_modelo"]))
                          if tally["pessoas_sem_modelo"] else "")
@@ -3122,7 +3206,7 @@ def evaluate(n_people: int = 200, with_model: bool = False, generate: int = 0, m
                 results["generated"] = generate_questions(memoria, generate, model, out=out)
             results["recall"] = evaluate_recall(memoria, out=out)
         else:
-            out("(b) Sem índice de trechos: rode `contacts memoria indexar` para medir a busca.")
+            out(t("(b) Sem índice de trechos: rode `contacts memoria indexar` para medir a busca."))
         results["owner"] = evaluate_owner(memoria, with_model, model, out=out)
         return results
     finally:
@@ -3170,32 +3254,47 @@ def run(args) -> None:
     elif args.memoria_cmd == "avaliar":
         if args.criar_modelo:
             made = write_template()
-            print(f"{questions_path()}: " + ("criado; escreva as suas perguntas nele." if made else "já existe; nada mudou."))
+            print(t("{path}: criado; escreva as suas perguntas nele.", path=questions_path()) if made
+                  else t("{path}: já existe; nada mudou.", path=questions_path()))
             return
         evaluate(n_people=args.pessoas, with_model=args.com_modelo, generate=args.gerar, model=args.modelo)
 
 
 def print_answer(result: dict, full: bool = False) -> None:
     """The answer and its sources. Prints content: for the owner's own terminal."""
-    how = "contagem no banco" if result["route"] == "estrutural" else f"busca + {result['model']}"
+    how = (t("contagem no banco") if result["route"] == "estrutural"
+           else t("busca + {model}", model=result["model"]))
     if result.get("planned_by"):
-        how = f"lido por {result['planned_by']} · {how}"
+        how = t("lido por {planner} · {how}", planner=result["planned_by"], how=how)
     print(f"\n{result['answer']}\n")
     if result["person"] and result["person"].get("note"):
         print(f"  ({result['person']['note']})")
-    print(f"  [{how} · {result['seconds']:.1f} s]")
+    print("  [" + t("{how} · {sec} s", how=how, sec=f"{result['seconds']:.1f}") + "]")
     if not result.get("table"):
         for n, p in enumerate(result.get("people") or [], start=1):
             print(f"  {n:>3}. {p['name'] or p['uid']}" + (f" · {p['detail']}" if p.get("detail") else ""))
     table = result.get("table")
     for n, r in enumerate((table or {}).get("rows", []), start=1):
-        flag = f"  [não contatar: {r['dnc']}]" if r["dnc"] else ""
-        print(f"  {n:>3}. {r['name'] or r['uid']} · {r['email'] or '—'} · enviadas {r['sent']}, recebidas {r['received']}"
-              f" · último contato {r['last'] or '?'}{flag}")
+        flag = "  [" + t("não contatar: {reason}", reason=r["dnc"]) + "]" if r["dnc"] else ""
+        row_text = t(
+            "{name} · {email} · enviadas {sent}, recebidas {received} · último contato {last}",
+            name=r["name"] or r["uid"],
+            email=r["email"] or "—",
+            sent=r["sent"],
+            received=r["received"],
+            last=r["last"] or "?",
+        )
+        print(f"  {n:>3}. {row_text}{flag}")
+    lang = i18n.current()
     for c in result["citations"]:
         people = ", ".join(p["name"] or p["uid"] for p in c["people"][:4])
-        where = channel_name(c["channel"], "pt") + (f" · grupo “{c['title']}”" if c["kind"] == "group" else
-                                                    f" · {c['title']}" if c["title"] else "")
+        ch = channel_name(c["channel"], lang)
+        if c["kind"] == "group":
+            where = t("{channel} · grupo “{title}”", channel=ch, title=c["title"])
+        elif c["title"]:
+            where = f"{ch} · {c['title']}"
+        else:
+            where = ch
         print(f"\n  [{c['n']}] {c['start_time']} · {where}" + (f" · {people}" if people else "") + f"\n      {c['key']}")
         text = c["text"] if full else " ".join(c["text"].split())[:300]
         print("      " + text.replace("\n", "\n      "))

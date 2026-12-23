@@ -23,7 +23,8 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
 
-from . import db, settings
+from . import db, i18n, settings
+from .i18n import t
 from .phones import normalize_phone
 from .vcard import _CARD, _is_qp, _unescape
 
@@ -658,11 +659,13 @@ def build(con: sqlite3.Connection | None = None, *,
         counts["files"] = len(used_files)
         counts["pruned"] = pruned
         if not quiet:
-            parts = [f"{s} {counts[s]:,}" for s in PHOTO_SOURCES if counts[s]]
+            parts = [f"{s} {i18n.fmt_num(counts[s])}" for s in PHOTO_SOURCES if counts[s]]
             if parts:
-                print(f"Fotos: {len(rows):,} vínculos ({len(used_files):,} arquivos) — {', '.join(parts)}.")
+                print(t("Fotos: {links} vínculos ({files} arquivos) — {parts}.",
+                        links=i18n.fmt_num(len(rows)), files=i18n.fmt_num(len(used_files)),
+                        parts=", ".join(parts)))
             else:
-                print("Fotos: nenhuma foto encontrada nas fontes locais.")
+                print(t("Fotos: nenhuma foto encontrada nas fontes locais."))
         return counts
     finally:
         if own_con and con is not None:
@@ -676,7 +679,7 @@ def import_photos(con: sqlite3.Connection, sources_dir: Path | None = None) -> d
     except Exception as exc:
         with contextlib.suppress(sqlite3.Error):
             con.rollback()
-        print(f"Fotos: falhou ({type(exc).__name__}); mantendo o que já foi importado")
+        print(t("Fotos: falhou ({error}); mantendo o que já foi importado", error=type(exc).__name__))
         return None
 
 

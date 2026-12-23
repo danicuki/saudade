@@ -1515,19 +1515,20 @@ def _relevance(con, text: str):
             try:
                 found = topics.match(con, text, TOPIC_POOL)
             except Exception as exc:
-                print(f"  aviso: temas indisponíveis ({type(exc).__name__}); usando os vetores das mensagens.")
+                print("  " + i18n.t("aviso: temas indisponíveis ({error}); usando os vetores das mensagens.",
+                                    error=type(exc).__name__))
                 found = None
             if found:  # already 0-1: 0 = no more related than anyone, 1 = four deviations above
                 relevance = {pid: min(1.0, max(0.0, float(score))) for pid, _uid, score, _label in found}
                 labels = {pid: label for pid, _uid, _score, label in found if label}
                 return relevance, labels, {}, METHOD_TOPICS, False
     if _has(con, "units") and not _current_space(con, "embed_space"):
-        print("  aviso: os vetores das mensagens são de outro modelo; rode `contacts embed`.")
+        print("  " + i18n.t("aviso: os vetores das mensagens são de outro modelo; rode `contacts embed`."))
         return {}, {}, {}, METHOD_NONE, stale
     try:
         matched = _units_match(con, _content_vector(text))
     except Exception as exc:
-        print(f"  aviso: sem vetores para comparar temas ({type(exc).__name__}).")
+        print("  " + i18n.t("aviso: sem vetores para comparar temas ({error}).", error=type(exc).__name__))
         return {}, {}, {}, METHOD_NONE, stale
     if not matched:
         return {}, {}, {}, METHOD_NONE, stale
@@ -2855,7 +2856,7 @@ def _people_row(con, pid: int) -> dict:
 
 def _generate(model: str, system: str, prompt: str, temperature: float = 0.4) -> dict:
     if "cloud" in model.lower():
-        raise SystemExit(f"Modelo '{model}' roda fora desta máquina; recusado.")
+        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     body = json.dumps({
         "model": model, "stream": False, "think": False, "format": DRAFT_SCHEMA,
         "options": {"temperature": temperature, "num_ctx": DRAFT_CTX, "num_predict": 700},
@@ -2993,7 +2994,8 @@ def draft_all(con, campaign_id: int, tier: str | None = None, limit: int | None 
     pending = [e for e in entries(con, campaign_id, tier)
                if e["status"] in ("sugerido", "aprovado") and not e["edited"] and e["person_id"] is not None]
     todo = [e for e in pending if not e["excluded"]]
-    print(f"{len(todo):,} rascunhos possíveis, modelo {model}.", flush=True)
+    print(i18n.t("{n} rascunhos possíveis, modelo {model}.",
+                 n=i18n.fmt_num(len(todo)), model=model), flush=True)
     started, done, skipped, failed = time.monotonic(), 0, len(pending) - len(todo), 0
     fallbacks: Counter[tuple[str, str]] = Counter()
     for entry in todo:
@@ -3016,7 +3018,7 @@ def draft_all(con, campaign_id: int, tier: str | None = None, limit: int | None 
         except Exception as exc:
             failed += 1
             if failed <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
             continue
         if not _store_draft(con, campaign_id, entry["uid"], message, subject, language, digest, model,
                             pending_only=True):
@@ -3027,9 +3029,15 @@ def draft_all(con, campaign_id: int, tier: str | None = None, limit: int | None 
         done += 1
         if done % 10 == 0:
             rate = (time.monotonic() - started) / done
-            print(f"  {done:,} feitos, {rate:.0f}s cada", flush=True)
-    print(f"Pronto: {done:,} rascunhos, {skipped:,} já em dia, {failed:,} falhas, "
-          f"{(time.monotonic() - started) / 60:.1f} min.")
+            print("  " + i18n.t("{done} feitos, {rate}s cada",
+                                done=i18n.fmt_num(done), rate=f"{rate:.0f}"), flush=True)
+    print(i18n.t(
+        "Pronto: {done} rascunhos, {skipped} já em dia, {failed} falhas, {mins} min.",
+        done=i18n.fmt_num(done),
+        skipped=i18n.fmt_num(skipped),
+        failed=i18n.fmt_num(failed),
+        mins=f"{(time.monotonic() - started) / 60:.1f}",
+    ))
     out: dict = {"done": done, "skipped": skipped, "failed": failed}
     if fallbacks:
         out["language_fallbacks"] = [
@@ -3073,26 +3081,40 @@ def substack_path(campaign_id: int | None) -> Path:
 
 
 def _print_suggestion(result: dict) -> None:
-    tiers = " · ".join(f"{TIER_LABEL[t]}: {result['tiers'].get(t, 0)}" for t in TIERS)
-    channels = " · ".join(f"{CHANNEL_LABEL.get(c, c)} {n}" for c, n in sorted(result["channels"].items(), key=lambda kv: -kv[1]))
-    print(f"Sugeridas {sum(result['tiers'].values()):,} pessoas (temas por {result['method']}; {result['seconds']} s).")
-    print(f"  faixas: {tiers}")
-    print(f"  canais: {channels or '-'}")
+    tiers = " · ".join(f"{i18n.t(TIER_LABEL[t])}: {result['tiers'].get(t, 0)}" for t in TIERS)
+    channels = " · ".join(
+        f"{i18n.label('channel', c) or CHANNEL_LABEL.get(c, c)} {n}"
+        for c, n in sorted(result["channels"].items(), key=lambda kv: -kv[1])
+    )
+    method_lbl = i18n.t(result["method"]) if result["method"] in (METHOD_TOPICS, METHOD_UNITS, METHOD_STALE, METHOD_NONE) else result["method"]
+    print(i18n.t("Sugeridas {n} pessoas (temas por {method}; {seconds} s).",
+                 n=i18n.fmt_num(sum(result["tiers"].values())), method=method_lbl, seconds=result["seconds"]))
+    print("  " + i18n.t("faixas: {tiers}", tiers=tiers))
+    print("  " + i18n.t("canais: {channels}", channels=channels or "-"))
     if result["kept"]:
-        print(f"  {result['kept']:,} já com decisão sua, mantidas como estavam.")
-    candidates = " · ".join(f"{TIER_LABEL[t]} {result['candidates'].get(t, 0)}" for t in TIERS)
-    print(f"  candidatas antes dos limites por faixa: {candidates}")
+        print("  " + i18n.t("{n} já com decisão sua, mantidas como estavam.", n=i18n.fmt_num(result["kept"])))
+    candidates = " · ".join(f"{i18n.t(TIER_LABEL[t])} {result['candidates'].get(t, 0)}" for t in TIERS)
+    print("  " + i18n.t("candidatas antes dos limites por faixa: {candidates}", candidates=candidates))
     if result["left_out"]:
-        print("  de fora: " + " · ".join(f"{n} {why}" for why, n in sorted(result["left_out"].items(), key=lambda kv: -kv[1])))
+        left_str = " · ".join(f"{n} {why}" for why, n in sorted(result["left_out"].items(), key=lambda kv: -kv[1]))
+        print("  " + i18n.t("de fora: {left_out}", left_out=left_str))
     if over := sum(result.get("over_cap", {}).values()):
-        print(f"  {over:,} de fora pelo limite das faixas.")
+        print("  " + i18n.t("{n} de fora pelo limite das faixas.", n=i18n.fmt_num(over)))
     if result.get("skipped_now"):
-        print(f"  {result['skipped_now']:,} que você já tinha decidido foram puladas: não podem mais ser contatadas.")
+        print("  " + i18n.t("{n} que você já tinha decidido foram puladas: não podem mais ser contatadas.",
+                            n=i18n.fmt_num(result["skipped_now"])))
     if groups := result.get("groups"):
-        print(f"  grupos: {groups['picked']} sugeridos, de {groups['active']} em que você escreve"
-              + (" (de fora: " + " · ".join(f"{n} {why}" for why, n in sorted(groups["left_out"].items(),
-                                                                         key=lambda kv: -kv[1])) + ")"
-                 if groups["left_out"] else "") + ".")
+        if groups["left_out"]:
+            g_left = " · ".join(f"{n} {why}" for why, n in sorted(groups["left_out"].items(), key=lambda kv: -kv[1]))
+            print("  " + i18n.t(
+                "grupos: {picked} sugeridos, de {active} em que você escreve (de fora: {left_out}).",
+                picked=groups["picked"], active=groups["active"], left_out=g_left,
+            ))
+        else:
+            print("  " + i18n.t(
+                "grupos: {picked} sugeridos, de {active} em que você escreve.",
+                picked=groups["picked"], active=groups["active"],
+            ))
 
 
 def run(args) -> None:
@@ -3105,24 +3127,30 @@ def run(args) -> None:
                                      versions={lang: {"title": title, "url": url} for lang, title, url in args.versao})
             except ValueError as exc:
                 raise SystemExit(str(exc))
-            print(f"Campanha {campaign_id} criada ({args.kind}).")
+            print(i18n.t("Campanha {id} criada ({kind}).", id=campaign_id, kind=args.kind))
             _print_suggestion(suggest(con, campaign_id, limit=args.limit))
             if args.drafts:
                 draft_all(con, campaign_id, model=args.model)
-            print("Revise, edite e envie pela interface (`contacts web`, tela Divulgar). Nada é enviado sozinho.")
+            print(i18n.t("Revise, edite e envie pela interface (`contacts web`, tela Divulgar). Nada é enviado sozinho."))
         elif args.cmd == "campanhas":
             rows = list_campaigns(con)
             if not rows:
-                print("Nenhuma campanha ainda. Crie uma com `contacts divulgar --title ... --kind artigo`.")
+                print(i18n.t("Nenhuma campanha ainda. Crie uma com `contacts divulgar --title ... --kind artigo`."))
             for c in rows:
                 day = datetime.fromtimestamp(c["created_at"]).strftime("%Y-%m-%d")
-                tiers = " · ".join(f"{TIER_LABEL[t]} {c['by_tier'].get(t, 0)}" for t in TIERS)
+                tiers = " · ".join(f"{i18n.t(TIER_LABEL[t])} {c['by_tier'].get(t, 0)}" for t in TIERS)
                 states = " · ".join(f"{s} {c['by_status'][s]}" for s in STATUSES if c["by_status"].get(s))
                 print(f"{c['id']:>3}  {day}  {c['kind']:<10}  {c['title']}")
-                print(f"       {c['n']:,} pessoas ({tiers}); {c['n_drafts']:,} rascunhos; {states or '-'}")
+                print("       " + i18n.t(
+                    "{n} pessoas ({tiers}); {drafts} rascunhos; {states}",
+                    n=i18n.fmt_num(c["n"]), tiers=tiers,
+                    drafts=i18n.fmt_num(c["n_drafts"]), states=states or "-",
+                ))
                 if c["skipped_by"]:
-                    print("       pulados: " + " · ".join(f"{n} {why}" for why, n in
-                                                       sorted(c["skipped_by"].items(), key=lambda kv: (-kv[1], kv[0]))))
+                    skipped_str = " · ".join(
+                        f"{n} {why}" for why, n in sorted(c["skipped_by"].items(), key=lambda kv: (-kv[1], kv[0]))
+                    )
+                    print("       " + i18n.t("pulados: {skipped}", skipped=skipped_str))
         elif args.cmd == "rascunhar":
             _campaign(con, args.campaign)
             draft_all(con, args.campaign, tier=args.tier, limit=args.limit, model=args.model)
@@ -3133,9 +3161,11 @@ def run(args) -> None:
             out = args.out or substack_path(args.campaign)
             out.parent.mkdir(parents=True, exist_ok=True)
             _write_csv(out, emails)
-            print(f"{len(emails):,} e-mail(s) de quem aceitou receber, em {out}. Só endereços, nada mais.")
+            print(i18n.t("{n} e-mail(s) de quem aceitou receber, em {out}. Só endereços, nada mais.",
+                         n=i18n.fmt_num(len(emails)), out=out))
             if skipped:
                 by = Counter(reason for _, reason in skipped)
-                print("  aceitaram mas ficaram de fora: " + " · ".join(f"{n} {why}" for why, n in by.most_common()))
+                left_str = " · ".join(f"{n} {why}" for why, n in by.most_common())
+                print("  " + i18n.t("aceitaram mas ficaram de fora: {left_out}", left_out=left_str))
     finally:
         con.close()

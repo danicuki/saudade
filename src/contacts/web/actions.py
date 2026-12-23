@@ -342,6 +342,7 @@ def dossier(con, uid: str) -> dict:
         "can_join": True,
         **pending_decisions(con, pid),
         "wrong_facts": _with_verdicts(con, found, wrong),
+        "topics_other_language": _person_topics_other_language(con, found),
         "circles": _circles_of(con, pid),
         "lists": _lists_of(con, pid),
         "relations": _relations_of(con, pid, found),
@@ -430,6 +431,20 @@ def _person_context(con, pid: int) -> dict:
     except Exception as exc:
         data.log(t("contexto da pessoa falhou ({error})", error=type(exc).__name__))
         return {"work": [], "linkedin": None, "domains": [], "profiles": [], "photo": None}
+
+
+def _person_topics_other_language(con, found: dict) -> int:
+    """How many of this person's shown topics are labelled in another language."""
+    if not (found.get("topics") or ()):
+        return 0
+    topics_mod = data.optional("topics")
+    if topics_mod is None or not hasattr(topics_mod, "topics_of"):
+        return 0
+    try:
+        items = topics_mod.topics_of(con, found.get("uid") or "", limit=12)
+        return sum(1 for item in items if item.get("other_language"))
+    except Exception:
+        return 0
 
 
 def _circles_of(con, pid: int) -> list[dict]:

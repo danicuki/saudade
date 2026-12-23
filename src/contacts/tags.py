@@ -26,7 +26,7 @@ import json
 import time
 from datetime import date, datetime
 
-from . import classify, closeness, db, evidence, owner
+from . import classify, closeness, db, evidence, i18n, owner
 from .evaluate import EVIDENCE_QUESTIONS, noul, still_true
 from .i18n import N_, t
 from .identity import norm_name
@@ -152,11 +152,17 @@ def tag_people(model: str = MODEL, limit: int = 300, today: str | None = None,
     shared = {r[0] for r in con.execute(
         "SELECT identity_id FROM person_identities GROUP BY identity_id HAVING COUNT(DISTINCT person_id) > 1")}
     if uids is not None:
-        print(f"{len(people):,} pessoas pedidas, modelo {model}.", flush=True)
+        print(t("{n} pessoas pedidas, modelo {model}.", n=i18n.fmt_num(len(people)), model=model), flush=True)
+    elif incertos:
+        print(t(
+            "{n} pessoas (as {limit} mais presentes hoje ou no auge e todo o círculo “passado”, mais {extra} com papel estimado em dúvida), modelo {model}.",
+            n=i18n.fmt_num(len(people)), limit=i18n.fmt_num(limit), extra=i18n.fmt_num(extra), model=model,
+        ), flush=True)
     else:
-        print(f"{len(people):,} pessoas (as {limit:,} mais presentes hoje ou no auge e todo o círculo “passado”"
-              + (f", mais {extra:,} com papel estimado em dúvida" if incertos else "") + f"), modelo {model}.",
-              flush=True)
+        print(t(
+            "{n} pessoas (as {limit} mais presentes hoje ou no auge e todo o círculo “passado”), modelo {model}.",
+            n=i18n.fmt_num(len(people)), limit=i18n.fmt_num(limit), model=model,
+        ), flush=True)
     started, done, refreshed, completed, skipped, failed = time.monotonic(), 0, 0, 0, 0, 0
     for person_id, last_day in people:
         anchor = own.get(person_id)
@@ -200,7 +206,7 @@ def tag_people(model: str = MODEL, limit: int = 300, today: str | None = None,
         except Exception as exc:
             failed += 1
             if failed <= 3:
-                print(f"  falha ({type(exc).__name__}); seguindo", flush=True)
+                print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
             continue
         # Only after a good answer: a failed call never loses the tags there are.
         con.executemany("DELETE FROM person_tags WHERE anchor = ?", old)
@@ -227,14 +233,24 @@ def tag_people(model: str = MODEL, limit: int = 300, today: str | None = None,
         if (done + completed) % 10 == 0:    # whole runs and runs with only the new questions
             rate = (time.monotonic() - started) / (done + completed)
             left = (len(people) - done - completed - refreshed - skipped - failed) * rate / 3600
-            print(f"  {done + completed:,} feitas, {rate:.0f}s cada, faltam ~{left:.1f} h", flush=True)
+            print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
+                           done=i18n.fmt_num(done + completed), rate=f"{rate:.0f}", left=f"{left:.1f}"),
+                  flush=True)
     if uids is None:
         db.set_meta(con, "tags_built_at", int(time.time()))
         con.commit()
     con.close()
-    print(f"Pronto: {done:,} pessoas, {refreshed:,} só com o 'ainda hoje?' refeito, "
-          f"{completed:,} só com as perguntas novas, {skipped:,} já em dia, "
-          f"{failed:,} falhas, {(time.monotonic() - started) / 60:.0f} min.")
+    print(t(
+        "Pronto: {done} pessoas, {refreshed} só com o 'ainda hoje?' refeito, "
+        "{completed} só com as perguntas novas, {skipped} já em dia, "
+        "{failed} falhas, {mins} min.",
+        done=i18n.fmt_num(done),
+        refreshed=i18n.fmt_num(refreshed),
+        completed=i18n.fmt_num(completed),
+        skipped=i18n.fmt_num(skipped),
+        failed=i18n.fmt_num(failed),
+        mins=f"{(time.monotonic() - started) / 60:.0f}",
+    ))
 
 
 def print_tags(query: str | None = None, limit: int = 50, threshold: float = 0.5) -> None:
@@ -262,15 +278,40 @@ def print_tags(query: str | None = None, limit: int = 50, threshold: float = 0.5
             continue
         parts = []
         for role in effective_roles(con, person_id, threshold):
-            when = {"sempre": "", "hoje": " hoje", "passado": " no passado"}[role["when"]]
-            odds = (" (você)" if role["source"] == "owner" else
-                    f" provável, {100 * role['p']:.0f}%" if role["source"] == "estimado" else f" {100 * role['p']:.0f}%")
-            parts.append(f"{role['label']}{odds}{when}")
+            when_key = role["when"]
+            lbl = role_label(role["tag"])
+            if role["source"] == "owner":
+                if when_key == "hoje":
+                    parts.append(t("{role} (você) hoje", role=lbl))
+                elif when_key == "passado":
+                    parts.append(t("{role} (você) no passado", role=lbl))
+                else:
+                    parts.append(t("{role} (você)", role=lbl))
+            elif role["source"] == "estimado":
+                pct = f"{100 * role['p']:.0f}%"
+                if when_key == "hoje":
+                    parts.append(t("{role} provável, {pct} hoje", role=lbl, pct=pct))
+                elif when_key == "passado":
+                    parts.append(t("{role} provável, {pct} no passado", role=lbl, pct=pct))
+                else:
+                    parts.append(t("{role} provável, {pct}", role=lbl, pct=pct))
+            else:
+                pct = f"{100 * role['p']:.0f}%"
+                if when_key == "hoje":
+                    parts.append(t("{role} {pct} hoje", role=lbl, pct=pct))
+                elif when_key == "passado":
+                    parts.append(t("{role} {pct} no passado", role=lbl, pct=pct))
+                else:
+                    parts.append(f"{lbl} {pct}")
         told = owner_said(con, person_id)
-        print(f"{name}  [hoje {today:.0f} · auge {peak:.0f} em {peak_from[:4]} · último contato {last_day}]")
-        print("    " + (" · ".join(parts) or "sem papel definido (amizade ou contato pessoal)"))
+        header_info = t(
+            "hoje {today} · auge {peak} em {year} · último contato {last_day}",
+            today=f"{today:.0f}", peak=f"{peak:.0f}", year=peak_from[:4], last_day=last_day,
+        )
+        print(f"{name}  [{header_info}]")
+        print("    " + (" · ".join(parts) or t("sem papel definido (amizade ou contato pessoal)")))
         if told and told["note"]:
-            print(f"    sua nota: {told['note']}")
+            print("    " + t("sua nota: {note}", note=told["note"]))
         shown += 1
         if shown >= limit:
             break
@@ -430,15 +471,20 @@ def estimates_by_person(con, ids=None, minimum: float = ESTIMATE_SHOW) -> dict[i
     model run, which win over any estimate (see effective_roles)."""
     if not _has_estimates(con):
         return {}
-    sql = ('SELECT p.id, e.tag, e.p, e."when", e.reason FROM role_estimates e JOIN people p ON p.uid = e.uid'
-           " WHERE e.p >= ?")
+    from . import roles_estimate
+
+    has_codes = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'role_estimate_reasons'").fetchone())
+    join_codes = " LEFT JOIN role_estimate_reasons r ON r.uid = e.uid AND r.tag = e.tag AND r.source = e.source" if has_codes else ""
+    code_col = "r.reason_code" if has_codes else "NULL"
+    sql = (f'SELECT p.id, e.tag, e.p, e."when", e.reason, {code_col}'
+           f" FROM role_estimates e JOIN people p ON p.uid = e.uid{join_codes} WHERE e.p >= ?")
     args: list = [minimum]
     if ids is not None:
         sql += " AND p.id IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(sorted(set(ids))))
     out: dict[int, dict[str, tuple]] = {}
-    for pid, tag, p, when, reason in con.execute(sql + " ORDER BY e.p", args):
-        out.setdefault(pid, {})[tag] = (p, when, reason)   # ordered by p: the likeliest stays
+    for pid, tag, p, when, reason, rcode in con.execute(sql + " ORDER BY e.p", args):
+        out.setdefault(pid, {})[tag] = (p, when, roles_estimate.render_reason(reason, rcode))   # ordered by p: the likeliest stays
     return out
 
 

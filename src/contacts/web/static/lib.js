@@ -650,3 +650,52 @@ export function calcNow({ button, box, what, running = null }) {
   if (running) follow(running);
   return () => { stopped = true; };
 }
+
+/** Run an on-demand language rewrite job (story, topics, circles) with inline progress. */
+export async function runLangRewrite({ button, box, path, body = {}, runningText = null, failedResult = null, doneToast = null, onDone = null }) {
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  const live = () => button.isConnected;
+  const show = (text, cls = "", done = null, total = null) => {
+    if (!live() || !box) return;
+    const hasCount = total != null && total > 1;
+    const frac = hasCount ? Math.max(0, Math.min(1, (done || 0) / total)) : null;
+    mount(box, html`<div class="jobbar ${cls}" role="status">
+      ${cls ? icon(cls === "bad" ? "alert" : "check") : html`<span class="spin" aria-hidden="true"></span>`}
+      <span class="jobbar-text">${text}${hasCount ? ` (${num(done || 0)}/${num(total)})` : ""}</span>
+      ${frac != null && !cls ? html`<span class="meter"><span style="width:${(100 * frac).toFixed(1)}%"></span></span>` : ""}
+    </div>`);
+  };
+  show(t("Iniciando…"));
+  let started;
+  try {
+    started = await api.post(path, body);
+  } catch (err) {
+    show(err.message, "bad");
+    toast(err.message, "bad");
+    if (live()) button.disabled = false;
+    return;
+  }
+  const job = await waitJob(started.job, (j) => {
+    if (!live() || j.status !== "running") return;
+    show(j.detail || runningText || t("Reescrevendo…"), "", j.done, j.total);
+  }, 500).catch((err) => ({ status: "error", error: err.message }));
+  if (!live()) return;
+  if (!job || job.status !== "done") {
+    const msg = t("Não concluiu: {error}", { error: job?.error || t("erro") });
+    show(msg, "bad");
+    toast(msg, "bad");
+    button.disabled = false;
+    return;
+  }
+  if (failedResult && failedResult(job.result || {})) {
+    const msg = t("O modelo local não respondeu; o texto atual foi mantido.");
+    show(msg, "bad");
+    toast(msg, "bad");
+    button.disabled = false;
+    return;
+  }
+  if (box) mount(box, "");
+  if (doneToast) toast(doneToast);
+  if (onDone) await onDone(job.result || {});
+}

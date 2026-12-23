@@ -41,12 +41,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
 
 ### Leftovers from wave 2
 
-- **Re-slice message bodies when archive languages change:** `ingest.body_new_stale` and
-  `recut_bodies` currently run only during `contacts identify`; wire them into **Apply
-  changes** on Preferences (`updates_api.py`).
-- **Reasons still formatted in Portuguese:** `role_estimates.reason` (`roles_estimate.py`) and
-  relation reasons in `relations.py` (`reason_codes` are already stored; the UI still needs to
-  render them).
 - **Name lexicon cleanup (D3):** `COMPANY_NOISE` and `GENERIC_WORDS` (`roles_estimate.py`),
   `ORG_SUFFIXES` (`circles.py`), `memoria._CONNECT` (I7), and gendered given names in
   `relations.py` (`Andrea`, `Simone`, `Michele`, `Nicola` switch gender across languages);
@@ -56,32 +50,11 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
   `"Begin forwarded message:"`, `"Início da mensagem encaminhada:"`,
   `"No dia ... escreveu:"` (pt-PT).
 
-### Leftovers from wave 3
-
-- **"In another language: rewrite" badge in the UI:** `story.story_of` and `status_for`
-  already expose `lang`, `other_language`, and `notice`; `dossier.Dossier.story()` still needs
-  to forward them and `person.js` needs to render the badge and rewrite button (calling
-  `contacts story --lang <lang>` for that person). Same for topics and circles:
-  `topics.other_language_count` and `circles.model_lang` exist, while `circles.js` and
-  `map.js` still need the badge. Switching pt↔en currently re-requests every circle name
-  because only one name is stored per circle; store one name per language, like topics.
-- **CLI commands quoted in English UI strings:** `home.json` and `share.json` still mention
-  `contacts atualizar` and `contacts memoria indexar`; update those English translations to
-  `contacts update` and `contacts memory index`.
-- **CLI option abbreviations:** `--lim` and `--mod` became ambiguous once bilingual option
-  aliases (`--limit`/`--limite`, `--model`/`--modelo`) were added; require full flag names.
-- **English story safety filter:** `"partner"` triggers the romance claim check on business
-  phrases like `"your partner at the firm"`.
-
 ### Wave 4
 
-- **T2, terminal output**, module by module (wrap remaining `print` and `SystemExit` strings
-  in `t()`).
 - **D3, non-English app exports:** `sources.py` and `sources_facebook.py` (requires real
   format samples per language).
 - **Complete `it` and `es` UI catalogs.**
-- **Final browser sweep:** a browser test walks every screen in English checking for
-  Portuguese-only words.
 
 ## After languages
 

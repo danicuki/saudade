@@ -314,6 +314,7 @@ class _SubProxy:
             aliases = en_aliases
         if aliases:
             kwargs["aliases"] = aliases
+        kwargs.setdefault("allow_abbrev", False)
         parser = self._sub.add_parser(primary, **kwargs)
         mapping = self._canon.setdefault(self._dest, {})
         for alias in (primary, *aliases):
@@ -386,6 +387,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict, dict[str, dict[str, s
     parser = argparse.ArgumentParser(
         prog="contacts",
         description=t("Mapa privado e local das pessoas no seu arquivo de e-mail."),
+        allow_abbrev=False,
     )
     lang_flags = ("--lingua", "--lang") if i18n.current() == "pt" else ("--lang", "--lingua")
     parser.add_argument(

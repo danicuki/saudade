@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import db
+from . import db, i18n
 
 AREAS = ("fact", "topic", "story", "suggestion")
 VERDICTS = ("ok", "errado")
@@ -53,9 +53,22 @@ CREATE TABLE IF NOT EXISTS system_feedback (
 );
 """
 
-AREA_PT = {"fact": "fatos", "topic": "temas", "story": "histórias", "suggestion": "sugestões de campanha"}
-SCREEN_PT = {"home": "início", "people": "pessoas", "person": "dossiê", "messages": "mensagens", "map": "mapa",
-             "review": "revisar", "share": "divulgar", "sources": "fontes"}
+AREA_PT = {
+    "fact": i18n.N_("fatos"),
+    "topic": i18n.N_("temas"),
+    "story": i18n.N_("histórias"),
+    "suggestion": i18n.N_("sugestões de campanha"),
+}
+SCREEN_PT = {
+    "home": i18n.N_("início"),
+    "people": i18n.N_("pessoas"),
+    "person": i18n.N_("dossiê"),
+    "messages": i18n.N_("mensagens"),
+    "map": i18n.N_("mapa"),
+    "review": i18n.N_("revisar"),
+    "share": i18n.N_("divulgar"),
+    "sources": i18n.N_("fontes"),
+}
 
 
 def ensure_schema(con) -> None:
@@ -230,28 +243,48 @@ def _when(ts: int) -> str:
 
 
 def print_stats(s: dict) -> None:
-    print("Suas marcas por item (certo / errado):")
+    print(i18n.t("Suas marcas por item (certo / errado):"))
     for area, counts in s["items"].items():
-        print(f"  {AREA_PT.get(area, area)}: {counts.get('ok', 0):,} certos, {counts.get('errado', 0):,} errados")
+        area_lbl = i18n.t(AREA_PT[area]) if area in AREA_PT else area
+        print("  " + i18n.t(
+            "{area}: {ok} certos, {wrong} errados",
+            area=area_lbl,
+            ok=i18n.fmt_num(counts.get("ok", 0)),
+            wrong=i18n.fmt_num(counts.get("errado", 0)),
+        ))
     c = s["comments"]
-    kinds = ", ".join(f"{k} {n:,}" for k, n in c["by_kind"].items() if n) or "nenhum"
-    states = ", ".join(f"{k} {n:,}" for k, n in c["by_status"].items() if n) or "nenhum"
-    print(f"Comentários: {c['total']:,} (por tipo: {kinds}; por estado: {states})")
+    kinds = ", ".join(f"{k} {i18n.fmt_num(n)}" for k, n in c["by_kind"].items() if n) or i18n.t("nenhum")
+    states = ", ".join(f"{k} {i18n.fmt_num(n)}" for k, n in c["by_status"].items() if n) or i18n.t("nenhum")
+    print(i18n.t("Comentários: {total} (por tipo: {kinds}; por estado: {states})",
+                 total=i18n.fmt_num(c["total"]), kinds=kinds, states=states))
     d = s["decisions"]
-    print(f"Suas decisões: {d['merges_confirmed']:,} pares de identidades juntados e {d['merges_rejected']:,} separados;"
-          f" papéis: de {d['roles_confirmed']:,} pessoas você confirmou o palpite do modelo,"
-          f" de {d['roles_changed']:,} você mudou")
+    print(i18n.t(
+        "Suas decisões: {merged} pares de identidades juntados e {split} separados;"
+        " papéis: de {confirmed} pessoas você confirmou o palpite do modelo,"
+        " de {changed} você mudou",
+        merged=i18n.fmt_num(d["merges_confirmed"]),
+        split=i18n.fmt_num(d["merges_rejected"]),
+        confirmed=i18n.fmt_num(d["roles_confirmed"]),
+        changed=i18n.fmt_num(d["roles_changed"]),
+    ))
 
 
 def print_comments(items: list[dict]) -> None:
     """His own words, as he wrote them (for him, or for the assistant when he asks)."""
     if not items:
-        print("Nenhum comentário. Use o botão Comentar na interface (contacts web).")
+        print(i18n.t("Nenhum comentário. Use o botão Comentar na interface (contacts web)."))
         return
     for c in items:
-        where = SCREEN_PT.get(c["screen"], c["screen"] or "?")
-        who = f" · pessoa {c['uid']}" if c["uid"] else ""
-        print(f"#{c['id']}  {_when(c['ts'])}  [{c['kind']} · {c['status']}]  tela: {where}{who}")
+        where = i18n.t(SCREEN_PT[c["screen"]]) if c["screen"] in SCREEN_PT else (c["screen"] or "?")
+        if c["uid"]:
+            header = i18n.t("#{id}  {when}  [{kind} · {status}]  tela: {where} · pessoa {uid}",
+                            id=c["id"], when=_when(c["ts"]), kind=c["kind"],
+                            status=c["status"], where=where, uid=c["uid"])
+        else:
+            header = i18n.t("#{id}  {when}  [{kind} · {status}]  tela: {where}",
+                            id=c["id"], when=_when(c["ts"]), kind=c["kind"],
+                            status=c["status"], where=where)
+        print(header)
         for line in c["text"].splitlines() or [""]:
             print(f"    {line}")
 
@@ -264,8 +297,10 @@ def run(args) -> None:
             try:
                 set_comment_status(con, int(raw_id), status)
             except (ValueError, KeyError) as exc:
-                raise SystemExit(f"Não deu: {exc}" if isinstance(exc, ValueError) else f"Comentário #{raw_id} não existe.")
-            print(f"Comentário #{raw_id}: {status}.")
+                if isinstance(exc, ValueError):
+                    raise SystemExit(i18n.t("Não deu: {error}", error=exc))
+                raise SystemExit(i18n.t("Comentário #{id} não existe.", id=raw_id))
+            print(i18n.t("Comentário #{id}: {status}.", id=raw_id, status=status))
         elif args.stats:
             print_stats(stats(con))
         else:
@@ -275,7 +310,7 @@ def run(args) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(prog="python -m contacts.feedback")
+    parser = argparse.ArgumentParser(prog="python -m contacts.feedback", allow_abbrev=False)
     register(parser.add_subparsers(dest="cmd"))
     argv = sys.argv[1:]
     args = parser.parse_args(argv if argv[:1] == ["feedback"] else ["feedback", *argv])

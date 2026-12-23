@@ -33,10 +33,11 @@ def run(args) -> None:
     if args.cmd != "web":
         return
     if args.demo:
+        from ..i18n import t
         from ..paths import DEMO_DB
 
         if not DEMO_DB.is_file():
-            raise SystemExit("Base de demonstração não encontrada: rode `uv run python tests/demo.py` antes.")
+            raise SystemExit(t("Base de demonstração não encontrada: rode `uv run python tests/demo.py` antes."))
         use_database(DEMO_DB)
         if not os.environ.get("CONTACTS_CONFIG"):
             from .. import paths
