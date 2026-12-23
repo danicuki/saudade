@@ -296,7 +296,7 @@ WhatsApp Desktop's files are protected by macOS, so one small app gets the permi
 python3 relay/mac_relay.py whatsapp-app
 ```
 
-It builds **Saudade WhatsApp Copy** in `~/Applications` (with Apple's command line tools, which
+It builds **Saudade Sync** in `~/Applications` (with Apple's command line tools, which
 Homebrew already installs) and opens **System Settings > Privacy & Security > Full Disk Access**:
 drag the app from Finder into that list and turn it on. The app
 ([`relay/whatsapp_copy.c`](relay/whatsapp_copy.c)) only copies WhatsApp's two databases and the

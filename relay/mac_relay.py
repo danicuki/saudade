@@ -69,9 +69,10 @@ LABEL = "org.saudade.relay"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 WHATSAPP = HOME / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
 SIGNAL = HOME / "Library" / "Application Support" / "Signal"
-APP = HOME / "Applications" / "Saudade WhatsApp Copy.app"
+APP = HOME / "Applications" / "Saudade Sync.app"
+OLD_APP = HOME / "Applications" / "Saudade WhatsApp Copy.app"   # its first name
 OPEN = "/usr/bin/open"
-APP_ID = "org.saudade.whatsapp-copy"
+APP_ID = "org.saudade.sync"
 APP_SOURCE = Path(__file__).resolve().parent / "whatsapp_copy.c"
 APP_WAIT = 600   # seconds: a long history takes a while, and macOS may be asking something
 SOURCES = ("whatsapp", "signal", "gmail")
@@ -114,19 +115,19 @@ MESSAGES = {
     "pt": {
         "installed": "Instalado: roda a cada {hours} h (e ao entrar no Mac). Registro em {log}.",
         "first_run": "Agora rode uma vez à mão, para o macOS pedir as permissões:\n  python3 {script} run",
-        "fda": "WhatsApp: sem permissão para ler {path}. Na pasta do Saudade, instale o app de cópia, para dar\n"
+        "fda": "WhatsApp: sem permissão para ler {path}. Na pasta do Saudade, instale o Saudade Sync, para dar\n"
                "  a permissão só a ele e não ao Python: python3 relay/mac_relay.py whatsapp-app",
-        "app_denied": "WhatsApp: o app de cópia está sem permissão. Ligue-o em Ajustes do Sistema > Privacidade e\n"
+        "app_denied": "WhatsApp: o Saudade Sync está sem permissão. Ligue-o em Ajustes do Sistema > Privacidade e\n"
                       "  Segurança > Acesso Total ao Disco (+ e escolha {app}).",
-        "app_silent": "WhatsApp: o app de cópia não respondeu ({app}). Veja se o macOS está perguntando algo.",
-        "app_failed": "WhatsApp: o app de cópia não conseguiu copiar as conversas.",
-        "app_ready": "App de cópia do WhatsApp pronto: {app}\n"
+        "app_silent": "WhatsApp: o Saudade Sync não respondeu ({app}). Veja se o macOS está perguntando algo.",
+        "app_failed": "WhatsApp: o Saudade Sync não conseguiu copiar as conversas.",
+        "app_ready": "Saudade Sync pronto: {app}\n"
                      "1. Na tela que abriu (Acesso Total ao Disco), arraste esse app do Finder para a lista e ligue a chave.\n"
                      "2. Tire da mesma lista o Python (python3.x ou Python): ele não precisa mais.\n"
                      "3. Teste: python3 {script} run",
-        "app_same": "O app de cópia do WhatsApp já está em dia; a permissão dele continua valendo.",
+        "app_same": "O Saudade Sync já está em dia; a permissão dele continua valendo.",
         "app_tools": "Não consegui montar o app ({reason}). Instale as ferramentas da Apple: xcode-select --install",
-        "app_only_mac": "O app de cópia do WhatsApp só existe no macOS.",
+        "app_only_mac": "O Saudade Sync só existe no macOS.",
         "no_whatsapp": "WhatsApp: o WhatsApp Desktop não está neste Mac ({path}).",
         "no_signal": "Signal: o Signal Desktop não está neste Mac ({path}).",
         "no_sqlcipher": "Signal: falta o sqlcipher. Rode: brew install sqlcipher",
@@ -162,19 +163,19 @@ MESSAGES = {
     "en": {
         "installed": "Installed: runs every {hours} h (and at login). Log in {log}.",
         "first_run": "Now run it once by hand, so macOS asks for the permissions:\n  python3 {script} run",
-        "fda": "WhatsApp: no permission to read {path}. In Saudade's folder, install the copy app, so that it\n"
+        "fda": "WhatsApp: no permission to read {path}. In Saudade's folder, install Saudade Sync, so that it\n"
                "  alone gets the permission and Python does not: python3 relay/mac_relay.py whatsapp-app",
-        "app_denied": "WhatsApp: the copy app has no permission. Turn it on in System Settings > Privacy & Security >\n"
+        "app_denied": "WhatsApp: Saudade Sync has no permission. Turn it on in System Settings > Privacy & Security >\n"
                       "  Full Disk Access (+ and choose {app}).",
-        "app_silent": "WhatsApp: the copy app did not answer ({app}). Check whether macOS is asking something.",
-        "app_failed": "WhatsApp: the copy app could not copy the conversations.",
-        "app_ready": "WhatsApp copy app ready: {app}\n"
+        "app_silent": "WhatsApp: Saudade Sync did not answer ({app}). Check whether macOS is asking something.",
+        "app_failed": "WhatsApp: Saudade Sync could not copy the conversations.",
+        "app_ready": "Saudade Sync ready: {app}\n"
                      "1. On the screen that opened (Full Disk Access), drag that app from Finder into the list and turn it on.\n"
                      "2. Remove Python (python3.x or Python) from the same list: it no longer needs it.\n"
                      "3. Test: python3 {script} run",
-        "app_same": "The WhatsApp copy app is already up to date; its permission still holds.",
+        "app_same": "Saudade Sync is already up to date; its permission still holds.",
         "app_tools": "Could not build the app ({reason}). Install Apple's tools: xcode-select --install",
-        "app_only_mac": "The WhatsApp copy app only exists on macOS.",
+        "app_only_mac": "Saudade Sync only exists on macOS.",
         "no_whatsapp": "WhatsApp: WhatsApp Desktop is not on this Mac ({path}).",
         "no_signal": "Signal: Signal Desktop is not on this Mac ({path}).",
         "no_sqlcipher": "Signal: sqlcipher is missing. Run: brew install sqlcipher",
@@ -1412,11 +1413,11 @@ def install(host: str, dest: str, rrsync: str, hours: float, sources: list, lang
 
 def build_app(target: Path, source: Path = APP_SOURCE) -> None:
     """Compile and sign the copy app into `target` (a .app folder)."""
-    code = target / "Contents" / "MacOS" / "whatsapp-copy"
+    code = target / "Contents" / "MacOS" / "saudade-sync"
     code.parent.mkdir(parents=True)
     with (target / "Contents" / "Info.plist").open("wb") as f:
         plistlib.dump({
-            "CFBundleIdentifier": APP_ID, "CFBundleName": "Saudade WhatsApp Copy",
+            "CFBundleIdentifier": APP_ID, "CFBundleName": "Saudade Sync",
             "CFBundleExecutable": code.name, "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
             "LSBackgroundOnly": True,
@@ -1459,6 +1460,8 @@ def whatsapp_app(config: dict) -> int:
             if APP.exists():
                 shutil.rmtree(APP)
             shutil.move(str(fresh), str(APP))
+            if OLD_APP.exists():
+                shutil.rmtree(OLD_APP)
         print(say("app_ready", config, app=APP, script=SCRIPT))
     elif APP.exists():
         print(say("app_same", config))
@@ -1476,8 +1479,9 @@ def uninstall(config: dict) -> None:
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
     if PLIST.exists():
         PLIST.unlink()
-    if APP.exists():
-        shutil.rmtree(APP)
+    for app in (APP, OLD_APP):
+        if app.exists():
+            shutil.rmtree(app)
     print(say("uninstalled", config, host=config.get("host", "?")))
 
 
