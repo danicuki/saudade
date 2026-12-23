@@ -284,5 +284,22 @@
   "Mostra a foto local de cada pessoa no lugar das iniciais. Desligado, todas as telas voltam a mostrar só as iniciais.": "Shows each person's local photo in place of initials. When off, every screen goes back to showing initials only.",
   "Ordem das fontes de fotos": "Order of photo sources",
   "Quando alguém tem foto em mais de uma fonte local, a primeira desta ordem vence (e, dentro da mesma fonte, a mais recente). Desmarque uma fonte para não mostrar as fotos dela.": "When someone has a photo in more than one local source, the first one in this order wins (and within the same source, the newest one). Uncheck a source to hide its photos.",
-  "línguas do arquivo mudaram": "archive languages changed"
+  "línguas do arquivo mudaram": "archive languages changed",
+  "Quantas relações ganham história escrita, quais modelos locais leem e escrevem, e quando atualizar.": "How many relationships get a written story, which local models read and write them, and when to update.",
+  "Pessoas do topo com história": "Top people with a story",
+  "Quantas pessoas mais presentes (hoje ou no auge) ganham história escrita. Quem já tem história continua sendo atualizado.": "How many of the most present people (today or at peak) get a written story. Anyone who already has a story continues to be kept up to date.",
+  "Modelo leitor das histórias": "Story reader model",
+  "Modelo local no Ollama que lê os blocos de mensagens para tirar notas datadas e confere cada frase escrita.": "Local Ollama model that reads message blocks into dated notes and checks each written sentence.",
+  "Modelo escritor das histórias": "Story writer model",
+  "Modelo local no Ollama que redige a história da relação a partir das notas e fichas.": "Local Ollama model that writes the relationship story from the notes and contact cards.",
+  "Manter as histórias em dia ao fim da atualização rápida": "Keep stories up to date at the end of a fast update",
+  "Quando ligado, o fim da atualização sem GPU refaz as histórias que ficaram atrasadas e escreve as que faltam, se o Ollama estiver respondendo; se não estiver, segue sem erro.": "When on, the end of a no-GPU update rewrites outdated stories and writes missing ones if Ollama is responding; if not, it carries on without an error.",
+  "{n} atrasada · {missing} sem história|{n} atrasadas · {missing} sem história": {
+    "one": "{n} outdated · {missing} without a story",
+    "other": "{n} outdated · {missing} without a story"
+  },
+  "{n} história atrasada|{n} histórias atrasadas": {
+    "one": "{n} outdated story",
+    "other": "{n} outdated stories"
+  }
 }

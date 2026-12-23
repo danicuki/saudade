@@ -28,6 +28,8 @@ def test_without_a_file_every_setting_is_its_default():
     assert values["campaign_channels"] == list(settings.CHANNELS) and values["apps_left"] == []
     assert values["online.dns"] is False and values["online.github"] is False   # nothing leaves by default
     assert values["language"] == "pt" and values["default_region"] == "BR"
+    assert values["story_people"] == 300 and values["story_auto"] is False
+    assert values["story_reader_model"] == values["story_writer_model"] == settings.DEFAULT_STORY_MODEL
     assert (closeness.CLOSE, closeness.PRESENT, closeness.PAST_PEAK) == (20, 8, 12)
     assert settings.problems() == []
 
@@ -52,6 +54,8 @@ def test_every_setting_is_explained_and_in_a_group():
     ("campaign_fatigue_days", "trinta"), ("campaign_channels", ["email", "pombo"]), ("apps_left", "orkut"),
     ("language", "klingon"), ("default_region", "Brasil"), ("me", ["não é e-mail"]), ("nope", 1),
     ("mailing_list_domains", ["sem ponto"]),
+    ("story_reader_model", "qwen3:cloud"), ("story_writer_model", "gemma4:26b-CLOUD"),
+    ("story_reader_model", "  "), ("story_people", 0),
 ])
 def test_wrong_values_are_refused_in_portuguese(key, value):
     with pytest.raises(ValueError):

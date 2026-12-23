@@ -70,7 +70,46 @@ def summary(con) -> None:
         print("      " + t("com telefone conhecido: {n}", n=i18n.fmt_num(with_phone)))
     if "profile_overrides" in tables:
         print("    " + t("marcadas por você: {n}", n=i18n.fmt_num(_one(con, "SELECT COUNT(*) FROM profile_overrides"))))
+    if "person_story" in tables and "closeness" in tables:
+        from . import story
+
+        st = story.story_status(con)
+        print("    " + t(
+            "histórias: {written} escritas ({outdated} atrasadas, {missing} sem história nas {target} do topo)",
+            written=i18n.fmt_num(int(st["written"])),
+            outdated=i18n.fmt_num(int(st["outdated"])),
+            missing=i18n.fmt_num(int(st["missing"])),
+            target=i18n.fmt_num(int(st["target"])),
+        ))
     print()
+
+
+def status_report() -> None:
+    """Derived-step freshness and outdated story counts, without calling any model or printing names."""
+    from . import story
+    from .web import updates_api
+
+    con = db.connect()
+    try:
+        steps = updates_api.steps_status(con)
+        st = story.story_status(con)
+    finally:
+        con.close()
+    print(t("ETAPAS"))
+    for step in steps:
+        print(f"  {step['label']}: {step['status_label']} — {step['detail']}")
+    print()
+    print(t(
+        "Histórias: {written} escritas ({current} em dia, {outdated} atrasadas) · "
+        "{missing} sem história nas {target} do topo · leitor {reader}, escritor {writer}.",
+        written=i18n.fmt_num(int(st["written"])),
+        current=i18n.fmt_num(int(st["current"])),
+        outdated=i18n.fmt_num(int(st["outdated"])),
+        missing=i18n.fmt_num(int(st["missing"])),
+        target=i18n.fmt_num(int(st["target"])),
+        reader=st["reader_model"],
+        writer=st["model"],
+    ))
 
 
 def report() -> None:

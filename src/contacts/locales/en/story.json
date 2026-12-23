@@ -1,6 +1,11 @@
 {
   "Histórias em {requested} ainda não têm filtros de segurança; usando {used}.": "Stories in {requested} do not have safety filters yet; using {used}.",
   "História em {lang} — reescreva para {target}": "Story in {lang} — rewrite in {target}",
+  "Histórias: {written} escritas ({current} em dia, {outdated} atrasadas) · {missing} sem história nas {target} do topo · leitor {reader}, escritor {writer}.": "Stories: {written} written ({current} up to date, {outdated} outdated) · {missing} without a story among the top {target} · reader {reader}, writer {writer}.",
+  "{n} história atrasada para refazer, modelo {model}.|{n} histórias atrasadas para refazer, modelo {model}.": {
+    "one": "{n} outdated story to refresh, model {model}.",
+    "other": "{n} outdated stories to refresh, model {model}."
+  },
   "{n} pessoa ({top} mais presente hoje ou no auge e {more} que já tinham história), modelo {model}.|{n} pessoas (as {top} mais presentes hoje ou no auge e {more} que já tinham história), modelo {model}.": {
     "one": "{n} person ({top} most present today or at peak and {more} who already had a story), model {model}.",
     "other": "{n} people (top {top} today or at peak and {more} who already had a story), model {model}."
@@ -13,6 +18,10 @@
   "{done} feitas, {rate}s cada, faltam ~{left} h": "{done} done, {rate}s each, ~{left} h left",
   "Pronto: {done} histórias, {skipped} já em dia, {failed} falhas, {mins} min.": "Done: {done} stories, {skipped} already up to date, {failed} failed, {mins} min.",
   "{rate}s cada; média de {words} palavras; {flagged} com alerta para revisar.": "{rate}s each; average of {words} words; {flagged} flagged for review.",
+  "{n} pessoa passou do teto de correspondência e foi amostrada por ano.|{n} pessoas passaram do teto de correspondência e foram amostradas por ano.": {
+    "one": "{n} person exceeded the correspondence cap and was sampled by year.",
+    "other": "{n} people exceeded the correspondence cap and were sampled by year."
+  },
   "{n} história já escrita teve os alertas revistos.|{n} histórias já escritas tiveram os alertas revistos.": {
     "one": "{n} existing story had its alerts rechecked.",
     "other": "{n} existing stories had their alerts rechecked."
@@ -20,6 +29,9 @@
   "[revisar: {flags}]": "[review: {flags}]",
   "escreve a história de cada relação com o modelo local (gemma)": "write the story of each relationship with the local model (gemma)",
   "quantas pessoas do topo do ranking (padrão: 300); quem já tem história é sempre revisto": "how many top-ranked people (default: 300); anyone who already has a story is always checked",
+  "modelo local leitor das notas e conferência (padrão: preferência story_reader_model)": "local reader model for notes and sentence verification (default: story_reader_model preference)",
+  "só refaz as histórias já escritas que ficaram atrasadas": "only refresh already written stories that went out of date",
+  "mostra quantas histórias estão em dia, atrasadas ou faltando, sem chamar modelo": "show how many stories are up to date, outdated, or missing, without calling a model",
   "língua das histórias (padrão: a língua da interface)": "language for the stories (default: the interface language)",
   "mostra as histórias já escritas (mostra nomes e conteúdo: rode você mesmo)": "show already written stories (prints names and content: run it yourself)"
 }

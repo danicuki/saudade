@@ -85,6 +85,9 @@ OPTION_ALIASES: dict[str, str] = {
     "--gerar": "--generate",
     "--com-modelo": "--with-model",
     "--criar-modelo": "--create-template",
+    "--atrasadas": "--outdated",
+    "--estado": "--status",
+    "--leitor": "--reader",
 }
 
 _METAVARS: dict[str, str] = {
@@ -143,6 +146,9 @@ _PLUGIN_HELP: tuple[str, ...] = (
     # story.py
     N_("escreve a história de cada relação com o modelo local (gemma)"),
     N_("quantas pessoas do topo do ranking (padrão: 300); quem já tem história é sempre revisto"),
+    N_("modelo local leitor das notas e conferência (padrão: preferência story_reader_model)"),
+    N_("só refaz as histórias já escritas que ficaram atrasadas"),
+    N_("mostra quantas histórias estão em dia, atrasadas ou faltando, sem chamar modelo"),
     N_("mostra as histórias já escritas (mostra nomes e conteúdo: rode você mesmo)"),
     # campaigns.py
     N_("prepara a divulgação de um conteúdo: quem, por quê e por qual canal (você aprova e envia cada mensagem)"),
@@ -449,6 +455,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict, dict[str, dict[str, s
     p.add_argument("--todos", action="store_true",
                    help=t("examina todos que uma campanha pode escolher (quem já foi examinado fica)"))
     sub.add_parser("stats", help=t("mostra só números agregados (sem nomes, endereços ou conteúdo)"))
+    sub.add_parser("status", help=t("mostra o estado das etapas e quantas histórias estão atrasadas, sem chamar modelo"))
     p = sub.add_parser("me", help=t("lista os endereços marcados como seus, para você conferir"))
     p.add_argument("--add", nargs="+", metavar="EMAIL", help=t("marca endereços como seus"))
     p.add_argument("--reject", nargs="+", metavar="EMAIL", help=t("marca endereços como não sendo seus"))
@@ -544,6 +551,10 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
         from .stats import report
 
         report()
+    elif args.cmd == "status":
+        from .stats import status_report
+
+        status_report()
     elif args.cmd == "me":
         from .identity import print_alias_candidates, print_me, review
 

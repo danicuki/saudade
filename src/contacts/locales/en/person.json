@@ -483,5 +483,6 @@
   "{who} é {relation} de {other}": "{who} is {other}'s {relation}",
   "porque {premises}": "because {premises}",
   "você marcou {old} antes e {current} depois": "you marked {old} earlier and {current} later",
-  "pela lógica seria {relation} ({reason})": "by logic this would be {relation} ({reason})"
+  "pela lógica seria {relation} ({reason})": "by logic this would be {relation} ({reason})",
+  "revisar: mais de um terço das frases foi retirado por falta de apoio nos dados.": "review: more than a third of the sentences were removed for lacking support in the data."
 }

@@ -1281,6 +1281,15 @@ def _suggest(ranked: list, view, g_other: str | None) -> list[dict]:
     return [{"relation": r, "label": label} for r, label in list(out.items())[:MAX_SUGGEST]]
 
 
+def _view_for(viewer: int, other: int, genders: dict):
+    """-> view(relation, holder): how `other` relates to `viewer`, as the viewer's page says it."""
+    def view(rel, holder):
+        mine, theirs = _describe(rel, holder, viewer, other, genders)
+        return {"relation": mine, "label": LABEL.get(mine, mine), "self_relation": theirs,
+                "self_label": LABEL.get(theirs, theirs), "type": edge_type(rel)}
+    return view
+
+
 def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, genders: dict,
                cons: Constraints | None = None, min_show: float = SHOW) -> dict | None:
     """One pair's relation, as the viewer's page shows the other person: the owner's word, else
@@ -1299,10 +1308,7 @@ def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, ge
             best[k] = (p, source, reason or "", rcodes)
     ranked = sorted(best.items(), key=lambda kv: (-kv[1][0], kv[0][0] == "familia", kv[0][0]))
 
-    def view(rel, holder):
-        mine, theirs = _describe(rel, holder, viewer, other, genders)
-        return {"relation": mine, "label": LABEL.get(mine, mine), "self_relation": theirs,
-                "self_label": LABEL.get(theirs, theirs), "type": edge_type(rel)}
+    view = _view_for(viewer, other, genders)
 
     others = []
     for (rel, holder), (p, *_) in ranked:

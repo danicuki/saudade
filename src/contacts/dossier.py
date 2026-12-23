@@ -1124,11 +1124,13 @@ class _Person:
         except ValueError:
             flags = []
         unsupported = [f.split(":", 1)[1] for f in flags if isinstance(f, str) and f.startswith("sem_prova:")]
+        low_support = any(isinstance(f, str) and f.split(":", 1)[0] == "pouco_apoio" for f in flags)
         return {
             "text": text,
             "model": model,
             "updated": updated,
             "unsupported": unsupported,
+            **({"low_support": True} if low_support else {}),
             **story_mod.status_for(row_lang or "pt"),
         }
 

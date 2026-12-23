@@ -338,6 +338,8 @@ def test_noul_takes_another_system_prompt_and_keeps_its_own_by_default(monkeypat
     bodies = []
 
     def fake_urlopen(request, timeout=0):
+        if request.full_url.endswith("/api/show"):
+            return io.BytesIO(b"{}")
         bodies.append(json.loads(request.data))
         answer = {"logprobs": [{"top_logprobs": [{"token": "sim", "logprob": math.log(0.75)},
                                                  {"token": "não", "logprob": math.log(0.25)}]}]}

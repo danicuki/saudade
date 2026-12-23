@@ -2149,17 +2149,19 @@ STEP_SCHEMA = {
 
 def ollama_json(model: str, messages: list[dict], schema: dict, num_ctx: int = 16384, num_predict: int = 700) -> dict:
     """One JSON answer from a local model (the endpoint `topics.chat` uses, with a schema).
-    Cloud-hosted models are refused."""
+    Cloud-hosted models and empty replies are refused."""
+    from . import ollama
     from .topics import OLLAMA_CHAT
 
     _local_model(model)
+    think, predict = ollama.think_options(model, num_predict)
     body = json.dumps({
-        "model": model, "stream": False, "think": False, "format": schema, "messages": messages,
-        "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": num_predict},
+        "model": model, "stream": False, "think": think, "format": schema, "messages": messages,
+        "options": {"temperature": 0, "num_ctx": num_ctx, "num_predict": predict},
     }).encode()
     request = urllib.request.Request(OLLAMA_CHAT, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=900) as response:
-        content = json.load(response)["message"]["content"]
+        content = ollama.require_text(json.load(response))
     try:
         found = json.loads(content)
     except ValueError:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import date
 from pathlib import Path
 
 from .. import db, i18n, settings
@@ -122,6 +123,30 @@ def _step(key: str, *, status: str, detail: str, ts: int | None = None, now: int
 def _model_name(module_name: str, attr: str = "MODEL") -> str | None:
     mod = data.optional(module_name)
     return getattr(mod, attr, None) if mod is not None else None
+
+
+_story_counts: dict[tuple, dict] = {}
+
+
+def _story_status(con, story_mod, limit: int) -> dict:
+    """`story.story_status`, kept while nothing it reads has changed: it takes about 2 s on a
+    large archive, and the screen asks again on every visit and while a job runs."""
+    from .. import interactions
+
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    counts = tuple(tuple(con.execute(f"SELECT COUNT(*), {what} FROM {table}").fetchone())
+                   for table, what in (("person_story", "TOTAL(created_at)"), ("person_tags", "TOTAL(created_at)"),
+                                       ("profile_overrides", "TOTAL(LENGTH(COALESCE(roles, '') || COALESCE(note, '') || COALESCE(relation, '')))"),
+                                       ("owner_relations", "TOTAL(created_at)"), ("twitter_profiles", "0"),
+                                       ("person_enrichment", "0")) if table in tables)
+    key = (con.execute("PRAGMA database_list").fetchone()[2], interactions.fingerprint(con), counts, date.today().isoformat(),
+           limit, story_mod.reader_model(), story_mod.writer_model(),
+           *(db.get_meta(con, k) for k in ("people_built_at", "closeness_built_on", "circles_built_at")))
+    if not key[0] or key not in _story_counts:
+        found = story_mod.story_status(con, limit=limit)
+        _story_counts.clear()      # one archive at a time: the last answer is enough
+        _story_counts[key] = found
+    return _story_counts[key]
 
 
 def steps_status(con, sources_list: list[dict] | None = None, now: int | None = None) -> list[dict]:
@@ -269,41 +294,70 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
                          available=data.optional("topics") is not None))
 
     # Stories
+    story_mod = data.optional("story")
+    story_limit = settings.get("story_people")
     stories_at = _meta_int(con, "stories_built_at")
-    n_stories = _one(con, "SELECT COUNT(*) FROM person_story") if "person_story" in have else 0
     if stories_at is None and "person_story" in have:
         stories_at = _max_col(con, "person_story", "created_at")
-    missing_stories = (
-        _one(con, f"SELECT COUNT(*) FROM ({top_ranked}) t"
-                  + (" LEFT JOIN person_story s ON s.uid = t.uid WHERE s.uid IS NULL"
-                     if "person_story" in have else ""))
-        if n_top else 0
-    )
-    story_model = _model_name("story")
+    if story_mod is not None and has_closeness:
+        st = _story_status(con, story_mod, story_limit)
+        n_stories = int(st["written"])
+        outdated_stories = int(st["outdated"])
+        missing_stories = int(st["missing"])
+        r_m, w_m = str(st["reader_model"]), str(st["model"])
+        story_model = w_m if r_m == w_m else f"{r_m} · {w_m}"
+    else:
+        n_stories = _one(con, "SELECT COUNT(*) FROM person_story") if "person_story" in have else 0
+        outdated_stories = 0
+        missing_stories = 0
+        story_model = _model_name("story")
+    each = story_mod.seconds_each(con) if story_mod is not None else 0
+
+    def minutes(stories: int) -> int:
+        return max(1, round(stories * each / 60))
+
     if stories_at is None and n_stories == 0:
-        est = max(1, round(missing_stories * 12 / 60)) if missing_stories else 1
+        est = minutes(missing_stories)
         detail = (tn(missing_stories, "{n} pessoa sem história", "{n} pessoas sem história")
                   if missing_stories else t("ainda não escritas"))
         out.append(_step("historias", status="nunca", detail=detail,
                          now=now, pending=missing_stories, estimate_min=est, model=story_model,
-                         available=data.optional("story") is not None))
+                         available=story_mod is not None))
+    elif outdated_stories > 0 and missing_stories > 0:
+        pending_stories = outdated_stories + missing_stories
+        est = minutes(pending_stories)
+        detail = tn(
+            outdated_stories,
+            "{n} atrasada · {missing} sem história",
+            "{n} atrasadas · {missing} sem história",
+            missing=i18n.fmt_num(missing_stories),
+        )
+        out.append(_step("historias", status="desatualizado", detail=detail,
+                         ts=stories_at, now=now, pending=pending_stories, estimate_min=est,
+                         model=story_model, available=story_mod is not None))
+    elif outdated_stories > 0:
+        est = minutes(outdated_stories)
+        detail = tn(outdated_stories, "{n} história atrasada", "{n} histórias atrasadas")
+        out.append(_step("historias", status="desatualizado", detail=detail,
+                         ts=stories_at, now=now, pending=outdated_stories, estimate_min=est,
+                         model=story_model, available=story_mod is not None))
     elif missing_stories > 0:
-        est = max(1, round(missing_stories * 12 / 60))
+        est = minutes(missing_stories)
         out.append(_step("historias", status="desatualizado",
                          detail=t("{n} sem história", n=i18n.fmt_num(missing_stories)),
                          ts=stories_at, now=now, pending=missing_stories, estimate_min=est,
-                         model=story_model, available=data.optional("story") is not None))
-    elif stories_at is not None and stale_after is not None and stories_at < stale_after:
+                         model=story_model, available=story_mod is not None))
+    elif stories_at is not None and stale_after is not None and stories_at < stale_after and n_stories == 0:
         out.append(_step("historias", status="desatualizado", detail=t("base atualizada depois"),
                          ts=stories_at, now=now, estimate_min=2, model=story_model,
-                         available=data.optional("story") is not None))
+                         available=story_mod is not None))
     else:
         age = data.age_label(data.age_days(stories_at, now))
         detail = (tn(n_stories, "{n} escrita · {age}", "{n} escritas · {age}", age=age) if age
                   else tn(n_stories, "{n} escrita", "{n} escritas"))
         out.append(_step("historias", status="ok", detail=detail,
                          ts=stories_at, now=now, pending=0, estimate_min=1, model=story_model,
-                         available=data.optional("story") is not None))
+                         available=story_mod is not None))
 
     # Roles (model)
     tags_at = _meta_int(con, "tags_built_at")
@@ -514,7 +568,7 @@ def run_step(con, key: str) -> None:
         cli.main(["embed"])
         cli.main(["topics"])
     elif key == "historias":
-        cli.main(["story", "--limit", "300"])
+        cli.main(["story", "--limit", str(settings.get("story_people"))])
     elif key == "papeis":
         cli.main(["tag", "--limit", "300", "--incertos", "50"])
     elif key == "empresas":

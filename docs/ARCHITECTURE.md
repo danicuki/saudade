@@ -269,13 +269,57 @@ separately. `contacts people` and `contacts stats` print the same layers.
 | Company vs. person verdicts | `orgs.py` | `person_org` |
 | Company vs. person final decision | `kinds.py` | `people.kind`, `people.kind_by` (+ user choices in `owner_kind`) |
 | Topics | `topics.py` | `topic_clusters`, `person_topics`, `person_vectors` |
-| Relationship story (prose) | `story.py` | `person_story` |
+| Correspondence notes (reader pass) | `story_notes.py` | `story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)` — content-addressed dated notes over ~24k-char blocks |
+| Relationship story (writer + checks) | `story.py` | `person_story` |
 | Email deliverability | `deliverability.py` | `email_status` |
 | Relationship circles | `circles.py` | `circles`, `circle_members` (+ user edits in `circle_overrides`) |
 | Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
 | Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
 | Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
 | Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
+
+`story_notes.py` and `story.py` split relationship stories into two local-model roles so a fast
+MoE reader can process the whole archive once while a denser writer crafts the prose:
+
+1. **Content-addressed block notes (`story_notes.py`)**: a person's full one-on-one
+   correspondence (`classify.snippets` with giant single items capped at 16,000 chars) is cut
+   into deterministic chronological blocks of up to 24,000 characters that never cross into the
+   open current year (adjacent small closed years under 8,000 chars merge deterministically),
+   so new messages only alter the last block. Above `PERSON_CAP_CHARS` (300,000 characters),
+   the budget is partitioned across active years with a 6,000-character per-year floor,
+   preferring snippets carrying relationship cues (`evidence.cue_patterns`) and longer
+   messages within each year. `story_reader_model` extracts dated factual notes (events,
+   projects, trips, work, family mentions, who said what, and named third parties, without
+   inferring kinship, romance, or partnership), stored in `story_notes` under the SHA-256 of
+   `(VERSION, model, lang, block_text)` so merges, splits, and person renumberings reuse every
+   previously read block. Assembled notes exceeding 32,000 characters are condensed by decade
+   (also cached in `story_notes`). Orphaned notes are pruned only after a complete,
+   failure-free pass.
+2. **All relationship sources & proportional prose (`story.py`)**: alongside the block notes,
+   the writer prompt includes (each with its own cap and omitted when empty): user career and
+   user-stated roles/kinship/notes (`profile_overrides` and `owner_relations`), address-book
+   and social cards, public bios (`twitter_profiles` and `person_enrichment`), classifier role
+   guesses, relationship circles, people in common and third-party relations (user-confirmed as
+   fact; rules/deductions with `p ≥ 0.8` as guesses), closeness and yearly counts, resumptions
+   after ≥ 1 year of silence, non-automated `social_events` by year, frequent topics, shared
+   groups with dated samples of what the person wrote in them explicitly labeled `"em grupo"` /
+   `"in group"` (never one-on-one), and the earliest recorded conversation. Target length
+   scales with history depth from 80–150 words (1–2 paragraphs) up to 300–450 words (3–5
+   paragraphs), weighing the present most and closing with current contact; `_clean` and the
+   Profile UI preserve paragraphs.
+3. **Verification & freshness**: after guarded-claim (`familia`, `romance`, `socio`), length,
+   and deterministic date/year checks against the input (retrying once on violations),
+   `story_reader_model` checks every sentence with `evaluate.noul`; sentences scoring `p < 0.3`
+   (or citing an unbacked date) are removed, and removing more than a third sets the
+   `pouco_apoio` alert (shown on Profile and withheld from campaign drafts, which also strip
+   any sentence matching `evidence.is_sensitive`). An existing story is never deleted before
+   its replacement is ready. Routine daily messages within the same quarter and block adding
+   fewer than `RELEVANT_NEW_CHARS` (4,000 characters) keep the story current; a new block,
+   `tags.still_key` rollover, role/note/kinship edit, name/card/bio/circle/relation/resumption
+   change, or identity merge/split marks it outdated (`contacts story --outdated`,
+   `contacts status`, `contacts story --status`, and **Sources** > **Stories**, computed with
+   zero model calls). When `story_auto` is enabled, `contacts update --no-gpu` refreshes
+   outdated stories at the end if local Ollama responds and continues without error if offline.
 
 `memoria.py` answers natural-language questions. Count and date questions ("first time", "how
 many", "how many messages did Ana send me", "how many times did Beto call me", "in what year",
@@ -661,7 +705,9 @@ edges by `uid`.
 | Roles and past/present | `qwen3.8:latest` | yes/no per role with evidence and user career context; newly added roles run incrementally without redoing existing ones |
 | Same person? (duplicate judge) | `qwen3.8:latest` | yes/no over two mini-profiles |
 | Topics and content↔person matching | `nomic-embed-text:latest` | embeddings (`clustering: ` prefix, 768 dims) + clustering; sampled units scored for substantive topic vs. small talk to flag noise clusters |
-| Topic names, relationship stories, outreach drafts | `gemma4:26b-a4b-it-q8_0` | text generation from evidence snippets |
+| Topic names, outreach drafts | `gemma4:26b-a4b-it-q8_0` | text generation from evidence snippets |
+| Relationship stories: block reader & sentence verifier (`story_reader_model`) | `gemma4:26b-a4b-it-q8_0` | dated notes over ~24k-char blocks (`story_notes`) + per-sentence `evaluate.noul` verification |
+| Relationship stories: prose writer (`story_writer_model`) | `gemma4:26b-a4b-it-q8_0` | multi-paragraph prose (80–450 words) from notes and structured profile sources; a larger model such as `muse-glimmer-1.5` writes fuller stories from the same notes, about five times slower |
 | Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
 | Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
 | Ask: semantic retrieval (pilot) | `nomic-embed-text:latest` | dedicated vectors in `data/memoria.db` with `search_document: ` / `search_query: ` prefixes |
@@ -669,10 +715,17 @@ edges by `uid`.
 | Ask: query planner fallback (only when rules leave unused tokens or match no rule) | `gemma4:26b-a4b-it-q8_0` | schema-constrained JSON (`memoria.PLAN_SCHEMA`) seeing only the question, today's date, and filter menu; validated in code; 1–2 s |
 
 Only one heavy GPU job runs at a time against local Ollama (`127.0.0.1:11434`). `:cloud` model
-tags are rejected in code. `contacts update` verifies required Ollama models up front and
-prints the exact `ollama pull` commands if any are missing. Changing the embedding model clears
-vectors from the old space (`meta.embed_space`) and marks topic clusters for refitting
-(`meta.topics_fit_space`); run `contacts embed` followed by `contacts topics`.
+tags are rejected in code. `contacts update` verifies required Ollama models up front (including
+both `story_reader_model` and `story_writer_model`) and prints the exact `ollama pull` commands
+if any are missing. Local models that always produce a reasoning trace (`/api/show` lists
+thinking levels such as `low`, `medium`, `high` without `false`) are detected once per process
+and cached in memory (`ollama.py`), automatically receiving `think: "low"` with extra token
+headroom while `evaluate.noul` reads logprobs at the first answer token after the reasoning
+trace; empty model replies raise an error rather than returning `0.5` or an empty story.
+Models that accept `think: false` receive the exact same request payload byte for byte.
+Changing the embedding model clears vectors from the old space (`meta.embed_space`) and marks
+topic clusters for refitting (`meta.topics_fit_space`); run `contacts embed` followed by
+`contacts topics`.
 
 ## Update pipeline (`contacts update`)
 
@@ -766,6 +819,10 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `closeness_present` | `8` | Closeness and circles: Today's closeness threshold for "Present" (must be below `closeness_close`). | restart web UI (`uv run contacts web`) |
 | `closeness_past_peak` | `12` | Closeness and circles: Peak closeness threshold for "Were close once" among people below "Present" today. | restart web UI (`uv run contacts web`) |
 | `circle_min_members` | `8` | Closeness and circles: Minimum core members required to form a circle. | `contacts circles` |
+| `story_people` | `300` | Stories: Number of top-ranked people (today or peak) who receive a written relationship story (anyone who already has a story continues to be updated). | `contacts story` |
+| `story_reader_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that reads correspondence blocks into dated notes and checks each written sentence (`:cloud` rejected). | `contacts story` |
+| `story_writer_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that writes the relationship story from notes and profile cards (`:cloud` rejected). | `contacts story` |
+| `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, rewrite outdated stories and write missing ones if local Ollama responds (continuing without error when offline). | next fast update |
 | `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |
 | `online.gravatar` | `false` | Online lookups: Look up public Gravatar photo and profile by email hash. | `contacts enrich --provider gravatar` |
 | `online.github` | `false` | Online lookups: Look up public GitHub profile by email or username. | `contacts enrich --provider github` |

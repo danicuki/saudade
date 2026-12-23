@@ -118,6 +118,12 @@ function header(d, isDrawer = false) {
   </section>`;
 }
 
+function storyParagraphs(raw) {
+  const paras = String(raw || "").split(/\n\s*\n+/).map((p) => p.trim()).filter(Boolean);
+  if (paras.length <= 1) return html`<p class="story">${paras[0] || ""}</p>`;
+  return html`<div class="story">${paras.map((p, i) => html`${i ? "\n\n" : ""}<p>${p}</p>`)}</div>`;
+}
+
 function story(d) {
   const s = d.story;
   const kind = d.kind || d.web.kind || "pessoa";
@@ -137,10 +143,14 @@ function story(d) {
   }
   // A claim of kinship, romance or partnership the check found no proof of: never shown as fact.
   const claims = (s.unsupported || []).map((c) => CLAIM[c] || c);
+  const lowNote = s.low_support
+    ? html`<p class="flag-note" data-low-support>${icon("alert")}<span>${t("revisar: mais de um terço das frases foi retirado por falta de apoio nos dados.")}</span></p>`
+    : "";
+  const body = storyParagraphs(s.text);
   const text = claims.length
     ? html`<p class="flag-note">${icon("alert")}<span>${t("revisar: esta história afirma {claims} sem prova nos dados; não tome como fato.", { claims: join(claims) })}</span></p>
-        <details class="story-held"><summary>${t("ver o texto mesmo assim")}</summary><p class="story">${s.text}</p></details>`
-    : html`<p class="story">${s.text}</p>`;
+        <details class="story-held"><summary>${t("ver o texto mesmo assim")}</summary>${body}</details>`
+    : html`${lowNote}${body}`;
   return html`<section class="card" id="story-card">
     <div class="card-head"><h2>${t("Nossa história")}</h2><span class="row">${s.model ? html`<span class="hint">${t("escrita por {model}", { model: s.model })}</span>` : ""}
       ${verdict("story", s.ref, s.verdict)}</span></div>

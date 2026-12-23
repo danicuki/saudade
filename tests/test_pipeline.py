@@ -444,3 +444,52 @@ def test_the_demo_topics_are_in_todays_vector_space(tmp_path, monkeypatch):
     con = sqlite3.connect(tmp_path / "demo.db")
     assert {r[0] for r in con.execute("SELECT LENGTH(centroid) FROM topic_clusters")} == {embed.DIM * 4}
     assert db.get_meta(con, "topics_fit_space") == embed.SPACE
+
+
+
+def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ollama(monkeypatch, capsys):
+    from contacts import settings
+
+    settings.save({
+        "story_reader_model": "moe-reader:30b",
+        "story_writer_model": "dense-writer:28b",
+        "story_people": 120,
+        "story_auto": True,
+    })
+    models = pipeline.gpu_models()
+    assert "story" in models["moe-reader:30b"]
+    assert "story" in models["dense-writer:28b"]
+
+    # 1. `update --no-gpu` with `story_auto=True` when Ollama is offline: continues without error!
+    ran: list[list[str]] = []
+    monkeypatch.setattr(cli, "main", lambda argv: ran.append(list(argv)))
+
+    def offline(url, timeout=None):
+        raise ConnectionRefusedError("offline")
+
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", offline)
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    out_off = capsys.readouterr().out
+    assert not any(c[0] == "story" for c in ran)
+    assert "o Ollama não respondeu" in out_off
+
+    # 2. `update --no-gpu` with `story_auto=True` when Ollama responds and has both models: refreshes outdated stories!
+    ran.clear()
+    listed = {
+        "models": [
+            {"name": "moe-reader:30b", "model": "moe-reader:30b"},
+            {"name": "dense-writer:28b", "model": "dense-writer:28b"},
+        ]
+    }
+    monkeypatch.setattr(
+        pipeline.urllib.request, "urlopen",
+        lambda url, timeout=None: io.BytesIO(json.dumps(listed).encode()),
+    )
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    assert ran[-1] == ["story"]
+
+    # 3. Full GPU pipeline passes configured `story_people` limit to `story`.
+    ran.clear()
+    monkeypatch.setattr(pipeline, "missing_models", lambda: [])
+    pipeline.run_all(gpu=True, skip_import=True, backup=False, start=21)
+    assert ["story", "--limit", "120"] in ran

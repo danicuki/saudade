@@ -7,7 +7,20 @@ from datetime import datetime, timezone
 
 import pytest
 
-from contacts import classify, db, i18n, owner, story, topics
+from contacts import classify, db, evaluate, i18n, interactions, ollama, owner, settings, story, story_notes, topics
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ollama(monkeypatch):
+    """Never touch a real local model in tests; default sentence check approves unless overridden."""
+    import urllib.request
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("teste tentou chamar Ollama real")),
+    )
+    monkeypatch.setattr(evaluate, "noul", lambda *a, **k: 0.95)
 
 
 def ts(day: str) -> int:
@@ -149,12 +162,21 @@ def test_write_stories_end_to_end_and_resume(tmp_path, monkeypatch):
     c.close()
     monkeypatch.setattr(db, "DB", path)
     monkeypatch.setattr(owner, "facts", lambda: "SOBRE EU, O DONO DO ARQUIVO (fatos verdadeiros):\n- Estudei física.")
-    calls = []
+    writer_calls, reader_calls = [], []
     text = "Ana Lima é professora e amiga de longa data. " + " ".join(["fato"] * 120)
-    monkeypatch.setattr(topics, "chat", lambda model, messages, **kw: calls.append(messages) or text)
+
+    def fake_chat(model, messages, **kw):
+        if "notas curtas" in messages[0]["content"]:
+            reader_calls.append(messages)
+            return "- 2008-01: troca registrada entre EU e CONTATO."
+        writer_calls.append(messages)
+        return text
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
     story.write_stories(limit=2)
-    assert len(calls) == 2
-    assert "HOJE: " in calls[0][1]["content"] and "Estudei física." in calls[0][1]["content"]
+    assert len(writer_calls) == 2 and len(reader_calls) >= 2
+    assert "HOJE: " in writer_calls[0][1]["content"] and "Estudei física." in writer_calls[0][1]["content"]
+    assert "NOTAS DA CORRESPONDÊNCIA COMPLETA" in writer_calls[0][1]["content"]
     c = sqlite3.connect(path)
     rows = c.execute("SELECT uid, model, flags FROM person_story ORDER BY uid").fetchall()
     # the two first by MAX(today, peak * 0.6): the father (40) and the ex-girlfriend (60 * 0.6)
@@ -162,7 +184,36 @@ def test_write_stories_end_to_end_and_resume(tmp_path, monkeypatch):
     assert story.story_of(c, "p3")["text"] == text and story.story_of(c, "p2") is None
     c.close()
     story.write_stories(limit=2)                     # nothing changed: nothing rewritten
-    assert len(calls) == 2
+    assert len(writer_calls) == 2
+
+
+def test_the_time_estimate_comes_from_this_computer(tmp_path, monkeypatch):
+    path = tmp_path / "synthetic.db"
+    c = sqlite3.connect(path)
+    archive(c)
+    assert story.seconds_each(c) == story.SECONDS_EACH       # nothing measured yet
+    c.close()
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(owner, "facts", lambda: "")
+    clock = [0.0]
+
+    def fake_chat(model, messages, **kw):
+        clock[0] += 40.0
+        return "- 2008-01: troca registrada." if "notas curtas" in messages[0]["content"] else " ".join(["fato"] * 120)
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
+    monkeypatch.setattr(story.time, "monotonic", lambda: clock[0])
+    story.write_stories(limit=2)
+    c = sqlite3.connect(path)
+    assert story.seconds_each(c) == story.SECONDS_EACH       # two stories say too little
+    c.execute("DELETE FROM person_story")
+    c.commit()
+    c.close()
+    story.write_stories(limit=50)
+    c = sqlite3.connect(path)
+    n = c.execute("SELECT COUNT(*) FROM person_story").fetchone()[0]
+    assert n >= 3 and 40 <= story.seconds_each(c) != story.SECONDS_EACH
+    c.close()
 
 
 def test_owner_roles_in_the_web_vocabulary_are_supported_facts(con, monkeypatch):
@@ -246,7 +297,14 @@ def test_write_stories_follows_the_silence_and_everyone_with_a_story(tmp_path, m
     monkeypatch.setattr(owner, "facts", lambda: "")
     calls = []
     text = "Paulo é provavelmente parente seu, com contato raro hoje. " + " ".join(["fato"] * 120)
-    monkeypatch.setattr(topics, "chat", lambda model, messages, **kw: calls.append(messages) or text)
+
+    def fake_chat(model, messages, **kw):
+        if "notas curtas" in messages[0]["content"]:
+            return "- nota factual do período."
+        calls.append(messages)
+        return text
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
     story.write_stories(limit=2, today="2026-11-23")
     assert len(calls) == 2 and "HOJE: 2026-11-23" in calls[0][1]["content"]
     story.write_stories(limit=2, today="2026-12-20")
@@ -289,8 +347,15 @@ def test_stored_stories_are_checked_again_without_the_model(tmp_path, monkeypatc
     monkeypatch.setattr(db, "DB", path)
     monkeypatch.setattr(owner, "facts", lambda: "")
     calls = []
-    text = "Vocês foram sócios numa consultoria entre 2010 e 2014. " + " ".join(["fato"] * 120)
-    monkeypatch.setattr(topics, "chat", lambda model, messages, **kw: calls.append(messages) or text)
+    text = "Vocês foram sócios numa consultoria entre 2008 e 2012. " + " ".join(["fato"] * 120)
+
+    def fake_chat(model, messages, **kw):
+        calls.append(messages)
+        if "notas curtas" in messages[0]["content"]:
+            return "- 2008-01: mensagem entre EU e CONTATO."
+        return text
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
     story.write_stories(limit=1, today="2026-11-23")
     c = sqlite3.connect(path)
     assert c.execute("SELECT flags FROM person_story WHERE uid = 'p3'").fetchone() == ('["sem_prova:socio"]',)
@@ -321,69 +386,19 @@ def test_a_doubt_that_carries_a_date_or_a_fact_stays():
                                   "Não é possível afirmar que foram sócios, mas dividiram um projeto.")
 
 
-# --- Portuguese prompt byte-for-byte & hash invariance (Rule 1) --------------------------------
-
-LEGACY_PT_SYSTEM = (
-    "Você escreve resumos factuais e cuidadosos sobre relações pessoais, para o próprio dono de um arquivo "
-    "privado de mensagens. Você só afirma o que os dados mostram; o que não sabe, simplesmente não conta. "
-    "Responda só com o texto pedido, em português do Brasil."
-)
-
-LEGACY_PT_INSTRUCTIONS = """TAREFA: escreva a história da relação entre você (o dono do arquivo) e {name}, em português, num único texto corrido de 120 a 220 palavras, sem títulos, sem listas e sem copiar trechos. Fale de {name} na terceira pessoa e trate o dono por "você".
-
-Cubra, nesta ordem, só o que os dados mostram (pule o que não houver, sem dizer que falta):
-1. Quem é {name} (profissão, empresa, cidade).
-2. Como e quando vocês se conheceram e em que contextos (trabalho, estudo, família, amigos), com os anos.
-3. Os períodos de mais contato, os projetos e os interesses em comum.
-4. Por último, como a relação está hoje: ativa, esfriou ou acabou, com a data do último contato. O presente pesa mais que o passado.
-
-REGRAS OBRIGATÓRIAS:
-- Não invente. Cada afirmação precisa estar apoiada no que você disse, nas fichas ou nos trechos. Sem apoio, não afirme: deixe de fora.
-- O que VOCÊ MESMO DISSE é verdade e vale mais que tudo, inclusive que o classificador.
-- Parentesco, namoro ou casamento e sociedade só podem ser afirmados se você disse ou se um trecho mostra isso de forma explícita entre EU e o CONTATO. Carinho ("amor", "querida", "beijos", "saudades") é comum entre amigos e parentes no Brasil e não prova namoro. Sobrenome igual não prova grau de parentesco. O CONTATO falar do pai, da esposa ou do sócio de alguém não faz dele essa pessoa.
-- Papéis que vêm só do classificador são palpites: diga "provavelmente" e nunca os trate como certos; os marcados como improváveis não são fatos. Não mencione o classificador, probabilidades nem porcentagens.
-- Date cada papel. Um papel do passado (namoro, sociedade, emprego, orientação) é contado no passado e com os anos ("foram sócios por volta de 2010 a 2014"), nunca como se fosse atual. Quem não fala com você há anos não é descrito como próximo hoje.
-- Não escreva frases sobre o que falta ou não está claro ("não há informações sobre a profissão", "não está claro o grau de proximidade"): conte só o que se sabe.
-- Não escreva e-mails, telefones nem endereços."""
-
-LEGACY_PT_FIX = {
-    "sem_prova": "Você afirmou {what} sem prova nos dados. Retire essa afirmação ou diga que não está claro.",
-    "curto": "O texto ficou curto demais ({n} palavras); escreva entre 120 e 220 palavras, só com o que os dados mostram.",
-    "longo": "O texto ficou longo demais ({n} palavras); reduza para no máximo 220 palavras.",
-}
-
-LEGACY_PT_CLAIM_WORDS = {
-    "familia": "parentesco entre você e o contato",
-    "romance": "um relacionamento amoroso entre vocês",
-    "socio": "uma sociedade entre vocês",
-}
-
-# Frozen before M1 edits: exact prompt SHA-256 and input_hash for synthetic people 2, 3, 4 on 2026-11-23.
-LEGACY_PT_BASELINES = {
-    2: ("5ee87139b07a3f51", "1e33802ff5e8f40cb759af930d8f2033dcc1bde8c0e2c824991214f36f7299ca"),
-    3: ("af684f1d8150af50", "cacfd19a64c27bc4cb0e377c4c4d3783e9ec1fdf1622ca1d2932a088c2c67679"),
-    4: ("fff3d2952327cd4d", "19aa4c19601c458cadd6bc22a5cabc5d2dec1949ff5596cba0379bd25ab0d8e0"),
-}
-
-
-def test_pt_prompts_and_hashes_remain_byte_for_byte_identical(con):
-    import hashlib
-
-    assert story.SYSTEM == LEGACY_PT_SYSTEM
-    assert story.INSTRUCTIONS == LEGACY_PT_INSTRUCTIONS
-    assert story.FIX == LEGACY_PT_FIX
-    assert story.CLAIM_WORDS == LEGACY_PT_CLAIM_WORDS
-    for pid, (want_hash, want_sha) in LEGACY_PT_BASELINES.items():
+def test_pt_prompts_and_hashes_are_invariant_across_ui_languages(con):
+    assert story.VERSION == 3
+    for pid in (2, 3, 4):
         prompt, _, _, last = story.build_prompt(con, pid, about="")
-        assert hashlib.sha256(prompt.encode()).hexdigest() == want_sha
-        assert story.build_prompt(con, pid, about="", lang="pt")[0] == prompt
-        assert story.input_hash("gemma", prompt, last, "2026-11-23") == want_hash
-        assert story.input_hash("gemma", prompt, last, "2026-11-23", lang="pt") == want_hash
+        with i18n.using("en"):
+            assert story.build_prompt(con, pid, about="", lang="pt")[0] == prompt
+        pt_h = story.input_hash("gemma", prompt, last, "2026-11-23")
+        assert story.input_hash("gemma", prompt, last, "2026-11-23", lang="pt") == pt_h
         # Output language enters the hash whenever lang != "pt" (even for the same prompt text).
         en_h = story.input_hash("gemma", prompt, last, "2026-11-23", lang="en")
         it_h = story.input_hash("gemma", prompt, last, "2026-11-23", lang="it")
         es_h = story.input_hash("gemma", prompt, last, "2026-11-23", lang="es")
-        assert len({want_hash, en_h, it_h, es_h}) == 4
+        assert len({pt_h, en_h, it_h, es_h}) == 4
 
 
 # --- English, Italian, Spanish prompts & protocol markers (Rule 2) -----------------------------
@@ -393,7 +408,7 @@ def test_english_it_es_prompts_preserve_protocol_markers(con):
 
     prompt_en, name, supported, last = story.build_prompt(con, 2, about="", lang="en")
     assert name == "Ana Lima" and last == "2025-09-01" and supported == set()
-    assert f"THE CONTACT: Ana Lima (appears as {markers.CONTACT} in the excerpts)" in prompt_en
+    assert f"THE CONTACT: Ana Lima (appears as {markers.CONTACT} in the notes and excerpts)" in prompt_en
     assert f"CORRESPONDENCE EXCERPTS ({markers.ME} = you; {markers.CONTACT} = Ana Lima):" in prompt_en
     assert f"between {markers.ME} and {markers.CONTACT}" in prompt_en
     assert "friendship (current)" in prompt_en
@@ -717,7 +732,14 @@ def test_write_stories_in_english_stores_lang_and_preserves_pt_on_failure(tmp_pa
     # Now model answers in English: rewrites with lang='en', TODAY header, English owner facts.
     calls = []
     en_text = "Paulo is your father and lives in Campinas. " + " ".join(["fact"] * 120)
-    monkeypatch.setattr(topics, "chat", lambda model, messages, **kw: calls.append(messages) or en_text)
+
+    def fake_en_chat(model, messages, **kw):
+        if "short dated notes" in messages[0]["content"]:
+            return "- 2008-01: Paulo wrote to you."
+        calls.append(messages)
+        return en_text
+
+    monkeypatch.setattr(topics, "chat", fake_en_chat)
     with i18n.using("en"):
         res = story.write_stories(limit=1, today="2026-11-23", lang="en")
     assert res == {"written": 1, "current": 0, "failed": 0}
@@ -787,7 +809,14 @@ def test_switching_the_interface_language_never_rewrites_existing_stories(tmp_pa
     monkeypatch.setattr(owner, "facts", lambda *a, **k: "")
     calls = []
     text = "Ana Lima é professora e amiga de longa data. " + " ".join(["fato"] * 120)
-    monkeypatch.setattr(topics, "chat", lambda model, messages, **kw: calls.append(messages) or text)
+
+    def fake_chat(model, messages, **kw):
+        if "notas curtas" in messages[0]["content"] or "short dated notes" in messages[0]["content"]:
+            return "- 2008-01: troca registrada."
+        calls.append(messages)
+        return text
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
     story.write_stories(limit=2)
     assert len(calls) == 2
     with i18n.using("en"):
@@ -804,3 +833,362 @@ def test_switching_the_interface_language_never_rewrites_existing_stories(tmp_pa
 def test_english_negation_that_is_not_a_copula_still_claims():
     assert story._DOUBT_EN.search("She is not your wife.")
     assert not story._DOUBT_EN.search("She is your wife and has not written since 2019.")
+
+
+
+# --- Full history sources, proportional paragraphs, verification, models & freshness -----------
+
+
+def test_missing_sources_enter_prompt_with_groups_marked_never_one_on_one(con):
+    from contacts import circles, enrich, relations, sources_twitter
+
+    con.executescript(
+        db.SOCIAL_SCHEMA
+        + circles.SCHEMA
+        + relations.SCHEMA
+        + enrich.SCHEMA
+        + sources_twitter.SCHEMA
+    )
+    # Twitter bio + website
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (20, 'twitter', '9001')")
+    con.execute("INSERT INTO person_identities VALUES (2, 20)")
+    con.execute(
+        "INSERT INTO twitter_profiles VALUES (20, 'analima_ex', 'Ana Lima', "
+        "'Pesquisadora em educação pública e políticas escolares', 'São Paulo', 'analima.example', 'Educação', '2026-03-01')"
+    )
+    # Enrichment fact (GitHub)
+    con.execute(
+        "INSERT INTO person_enrichment VALUES ('p2', 'github', 'bio', 'Ferramentas abertas para escolas', 'https://github.example/ana', ?)",
+        (ts("2026-02-15"),),
+    )
+    # Social events: automated=1 must stay OUT; friend + non-automated likes/mentions go IN
+    con.executemany(
+        "INSERT INTO social_events(source, kind, ts, identity_id, direction, automated) VALUES (?, ?, ?, 20, ?, ?)",
+        [
+            ("facebook", "friend", ts("2011-04-10"), "mutual", 0),
+            ("facebook", "like", ts("2018-06-01"), "in", 0),
+            ("facebook", "comment", ts("2018-07-01"), "out", 0),
+            ("twitter", "mention", ts("2019-05-01"), "out", 1),  # automated bot: excluded!
+        ],
+    )
+    # Circle membership
+    con.execute(
+        "INSERT INTO circles(id, key, name, auto_name, size, n_close, n_present, presence, first_year, last_year, sources) "
+        "VALUES (1, 'c1', 'Educação Pública', 'Educação Pública', 24, 5, 8, 180.0, 2010, 2026, '[]')"
+    )
+    con.execute("INSERT INTO circle_members VALUES (1, 2, 'p2', 0.8, 1)")
+    # Shared group chat where Ana (CONTATO) wrote; plus another person (Paulo, id=3) in the same group
+    con.execute("INSERT INTO chat_threads(id, source, title, is_group) VALUES (50, 'whatsapp', 'Rede de Escolas', 1)")
+    con.executemany("INSERT INTO chat_members VALUES (50, ?)", [(1,), (2,), (3,)])
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (50, ?, ?, ?, 'text', ?)",
+        [
+            (ts("2022-09-14"), 2, 0, "Pessoal do grupo, saiu o edital novo das oficinas pedagógicas!"),
+            (ts("2022-09-15"), 3, 0, "Mensagem escrita por Paulo que não é da Ana"),
+        ],
+    )
+    # Third-party relations: owner-confirmed spouse (fact) vs rule p=0.85 (guess) vs low p=0.45 (excluded)
+    con.execute("INSERT INTO people(id, uid, name, is_me) VALUES (5, 'p5', 'Roberto Prado', 0)")
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (50, 'email', 'roberto@example.com')")
+    con.execute("INSERT INTO person_identities VALUES (5, 50)")
+    relations.set_owner(con, 2, 5, "conjuge", now=ts("2026-01-01"))
+    con.execute(
+        "INSERT INTO person_relations(uid_a, uid_b, relation, p, source, reason, created_at) "
+        "VALUES ('p2', 'p4', 'colega', 0.88, 'regra', 'mesma empresa', 1)"
+    )
+    con.execute(
+        "INSERT INTO person_relations(uid_a, uid_b, relation, p, source, reason, created_at) "
+        "VALUES ('p2', 'p3', 'negocios', 0.45, 'regra', 'fraco', 1)"
+    )
+    con.commit()
+
+    prompt, _, _, _ = story.build_prompt(con, 2, about="", notes="- 2010-03: primeira troca sobre jantar da turma.")
+    assert "BIO E PERFIS PÚBLICOS:" in prompt
+    assert "Pesquisadora em educação pública" in prompt and "Ferramentas abertas para escolas" in prompt
+    assert "CÍRCULOS DE CONVIVÊNCIA:\n- Educação Pública (membro central, 24 pessoas)" in prompt
+    assert "PESSOAS EM COMUM E RELAÇÕES:" in prompt
+    assert "confirmado por você:" in prompt and "Roberto Prado" in prompt
+    assert "palpite automático (pode errar): provavelmente" in prompt and "Carla Dias" in prompt
+    assert "negocios" not in prompt and "negócios" not in prompt  # p=0.45 excluded
+    assert "Paulo Souza" in prompt  # mutual person in small group
+    assert "RETOMADAS DEPOIS DE LONGO SILÊNCIO" in prompt
+    assert "de 2010-03-03 a 2016-07-10" in prompt and "de 2016-07-10 a 2024-05-20" in prompt
+    assert "REDES SOCIAIS (sinais não automáticos):" in prompt
+    assert "facebook: amizade desde 2011-04-10" in prompt
+    assert "2018: facebook: 1 curtida, 1 comentário" in prompt
+    assert "2019" not in prompt  # automated Twitter mention stayed out!
+    assert "GRUPOS EM COMUM (tudo aqui foi dito em grupo para várias pessoas, nunca em conversa a dois):" in prompt
+    assert "[2022-09-14 em grupo 'Rede de Escolas' (whatsapp)] CONTATO: Pessoal do grupo, saiu o edital" in prompt
+    assert "Mensagem escrita por Paulo" not in prompt
+    assert "PRIMEIRA CONVERSA REGISTRADA" in prompt
+    assert "nunca descreva mensagem de grupo como conversa a dois" in prompt
+
+
+def test_proportional_length_and_paragraph_preservation():
+    assert story.length_spec(1_200, 1)[0] == (80, 150)
+    assert story.length_spec(20_000, 4)[0] == (150, 280)
+    assert story.length_spec(80_000, 8)[0] == (240, 360)
+    assert story.length_spec(200_000, 12)[0] == (300, 450)
+
+    multi = (
+        "# Resumo\n\n"
+        "**Ana Lima** é professora em São Paulo. Não está claro o grau de proximidade.\n\n"
+        "Vocês trabalharam juntos num livro sobre escolas públicas em 2016.\n\n"
+        "Hoje seguem próximos, com último café em setembro de 2025."
+    )
+    cleaned = story._clean(multi)
+    paras = cleaned.split("\n\n")
+    assert len(paras) == 3
+    assert paras[0] == "Ana Lima é professora em São Paulo."
+    assert paras[1] == "Vocês trabalharam juntos num livro sobre escolas públicas em 2016."
+    assert paras[2] == "Hoje seguem próximos, com último café em setembro de 2025."
+
+
+def test_unbacked_dates_and_years_are_caught_without_a_model():
+    input_data = (
+        "HOJE: 2026-11-23\n\n"
+        "CONTATO AO LONGO DO TEMPO: primeiro contato em 2010-03-02; último contato em 2025-09-01.\n"
+        "MENSAGENS POR ANO:\n2010: e-mail 2\n2016: e-mail 1\n2025: e-mail 1\n"
+        "FICHAS:\n- agenda: aniversário: 10 dez 1984\n\n"
+        + story.INSTRUCTIONS.format(name="Ana", min_words=80, max_words=150, paragraphs="1 ou 2 parágrafos curtos")
+    )
+    # Valid prose reformulations of dates present in input_data:
+    assert story.unbacked_dates(
+        "Ana nasceu em 10 de dezembro de 1984. Vocês se conheceram em março de 2010, "
+        "conversaram nos anos 2010 e voltaram a falar em 1 de setembro de 2025.",
+        input_data,
+    ) == []
+    # English modal "may" and "ago" do not misfire as May or August:
+    assert story.unbacked_dates(
+        "You may have met in March 2010, and spoke again a year ago in September 2025.",
+        input_data,
+    ) == []
+    # Invented year, invented month, and invented day are all caught deterministically:
+    assert story.unbacked_dates("Trabalharam juntos em 2019.", input_data) == ["2019"]
+    assert story.unbacked_dates("O último café foi em julho de 2025.", input_data) == ["2025-07"]
+    assert story.unbacked_dates("O encontro foi em 22 de setembro de 2025.", input_data) == ["2025-09-22"]
+
+
+def test_sentence_verification_drops_unbacked_lines_and_flags_over_one_third():
+    data = "HOJE: 2026-11-23\n\nNOTAS:\n- 2016-07: escreveram um livro juntos.\n- 2025-09: tomaram café."
+    draft = (
+        "Ana é professora e escreve sobre educação. "
+        "Em 2016 publicaram um capítulo juntos. "
+        "Ela morou cinco anos em Tóquio estudando arquitetura.\n\n"
+        "Hoje continuam em contato próximo, com café em setembro de 2025."
+    )
+    judged: list[str] = []
+
+    def fake_noul(model, state, question, num_ctx=0, system=None):
+        judged.append((model, question))
+        return 0.12 if "Tóquio" in question else 0.91
+
+    verified, dropped, total = story.verify_sentences(draft, data, reader="leitor-moe", ask=fake_noul)
+    assert (dropped, total) == (1, 4)  # 1/4 <= 1/3 -> clean, no alert
+    assert "Tóquio" not in verified and "\n\n" in verified
+    assert all(m == "leitor-moe" for m, _ in judged)
+
+    # Now 2 out of 3 sentences fail verification (2/3 > 1/3) -> flags "pouco_apoio".
+    def strict_noul(model, state, question, num_ctx=0, system=None):
+        return 0.10 if ("Tóquio" in question or "professora" in question) else 0.88
+
+    prompt = data + "\n\nTAREFA: escreva a história de 80 a 150 palavras."
+    long_enough = (
+        "Ana é professora universitária titular com longa carreira acadêmica internacional e muitos prêmios, "
+        + ("atuação constante em conselhos editoriais, " * 5) + "reconhecida na área. "
+        "Ela estudou em Tóquio por muitos anos trabalhando com projetos de arquitetura escolar experimental. "
+        "\n\nEm 2016 vocês escreveram um capítulo juntos e hoje seguem conversando com frequência, "
+        + ("combinando encontros e revisões detalhadas de capítulos sobre escolas, " * 5)
+        + "com um café recente em setembro de 2025."
+    )
+    out_text, flags = story.write(
+        "escritor-denso", prompt, set(),
+        verify_context=prompt, reader="leitor-moe",
+        chat=lambda m, msgs, **kw: long_enough,
+        ask=strict_noul,
+    )
+    assert "Tóquio" not in out_text and "professora" not in out_text
+    assert "pouco_apoio" in flags
+
+
+def test_old_story_is_never_deleted_when_rewrite_is_empty_or_fails(tmp_path, monkeypatch):
+    path = tmp_path / "keep_old.db"
+    c = sqlite3.connect(path)
+    archive(c)
+    story.ensure_schema(c)
+    c.execute(
+        "INSERT INTO person_story(uid, text, model, input_hash, created_at, flags, lang) "
+        "VALUES ('p3', 'História anterior válida.', 'antigo', 'velho', 1700000000, '[]', 'pt')"
+    )
+    c.commit()
+    c.close()
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(owner, "facts", lambda *a, **k: "")
+
+    # 1. Writer returns empty text (e.g. exhausted tokens thinking) -> failure, old story stays!
+    res = story.write_stories(
+        limit=1,
+        today="2026-11-23",
+        chat=lambda m, msgs, **kw: "- nota" if "notas curtas" in msgs[0]["content"] else (_ for _ in ()).throw(ollama.EmptyResponse("vazio")),
+    )
+    assert res == {"written": 0, "current": 0, "failed": 1}
+    c = sqlite3.connect(path)
+    assert c.execute("SELECT text, model FROM person_story WHERE uid = 'p3'").fetchone() == (
+        "História anterior válida.", "antigo"
+    )
+    c.close()
+
+    # 2. Reader rejects every sentence (p < 0.3) -> failure, old story stays!
+    res2 = story.write_stories(
+        limit=1,
+        today="2026-11-23",
+        chat=lambda m, msgs, **kw: "- nota" if "notas curtas" in msgs[0]["content"] else ("Frase inventada sem base. " * 15),
+        ask=lambda *a, **kw: 0.05,
+    )
+    assert res2 == {"written": 0, "current": 0, "failed": 1}
+    c = sqlite3.connect(path)
+    assert c.execute("SELECT text, model FROM person_story WHERE uid = 'p3'").fetchone() == (
+        "História anterior válida.", "antigo"
+    )
+    c.close()
+
+
+def test_reader_and_writer_models_and_routine_messages_vs_outdated(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "freshness.db"
+    c = sqlite3.connect(path)
+    archive(c)
+    c.close()
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(owner, "facts", lambda *a, **k: "")
+    settings.save({"story_reader_model": "moe-fast:latest", "story_writer_model": "dense-writer:28b", "story_people": 2})
+
+    used_models: list[tuple[str, str]] = []
+    valid_story = (
+        "Paulo enviou mensagens carinhosas desde 2008 e combinou visitas em família em 2012 e no Natal de 2023.\n\n"
+        "Em novembro de 2025 vocês combinaram passar o feriado juntos, mantendo contato próximo até hoje. "
+        + ("Detalhes adicionais confirmados nas notas da correspondência ao longo dos anos. " * 6)
+    )
+
+    def fake_chat(model, messages, **kw):
+        role = "reader" if "notas curtas" in messages[0]["content"] else "writer"
+        used_models.append((role, model))
+        if role == "reader":
+            return "- 2008..2025: conversas familiares entre EU e CONTATO."
+        return valid_story
+
+    checked_models: list[str] = []
+
+    def fake_noul(model, state, question, num_ctx=0, system=None):
+        checked_models.append(model)
+        return 0.92
+
+    # Before writing: status reports 0 written, 2 missing, 0 outdated, without calling any model.
+    c = sqlite3.connect(path)
+    st0 = story.story_status(c, today="2025-11-10")
+    c.close()
+    assert (st0["target"], st0["written"], st0["missing"], st0["outdated"]) == (2, 0, 2, 0)
+    assert used_models == [] and checked_models == []
+
+    # Write top 2 (uses story_people=2, reader=moe-fast:latest, writer=dense-writer:28b).
+    res = story.write_stories(today="2025-11-10", chat=fake_chat, ask=fake_noul)
+    assert res == {"written": 2, "current": 0, "failed": 0}
+    assert ("reader", "moe-fast:latest") in used_models
+    assert ("writer", "dense-writer:28b") in used_models
+    assert set(checked_models) == {"moe-fast:latest"}
+
+    # A short routine message on the next day (same quarter, < RELEVANT_NEW_CHARS) does NOT mark p3 outdated!
+    c = sqlite3.connect(path)
+    c.execute("INSERT INTO messages(id, ts, subject, body_new) VALUES (99, ?, '', 'Combinado, até amanhã!')", (ts("2025-11-11"),))
+    c.execute("INSERT INTO message_flags VALUES (99, 0, 0, 0, 0, 0, 0, 0, 1)")
+    c.execute("INSERT INTO message_addresses VALUES (99, 3, 'from', NULL), (99, 1, 'to', NULL)")
+    c.execute("UPDATE closeness SET last_day = '2025-11-11', days = days + 1 WHERE person_id = 3")
+    c.commit()
+    st_routine = story.story_status(c, today="2025-11-12")
+    c.close()
+    assert st_routine["outdated"] == 0 and st_routine["current"] == 2
+
+    used_models.clear()
+    assert story.write_stories(outdated_only=True, today="2025-11-12", chat=fake_chat, ask=fake_noul) == {
+        "written": 0, "current": 0, "failed": 0,
+    }
+    assert used_models == []
+
+    # Now a relevant new block (>= RELEVANT_NEW_CHARS) arrives for p3; p2 remains without a story (missing=1 if limit=3).
+    c = sqlite3.connect(path)
+    big_body = "Relato detalhado da viagem e novos planos de trabalho " * 90  # > 4,500 chars
+    c.execute("INSERT INTO messages(id, ts, subject, body_new) VALUES (100, ?, 'Planos', ?)", (ts("2025-11-15"), big_body))
+    c.execute("INSERT INTO message_flags VALUES (100, 0, 0, 0, 0, 0, 0, 0, 1)")
+    c.execute("INSERT INTO message_addresses VALUES (100, 3, 'from', NULL), (100, 1, 'to', NULL)")
+    c.commit()
+    st_big = story.story_status(c, limit=3, today="2025-11-16")
+    c.close()
+    assert st_big["outdated"] == 1 and st_big["missing"] == 1 and st_big["outdated_uids"] == ["p3"]
+
+    # `--outdated` (`outdated_only=True`) refreshes ONLY p3 (who changed), NOT p2 (who has no story yet) nor p4 (current)!
+    capsys.readouterr()
+    story.print_status(limit=3, today="2025-11-16")
+    status_line = capsys.readouterr().out
+    assert "2 escritas (1 em dia, 1 atrasadas)" in status_line and "1 sem história" in status_line
+
+    res_out = story.write_stories(limit=3, outdated_only=True, today="2025-11-16", chat=fake_chat, ask=fake_noul)
+    assert res_out == {"written": 1, "current": 0, "failed": 0}
+    c = sqlite3.connect(path)
+    assert story.story_of(c, "p2") is None  # missing story untouched by --outdated
+    assert story.story_status(c, limit=3, today="2025-11-16")["outdated"] == 0
+    c.close()
+
+
+def test_write_stories_reports_how_many_people_exceeded_the_cap(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "capped.db"
+    c = sqlite3.connect(path)
+    archive(c)
+    c.close()
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(owner, "facts", lambda *a, **k: "")
+    monkeypatch.setattr(story_notes, "PERSON_CAP_CHARS", 120)
+    # Patch prepare_person default via wrapper so person 3 (>120 chars) exceeds the cap.
+    orig_prepare = story_notes.prepare_person
+    monkeypatch.setattr(
+        story_notes, "prepare_person",
+        lambda con, pid, **kw: orig_prepare(con, pid, **{**kw, "cap": 120}),
+    )
+    valid = "Paulo manteve contato familiar desde 2008 até novembro de 2025. " + ("Fato registrado nas notas. " * 18)
+    story.write_stories(
+        limit=1,
+        today="2026-11-23",
+        chat=lambda m, msgs, **kw: "- 2008..2025: notas." if "notas curtas" in msgs[0]["content"] else valid,
+        ask=lambda *a, **kw: 0.9,
+    )
+    out = capsys.readouterr().out
+    assert "1 pessoa passou do teto de correspondência" in out
+
+
+def test_what_moves_on_every_update_does_not_make_a_story_outdated():
+    old = story._steady("- Coral Quimera (membro central, 40 pessoas)", "- twitter (@quimera, lido em 2025-01-02): bio: canto")
+    new = story._steady("- Coral Quimera (membro central, 41 pessoas)", "- twitter (@quimera, lido em 2025-03-04): bio: canto")
+    assert old == new
+    assert story._steady("- Outro (membro central, 40 pessoas)", "") != story._steady("- Coral (membro central, 40 pessoas)", "")
+
+
+def test_a_story_is_outdated_by_how_much_was_written_not_by_what_fits_the_reading_cap():
+    token = story.format_freshness_token("abc", 400_000)
+    assert story.is_story_fresh(token, "abc", 401_000)
+    assert not story.is_story_fresh(token, "abc", 405_000)
+    assert not story.is_story_fresh(token, "abd", 400_000)
+    assert not story.is_story_fresh("0123456789abcdef", "0123456789abcdef", 0)   # stories from before
+
+
+def test_a_relation_the_owner_stated_reaches_the_story_and_backs_it(con):
+    """His word on the tie between him and her, and between her and someone else."""
+    from contacts import relations
+
+    interactions.ensure(con)
+    before = story.freshness_state(con, 2, model="m", today="2025-01-01")[0]
+    db.ddl(con, relations.SCHEMA)
+    con.execute("INSERT INTO owner_relations(ident_a, ident_b, relation, created_at, holder) VALUES (1, 2, 'prima', 5, 2)")
+    con.execute("INSERT INTO owner_relations(ident_a, ident_b, relation, created_at, holder) VALUES (2, 3, 'irma', 6, 2)")
+    con.commit()
+    prompt, _name, supported, _last = story.build_prompt(con, 2, about="", notes="- nota")
+    assert "vínculo específico confirmado por você: prima" in prompt and "familia" in supported
+    assert "confirmado por você: irmã de Paulo" in prompt
+    assert story.freshness_state(con, 2, model="m", today="2025-01-01")[0] != before

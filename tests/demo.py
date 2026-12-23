@@ -223,13 +223,36 @@ EN = {
               "it": "Il giorno {day} {name} <{email}> ha scritto:"},
     "footer": {"en": "Sent from my phone", "pt": "Enviado do meu celular", "it": "Inviato da iPhone"},
     "stories": {
-        "familia": "You talk almost every week, as you always have; the family group is where the news goes.",
-        "amigo": "A friendship that began in college and survived moves between cities; today you talk about "
-                 "books and travel.",
-        "socio": "You founded Aurora together in 2008 and shared eight intense years; after the exit, the "
-                 "friendship stayed.",
-        "academico": "Research colleagues for some years, with papers in common; contact is occasional now.",
-        "equipe": "Worked at Aurora; the conversations were about deliveries and product.",
+        "familia": (
+            "You have spoken almost every week for over two decades, across email in the early years and "
+            "daily messages on WhatsApp and Signal more recently.\n\n"
+            "Holiday plans, family milestones, and news from the shared family group chat run through the "
+            "whole correspondence, alongside mutual help with travel and everyday logistics.\n\n"
+            "The relationship remains very close and active today, with messages exchanged this month."
+        ),
+        "amigo": (
+            "A close friendship that began during your college years and carried on across moves between "
+            "cities, shared reading groups, and weekend sports.\n\n"
+            "Over the years you traded book recommendations, recipe notes, and travel plans, resuming "
+            "warmly whenever work kept both sides busy for a stretch.\n\n"
+            "You remain in warm, regular contact today across messaging apps and occasional long emails."
+        ),
+        "socio": (
+            "You founded Aurora together in 2008 and worked side by side through eight intense years of "
+            "product launches, hiring, and client projects.\n\n"
+            "After your exit from the company, the day-to-day operational threads gave way to personal "
+            "catch-ups and advice on new ventures.\n\n"
+            "The business partnership belongs to the past, while a steady friendship continues today."
+        ),
+        "academico": (
+            "You met through university research seminars and collaborated on papers, reading lists, "
+            "and workshop submissions over several years.\n\n"
+            "Contact is occasional today, mostly around new publications and conference invitations."
+        ),
+        "equipe": (
+            "Worked with you at Aurora on product deliveries, sprint schedules, and release reviews.\n\n"
+            "Since that chapter ended, exchanges have been brief and cordial."
+        ),
     },
     "campaign": ("Why I went back to writing letters", "https://blog.demo.example/back-to-letters",
                  "An essay on letters, attention and conversations that take time.", "End-of-year reunions"),
@@ -1027,11 +1050,35 @@ def write_optional(con, people: list[dict], index: dict, rnd: random.Random) -> 
             con.executescript(m.SCHEMA)
             cols = [r[1] for r in con.execute("PRAGMA table_info(person_story)")]
             texts = {
-                "familia": "Vocês se falam quase toda semana desde sempre; o grupo da família é o centro das notícias.",
-                "amigo": "Amizade que começou na faculdade e atravessou mudanças de cidade; hoje conversam sobre livros e viagens.",
-                "socio": "Fundaram juntos a Aurora em 2008 e dividiram oito anos intensos; depois da saída, a amizade ficou.",
-                "academico": "Colegas de pesquisa por alguns anos, com artigos em comum; o contato hoje é esporádico.",
-                "equipe": "Trabalhou na Aurora; as conversas eram sobre entregas e produto.",
+                "familia": (
+                    "Vocês conversam quase toda semana há mais de duas décadas, primeiro por e-mail e ICQ "
+                    "e, nos últimos anos, diariamente pelo WhatsApp e pelo Signal.\n\n"
+                    "Almoços de domingo, viagens, aniversários e notícias do grupo da família atravessam "
+                    "todo o histórico, com apoio mútuo em mudanças de casa e decisões do dia a dia.\n\n"
+                    "A relação segue muito próxima e ativa hoje, com trocas recentes nesta semana."
+                ),
+                "amigo": (
+                    "Amizade que começou nos tempos da faculdade e atravessou mudanças de cidade, grupos "
+                    "de vôlei e clubes de leitura em comum.\n\n"
+                    "Ao longo dos anos vocês dividiram dicas de livros, receitas e roteiros de viagem, "
+                    "retomando a conversa com naturalidade mesmo depois de meses corridos no trabalho.\n\n"
+                    "Hoje continuam próximos e em contato frequente pelos mensageiros e por e-mail."
+                ),
+                "socio": (
+                    "Fundaram juntos a Aurora em 2008 e dividiram oito anos intensos de produto, entregas "
+                    "e decisões de equipe.\n\n"
+                    "Depois da saída da empresa, os fios diários de trabalho deram lugar a conversas "
+                    "pessoais, almoços e troca de ideias sobre novos projetos.\n\n"
+                    "A sociedade ficou no passado, mas a amizade segue firme hoje."
+                ),
+                "academico": (
+                    "Colegas de pesquisa por vários anos, com seminários, revisões e artigos em comum.\n\n"
+                    "O contato hoje é esporádico e cordial, ligado a novas publicações e eventos da área."
+                ),
+                "equipe": (
+                    "Trabalhou com você na Aurora, com conversas focadas em entregas, prazos e produto.\n\n"
+                    "Desde o fim daquele ciclo, o contato ficou raro."
+                ),
             } if HOME == "pt" else EN["stories"]
             rows = []
             for p in people:
