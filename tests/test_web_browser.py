@@ -3450,3 +3450,230 @@ def test_in_another_language_rewrite_badges_on_story_topics_and_circles(app, mon
             con_restore.commit()
         finally:
             con_restore.close()
+
+
+def _portuguese_only_words(demo_con) -> tuple[set[str], set[str]]:
+    """Build a comprehensive set of Portuguese-only lowercase words from every Portuguese msgid
+    across `locales/en/*.json` minus every word that appears in any English translation, brand
+    or language autonym, or in the demo database's own person/place/group/identity names."""
+    import re
+    from contacts import i18n
+
+    word_re = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+    field_re = re.compile(r"\{[a-zA-Z0-9_]+\}")
+
+    pt_words: set[str] = set()
+    en_words: set[str] = set()
+    for path in sorted((i18n.LOCALES / "en").glob("*.json")):
+        for key, val in json.loads(path.read_text(encoding="utf-8")).items():
+            clean_key = field_re.sub(" ", key.split("\x04", 1)[-1])
+            pt_words.update(w.lower() for w in word_re.findall(clean_key))
+            vals = val.values() if isinstance(val, dict) else (val,)
+            for text in vals:
+                clean_val = field_re.sub(" ", text)
+                en_words.update(w.lower() for w in word_re.findall(clean_val))
+
+    # Brand, autonyms in the language selector, file/protocol tokens, and bilingual words.
+    allowed = {
+        "saudade", "português", "español", "italiano", "english",
+        "vipassana", "substack", "whatsapp", "telegram", "signal", "linkedin",
+        "facebook", "twitter", "instagram", "gmail", "gravatar", "github",
+        "icq", "ollama", "tailscale", "dns", "csv", "json", "utc", "mbox",
+        "sqlite", "vcf", "zip", "http", "https", "mailto", "tel",
+        "ex", "colleghi", "milano", "torino", "bologna", "roma", "lisboa",
+    }
+    data_words: set[str] = set()
+    for sql in (
+        "SELECT name FROM people WHERE name IS NOT NULL",
+        "SELECT value FROM identities WHERE value IS NOT NULL",
+        "SELECT name FROM message_addresses WHERE name IS NOT NULL",
+        "SELECT title FROM chat_threads WHERE title IS NOT NULL",
+        "SELECT name FROM cards WHERE name IS NOT NULL",
+        "SELECT nickname FROM cards WHERE nickname IS NOT NULL",
+        "SELECT org FROM cards WHERE org IS NOT NULL",
+        "SELECT title FROM cards WHERE title IS NOT NULL",
+        "SELECT city FROM cards WHERE city IS NOT NULL",
+        "SELECT country FROM cards WHERE country IS NOT NULL",
+    ):
+        for (text,) in demo_con.execute(sql):
+            data_words.update(w.lower() for w in word_re.findall(str(text)))
+
+    # Exclude short 2-letter tokens that collide with initials ("de", "da", "em" are checked
+    # apart from 2-letter avatar initials by stripping `.avatar` elements in the DOM).
+    pt_only = (pt_words - en_words - allowed - data_words) | {
+        "pessoas", "mensagens", "círculos", "laços", "preferências", "fontes", "divulgar",
+        "perguntar", "revisar", "empresas", "listas", "dossiê", "início", "próximos",
+        "presentes", "distantes", "passado", "auge", "hoje", "ontem", "nenhum", "nenhuma",
+        "você", "seus", "suas", "não", "ainda", "também", "quando", "onde", "sobre",
+        "desde", "até", "então", "apenas", "todos", "todas", "salvar", "cancelar",
+        "desfazer", "ocultar", "mostrar", "buscar", "atualizar", "aplicar", "confirmar",
+        "história", "temas", "fatos", "papéis", "parentesco", "cônjuge", "sociedade",
+        "carregando", "calculando", "conversa", "conversas", "ligação", "ligações",
+    }
+    return pt_only, (en_words | allowed | data_words)
+
+
+def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkeypatch):
+    """Final browser sweep: open every screen in English on the English demo database and
+    fail if any visible UI copy, tooltip, placeholder, or aria-label contains a Portuguese-only
+    word (demo person names and message bodies excluded)."""
+    import contextlib
+    import io
+    import re
+    import demo
+    from contacts import circles, db, lists, paths, relations, roles_estimate, settings
+    from contacts.web import server
+
+    en_dir = tmp_path / "en_sweep"
+    en_dir.mkdir()
+    monkeypatch.setenv("CONTACTS_CONFIG", str(en_dir / "config.json"))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(en_dir / "demo.memoria.db"))
+    keep = (db.DB, paths.DB)
+    srv = None
+    browser = None
+    try:
+        demo.generate(en_dir / "demo.db", n_people=160, quiet=True, lang="en")
+        settings.save({"interface_language": "en"})
+        con = db.connect()
+        with contextlib.redirect_stdout(io.StringIO()):
+            circles.build(con, name_with_model=False)
+            roles_estimate.build(con, quiet=True)
+            relations.build(con, quiet=True)
+        made = lists.create(con, "Volleyball and travel", ["volleyball", "travel"])
+        for item in lists.suggestions(con, made["id"])["items"][:3]:
+            lists.set_member(con, made["id"], item["pid"], True)
+        pt_only, allowed_words = _portuguese_only_words(con)
+        est_row = con.execute(
+            "SELECT e.uid FROM role_estimates e JOIN people p ON p.uid = e.uid"
+            " WHERE e.p >= 0.7 AND p.is_me = 0 AND p.kind = 'pessoa'"
+            " AND NOT EXISTS (SELECT 1 FROM person_identities pi JOIN person_tags pt ON pt.anchor = pi.identity_id WHERE pi.person_id = p.id)"
+            " AND NOT EXISTS (SELECT 1 FROM person_identities pi JOIN profile_overrides po ON po.anchor = pi.identity_id WHERE pi.person_id = p.id)"
+            " LIMIT 1"
+        ).fetchone()
+        est_uid = est_row[0] if est_row else None
+        org_row = con.execute("SELECT uid FROM people WHERE kind = 'organizacao' LIMIT 1").fetchone()
+        org_uid = org_row[0] if org_row else None
+        camp_row = con.execute("SELECT id FROM campaigns ORDER BY id LIMIT 1").fetchone()
+        camp_id = camp_row[0] if camp_row else None
+        con.close()
+
+        srv = server.make_server(0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        browser = cdp.Browser(1280, 900)
+        browser.go(f"{base}/?t={srv.key}")
+        browser.wait("document.querySelector('#view .page') && document.documentElement.lang === 'en'")
+        browser.wait("!document.querySelector('#home-reconnect-slot')")
+
+        uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+        circle_key = (api(browser, "/api/circles").get("circles") or [{}])[0].get("key", "")
+        icq_tid = (api(browser, "/api/messages/threads?fonte=icq&size=1").get("threads") or [{}])[0].get("id", "")
+
+        routes = [
+            "#/",
+            "#/pessoas",
+            f"#/pessoas?p={uid}",
+            f"#/p/{uid}",
+            *([f"#/p/{est_uid}"] if est_uid else []),
+            "#/mensagens",
+            *([f"#/mensagens?fonte=icq&conversa={icq_tid}"] if icq_tid else []),
+            f"#/mensagens?pessoa={uid}",
+            "#/mapa",
+            "#/circulos",
+            *([f"#/circulos/{circle_key}"] if circle_key else []),
+            "#/lacos",
+            f"#/lacos?p={uid}",
+            "#/listas",
+            f"#/listas/{made['id']}",
+            "#/empresas",
+            *([f"#/empresas/{org_uid}"] if org_uid else []),
+            "#/revisar",
+            "#/revisar/duplicatas",
+            "#/revisar/duplicatas?modo=lote",
+            "#/revisar/papeis",
+            "#/revisar/juncoes",
+            "#/revisar/relacoes",
+            "#/divulgar",
+            *([f"#/divulgar/{camp_id}"] if camp_id else []),
+            "#/perguntar",
+            "#/fontes",
+            "#/preferencias",
+        ]
+
+        # Extract visible UI text + tooltips/placeholders/aria-labels while stripping demo
+        # message bodies/subjects, avatar initials, and the language selector autonyms.
+        extract_js = """(() => {
+          const clone = document.body.cloneNode(true);
+          const strip = [
+            '.avatar', '.lang-switch', 'select[data-key="interface_language"] option',
+            'select[data-key="language"] option', 'select[data-key="shared_language"] option',
+            '.msg-bubble-text', '.msg-thr-snip', '.msg-thr-subj', '.msg-email-body',
+            '.msg-email-subj', '.msgs li span:last-child', 'script', 'style', '[hidden]'
+          ];
+          for (const sel of strip) clone.querySelectorAll(sel).forEach((n) => n.remove());
+          const chunks = [clone.innerText || clone.textContent || ''];
+          clone.querySelectorAll('[title], [placeholder], [aria-label]').forEach((el) => {
+            for (const attr of ['title', 'placeholder', 'aria-label']) {
+              const v = el.getAttribute(attr);
+              if (v) chunks.push(v);
+            }
+          });
+          return chunks.join('\\n');
+        })()"""
+
+        word_re = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+        pt_diacritic_re = re.compile(r"[ãõçáéíóúâêôà]", re.IGNORECASE)
+        leaks: list[str] = []
+
+        for route_hash in routes:
+            show(browser, route_hash, "document.querySelector('#view .page, #view .empty')")
+            if "?p=" in route_hash and route_hash.startswith("#/pessoas"):
+                browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if route_hash.startswith("#/mensagens"):
+                browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')")
+            if route_hash == "#/perguntar":
+                # Also exercise an Ask query on screen so the rendered answer is checked too.
+                browser.run("""(() => {
+                  const q = document.querySelector('#ask-q');
+                  if (q) {
+                    q.value = "Who haven't I talked to in over a year?";
+                    q.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                  }
+                })()""")
+                browser.wait("!document.querySelector('#ask-answer .loading')", timeout=30)
+            if route_hash == "#/fontes" and browser.run("!!document.querySelector('#src-run-all')"):
+                click(browser, "#src-run-all")
+                browser.wait("document.querySelector('dialog[open]')")
+            if route_hash == "#/preferencias" and browser.run("!!document.querySelector('#comment-open')"):
+                click(browser, "#comment-open")
+                browser.wait("document.querySelector('#comment[open]')")
+
+            assert not browser.run("!!document.querySelector('.error-box')"), route_hash
+            text = browser.run(extract_js)
+            browser.run("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
+            # Strip email addresses and URLs before tokenizing words.
+            cleaned = re.sub(r"https?://\S+|\S+@\S+", " ", text)
+            bad_here: list[str] = []
+            for match in word_re.finditer(cleaned):
+                raw_w = match.group(0)
+                w = raw_w.lower()
+                if len(w) <= 2 and raw_w.isupper():
+                    continue  # 2-letter uppercase codes (BR, GB, PT, US, AI, ICQ, etc.)
+                if w in pt_only or (pt_diacritic_re.search(w) and w not in allowed_words):
+                    start = max(0, match.start() - 25)
+                    end = min(len(cleaned), match.end() + 25)
+                    snippet = " ".join(cleaned[start:end].split())
+                    bad_here.append(f"{raw_w!r} ({snippet!r})")
+            if bad_here:
+                uniq = list(dict.fromkeys(bad_here))[:12]
+                leaks.append(f"{route_hash}: {', '.join(uniq)}")
+
+        assert not leaks, "Portuguese words found on English screens:\n" + "\n".join(leaks)
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        if browser is not None:
+            browser.close()
+        if srv is not None:
+            srv.shutdown()
+            srv.server_close()
+        db.DB, paths.DB = keep

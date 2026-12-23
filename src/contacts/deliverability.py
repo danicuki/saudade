@@ -873,17 +873,19 @@ def refresh(con, resolver=resolve, mbox: Path | None = MBOX, today: date | None 
 
 def status_of(con, address: str) -> tuple[str, str]:
     """(status, reason) of one address; ('unknown', ...) when it was never checked."""
+    from .dossier import translate_email_reason
+
     addr = address.strip().lower()
     if _has(con, "email_status"):
         row = con.execute("SELECT status, reason FROM email_status WHERE email = ?", (addr,)).fetchone()
         if row:
-            return row[0], row[1]
+            return row[0], translate_email_reason(row[1]) or ""
     said = owner_verdicts(con).get(addr)
     if said in OWNER_VERDICT:
-        return OWNER_VERDICT[said][0], OWNER_VERDICT[said][2]
+        return OWNER_VERDICT[said][0], translate_email_reason(OWNER_VERDICT[said][2]) or ""
     if addr in owner_added_emails(con):
-        return "unknown", OWNER_ADDED_REASON
-    return "unknown", "ainda não verificado (rode `contacts emails`)"
+        return "unknown", translate_email_reason(OWNER_ADDED_REASON) or ""
+    return "unknown", i18n.t("ainda não verificado (rode `contacts emails`)")
 
 
 def _rank(status: str | None, last_in: int | None, last_out: int | None) -> tuple:

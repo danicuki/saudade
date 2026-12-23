@@ -55,8 +55,6 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
 - **D3, non-English app exports:** `sources.py` and `sources_facebook.py` (requires real
   format samples per language).
 - **Complete `it` and `es` UI catalogs.**
-- **Final browser sweep:** a browser test walks every screen in English checking for
-  Portuguese-only words.
 
 ## After languages
 
