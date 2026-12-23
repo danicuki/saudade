@@ -1974,6 +1974,17 @@ def _call_writer(write_fn, w_model: str, full_prompt: str, supported: set[str], 
     return write_fn(w_model, full_prompt, supported, **kw)
 
 
+SECONDS_EACH = 100       # reading a correspondence and writing about it, before this computer was measured
+
+
+def seconds_each(con) -> float:
+    """How long one story takes here: measured by the last run that wrote a few, else a guess."""
+    try:
+        return max(1.0, float(db.get_meta(con, "story_seconds")))
+    except (TypeError, ValueError):
+        return float(SECONDS_EACH)
+
+
 def write_stories(
     limit: int | None = None,
     model: str | None = None,
@@ -2058,6 +2069,7 @@ def write_stories(
     interactions.ensure(con)
     started = time.monotonic()
     done = skipped = failed = flagged = words = rechecked = capped_people = 0
+    spent = 0.0
     active_note_hashes: set[str] = set()
     active_langs: set[str] = set()
     custom_writer = write is not _ORIG_WRITE
@@ -2099,6 +2111,7 @@ def write_stories(
             skipped += 1
             continue
 
+        began = time.monotonic()
         prep = story_notes.prepare_person(con, person_id, today=today_iso)
         if prep.capped:
             capped_people += 1
@@ -2144,8 +2157,11 @@ def write_stories(
                 "DELETE FROM person_story WHERE uid IN (SELECT old_uid FROM uid_alias WHERE uid = ? AND old_uid != ?)",
                 (uid, uid),
             )
-        con.commit()
         done += 1
+        spent += time.monotonic() - began
+        if done >= 3:            # one or two say little: a single long correspondence would dominate
+            db.set_meta(con, "story_seconds", round(spent / done, 1))
+        con.commit()
         flagged += bool(found)
         words += len(text.split())
         if done % 10 == 0:

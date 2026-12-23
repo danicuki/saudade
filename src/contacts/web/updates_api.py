@@ -311,8 +311,13 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
         outdated_stories = 0
         missing_stories = 0
         story_model = _model_name("story")
+    each = story_mod.seconds_each(con) if story_mod is not None else 0
+
+    def minutes(stories: int) -> int:
+        return max(1, round(stories * each / 60))
+
     if stories_at is None and n_stories == 0:
-        est = max(1, round(missing_stories * 12 / 60)) if missing_stories else 1
+        est = minutes(missing_stories)
         detail = (tn(missing_stories, "{n} pessoa sem história", "{n} pessoas sem história")
                   if missing_stories else t("ainda não escritas"))
         out.append(_step("historias", status="nunca", detail=detail,
@@ -320,7 +325,7 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
                          available=story_mod is not None))
     elif outdated_stories > 0 and missing_stories > 0:
         pending_stories = outdated_stories + missing_stories
-        est = max(1, round(pending_stories * 12 / 60))
+        est = minutes(pending_stories)
         detail = tn(
             outdated_stories,
             "{n} atrasada · {missing} sem história",
@@ -331,13 +336,13 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
                          ts=stories_at, now=now, pending=pending_stories, estimate_min=est,
                          model=story_model, available=story_mod is not None))
     elif outdated_stories > 0:
-        est = max(1, round(outdated_stories * 12 / 60))
+        est = minutes(outdated_stories)
         detail = tn(outdated_stories, "{n} história atrasada", "{n} histórias atrasadas")
         out.append(_step("historias", status="desatualizado", detail=detail,
                          ts=stories_at, now=now, pending=outdated_stories, estimate_min=est,
                          model=story_model, available=story_mod is not None))
     elif missing_stories > 0:
-        est = max(1, round(missing_stories * 12 / 60))
+        est = minutes(missing_stories)
         out.append(_step("historias", status="desatualizado",
                          detail=t("{n} sem história", n=i18n.fmt_num(missing_stories)),
                          ts=stories_at, now=now, pending=missing_stories, estimate_min=est,

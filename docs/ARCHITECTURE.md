@@ -707,7 +707,7 @@ edges by `uid`.
 | Topics and content↔person matching | `nomic-embed-text:latest` | embeddings (`clustering: ` prefix, 768 dims) + clustering; sampled units scored for substantive topic vs. small talk to flag noise clusters |
 | Topic names, outreach drafts | `gemma4:26b-a4b-it-q8_0` | text generation from evidence snippets |
 | Relationship stories: block reader & sentence verifier (`story_reader_model`) | `gemma4:26b-a4b-it-q8_0` | dated notes over ~24k-char blocks (`story_notes`) + per-sentence `evaluate.noul` verification |
-| Relationship stories: prose writer (`story_writer_model`) | `gemma4:26b-a4b-it-q8_0` | multi-paragraph prose (80–450 words) from notes and structured profile sources |
+| Relationship stories: prose writer (`story_writer_model`) | `gemma4:26b-a4b-it-q8_0` | multi-paragraph prose (80–450 words) from notes and structured profile sources; a larger model such as `muse-glimmer-1.5` writes fuller stories from the same notes, about five times slower |
 | Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
 | Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
 | Ask: semantic retrieval (pilot) | `nomic-embed-text:latest` | dedicated vectors in `data/memoria.db` with `search_document: ` / `search_query: ` prefixes |

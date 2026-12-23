@@ -187,6 +187,35 @@ def test_write_stories_end_to_end_and_resume(tmp_path, monkeypatch):
     assert len(writer_calls) == 2
 
 
+def test_the_time_estimate_comes_from_this_computer(tmp_path, monkeypatch):
+    path = tmp_path / "synthetic.db"
+    c = sqlite3.connect(path)
+    archive(c)
+    assert story.seconds_each(c) == story.SECONDS_EACH       # nothing measured yet
+    c.close()
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(owner, "facts", lambda: "")
+    clock = [0.0]
+
+    def fake_chat(model, messages, **kw):
+        clock[0] += 40.0
+        return "- 2008-01: troca registrada." if "notas curtas" in messages[0]["content"] else " ".join(["fato"] * 120)
+
+    monkeypatch.setattr(topics, "chat", fake_chat)
+    monkeypatch.setattr(story.time, "monotonic", lambda: clock[0])
+    story.write_stories(limit=2)
+    c = sqlite3.connect(path)
+    assert story.seconds_each(c) == story.SECONDS_EACH       # two stories say too little
+    c.execute("DELETE FROM person_story")
+    c.commit()
+    c.close()
+    story.write_stories(limit=50)
+    c = sqlite3.connect(path)
+    n = c.execute("SELECT COUNT(*) FROM person_story").fetchone()[0]
+    assert n >= 3 and 40 <= story.seconds_each(c) != story.SECONDS_EACH
+    c.close()
+
+
 def test_owner_roles_in_the_web_vocabulary_are_supported_facts(con, monkeypatch):
     # The web page stores 'romance' and 'prestador'; the command line 'conjuge_ou_namoro'. Same meaning.
     con.execute("UPDATE profile_overrides SET relation = 'amigo', roles = ? WHERE anchor = 4",
