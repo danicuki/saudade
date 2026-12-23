@@ -16,6 +16,8 @@ password, session or key of your accounts.
                      your Keychain and new messages are sent as Takeout-style incremental mboxes.
 
   python3 mac_relay.py install --host USER@HOST --dest /path/to/sources/relay
+  python3 mac_relay.py whatsapp-app   the small app that copies WhatsApp's files, so Full Disk
+                                      Access goes to it alone and never to Python
   python3 mac_relay.py gmail-login --client /path/to/client.json [--since YYYY-MM-DD]
   python3 mac_relay.py gmail-logout ADDRESS
   python3 mac_relay.py check       what it can read (counts only)
@@ -67,6 +69,11 @@ LABEL = "org.saudade.relay"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 WHATSAPP = HOME / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
 SIGNAL = HOME / "Library" / "Application Support" / "Signal"
+APP = HOME / "Applications" / "Saudade WhatsApp Copy.app"
+OPEN = "/usr/bin/open"
+APP_ID = "org.saudade.whatsapp-copy"
+APP_SOURCE = Path(__file__).resolve().parent / "whatsapp_copy.c"
+APP_WAIT = 600   # seconds: a long history takes a while, and macOS may be asking something
 SOURCES = ("whatsapp", "signal", "gmail")
 OK_KEYS = {"whatsapp": "wa_ok", "signal": "signal_ok", "gmail": "gmail_ok"}
 CALL_ANSWERED = {"Accepted", "Joined", "JoinedAdhoc"}
@@ -107,8 +114,19 @@ MESSAGES = {
     "pt": {
         "installed": "Instalado: roda a cada {hours} h (e ao entrar no Mac). Registro em {log}.",
         "first_run": "Agora rode uma vez à mão, para o macOS pedir as permissões:\n  python3 {script} run",
-        "fda": "WhatsApp: sem permissão para ler {path}. Dê Acesso Total ao Disco a este Python:\n"
-               "  Ajustes do Sistema > Privacidade e Segurança > Acesso Total ao Disco > +, e Cmd+Shift+G:\n  {python}",
+        "fda": "WhatsApp: sem permissão para ler {path}. Na pasta do Saudade, instale o app de cópia, para dar\n"
+               "  a permissão só a ele e não ao Python: python3 relay/mac_relay.py whatsapp-app",
+        "app_denied": "WhatsApp: o app de cópia está sem permissão. Ligue-o em Ajustes do Sistema > Privacidade e\n"
+                      "  Segurança > Acesso Total ao Disco (+ e escolha {app}).",
+        "app_silent": "WhatsApp: o app de cópia não respondeu ({app}). Veja se o macOS está perguntando algo.",
+        "app_failed": "WhatsApp: o app de cópia não conseguiu copiar as conversas.",
+        "app_ready": "App de cópia do WhatsApp pronto: {app}\n"
+                     "1. Na tela que abriu (Acesso Total ao Disco), arraste esse app do Finder para a lista e ligue a chave.\n"
+                     "2. Tire da mesma lista o Python (python3.x ou Python): ele não precisa mais.\n"
+                     "3. Teste: python3 {script} run",
+        "app_same": "O app de cópia do WhatsApp já está em dia; a permissão dele continua valendo.",
+        "app_tools": "Não consegui montar o app ({reason}). Instale as ferramentas da Apple: xcode-select --install",
+        "app_only_mac": "O app de cópia do WhatsApp só existe no macOS.",
         "no_whatsapp": "WhatsApp: o WhatsApp Desktop não está neste Mac ({path}).",
         "no_signal": "Signal: o Signal Desktop não está neste Mac ({path}).",
         "no_sqlcipher": "Signal: falta o sqlcipher. Rode: brew install sqlcipher",
@@ -144,8 +162,19 @@ MESSAGES = {
     "en": {
         "installed": "Installed: runs every {hours} h (and at login). Log in {log}.",
         "first_run": "Now run it once by hand, so macOS asks for the permissions:\n  python3 {script} run",
-        "fda": "WhatsApp: no permission to read {path}. Give this Python Full Disk Access:\n"
-               "  System Settings > Privacy & Security > Full Disk Access > +, then Cmd+Shift+G:\n  {python}",
+        "fda": "WhatsApp: no permission to read {path}. In Saudade's folder, install the copy app, so that it\n"
+               "  alone gets the permission and Python does not: python3 relay/mac_relay.py whatsapp-app",
+        "app_denied": "WhatsApp: the copy app has no permission. Turn it on in System Settings > Privacy & Security >\n"
+                      "  Full Disk Access (+ and choose {app}).",
+        "app_silent": "WhatsApp: the copy app did not answer ({app}). Check whether macOS is asking something.",
+        "app_failed": "WhatsApp: the copy app could not copy the conversations.",
+        "app_ready": "WhatsApp copy app ready: {app}\n"
+                     "1. On the screen that opened (Full Disk Access), drag that app from Finder into the list and turn it on.\n"
+                     "2. Remove Python (python3.x or Python) from the same list: it no longer needs it.\n"
+                     "3. Test: python3 {script} run",
+        "app_same": "The WhatsApp copy app is already up to date; its permission still holds.",
+        "app_tools": "Could not build the app ({reason}). Install Apple's tools: xcode-select --install",
+        "app_only_mac": "The WhatsApp copy app only exists on macOS.",
         "no_whatsapp": "WhatsApp: WhatsApp Desktop is not on this Mac ({path}).",
         "no_signal": "Signal: Signal Desktop is not on this Mac ({path}).",
         "no_sqlcipher": "Signal: sqlcipher is missing. Run: brew install sqlcipher",
@@ -251,7 +280,53 @@ def copy_sqlite(source: Path, target: Path) -> None:
     os.replace(tmp, target)
 
 
+def copy_with_app(config: dict | None = None) -> Path:
+    """Have the copy app (whatsapp_copy.c) bring WhatsApp's files into OUT/whatsapp -> that folder.
+    `open` starts it on its own: were it a child of this Python, macOS would ask Python for the
+    permission. It takes no arguments and leaves one word in status.txt."""
+    target = OUT / "whatsapp"
+    target.mkdir(parents=True, exist_ok=True)
+    status = target / "status.txt"
+    status.unlink(missing_ok=True)
+    try:
+        subprocess.run([OPEN, "-g", "-j", str(APP)], check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        raise Problem(say("app_silent", config, app=APP)) from None
+    deadline = time.monotonic() + APP_WAIT
+    while not status.exists():
+        if time.monotonic() > deadline:
+            raise Problem(say("app_silent", config, app=APP))
+        time.sleep(0.5)
+    word = status.read_text().strip()
+    status.unlink(missing_ok=True)
+    if word == "denied":
+        raise Problem(say("app_denied", config, app=APP))
+    if word == "missing":
+        raise Problem(say("no_whatsapp", config, path=WHATSAPP))
+    if word != "ok":
+        raise Problem(say("app_failed", config))
+    return target
+
+
+def _whatsapp_counts(folder: Path) -> tuple[int, int]:
+    con = sqlite3.connect(folder / "ChatStorage.sqlite")
+    try:
+        return (con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0],
+                con.execute("SELECT COUNT(*) FROM ZWAMESSAGE").fetchone()[0])
+    finally:
+        con.close()
+
+
 def whatsapp(out: Path, folder: Path = WHATSAPP, config: dict | None = None) -> dict:
+    if folder == WHATSAPP and APP.exists():   # never read the container from here: Python has no permission
+        copied = copy_with_app(config)
+        try:
+            chats, messages = _whatsapp_counts(copied)
+            photos = sum(1 for _ in (copied / "Profile").iterdir()) if (copied / "Profile").is_dir() else 0
+        finally:
+            if out != OUT:                    # `check` only counts
+                forget_conversations(OUT)
+        return {"ok": True, "chats": chats, "messages": messages, "photos": photos}
     chat = folder / "ChatStorage.sqlite"
     if not folder.exists():
         raise Problem(say("no_whatsapp", config, path=folder))
@@ -259,18 +334,13 @@ def whatsapp(out: Path, folder: Path = WHATSAPP, config: dict | None = None) -> 
         with chat.open("rb"):
             pass
     except PermissionError:
-        raise Problem(say("fda", config, path=folder, python=os.path.realpath(sys.executable))) from None
+        raise Problem(say("fda", config, path=folder)) from None
     except FileNotFoundError:
         raise Problem(say("no_whatsapp", config, path=chat)) from None
     copy_sqlite(chat, out / "whatsapp" / "ChatStorage.sqlite")
     if (folder / "ContactsV2.sqlite").is_file():
         copy_sqlite(folder / "ContactsV2.sqlite", out / "whatsapp" / "ContactsV2.sqlite")
-    con = sqlite3.connect(out / "whatsapp" / "ChatStorage.sqlite")
-    try:
-        chats = con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0]
-        messages = con.execute("SELECT COUNT(*) FROM ZWAMESSAGE").fetchone()[0]
-    finally:
-        con.close()
+    chats, messages = _whatsapp_counts(out / "whatsapp")
     return {"ok": True, "chats": chats, "messages": messages, "photos": profile_photos(folder, out / "whatsapp" / "Profile")}
 
 
@@ -1215,6 +1285,14 @@ def send(config: dict, out: Path, manifest: dict) -> None:
         raise Problem(say("send_failed", config, host=host, reason=(done.stderr or "").strip()[-120:]))
 
 
+def forget_conversations(out: Path) -> None:
+    """Delete the readable copies of the conversations: each run makes new ones, and rsync compares
+    with what the server already has, so keeping them here only leaves them within any program's reach."""
+    for folder, pattern in (("whatsapp", "*.sqlite*"), ("signal", "signal-desktop.sqlite*")):
+        for path in (out / folder).glob(pattern):
+            path.unlink(missing_ok=True)
+
+
 def collect(config: dict, out: Path = OUT, *, checkpoints: dict | None = None,
             created_files: list | None = None) -> dict:
     """Read every source turned on; one that fails does not stop the others."""
@@ -1285,6 +1363,7 @@ def run(config: dict) -> int:
         log(str(exc)[:200])
         return 1
     finally:
+        forget_conversations(OUT)
         lock.close()
 
 
@@ -1331,18 +1410,89 @@ def install(host: str, dest: str, rrsync: str, hours: float, sources: list, lang
     print(say("first_run", config, script=SCRIPT))
 
 
+def build_app(target: Path, source: Path = APP_SOURCE) -> None:
+    """Compile and sign the copy app into `target` (a .app folder)."""
+    code = target / "Contents" / "MacOS" / "whatsapp-copy"
+    code.parent.mkdir(parents=True)
+    with (target / "Contents" / "Info.plist").open("wb") as f:
+        plistlib.dump({
+            "CFBundleIdentifier": APP_ID, "CFBundleName": "Saudade WhatsApp Copy",
+            "CFBundleExecutable": code.name, "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+            "LSBackgroundOnly": True,
+            "SaudadeSource": hashlib.sha256(source.read_bytes()).hexdigest(),
+        }, f)
+    for command in (["/usr/bin/clang", "-O2", "-Wall", "-o", str(code), str(source), "-lsqlite3"],
+                    # Hardened runtime: no injected library, no debugger. Ad hoc: macOS ties the
+                    # permission to this exact binary.
+                    ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--identifier", APP_ID, str(target)],
+                    ["/usr/bin/codesign", "--verify", "--strict", str(target)]):
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
+
+
+def app_is_current() -> bool:
+    try:
+        with (APP / "Contents" / "Info.plist").open("rb") as f:
+            built = plistlib.load(f).get("SaudadeSource")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(APP)], check=True, capture_output=True, timeout=60)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return built == hashlib.sha256(APP_SOURCE.read_bytes()).hexdigest()
+
+
+def whatsapp_app(config: dict) -> int:
+    """Install the copy app and open the screen where it gets its permission. An app already up to
+    date is left alone: a new build is a new binary to macOS, and would need the permission again."""
+    if sys.platform != "darwin":
+        print(say("app_only_mac", config))
+        return 1
+    if APP_SOURCE.is_file() and not app_is_current():
+        with tempfile.TemporaryDirectory(prefix="saudade-app-") as tmp:
+            fresh = Path(tmp) / APP.name
+            try:
+                build_app(fresh)
+            except (OSError, subprocess.SubprocessError) as exc:
+                reason = (getattr(exc, "stderr", None) or type(exc).__name__).strip().splitlines()[-1][:120]
+                print(say("app_tools", config, reason=reason))
+                return 1
+            APP.parent.mkdir(parents=True, exist_ok=True)
+            if APP.exists():
+                shutil.rmtree(APP)
+            shutil.move(str(fresh), str(APP))
+        print(say("app_ready", config, app=APP, script=SCRIPT))
+    elif APP.exists():
+        print(say("app_same", config))
+    else:
+        print(say("app_tools", config, reason=APP_SOURCE.name))
+        return 1
+    if SCRIPT.exists() and SCRIPT.resolve() != Path(__file__).resolve():
+        shutil.copy2(__file__, SCRIPT)        # the scheduled copy must know the app exists
+    subprocess.run([OPEN, "-R", str(APP)], check=False)
+    subprocess.run([OPEN, "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], check=False)
+    return 0
+
+
 def uninstall(config: dict) -> None:
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
     if PLIST.exists():
         PLIST.unlink()
+    if APP.exists():
+        shutil.rmtree(APP)
     print(say("uninstalled", config, host=config.get("host", "?")))
 
 
 def check(config: dict) -> int:
     """What can be read here, counts only, without sending anything."""
     problems = 0
-    with tempfile.TemporaryDirectory(prefix="contacts-relay-check-") as tmp:
-        manifest = collect(config or {"sources": list(SOURCES)}, Path(tmp))
+    CONF_DIR.mkdir(parents=True, exist_ok=True)
+    with (CONF_DIR / "run.lock").open("w") as lock:     # the copy app writes where a run sends from
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(say("busy", config))
+            return 0
+        with tempfile.TemporaryDirectory(prefix="contacts-relay-check-") as tmp:
+            manifest = collect(config or {"sources": list(SOURCES)}, Path(tmp))
     for name, info in manifest["sources"].items():
         print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
     problems += len(manifest["errors"])
@@ -1366,6 +1516,7 @@ def main(argv=None) -> int:
     go = sub.add_parser("gmail-logout")
     go.add_argument("address", help="Gmail address to remove from Keychain and relay")
     go.add_argument("--lang", choices=("pt", "en"), default=None)
+    sub.add_parser("whatsapp-app")
     sub.add_parser("run")
     sub.add_parser("check")
     sub.add_parser("uninstall")
@@ -1395,6 +1546,8 @@ def main(argv=None) -> int:
             return 1
     if args.cmd == "check":
         return check(config)
+    if args.cmd == "whatsapp-app":
+        return whatsapp_app(config)
     if not config.get("host"):
         print(say("not_installed", config))
         return 1

@@ -5,6 +5,7 @@ Made-up people and numbers only."""
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -341,6 +342,124 @@ def test_whatsapp_desktop_copy_is_consistent_and_counted(relay, tmp_path):
     assert (tmp_path / "out" / "whatsapp" / "ContactsV2.sqlite").is_file()
     with pytest.raises(relay.Problem):
         relay.whatsapp(tmp_path / "out", folder=tmp_path / "nowhere")
+
+
+@pytest.fixture
+def copy_app(tmp_path):
+    """The macOS copy app, compiled here against a made-up home folder -> (home, run)."""
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    home, program = tmp_path / "home", tmp_path / "copy"
+    home.mkdir()
+    if compiler is None or subprocess.run(
+            [compiler, "-Wall", "-Wextra", "-Werror", f'-DSAUDADE_TEST_HOME="{home}"', "-o", str(program),
+             str(ROOT / "relay" / "whatsapp_copy.c"), "-lsqlite3"], capture_output=True).returncode:
+        pytest.skip("no C compiler with SQLite")
+
+    def run():
+        done = subprocess.run([str(program), "/etc", str(tmp_path / "elsewhere")], capture_output=True, text=True,
+                              env={"HOME": str(tmp_path / "elsewhere")}, timeout=60)
+        assert done.stdout == done.stderr == ""
+        return done.returncode
+
+    return home, run
+
+
+def _desktop(home):
+    src = home / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
+    _chatstorage(src, [(1, "551187654321@s.whatsapp.net", "Ana")], [(1, 1, 700000000, 0, "oi", "A1")],
+                 book=[("551187654321@s.whatsapp.net", "Ana")])
+    (src / "Media" / "Profile").mkdir(parents=True)
+    (src / "Media" / "Profile" / "551187654321-1700000000.thumb").write_bytes(b"\xff\xd8\xff" + b"x" * 50)
+    return src, home / "Library" / "Caches" / "contacts-relay" / "out" / "whatsapp"
+
+
+def test_copy_app_copies_only_whatsapp_while_it_is_being_written(copy_app, relay, tmp_path):
+    home, run = copy_app
+    src, out = _desktop(home)
+    (src / "Media" / "Profile" / "huge.jpg").write_bytes(b"x" * (relay.PHOTO_MAX + 1))
+    (src / "Media" / "Profile" / "link.jpg").symlink_to("/etc/hostname")
+    live = sqlite3.connect(src / "ChatStorage.sqlite")
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("INSERT INTO ZWAMESSAGE VALUES (2, 1, 700000060, 1, 0, 'oi', NULL, 'A2')")
+    live.commit()
+    assert run() == 0
+    assert (out / "status.txt").read_text() == "ok\n"
+    assert relay._whatsapp_counts(out) == (1, 2)
+    assert (out / "ContactsV2.sqlite").is_file()
+    photo = out / "Profile" / "551187654321-1700000000.thumb"
+    assert [p.name for p in (out / "Profile").iterdir()] == [photo.name]
+    assert not (tmp_path / "elsewhere").exists()              # neither $HOME nor arguments lead it anywhere
+    assert out.stat().st_mode & 0o077 == 0 and (out / "ChatStorage.sqlite").stat().st_mode & 0o077 == 0
+    before = photo.stat().st_ino
+    assert run() == 0 and photo.stat().st_ino == before       # an unchanged picture is not copied again
+    live.close()
+
+
+def test_copy_app_cannot_be_led_to_write_elsewhere(copy_app, tmp_path):
+    home, run = copy_app
+    _src, out = _desktop(home)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "ChatStorage.sqlite.tmp").write_text("precious")
+    out.parent.mkdir(parents=True)
+    out.symlink_to(victim)                                    # the folder itself is a link
+    assert run() == 1
+    assert [p.name for p in victim.iterdir()] == ["ChatStorage.sqlite.tmp"]
+    out.unlink()
+    out.mkdir()
+    precious = victim / "ChatStorage.sqlite.tmp"
+    for name in ("ChatStorage.sqlite.tmp", "ChatStorage.sqlite", "status.part", "status.txt"):
+        (out / name).symlink_to(precious)                     # and so are the files it writes
+    assert run() == 0
+    assert precious.read_text() == "precious" and not (out / "ChatStorage.sqlite").is_symlink()
+
+
+def test_copy_app_says_why_it_could_not_copy(copy_app):
+    home, run = copy_app
+    out = home / "Library" / "Caches" / "contacts-relay" / "out" / "whatsapp"
+    assert run() == 1 and (out / "status.txt").read_text() == "missing\n"
+    src, _ = _desktop(home)
+    src.chmod(0)
+    try:
+        if os.access(src, os.R_OK):
+            pytest.skip("running as root")
+        assert run() == 1 and (out / "status.txt").read_text() == "denied\n"
+    finally:
+        src.chmod(0o700)
+
+
+def test_with_the_copy_app_python_never_opens_whatsapp_and_keeps_no_conversation(copy_app, relay, tmp_path, monkeypatch):
+    home, run_app = copy_app
+    src, out = _desktop(home)
+    app = tmp_path / "Copy.app"
+    app.mkdir()
+    for name, value in (("APP", app), ("OUT", out.parent), ("WHATSAPP", tmp_path / "forbidden"), ("APP_WAIT", 0),
+                        ("CONF_DIR", tmp_path / "conf"), ("LOG", tmp_path / "relay.log")):
+        monkeypatch.setattr(relay, name, value)
+    opened, sent = [], []
+
+    real_run = subprocess.run
+
+    def fake_run(command, **kw):
+        if command[0] != relay.OPEN:
+            return real_run(command, **kw)
+        opened.append(command)
+        run_app()
+
+    monkeypatch.setattr(relay.subprocess, "run", fake_run)
+    monkeypatch.setattr(relay, "send", lambda config, folder, manifest: sent.append(
+        (manifest["sources"], sorted(p.name for p in (folder / "whatsapp").iterdir()))))
+    real = relay.whatsapp                                     # its default folder was bound at import
+    monkeypatch.setattr(relay, "whatsapp", lambda dst, config=None: real(dst, folder=relay.WHATSAPP, config=config))
+    config = {"host": "server", "sources": ["whatsapp"], "lang": "en"}
+    monkeypatch.setattr(relay, "load_gmail_state", lambda: {"accounts": {}})
+    assert relay.run(config) == 0
+    assert opened == [[relay.OPEN, "-g", "-j", str(app)]]
+    assert sent == [({"whatsapp": {"ok": True, "chats": 1, "messages": 1, "photos": 1}},
+                     ["ChatStorage.sqlite", "ContactsV2.sqlite", "Profile"])]
+    assert [p.name for p in out.iterdir()] == ["Profile"]     # the conversations are gone after sending
+    assert relay.check(config) == 0
+    assert [p.name for p in out.iterdir()] == ["Profile"]
 
 
 def test_safe_storage_key_decrypts_as_electron_writes_it(relay):
