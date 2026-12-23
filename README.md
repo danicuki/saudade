@@ -274,6 +274,7 @@ brew install sqlcipher rsync
 git clone <REPO_URL>
 cd <REPO_DIR>
 python3 relay/mac_relay.py install --host USER@SERVER --dest /ABSOLUTE/PATH/ON/SERVER/sources/relay --lang en
+python3 relay/mac_relay.py whatsapp-app
 python3 ~/.config/contacts-relay/mac_relay.py run
 ```
 
@@ -289,14 +290,30 @@ Placeholders and options:
   is not at `/usr/bin/rrsync`, also pass `--rrsync /path/on/server/to/rrsync` as printed).
 - `--lang en`: prints relay messages in English (use `--lang pt` for Portuguese).
 
-On that first manual `run`, macOS asks for two permissions:
+WhatsApp Desktop's files are protected by macOS, so one small app gets the permission to read them:
 
-1. **Full Disk Access** (so Python can read WhatsApp Desktop's group container): if blocked,
-   the script prints the exact Python binary path to authorize under **System Settings >
-   Privacy & Security > Full Disk Access** (`+`, then `Cmd+Shift+G` and paste that path). Run
-   `python3 ~/.config/contacts-relay/mac_relay.py run` once more after granting it.
-2. **Keychain access** for Signal Desktop (`"Signal Safe Storage"`): click **Always Allow** on
-   the macOS prompt so scheduled background runs can read it unattended.
+```bash
+python3 relay/mac_relay.py whatsapp-app
+```
+
+It builds **Saudade Sync** in `~/Applications` (with Apple's command line tools, which
+Homebrew already installs) and opens **System Settings > Privacy & Security > Full Disk Access**:
+drag the app from Finder into that list and turn it on. The app
+([`relay/whatsapp_copy.c`](relay/whatsapp_copy.c)) only copies WhatsApp's two databases and the
+profile pictures into the relay's own folder: it takes no arguments, does not use the network and
+starts no other program. **Do not give Full Disk Access to Python**: any script on your computer
+could then read your Mail, Messages, and other apps' data. If Python is already in that list,
+remove it.
+
+- *"python3.x" would like to access data from other apps* on every run means the app is not
+  installed: **Allow** there lasts only until Python exits.
+- The permission belongs to that exact app. Running the command again leaves it alone, unless a new
+  version of Saudade changed it; then turn it on again.
+- The copies of the conversations are deleted from your computer after each delivery.
+
+On the first manual `run`, macOS also asks for **Keychain access** for Signal Desktop
+(`"Signal Safe Storage"`): click **Always Allow** so scheduled background runs can read it
+unattended.
 
 After that, a `launchd` agent (`org.saudade.relay`) runs automatically every 4 hours
 and at login, copying `~/.config/contacts-relay/mac_relay.py` so it keeps working even if you
