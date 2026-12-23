@@ -46,6 +46,7 @@ LANGUAGES = ("pt", "en", "es", "it", "fr", "de")
 # the languages the archive is read in (docs/I18N.md). "auto" follows `language`.
 INTERFACE_LANGUAGES = ("auto", "pt", "en", "it", "es")
 DATA_LANGUAGES = ("pt", "en", "it", "es")
+DEFAULT_STORY_MODEL = "gemma4:26b-a4b-it-q8_0"
 LABEL = {"email": N_("e-mail"), "whatsapp": "WhatsApp", "signal": "Signal", "telegram": "Telegram", "linkedin": "LinkedIn",
          "sms": "SMS/iMessage", "facebook": "Facebook/Messenger", "twitter": "Twitter/X", "instagram": "Instagram",
          "agenda": N_("Agenda"), "pasta": N_("pastas de fotos"),
@@ -100,6 +101,8 @@ GROUPS = (
     ("circulos", N_("Proximidade e círculos"),
      N_("Onde ficam as linhas entre perto, presente e passado (escala de 0 a 100).")),
     ("revisar", N_("Revisão de duplicatas"), N_("O que entra na fila de duplicatas e como o sistema usa suas decisões.")),
+    ("historias", N_("Histórias"),
+     N_("Quantas relações ganham história escrita, quais modelos locais leem e escrevem, e quando atualizar.")),
     ("online", N_("Consultas online"),
      N_("Nada sai da máquina sem você ligar aqui, provedor por provedor. "
         "Cada consulta fica registrada antes de sair.")),
@@ -255,6 +258,18 @@ SETTINGS: tuple[Setting, ...] = (
             N_("Precisão mínima para o sistema juntar sozinho (%)"),
             N_("Pares acima do ponto em que a validação cruzada acerta pelo menos esta porcentagem de mesma pessoa podem ser juntados sozinhos quando a opção acima estiver ligada."),
             apply="contacts matches", low=85, high=100),
+    # --- stories
+    Setting("story_people", "int", 300, "historias", N_("Pessoas do topo com história"),
+            N_("Quantas pessoas mais presentes (hoje ou no auge) ganham história escrita. Quem já tem história continua sendo atualizado."),
+            low=1, high=5000),
+    Setting("story_reader_model", "text", DEFAULT_STORY_MODEL, "historias", N_("Modelo leitor das histórias"),
+            N_("Modelo local no Ollama que lê os blocos de mensagens para tirar notas datadas e confere cada frase escrita."),
+            pattern=r"\S+"),
+    Setting("story_writer_model", "text", DEFAULT_STORY_MODEL, "historias", N_("Modelo escritor das histórias"),
+            N_("Modelo local no Ollama que redige a história da relação a partir das notas e fichas."),
+            pattern=r"\S+"),
+    Setting("story_auto", "bool", False, "historias", N_("Refazer histórias atrasadas ao fim da atualização rápida"),
+            N_("Quando ligado, o fim da atualização sem GPU refaz só as histórias que ficaram atrasadas se o Ollama estiver respondendo; se não estiver, segue sem erro.")),
     # --- online
     Setting("online.dns", "bool", False, "online", N_("DNS dos domínios de e-mail"),
             N_("Pergunta ao DNS se os domínios dos e-mails ainda recebem mensagem (só o domínio, em lotes) "
@@ -368,6 +383,8 @@ def validate(key: str, value):
         text = value.strip()
         if s.key == "default_region":
             text = text.upper()
+        if s.key in ("story_reader_model", "story_writer_model") and "cloud" in text.lower():
+            raise ValueError(t("Modelo '{model}' roda fora desta máquina; recusado.", model=text))
         if s.kind == "choice" and text not in s.choices:
             raise ValueError(t("{label}: escolha entre {choices}", label=label, choices=", ".join(s.choices)))
         if s.pattern and not re.fullmatch(s.pattern, text):

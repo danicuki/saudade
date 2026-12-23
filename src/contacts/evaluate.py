@@ -120,24 +120,27 @@ NOUL_SYSTEM = (
 def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: str | None = None) -> float:
     """Probability that the answer is yes, read from the model's token
     probabilities instead of from generated text (no text is generated beyond
-    one token). The state comes first so consecutive questions reuse its cache.
+    one token, except when a model always reasons and needs `think: "low"`).
+    The state comes first so consecutive questions reuse its cache.
     `system` replaces NOUL_SYSTEM, which frames the text as one contact's
     correspondence with the owner (topics judges snippets of many people)."""
     import json
     import math
     import urllib.request
 
-    if "cloud" in model.lower():
-        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
+    ollama.check_local(model)
+    think, predict = ollama.think_options(model, 1)
     body = json.dumps({
-        "model": model, "stream": False, "think": False, "logprobs": True, "top_logprobs": 20,
-        "options": {"temperature": 0, "num_predict": 1, "num_ctx": num_ctx},
+        "model": model, "stream": False, "think": think, "logprobs": True, "top_logprobs": 20,
+        "options": {"temperature": 0, "num_predict": predict, "num_ctx": num_ctx},
         "messages": [{"role": "system", "content": NOUL_SYSTEM if system is None else system},
                      {"role": "user", "content": f"CORRESPONDÊNCIA:\n{state}\n\nPERGUNTA: {question}\nRESPOSTA:"}],
     }).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=900) as response:
-        top = json.load(response)["logprobs"][0]["top_logprobs"]
+        top = ollama.first_answer_logprobs(json.load(response))
     yes = no = 0.0
     for item in top:
         said = yes_or_no(item["token"])

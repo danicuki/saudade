@@ -214,16 +214,18 @@ def ensure_schema(con) -> None:
 
 def chat(model: str, messages: list[dict], num_predict: int = 400, num_ctx: int = 8192,
          temperature: float = 0.2) -> str:
-    """Text from a local model through Ollama. Cloud-hosted models are refused."""
-    if "cloud" in model.lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    """Text from a local model through Ollama. Cloud-hosted models and empty replies are refused."""
+    from . import ollama
+
+    ollama.check_local(model)
+    think, predict = ollama.think_options(model, num_predict)
     body = json.dumps({
-        "model": model, "stream": False, "think": False, "messages": messages,
-        "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": num_ctx},
+        "model": model, "stream": False, "think": think, "messages": messages,
+        "options": {"temperature": temperature, "num_predict": predict, "num_ctx": num_ctx},
     }).encode()
     request = urllib.request.Request(OLLAMA_CHAT, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=900) as response:
-        return json.load(response)["message"]["content"].strip()
+        return ollama.require_text(json.load(response))
 
 
 def generate(model: str, system: str, prompt: str, **options) -> str:
