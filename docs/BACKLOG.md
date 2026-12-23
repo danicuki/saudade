@@ -164,8 +164,6 @@ Remaining ideas:
   Desktop stores its data differently. Same output format, same rrsync write-only delivery.
 - **Server side without systemd.** Let `contacts relay install` also set up a launchd agent, so
   a Mac can be the server too (today the inbox watcher needs Linux with systemd).
-- **What's new.** A screen (or **People** filter) showing people who appeared since the last
-  delivery and conversations that moved, so new connections surface without searching.
 - **Newer ICQ clients.** `sources_icq.py` reads ICQ 99a–2003a (`.idx` + `.dat`). ICQ Lite and
   ICQ 5–8 kept history in other formats (`Messages.mdb`, `.qdb`, SQLite); read them the same
   way when someone has such a copy.
