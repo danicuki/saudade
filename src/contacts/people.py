@@ -1945,7 +1945,9 @@ def build_people() -> None:
     closeness.build(con)
     interactions.build(con)
     languages.build(con)   # the language of each exchange, for "Perguntar" and the dossier
-    db.set_meta(con, "people_built_at", int(time.time()))
+    built_at = int(time.time())
+    db.set_meta(con, "people_built_at", built_at)
+    db.record_seen(con, built_at, allow_init=True)
     con.commit()
     layers = kinds.summary(con)
     con.close()

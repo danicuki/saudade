@@ -709,7 +709,9 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
         db.add_card(con, "facebook", "contacts_uploaded", found, name=name)
         n_phone += any(k == "phone" for k, *_ in found)
         n_email += any(k == "email" for k, *_ in found)
-    db.set_meta(con, "imported_at:facebook", int(time.time()))
+    now = int(time.time())
+    db.set_meta(con, "imported_at:facebook", now)
+    db.record_seen(con, now)
     con.commit()
 
     n_people = sum(1 for i in ids.values() if i is not None)
