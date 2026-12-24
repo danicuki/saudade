@@ -7,8 +7,8 @@ rest of the word, and an archive full of the same people's intact words: "voc�
 
 `run` learns the words from intact mail and chats, and fills in each lost letter when one word
 clearly fits, by itself or by the words around it ("d�" is "dá" or "dê"). When none does, the mark
-stays: a visible gap is better than an invented letter. Nothing leaves the machine, no model is
-used, and `contacts ingest` redoes it all from the original files.
+stays: a visible gap is better than an invented letter. No model is used here; `accents_ai` asks
+one about what is left, only when told to. `contacts ingest` redoes it all from the original files.
 """
 
 from __future__ import annotations
@@ -170,9 +170,12 @@ def run(con=None, force: bool = False) -> dict:
                 texts += [t for (t,) in con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL") if LOST not in t]
             words = Words.learn(texts)
             del texts
+            from . import accents_ai
+
+            known = accents_ai.answers(con)
             changed = []
             for mid, *old in mail:
-                new = [restore(text, words) if text else text for text in old]
+                new = [accents_ai.put_back(restore(text, words), known) if text else text for text in old]
                 out["lost"] += _count(old[:2])
                 out["restored"] += _count(old[:2]) - _count(new[:2])
                 if new != old:

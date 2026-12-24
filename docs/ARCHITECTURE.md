@@ -112,6 +112,10 @@ each accented letter already replaced by U+FFFD, so the letter is not in the fil
 and `import`, the words of intact mail and chats fill in each lost letter when one word clearly
 fits (alone, or by its neighbours); otherwise the mark stays. It changes `messages` and the names
 in `message_addresses`, never the source files, and `ingest` redoes it from them.
+`contacts accents --ai` (`accents_ai.py`) asks the local story reader model about the marks left,
+showing it the whole line. An answer counts only when it is the same word with nothing but the
+marks filled. Answers stay in `accent_lines`, so it can stop and go on, and a new `ingest` reuses
+them without the model. It runs only when asked, because it needs the GPU.
 
 Gmail also supports incremental updates through the same relay (`mac_relay.py gmail-login`). On
 the Mac, an installed-app OAuth 2.0 loopback flow (`127.0.0.1:<free port>`) with PKCE (`S256`) and
