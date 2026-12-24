@@ -22,8 +22,16 @@ _ALIASES = {
 }
 
 
+# U+FFFD in UTF-8. Inside mail of another encoding it is the mark some exporter left where it
+# lost a letter (Google Takeout does), never three letters of that encoding.
+_LOST = b"\xef\xbf\xbd"
+_WIDE = ("utf", "ucs", "iso-2022", "iso2022", "hz", "gb", "big5", "euc", "shift", "sjis", "cp932", "cp936", "cp949", "cp950")
+
+
 def smart_decode(data: bytes, charset: str | None = None) -> str:
     """Decode bytes using the declared charset when it works, else guess."""
+    if _LOST in data and charset and not charset.strip().strip("\"'").lower().startswith(_WIDE):
+        return "\ufffd".join(smart_decode(piece, charset) if piece else "" for piece in data.split(_LOST))
     if charset:
         cs = charset.strip().strip("\"'").lower()
         cs = _ALIASES.get(cs, cs)

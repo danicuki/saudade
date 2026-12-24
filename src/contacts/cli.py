@@ -419,6 +419,8 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict, dict[str, dict[str, s
 
     sub.add_parser("identify", help=t("descobre quais endereços são seus e calcula números por contato"))
     sub.add_parser("import", help=t("importa as outras fontes em sources/ (agenda, redes, mensageiros)"))
+    p = sub.add_parser("accents", help=t("recupera acentos que a exportação do Gmail perdeu (roda sozinho após importar)"))
+    p.add_argument("--force", action="store_true", help=t("refaz mesmo sem mensagens novas"))
     sub.add_parser("people", help=t("junta endereços, telefones e contatos da agenda em pessoas"))
     p = sub.add_parser("top", help=t("lista as pessoas com mais troca, com e-mails e telefones"))
     p.add_argument("-n", type=int, default=50, help=t("quantas pessoas (padrão: 50)"))
@@ -498,7 +500,10 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
     elif args.cmd == "ingest":
         from .ingest import ingest
 
+        from . import accents
+
         ingest(workers=args.workers)
+        accents.report()
     elif args.cmd == "identify":
         from .identity import identify
 
@@ -506,7 +511,14 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
     elif args.cmd == "import":
         from .sources import import_all
 
+        from . import accents
+
         import_all()
+        accents.report()
+    elif args.cmd == "accents":
+        from . import accents
+
+        accents.report(force=args.force)
     elif args.cmd == "people":
         from .people import build_people
 

@@ -107,6 +107,12 @@ and Signal Desktop adds newer history. Signal Desktop arrives in a minimal norma
 format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw encrypted database or
 account keys.
 
+**Lost accents** (`accents.py`, `contacts accents`): Google Takeout writes 8-bit Latin-1 mail with
+each accented letter already replaced by U+FFFD, so the letter is not in the file. After `ingest`
+and `import`, the words of intact mail and chats fill in each lost letter when one word clearly
+fits (alone, or by its neighbours); otherwise the mark stays. It changes `messages` and the names
+in `message_addresses`, never the source files, and `ingest` redoes it from them.
+
 Gmail also supports incremental updates through the same relay (`mac_relay.py gmail-login`). On
 the Mac, an installed-app OAuth 2.0 loopback flow (`127.0.0.1:<free port>`) with PKCE (`S256`) and
 scope `gmail.readonly` stores each account's refresh token in the macOS Keychain
