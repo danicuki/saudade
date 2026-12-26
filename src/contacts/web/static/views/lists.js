@@ -14,6 +14,7 @@ const REFILL = 8;   // fewer suggestions than this on screen: ask for more
 const UNMATCHED = 10;      // addresses without a person shown at first
 const UNMATCHED_MORE = 20; // ... and how many more "Mostrar mais" brings
 const UNMATCHED_REFILL = 4;
+const UNMATCHED_MAX = 100; // the most the server sends: the rest comes as these are answered
 
 export async function render(el, [id], ctx) {
   if (id) return one(el, Number(id), ctx);
@@ -173,20 +174,22 @@ function pickRow(address, p, said) {
 }
 
 function unmatchedRow(item, look) {
-  const open = look && !item.holder;
+  const dead = item.linkable === false;   // not an address a person can have (add_email refuses it)
+  const open = look && !item.holder && !dead;
   return html`<li class="um-row ${open ? "current" : ""}" data-address="${item.address}">
     <div class="um-head">
       <span class="um-who"><b class="um-address">${item.written}</b>
         ${item.hint ? html`<span class="um-hint">${item.hint}</span>` : ""}</span>
       <span class="acts">
-        ${!open && !item.holder ? html`<button class="btn sm" type="button" data-um-open="${item.address}">${icon("search")}${t("Buscar pessoa")}</button>` : ""}
+        ${!open && !item.holder && !dead ? html`<button class="btn sm" type="button" data-um-open="${item.address}">${icon("search")}${t("Buscar pessoa")}</button>` : ""}
         <button class="btn ghost sm" type="button" data-um-aside="${item.address}"
           title="${t("Não é ninguém da sua base: tira da fila, sem apagar o e-mail da lista")}">${icon("x")}${t("Deixar de lado")}</button>
       </span>
     </div>
     ${item.holder ? html`<p class="um-note">${item.holder.me ? t("Este e-mail é seu.")
       : html`${t("Este e-mail já está numa ficha que não é de uma pessoa:")} <a href="#/p/${item.holder.uid}">${item.holder.name || t("(sem nome)")}</a>`}</p>` : ""}
-    ${item.candidates.length ? html`<ul class="um-people">${item.candidates.map((c) => pickRow(item.address, c, CANDIDATE_WHY[c.why]?.() || ""))}</ul>` : ""}
+    ${dead ? html`<p class="um-note">${t("Este endereço não é um e-mail válido: não dá para vincular a ninguém.")}</p>` : ""}
+    ${item.candidates.length && !dead ? html`<ul class="um-people">${item.candidates.map((c) => pickRow(item.address, c, CANDIDATE_WHY[c.why]?.() || ""))}</ul>` : ""}
     ${open ? html`<label class="search">${icon("search")}<input type="search" data-um-q="${item.address}" value="${look.q}"
         placeholder="${t("Buscar a pessoa pelo nome, e-mail ou telefone")}" autocomplete="off"
         aria-label="${t("Buscar a pessoa de {email}", { email: item.written })}"></label>
@@ -245,6 +248,7 @@ async function one(el, id, ctx) {
   let loadingSuggestions = true;
   let u = { total: d.n_unmatched || 0, aside: d.n_aside || 0, items: [] };   // addresses without a person
   let uLoading = true;
+  let uSeq = 0;                                      // only the latest listing asked for is shown
   let uLimit = UNMATCHED;
   let uAside = false;                                // showing the ones set aside
   const look = { address: null, q: "", found: [], busy: false };   // the row being searched
@@ -314,8 +318,12 @@ async function one(el, id, ctx) {
     if (!box) return;
     box.hidden = !(u.total || u.aside);
     if (box.hidden) { mount(box, html``); return; }
-    if (!uAside && !u.items.some((x) => x.address === look.address && !x.holder)) openRow(u.items.find((x) => !x.holder)?.address || null);
-    const more = u.total - u.items.length;
+    const free = (x) => !x.holder && x.linkable !== false;
+    if (!uAside && !u.items.some((x) => x.address === look.address && free(x))) openRow(u.items.find(free)?.address || null);
+    const more = u.items.length < UNMATCHED_MAX ? u.total - u.items.length : 0;
+    // The cursor goes to the open row only when it is not busy elsewhere (another field of the page).
+    const active = document.activeElement;
+    focus = focus && (!active || active === document.body || box.contains(active));
     mount(box, uAside ? html`<div class="card-head"><h2>${t("E-mails deixados de lado")}</h2>
         <span class="hint">${num(u.aside)}</span></div>
       <p class="tag-note">${t("Continuam na lista importada, fora da fila. Traga de volta quem você quiser vincular.")}
@@ -357,11 +365,17 @@ async function one(el, id, ctx) {
   const searchSoon = debounce((address, q) => searchPerson(address, q), 220);
 
   async function loadUnmatched(focus = false) {
+    const seq = ++uSeq;
     uLoading = true;
     try {
-      u = await api.get(`/api/lists/${id}/unmatched`, uAside ? { aside: 1, limit: 100 } : { limit: uLimit });
+      const got = await api.get(`/api/lists/${id}/unmatched`, uAside ? { aside: 1 } : { limit: uLimit });
+      if (seq !== uSeq) return;                       // asked again since: that answer is the one to show
+      u = got;
       if (uAside && !u.aside) { uAside = false; return loadUnmatched(focus); }
-    } catch (err) { toast(err.message, "bad"); }
+    } catch (err) {
+      if (seq !== uSeq) return;
+      toast(err.message, "bad");
+    }
     uLoading = false;
     if (el.isConnected) drawUnmatched(focus);
   }
@@ -374,13 +388,13 @@ async function one(el, id, ctx) {
 
   // The row answered leaves at once and the next one opens; the queue refills as it empties.
   function leave(address) {
+    const asking = uLoading;                         // a listing on its way still has this row
     u.items = u.items.filter((x) => x.address !== address);
     drawUnmatched(true);
-    if (u.items.length < UNMATCHED_REFILL && u.total > u.items.length) loadUnmatched(true);
+    if (asking || (u.items.length < UNMATCHED_REFILL && u.total > u.items.length)) loadUnmatched(true);
   }
 
   async function linkAddress(address, uid) {
-    const item = u.items.find((x) => x.address === address);
     try {
       const r = await api.post(`/api/lists/${id}/link`, { address, uid });
       counts(r);
@@ -403,7 +417,7 @@ async function one(el, id, ctx) {
       });
     } catch (err) {
       toast(err.message, "bad");
-      if (!item) loadUnmatched();
+      loadUnmatched();                               // the row as it is now (its button back, or who holds it)
     }
   }
 
@@ -426,7 +440,10 @@ async function one(el, id, ctx) {
           } catch (err) { toast(err.message, "bad"); }
         },
       });
-    } catch (err) { toast(err.message, "bad"); }
+    } catch (err) {
+      toast(err.message, "bad");
+      drawUnmatched();
+    }
   }
 
   function drawSuggestions() {
@@ -690,6 +707,8 @@ async function one(el, id, ctx) {
         counts(r);
         importBusy = false;
         uAside = false;
+        u.total = r.n_unmatched;
+        u.aside = r.n_aside;
         draw();
         await Promise.all([reloadList(), loadSuggestions(), loadUnmatched()]);
         if (el.isConnected) draw();

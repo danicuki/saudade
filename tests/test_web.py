@@ -2096,6 +2096,7 @@ def test_list_addresses_without_a_person_are_listed_linked_and_set_aside_api(bas
         assert [i["written"] for i in found["items"]] == ["ninguem.aqui@assinantes.example", "novo.endereco@assinantes.example"]
         named = found["items"][1]
         assert named["hint"] == name and uid in [c["uid"] for c in named["candidates"]]
+        assert all(i["linkable"] for i in found["items"])
         assert all("pid" not in c and c["why"] == "file" and "main_role" in c for c in named["candidates"])
         assert len(get(base, f"/api/lists/{lid}/unmatched?limit=1")["items"]) == 1
         assert call(base, f"/api/lists/{lid}/unmatched?limit=muitos")[0] == 400
@@ -2106,6 +2107,10 @@ def test_list_addresses_without_a_person_are_listed_linked_and_set_aside_api(bas
         assert call(base, link, {"address": "fora.da.lista@assinantes.example", "uid": uid})[0] == 400
         assert call(base, link, {"address": "novo.endereco@assinantes.example", "uid": "pnaoexiste"})[0] == 404
         assert call(base, "/api/lists/999999/link", {"address": "novo.endereco@assinantes.example", "uid": uid})[0] == 404
+        org = db.connect().execute("SELECT uid FROM people WHERE kind != 'pessoa' AND is_me = 0 LIMIT 1").fetchone()
+        if org:   # an address is linked to a person, never to a company's entry
+            st, _, err = call(base, link, {"address": "novo.endereco@assinantes.example", "uid": org[0]})
+            assert st == 400 and err["code"] == "not_a_person"
         st, _, linked = call(base, link, {"address": "novo.endereco@assinantes.example", "uid": uid})
         assert st == 200 and linked["email"] == "novo.endereco@assinantes.example" and linked["uid"] == uid
         assert linked["name"] == name and linked["in_list"] is True and linked["n"] == 1 and linked["n_unmatched"] == 1
@@ -2124,6 +2129,11 @@ def test_list_addresses_without_a_person_are_listed_linked_and_set_aside_api(bas
         assert [i["written"] for i in get(base, f"/api/lists/{lid}/unmatched")["items"]] == ["novo.endereco@assinantes.example"]
         assert [i["written"] for i in get(base, f"/api/lists/{lid}/unmatched?aside=1")["items"]] == ["ninguem.aqui@assinantes.example"]
         assert call(base, aside, {"address": "ninguem.aqui@assinantes.example", "aside": False})[2]["n_unmatched"] == 2
+        # An address a person cannot have (two dots in a row) says so: the page offers no link for it.
+        call(base, f"/api/lists/{lid}/addresses", {"text": "dois..pontos@assinantes.example"})
+        odd = [i for i in get(base, f"/api/lists/{lid}/unmatched")["items"] if i["written"].startswith("dois")]
+        assert [i["linkable"] for i in odd] == [False]
+        assert call(base, link, {"address": "dois..pontos@assinantes.example", "uid": uid})[0] == 400
     finally:
         call(base, f"/api/lists/{lid}/delete", {})
 

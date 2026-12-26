@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+from .. import kinds
 from ..i18n import t
 from . import actions, data
 from .server import _with_roles, route
@@ -117,6 +118,7 @@ def get_list_unmatched(con, query, body, list_id):
         raise actions.NotFound(list_id)
     for item in found["items"]:
         _with_roles(con, item["candidates"])
+        item["linkable"] = actions.clean_email(item["written"]) is not None   # what add_email takes
     return found
 
 
@@ -142,7 +144,9 @@ def post_list_link(con, query, body, list_id):
     pid = data.person_id(con, uid)
     if pid is None:
         raise actions.NotFound(uid)
-    added = actions.add_email(con, uid, row["written"])
+    if not con.execute(f"SELECT 1 FROM people p WHERE p.id = ? AND (p.is_me = 1 OR {kinds.PERSON_ONLY})", (pid,)).fetchone():
+        raise actions.BadRequest(t("Só dá para vincular um e-mail a uma pessoa."), code="not_a_person")
+    added = actions.add_email(con, uid, row["written"])   # the owner's own entry is refused there
     live, name = con.execute("SELECT uid, name FROM people WHERE id = ?", (pid,)).fetchone()
     return {"email": added["email"], "uid": live, "name": name or "",
             "in_list": pid in mod.member_ids(con, int(list_id)), **_counts(_one(con, list_id))}

@@ -23,6 +23,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sqlite3
 import time
 from collections import defaultdict
 
@@ -64,6 +65,9 @@ MAX_CIRCLES_SAID = 3    # circles named in a suggestion's reason
 MAX_HINT = 80           # characters kept of the name an imported line carried
 UNMATCHED = 10          # addresses without a person sent at a time
 MAX_UNMATCHED = 100     # ... and at most, when the page asks for more
+MAX_ASIDE = 999         # addresses set aside sent at once (no candidates to work out)
+MAX_LOCAL = 64          # letters of an address start read for a name (the longest a mailbox can be)
+MAX_NAME_WORDS = 6      # words of a name tried when it is written together
 CANDIDATES = 3          # people offered for one address
 CANDIDATE_MIN = 45      # a fit weaker than this is not offered
 CANDIDATE_LEAD = 15     # ... nor one this far behind the best fit for the address
@@ -77,7 +81,11 @@ def ensure(con) -> None:
     have = _address_columns(con)
     for column, declaration in ADDED_COLUMNS:
         if column not in have:
-            con.execute(f"ALTER TABLE owner_list_addresses ADD COLUMN {column} {declaration}")
+            try:
+                con.execute(f"ALTER TABLE owner_list_addresses ADD COLUMN {column} {declaration}")
+            except sqlite3.OperationalError:   # another first write added it meanwhile
+                if column not in _address_columns(con):
+                    raise
 
 
 def _address_columns(con) -> set[str]:
@@ -150,14 +158,26 @@ def normalize_address(raw: str | None) -> str | None:
     return f"{local}@{domain}"
 
 
-# A column of an exported table that holds a name, by its heading (accent-free, lower case).
-_NAME_HEADING = re.compile(r"name|nome|nombre|sobrenome|apellido|cognome|apelido")
+# A column of an exported table that holds a person's name, by its heading (accent-free, lower
+# case, words apart): "Name", "First name", "Nome completo", not "Username" or "Company name".
+_NAME_HEADING = re.compile(
+    r"(?:(?:full|first|last|given|family|display|primeiro|ultimo|segundo) )?(?:name|nome|nombre)(?: completo)?"
+    r"|firstname|lastname|fullname|surname|sobrenome|apellidos?|cognome")
+# A lone line that is a heading or a title of the file, not somebody's name.
+_HEADING_LINE = re.compile(
+    r"e ?mails?(?: address(?:es)?)?|address(?:es)?|enderecos?(?: de e ?mail)?|names?|nomes?"
+    r"|subscribers?|assinantes|contacts?|contatos?|members?|membros?")
 _NAME_TEXT = re.compile(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+)*\.?")
 
 
-def _fields(line: str) -> list[str]:
-    """One line of a table as its fields, whatever separates them (comma, semicolon, tab, bar)."""
-    delimiter = max(",;\t|", key=line.count)
+def _heading(text: str) -> str:
+    return " ".join(re.findall(r"[a-z]+", people_query._plain(text)))
+
+
+def _fields(line: str, delimiter: str | None = None) -> list[str]:
+    """One line of a table as its fields; without a delimiter, the separator it uses most
+    (comma, semicolon, tab, bar)."""
+    delimiter = delimiter or max(",;\t|", key=line.count)
     try:
         return next(csv.reader([line], delimiter=delimiter), [])
     except csv.Error:
@@ -172,35 +192,69 @@ def _name_in(text: str) -> str:
         field = " ".join(field.strip(" <>\"'()[]:").split())
         if 2 <= len(field) <= 60 and _NAME_TEXT.fullmatch(field) and (" " in field or field[0].isupper()):
             kept.append(field)
-    return " ".join(kept[:3])[:MAX_HINT]
+    return " ".join(kept[:3])[:MAX_HINT].strip()
+
+
+def _name_of_columns(fields: list[str], columns: list[int]) -> str:
+    """The name a row of a table carries in its name columns: each word once ("Name" and
+    "First name" say the same), no address, nothing but text."""
+    words: dict[str, str] = {}
+    for i in columns:
+        value = fields[i] if i < len(fields) else ""
+        if "@" in value:
+            continue
+        for word in "".join(c if c.isprintable() else " " for c in value).split():
+            words.setdefault(people_query._plain(word), word)
+    return " ".join(words.values())[:MAX_HINT].strip()
+
+
+def _lone_name(line: str) -> str:
+    """A line that is one name and nothing else ("Ana Souza"), or ""; never a heading."""
+    if not line.strip() or len(_fields(line)) != 1 or _HEADING_LINE.fullmatch(_heading(line)):
+        return ""
+    return _name_in(line)
 
 
 def extract_entries(text: str | None) -> list[dict]:
     """Every email address in free text (CSV, one per line, comma-separated) -> [{"address"
     (normalized), "raw" (as written), "hint"}], each address once, in order. The hint is the
     name that came with it: the name columns of a table with headings, "Name <address>", the
-    name-like text beside a lone address, or a name alone on the line above it; "" when there
-    is none."""
+    name-like text beside a lone address, or a name alone on the line before it (after it, in
+    a text that starts with an address); "" when there is none."""
     if not isinstance(text, str) or "@" not in text:
         return []
     lines = text.splitlines()
     name_columns: list[int] | None = None
+    delimiter = None
     first = next((line for line in lines if line.strip()), "")
-    if "@" not in first and len(_fields(first)) > 1:   # a table with headings
-        name_columns = [i for i, heading in enumerate(_fields(first))
-                        if _NAME_HEADING.search(people_query._plain(heading))]
+    if "@" not in first and len(_fields(first)) > 1:   # a table with headings: one separator for every row
+        delimiter = max(",;\t|", key=first.count)
+        name_columns = [i for i, heading in enumerate(_fields(first, delimiter))
+                        if _NAME_HEADING.fullmatch(_heading(heading))]
+    names_first = True      # a name alone on a line: over its address, or under it?
+    for line in lines if name_columns is None else ():
+        if "@" in line:
+            if _EXTRACT_RE.fullmatch(line.strip()):    # an address alone comes first: names go under
+                names_first = False
+                break
+        elif _lone_name(line):
+            break
     seen: dict[str, dict] = {}
-    above = ""   # the line before, when it was a name alone ("Ana Souza" over her address)
+    above = ""              # the line before, when it was a name alone
+    waiting: dict | None = None   # the entry before, when its line was an address alone and nameless
     for line in lines:
         found = list(_EXTRACT_RE.finditer(line))
         if not found:
-            above = _name_in(line) if line.strip() and name_columns is None and len(_fields(line)) == 1 else ""
+            lone = _lone_name(line) if name_columns is None else ""
+            if names_first:
+                above = lone
+            elif lone and waiting is not None and not waiting["hint"]:
+                waiting["hint"] = lone
+            waiting = None
             continue
         hints = [""] * len(found)
         if name_columns is not None:
-            fields = _fields(line)
-            named = " ".join(" ".join(fields[i].split()) for i in name_columns if i < len(fields)).strip()
-            hints = [named[:MAX_HINT]] * len(found) if len(found) == 1 else hints
+            hints[0] = _name_of_columns(_fields(line, delimiter), name_columns)
         elif len(found) == 1:
             m = found[0]
             hints = [_name_in(line[:m.start()] + " , " + line[m.end():]) or above]
@@ -209,7 +263,7 @@ def extract_entries(text: str | None) -> list[dict]:
             for i, m in enumerate(found):
                 hints[i] = _name_in(line[start:m.start()])
                 start = m.end()
-        above = ""
+        above, waiting = "", None
         for m, hint in zip(found, hints):
             raw = written_address(m.group(0))
             norm = normalize_address(raw)
@@ -218,6 +272,8 @@ def extract_entries(text: str | None) -> list[dict]:
             entry = seen.setdefault(norm, {"address": norm, "raw": raw, "hint": ""})
             if hint and not entry["hint"]:
                 entry["hint"] = hint
+            if len(found) == 1 and name_columns is None and not names_first and line.strip() == m.group(0):
+                waiting = entry
     return list(seen.values())
 
 
@@ -427,6 +483,7 @@ def _spelled(blob: str, words: list[str], used: int = 0) -> bool:
     """Is `blob` exactly two or more of these words written together, in any order?"""
     if not blob:
         return used >= 2
+    words = list(dict.fromkeys(words))[:MAX_NAME_WORDS] if not used else words
     return any(blob.startswith(w) and _spelled(blob[len(w):], [x for x in words if x != w], used + 1)
                for w in words)
 
@@ -522,7 +579,7 @@ class _People:
 
         local, domain = written.split("@", 1)
         local = local.split("+", 1)[0]
-        parts = re.findall(r"[a-z]+", people_query._plain(local))
+        parts = re.findall(r"[a-z]+", people_query._plain(local[:MAX_LOCAL]))
         blob = "".join(parts)
         hint_words = _name_words(hint)
         start = _local_key(written)
@@ -581,7 +638,7 @@ def unmatched(con, list_id: int, aside: bool = False, limit: int = UNMATCHED) ->
     alone = sorted((r for r in rows if r["address"] not in matched), key=lambda r: r["written"])
     waiting = [r for r in alone if not r["aside"]]
     set_aside = [r for r in alone if r["aside"]]
-    items = (set_aside if aside else waiting)[:max(1, min(int(limit), MAX_UNMATCHED))]
+    items = set_aside[:MAX_ASIDE] if aside else waiting[:max(1, min(int(limit), MAX_UNMATCHED))]
     holders = _holders(con, [r["written"] for r in items] + [r["address"] for r in items])
     people = _People(con) if items and not aside else None
     picked: dict[str, list[tuple[int, int, str]]] = {}
@@ -622,9 +679,10 @@ def address_row(con, list_id: int, address) -> dict | None:
 
 def set_aside(con, list_id: int, address, aside: bool) -> dict | None:
     """You say an imported address is nobody you keep here (True), or bring it back to the
-    queue (False) -> {"address", "aside", "before"}; None if the list does not have it."""
+    queue (False) -> {"address", "aside", "before"}; None if the list does not have it, or
+    when it has a person (there is nothing to set aside)."""
     found = address_row(con, list_id, address)
-    if found is None:
+    if found is None or (aside and _match_addresses(con, {found["address"]})[1]):
         return None
     ensure(con)
     con.execute("UPDATE owner_list_addresses SET aside = ? WHERE list_id = ? AND address = ?",

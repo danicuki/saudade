@@ -156,5 +156,7 @@
   "Ver os e-mails sem pessoa": "See the emails without a person",
   "Este e-mail não está na lista.": "This email is not on the list.",
   "mesmo nome": "same name",
-  "outro e-mail com o mesmo começo": "another email that starts the same way"
+  "outro e-mail com o mesmo começo": "another email that starts the same way",
+  "Este endereço não é um e-mail válido: não dá para vincular a ninguém.": "This address is not a valid email: it cannot be linked to anyone.",
+  "Só dá para vincular um e-mail a uma pessoa.": "An email can only be linked to a person."
 }

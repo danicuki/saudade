@@ -289,6 +289,21 @@ def test_an_imported_line_keeps_the_address_as_written_and_the_name_beside_it():
     assert [(e["raw"], e["hint"]) for e in lists.extract_entries(pairs)] == [
         ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "Beto Lima"),
         ("carla@dias.example", "Carla Dias"), ("solto@blog.example", "")]
+    # ... or on the line below, in a text that starts with an address: never the next one's name.
+    under = "ana@acme.example\nAna Souza\nbeto@lima.example\nBeto Lima\ncarla@dias.example\n"
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(under)] == [
+        ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "Beto Lima"), ("carla@dias.example", "")]
+    # A heading or a title of a one-column file is nobody's name.
+    for title in ("Email", "E-mail", "Email Address", "Assinantes", "Endereços"):
+        assert [e["hint"] for e in lists.extract_entries(f"{title}\nana@acme.example\nbeto@lima.example")] == ["", ""]
+    # A table is split by the separator of its headings, whatever a field holds.
+    assert lists.extract_entries("Nome;Email\nSouza, Ana;ana@acme.example")[0]["hint"] == "Souza, Ana"
+    assert lists.extract_entries("email,name,note\nana@acme.example,Ana Souza,gosta de a; b; c; d")[0]["hint"] == "Ana Souza"
+    # Only the columns of a person's name count, each word once; the name goes to the row's first address.
+    contacts = "Name,Given Name,Family Name,Company Name,Username,Email,Invited by\nAna Souza,Ana,Souza,Acme,ana77,ana@acme.example,beto@lima.example"
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(contacts)] == [
+        ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "")]
+    assert lists.extract_entries("name,email\nana@acme.example")[0]["hint"] == ""     # a short row: no address as a name
     headed = "Name,Email\nAna Souza,ana@acme.example\n"
     assert lists.extract_entries(headed) == [{"address": "ana@acme.example", "raw": "ana@acme.example", "hint": "Ana Souza"}]
     assert lists.extract_addresses(table) == ["anasouza@gmail.com", "beto@lima.example"]
@@ -381,6 +396,7 @@ def test_a_name_fits_an_address_by_degrees():
     assert fit("ana", "Ana Souza") == 0 and fit("souza", "Ana Souza") == 0
     assert fit("xsouzax", "Ana Souza", rare=lambda w: True) == lists.CANDIDATE_MIN
     assert fit("qualquer", "") == 0
+    assert fit("hahahahahahahahahahahahahahahahahahahahahahahahaha", "Ha Haha Hahaha Hahahaha Hahahahaha Ha Haha Hahahahahaha Hahahahahahaha Hahahahahahahaha Hahahahahahahahaha") in (0, 75, 95)   # and quickly
     words = lists._name_words
     assert lists._hint_fit(words("Souza, Ana"), words("Ana de Souza"), lambda w: False) == 100
     assert lists._hint_fit(words("Ana Souza"), words("Ana Souza Lima"), lambda w: False) == 80
@@ -415,6 +431,8 @@ def test_an_address_set_aside_leaves_the_queue_and_comes_back(con):
     assert lists.set_aside(con, lst, "leitorum@gmail.com", False)["before"] is True
     assert lists.get(con, lst)["n_unmatched"] == 2 and lists.get(con, lst)["n_aside"] == 0
     assert lists.set_aside(con, lst, "ninguem@blog.example", True) is None
+    lists.import_addresses(con, lst, "ana@acme.example")          # has a person: nothing to set aside
+    assert lists.set_aside(con, lst, "ana@acme.example", True) is None and lists.get(con, lst)["n_aside"] == 0
     assert lists.set_aside(con, lst, "isto não é e-mail", True) is None
 
 
