@@ -280,6 +280,60 @@ def says_not_person(roles: list[dict] | None) -> bool:
     return any(r["source"] == "owner" and r["tag"] in rule.NOT_A_PERSON for r in roles or ())
 
 
+def person_meta(con, have: set[str], pids: list[int]) -> dict[int, dict]:
+    """Batch-fetch display fields (roles, temperature circle, photo, DNC, hint) for `<= 100` rows."""
+    if not pids:
+        return {}
+    pids_json = _ids(pids)
+    has_closeness = "closeness" in have
+    c_join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else (
+        "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak) c ON 0"
+    )
+    base_rows = con.execute(
+        f"SELECT p.id, p.uid, p.name, c.today, c.peak"
+        f" FROM json_each(?) j JOIN people p ON p.id = j.value {c_join}",
+        (pids_json,),
+    ).fetchall()
+
+    hints: dict[int, str] = {}
+    if {"person_identities", "identities"} <= have:
+        nameless = [pid for pid, _, name, *_ in base_rows if not name]
+        if nameless:
+            for pid, val in con.execute(
+                "SELECT pi.person_id, i.value FROM json_each(?) j"
+                " JOIN person_identities pi ON pi.person_id = j.value"
+                " JOIN identities i ON i.id = pi.identity_id"
+                " ORDER BY pi.person_id, i.kind != 'email', i.id",
+                (_ids(nameless),),
+            ):
+                hints.setdefault(pid, val or "")
+
+    roles_map = roles_by_person(con, pids)
+    owner_dnc, shut_map = kept_out_details(con, pids)
+    with_photo = photos_of(con, pids)
+
+    out: dict[int, dict] = {}
+    for pid, uid, name, today, peak in base_rows:
+        roles = roles_map.get(pid, [])
+        reason = shut_map.get(pid)
+        out[pid] = {
+            "uid": uid,
+            "name": name or "",
+            "hint": "" if name else hints.get(pid, ""),
+            "today": today,
+            "peak": peak,
+            "circle": closeness.circle(today, peak),
+            "roles": roles,
+            "main_role": main_role(roles),
+            "dnc": pid in owner_dnc or reason is not None,
+            "dnc_owner": pid in owner_dnc,
+            "shut": reason is not None,
+            "shut_reason": reason,
+            "has_photo": pid in with_photo,
+        }
+    return out
+
+
 # ---------------------------------------------------------------- email status
 
 def best_status_sql(con) -> str:

@@ -136,7 +136,12 @@ function readHashState() {
   const rawPage = Number.parseInt(q.get("page") || "1", 10);
   const page = Number.isFinite(rawPage) && rawPage > 1 ? rawPage : 1;
   const conversa = (q.get("thread") || "").trim();
-  return { sources, pessoa, q: text, de, ate, dir, grupos, page, conversa };
+  // A moment inside the conversation (an epoch second), as Rewind links give it. It is read
+  // but never written back (toHashParams): the first click inside Messages drops it. A number
+  // too long to be a moment is ignored, as anything that is no number.
+  const atRaw = (q.get("at") || "").trim();
+  const at = /^\d{1,12}$/.test(atRaw) ? atRaw : "";
+  return { sources, pessoa, q: text, de, ate, dir, grupos, page, conversa, at };
 }
 
 function listKeyOf(st) {
@@ -544,8 +549,11 @@ export async function render(el) {
   let threadAc = null;
   let personSearchSeq = 0;
   let drawnList = null;   // the threadsData on screen, to keep the list's scroll while it is the same
+  let shownAt = "";       // the address's moment the open conversation was loaded at, if any
 
   const isDesktop = () => window.matchMedia(DESKTOP_MQ).matches;
+  /** How to open the address's conversation: at the address's moment, when it gives one. */
+  const atMoment = (tid) => (state.at && tid === state.conversa ? { around: `${state.at}:0`, scrollTs: Number(state.at) } : {});
 
   mount(el, html`<div class="page msg-page">
     <div class="page-head">
@@ -653,7 +661,7 @@ export async function render(el) {
   }
 
   function navigate(nextState, replace = false) {
-    state = nextState;
+    state = { ...nextState, at: "" };   // a choice made here leaves the moment the address came with
     setHashQuery("/messages", toHashParams(state), replace);
     syncFromState();
   }
@@ -678,6 +686,7 @@ export async function render(el) {
       expandedEmails.clear();
       hitIndex = 0;
     }
+    shownAt = opts.scrollTs ? String(opts.scrollTs) : "";
     loadingThread = true;
     errThread = "";
     drawList();
@@ -705,7 +714,11 @@ export async function render(el) {
       } else {
         hitIndex = 0;
       }
-      const focusMsgId = opts.scrollMsgId
+      // Opened at a moment: the first message from then on (the window's last, if none is later).
+      const atMsgId = opts.scrollTs
+        ? (res.messages?.find((m) => m.ts >= opts.scrollTs) ?? res.messages?.at(-1))?.id
+        : null;
+      const focusMsgId = opts.scrollMsgId ?? atMsgId
         ?? (state.q && res.matches?.[hitIndex] ? res.matches[hitIndex].id : res.focus_id);
       const defaultScroll = opts.scrollMode || (res.source === "email" ? "top" : "bottom");
       drawReader({ scrollMode: defaultScroll, scrollMsgId: focusMsgId });
@@ -745,7 +758,7 @@ export async function render(el) {
       const desiredThread = state.conversa
         || (isDesktop() && res.threads?.length ? res.threads[0].id : "");
       if (desiredThread) {
-        await loadThread(desiredThread);
+        await loadThread(desiredThread, atMoment(desiredThread));
       } else {
         openThreadId = "";
         currentThread = null;
@@ -776,8 +789,9 @@ export async function render(el) {
       return;
     }
     const desired = state.conversa || (isDesktop() && threadsData.threads?.length ? threadsData.threads[0].id : "");
-    if (desired !== openThreadId) {
-      loadThread(desired);
+    const moment = atMoment(desired);
+    if (desired !== openThreadId || (moment.scrollTs && state.at !== shownAt)) {
+      loadThread(desired, moment);
     } else {
       drawList();
     }

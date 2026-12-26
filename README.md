@@ -92,6 +92,10 @@ In the web interface:
   with long-silence badges and group chats folded onto a single quiet row.
 - **People** and **Map**: people only — who is close today, and who was once close and cooled
   off.
+- **Rewind**: your life told in people, year by year — who you talked with on this date in
+  earlier years, who usually writes around this time of year, who marked each era, and for any
+  year its most present people, who arrived, who came back after a long silence, and who was
+  missed. A row of a past day opens the conversation at that moment.
 - **Companies**: banks, shops, services, and institutions, kept apart from people, showing
   message history and which of your people work there. If an entry is actually a person, click
   **It's a person** to return them to **People** across every future rebuild.

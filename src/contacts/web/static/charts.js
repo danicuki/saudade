@@ -1,6 +1,6 @@
 // Small inline-SVG charts. Colors come from CSS classes (light and dark themes),
 // never from attributes, so the stylesheet stays the single place for them.
-import { CHANNEL_LABEL, esc, html, N_, num, raw, score, t, tn } from "./lib.js";
+import { CHANNEL_LABEL, date, esc, html, monthShort, monthYear, N_, num, raw, score, t, tn } from "./lib.js";
 
 // Stack order = palette order, so every pair of neighbours stays distinguishable.
 export const CHANNEL_ORDER = ["email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq", "calls"];
@@ -266,4 +266,277 @@ export function attachCircleYearsChart(wrap, rows, onSelect) {
     onSelect(Number(hit.dataset.year));
   });
   return () => tip.remove();
+}
+
+// ---------------------------------------------------------------- Rewind (#/rewind)
+// These charts are drawn one unit per pixel, at the width the page measured: stretched by
+// `width: 100%` on a phone, an 11 px label would shrink to half its size.
+
+/** A round axis top, close above `v`, whose half is a whole number: the middle label is exact. */
+function evenMax(v) {
+  if (v <= 4) return 4;
+  const p = 10 ** Math.floor(Math.log10(v));
+  for (const m of [1, 1.2, 1.6, 2, 3, 4, 5, 6, 8, 10]) {
+    const top = Math.round(m * p * 10) / 10;
+    if (top >= v && top % 2 === 0) return top;
+  }
+  return 10 * p;
+}
+
+/** A tooltip that goes where it is told and stays inside the window. */
+function floatingTip() {
+  const tip = document.createElement("div");
+  tip.className = "tooltip";
+  document.body.append(tip);
+  return {
+    show(markup, x, y) {
+      tip.innerHTML = markup;
+      tip.style.display = "block";
+      tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 12, x + 14))}px`;
+      const below = y + 14;
+      tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 ? Math.max(8, y - tip.offsetHeight - 10) : below}px`;
+    },
+    hide() { tip.style.display = "none"; },
+    remove() { tip.remove(); },
+  };
+}
+
+/** One bar per year: people talked with, the part new that year on top. Drawn one unit per pixel.
+ *  The strip is one stop for the Tab key: the bar of `stop` (a year), else the selected year,
+ *  else the newest; the arrow keys move along the bars (`attachLifeStrip`). */
+export function lifeStrip(years, { width = 760, selected = null, stop = null } = {}) {
+  if (!years?.length) return null;
+  const rows = years.map((y) => ({
+    year: y.year, people: y.people || 0, fresh: y.new || 0, back: y.back || 0, messages: (y.n_in || 0) + (y.n_out || 0),
+  }));
+  const W = Math.max(200, Math.round(width));
+  const H = W < 520 ? 110 : 132;
+  const top = evenMax(Math.max(...rows.map((r) => r.people), 1));
+  const axis = [0, top / 2, top].map((v) => num(v));
+  const L = Math.max(34, 12 + Math.ceil(6.4 * Math.max(...axis.map((s) => s.length))));   // long numbers get their room
+  const R = 8, T = 10, B = 22;
+  const plot = H - T - B;
+  const band = (W - L - R) / rows.length;
+  const bw = Math.max(2, Math.min(24, band * 0.72));
+  const f = (v) => v.toFixed(1);
+  let out = "";
+  axis.forEach((text, i) => {
+    const y = T + plot * (1 - i / 2);
+    out += `<line class="${i ? "gridline" : "baseline"}" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/>`;
+    out += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${esc(text)}</text>`;
+  });
+  const cx = (i) => L + i * band + band / 2;
+  const on = selected == null ? -1 : rows.findIndex((r) => r.year === selected);
+  const held = stop == null ? -1 : rows.findIndex((r) => r.year === stop);
+  const tabStop = held >= 0 ? held : on >= 0 ? on : rows.length - 1;
+  const ticks = new Set([0, rows.length - 1]);
+  if (on >= 0) {   // the selected year always shows its label: an end label that would touch it gives way
+    for (const j of [...ticks]) if (j !== on && Math.abs(cx(j) - cx(on)) < 34) ticks.delete(j);
+    ticks.add(on);
+  }
+  const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
+  rows.forEach((r, i) => {
+    if (r.year % every !== 0) return;
+    if ([...ticks].some((j) => Math.abs(cx(i) - cx(j)) < 34)) return;
+    ticks.add(i);
+  });
+  let hits = "";
+  rows.forEach((r, i) => {
+    const x = L + i * band + (band - bw) / 2;
+    const active = i === on;
+    if (active) out += `<rect class="life-band" x="${f(L + i * band)}" y="${T - 4}" width="${f(band)}" height="${plot + 6}" rx="4"/>`;
+    if (r.people > 0) {
+      const all = Math.max(2, plot * (r.people / top));
+      const fresh = r.fresh > 0 ? Math.min(all, Math.max(2, all * (r.fresh / r.people))) : 0;
+      const known = all - fresh;
+      const base = H - B;
+      if (known > 0.05) {
+        out += fresh
+          ? `<rect class="life-known" x="${f(x)}" y="${f(base - known)}" width="${f(bw)}" height="${f(known)}"/>`
+          : `<path class="life-known" d="${topRounded(x, base - known, bw, known, 3)}"/>`;
+      }
+      if (fresh) out += `<path class="life-new" d="${topRounded(x, base - all, bw, fresh, 3)}"/>`;
+    }
+    if (ticks.has(i)) {
+      out += `<text class="${active ? "year-tick-on" : ""}" x="${f(cx(i))}" y="${H - 6}" text-anchor="middle">${r.year}</text>`;
+    }
+    hits += `<rect class="hit year-hit" data-i="${i}" data-year="${r.year}" tabindex="${i === tabStop ? 0 : -1}" role="button" aria-pressed="${active}" aria-label="${r.year}: ${esc(tn(r.people, "{n} pessoa", "{n} pessoas"))}" x="${f(L + i * band)}" y="${T - 4}" width="${f(band)}" height="${plot + 6}"/>`;
+  });
+  const what = t("Pessoas com quem você conversou em cada ano, de {from} a {to}", { from: rows[0].year, to: rows.at(-1).year });
+  const legend = html`<div class="legend"><span><i class="k-life-known"></i>${t("já conhecidas")}</span><span><i class="k-life-new"></i>${t("novas no ano")}</span></div>`;
+  return {
+    svg: raw(`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-label="${esc(what)}">${out}${hits}</svg>`),
+    legend,
+    rows,
+  };
+}
+
+/** Tooltip, click and keyboard for a strip drawn by `lifeStrip`: Enter or Space opens the year,
+ *  the arrows move the focus, and the strip's one Tab stop, to the year beside. Returns what
+ *  undoes it all. */
+export function attachLifeStrip(wrap, rows, onSelect) {
+  const tip = floatingTip();
+  const ac = new AbortController();
+  const opts = { signal: ac.signal };
+  const markup = (r) => `<strong>${r.year}</strong><div>${esc(tn(r.people, "{n} pessoa", "{n} pessoas"))}</div>`
+    + (r.fresh ? `<div>${esc(tn(r.fresh, "{n} nova", "{n} novas"))}</div>` : "")
+    + (r.back ? `<div>${esc(tn(r.back, "{n} de volta", "{n} de volta"))}</div>` : "")
+    + `<div class="muted">${esc(tn(r.messages, "{n} mensagem", "{n} mensagens"))}</div>`;
+  wrap.addEventListener("mousemove", (e) => {
+    const r = rows[Number(e.target.closest(".year-hit")?.dataset.i)];
+    if (r) tip.show(markup(r), e.clientX, e.clientY);
+    else tip.hide();
+  }, opts);
+  wrap.addEventListener("mouseleave", () => tip.hide(), opts);
+  // Reached with the keyboard: the same numbers, under the bar.
+  wrap.addEventListener("focusin", (e) => {
+    const hit = e.target.closest(".year-hit");
+    const r = rows[Number(hit?.dataset.i)];
+    if (!r || !hit.matches(":focus-visible")) return;
+    const box = hit.getBoundingClientRect();
+    tip.show(markup(r), box.left + box.width / 2, box.bottom - 8);
+  }, opts);
+  wrap.addEventListener("focusout", () => tip.hide(), opts);
+  wrap.addEventListener("click", (e) => {
+    const hit = e.target.closest(".year-hit");
+    if (!hit) return;
+    tip.hide();
+    onSelect(Number(hit.dataset.year));
+  }, opts);
+  wrap.addEventListener("keydown", (e) => {
+    const hit = e.target.closest(".year-hit");
+    if (!hit) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      tip.hide();
+      onSelect(Number(hit.dataset.year));
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const next = wrap.querySelector(`.year-hit[data-i="${Number(hit.dataset.i) + (e.key === "ArrowLeft" ? -1 : 1)}"]`);
+      if (!next) return;
+      e.preventDefault();
+      hit.setAttribute("tabindex", "-1");   // Shift+Tab and Tab come back to the bar the reader left
+      next.setAttribute("tabindex", "0");
+      next.focus();
+    }
+  }, opts);
+  return () => { ac.abort(); tip.remove(); };
+}
+
+/** One person's years as cells on the shared span; no text inside, so it stretches safely. */
+export function eraLane(lane, { from, to, max, selected = null }) {
+  let out = "";
+  if (selected != null && selected >= from && selected <= to) {
+    out += `<rect class="era-sel" x="${(selected - from) * 10}" y="0" width="10" height="26"/>`;
+  }
+  for (const y of lane.years || []) {
+    if (!(y.days > 0) || y.year < from || y.year > to) continue;
+    const h = 3 + 21 * Math.sqrt(Math.min(1, y.days / Math.max(1, max)));
+    const x = (y.year - from) * 10;
+    const data = `data-year="${y.year}" data-days="${y.days}" data-rank="${y.rank || ""}"`;
+    out += `<rect class="era-cell${y.rank ? " top" : ""}${y.rank === 1 ? " first" : ""}" ${data} x="${x + 1}" y="${(26 - h).toFixed(1)}" width="8" height="${h.toFixed(1)}"/>`;
+    out += `<rect class="era-hit" ${data} x="${x}" y="0" width="10" height="26"/>`;   // the whole column answers, however short the cell
+  }
+  const what = t("{name}: dias com contato por ano, de {from} a {to}", { name: lane.name || lane.hint || t("(sem nome)"), from, to });
+  return raw(`<svg viewBox="0 0 ${(to - from + 1) * 10} 26" preserveAspectRatio="none" role="img" aria-label="${esc(what)}">${out}</svg>`);
+}
+
+/** One tooltip for every lane drawn by `eraLane` inside `wrap`, and a click that opens the year. */
+export function attachEraLanes(wrap, onSelect) {
+  const tip = floatingTip();
+  const ac = new AbortController();
+  const opts = { signal: ac.signal };
+  wrap.addEventListener("mousemove", (e) => {
+    const cell = e.target.closest("svg [data-year]");
+    if (!cell) { tip.hide(); return; }
+    const days = Number(cell.dataset.days);
+    tip.show(`<strong>${esc(cell.dataset.year)}</strong><div>${esc(tn(days, "{n} dia com contato", "{n} dias com contato"))}</div>`
+      + (cell.dataset.rank === "1" ? `<div class="muted">${esc(t("a pessoa mais presente do ano"))}</div>` : ""), e.clientX, e.clientY);
+  }, opts);
+  wrap.addEventListener("mouseleave", () => tip.hide(), opts);
+  wrap.addEventListener("click", (e) => {
+    const cell = e.target.closest("svg [data-year]");
+    if (!cell) return;
+    tip.hide();
+    onSelect(Number(cell.dataset.year));
+  }, opts);
+  return () => { ac.abort(); tip.remove(); };
+}
+
+/** The year day by day: 12 month rows, 31 day columns, shade = people in contact that day.
+ *  `until` (an ISO day): the days after it have not happened yet and are left blank. */
+export function yearGrid(days, { width = 760, year, busiest = null, monthHref = null, until = null } = {}) {
+  if (!year || !days?.length) return null;
+  const by = new Map(days.map(([md, people, n]) => [md, { people: people || 0, n: n || 0 }]));
+  const max = Math.max(...[...by.values()].map((d) => d.people), 0);
+  const LABEL = 34, T = 16;
+  const room = Math.floor((width - LABEL) / 31);   // what one day may take, its gap included
+  const gap = room < 8 ? 1 : 2;                     // a phone: the days stand closer, nothing is scaled down
+  const cell = Math.max(6, Math.min(16, room - gap));
+  const pitch = cell + gap;
+  const rowH = Math.max(cell, 11);   // a month label is 11 px tall: the rows never get tighter than that
+  const rowPitch = rowH + gap;
+  const W = LABEL + 31 * pitch - gap, H = T + 12 * rowPitch - gap;
+  const two = (v) => String(v).padStart(2, "0");
+  const leap = new Date(Date.UTC(year, 1, 29)).getUTCMonth() === 1;
+  const lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const top = String(busiest || "").slice(-5);
+  const cells = [];
+  let out = "";
+  let outlined = "";
+  for (const d of pitch >= 12 ? [1, 5, 10, 15, 20, 25, 30] : [1, 10, 20, 30]) {
+    out += `<text class="yg-day" x="${LABEL + (d - 1) * pitch + cell / 2}" y="${T - 6}" text-anchor="middle">${d}</text>`;
+  }
+  lengths.forEach((length, k) => {
+    const m = k + 1;
+    const y = T + k * rowPitch;
+    const label = `<text class="yg-month" x="0" y="${y + rowH / 2 + 4}">${esc(monthShort(m))}</text>`;
+    const href = monthHref ? monthHref(m) : "";
+    out += href ? `<a href="${esc(href)}" aria-label="${esc(monthYear(`${year}-${two(m)}`))}">${label}</a>` : label;
+    for (let d = 1; d <= length; d++) {
+      const md = `${two(m)}-${two(d)}`;
+      const iso = `${year}-${md}`;
+      const at = `x="${LABEL + (d - 1) * pitch}" y="${y}" width="${cell}" height="${rowH}" rx="2"`;
+      if (until && iso > until) {
+        out += `<rect class="yg-later" ${at}/>`;
+        continue;
+      }
+      const hit = by.get(md);
+      const level = hit && max ? Math.ceil((4 * hit.people) / max) : 0;
+      cells.push({ day: iso, people: hit?.people || 0, n: hit?.n || 0 });
+      const rect = `<rect class="yg-cell yg-${level}${md === top ? " yg-busiest" : ""}" data-i="${cells.length - 1}" ${at}/>`;
+      if (md === top) outlined += rect;   // drawn last, so no neighbour covers its outline
+      else out += rect;
+    }
+  });
+  const swatches = [];
+  for (let level = 1, lo = 1; level <= 4; level++) {
+    const hi = Math.floor((max * level) / 4);
+    if (hi < lo) continue;
+    swatches.push([level, lo === hi ? num(lo) : `${num(lo)}–${num(hi)}`]);
+    lo = hi + 1;
+  }
+  const legend = html`<div class="legend year-grid-legend"><span>${t("pessoas por dia")}</span><span><i class="yg-0"></i>${t("nenhum contato")}</span>${swatches.map(([level, range]) => html`<span><i class="yg-${level}"></i>${range}</span>`)}</div>`;
+  const what = t("Pessoas em contato em cada dia de {year}", { year });
+  return {
+    svg: raw(`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-label="${esc(what)}">${out}${outlined}</svg>`),
+    legend,
+    cells,
+  };
+}
+
+/** Tooltip for a grid drawn by `yearGrid`: the date, the people and the messages of that day. */
+export function attachYearGrid(wrap, cells) {
+  const tip = floatingTip();
+  const ac = new AbortController();
+  const opts = { signal: ac.signal };
+  wrap.addEventListener("mousemove", (e) => {
+    const c = cells[Number(e.target.closest(".yg-cell")?.dataset.i)];
+    if (!c) { tip.hide(); return; }
+    const body = c.people
+      ? `<div>${esc(tn(c.people, "{n} pessoa", "{n} pessoas"))}</div><div class="muted">${esc(tn(c.n, "{n} mensagem", "{n} mensagens"))}</div>`
+      : `<span class="muted">${esc(t("nenhum contato"))}</span>`;
+    tip.show(`<strong>${esc(date(c.day))}</strong>${body}`, e.clientX, e.clientY);
+  }, opts);
+  wrap.addEventListener("mouseleave", () => tip.hide(), opts);
+  return () => { ac.abort(); tip.remove(); };
 }

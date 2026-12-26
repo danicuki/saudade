@@ -543,8 +543,14 @@ def test_empty_database_gives_empty_screens_not_errors(tmp_path):
         assert call(url, "/api/person/pqualquer")[0] == 404
         assert call(url, "/api/person/pqualquer/note", {"note": "x"})[0] == 404
         assert call(url, "/api/person/pqualquer/roles", {"roles": {}})[0] == 404
-        for path in ("/api/home", "/api/map", "/api/sources", "/api/review/roles", "/api/review/counts", "/api/meta"):
+        for path in ("/api/home", "/api/map", "/api/sources", "/api/review/roles", "/api/review/counts", "/api/meta",
+                     "/api/rewind/life", "/api/rewind/year?year=2015", "/api/rewind/today?day=2020-02-29"):
             get(url, path)
+        assert get(url, "/api/rewind/life") == {"span": None, "shows_kept_out": False, "years": [],
+                                                "eras": {"max_days": 0, "lanes": []}}
+        assert get(url, "/api/rewind/year?year=2015")["empty"] is True
+        assert get(url, "/api/rewind/today?day=2020-02-29") == {
+            "day": "2020-02-29", "tz": 0, "total_years": 0, "total_people": 0, "years": [], "traditions": []}
     finally:
         if srv:
             srv.shutdown()

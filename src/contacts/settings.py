@@ -141,6 +141,10 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("exclude_past_romance", "bool", True, "fora", N_("Deixar ex-parceiros fora das sugestões"),
             N_("Relacionamentos passados (os que você marcou, os prováveis e os que o modelo acha que talvez sejam) "
                "ficam fora das campanhas, dos grupos e das consultas online. Você ainda pode incluir alguém à mão.")),
+    Setting("rewind_show_kept_out", "bool", False, "fora", N_("Mostrar na Retrospectiva quem você deixou de fora"),
+            N_("Desligado: quem está em \"não contatar\" e, conforme as duas opções acima, bloqueados e ex-parceiros "
+               "contam nos números da Retrospectiva, mas não aparecem pelo nome. Ligado: aparecem na história de cada "
+               "ano, e mesmo assim nunca em \"Fizeram falta\" nem em \"Nesta época do ano\".")),
     Setting("exclude_never_replied", "bool", True, "fora", N_("Deixar de fora quem nunca respondeu"),
             N_("Quem recebeu mensagens suas e nunca escreveu de volta não é sugerido, a menos que você tenha dito "
                "quem é ou quão perto está.")),

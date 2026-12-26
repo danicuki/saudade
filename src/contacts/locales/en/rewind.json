@@ -1,0 +1,148 @@
+{
+  "Retrospectiva": "Rewind",
+  "{n} ano da sua vida em pessoas, de {from} a {to}.|{n} anos da sua vida em pessoas, de {from} a {to}.": {
+    "one": "{n} year of your life in people, from {from} to {to}.",
+    "other": "{n} years of your life in people, from {from} to {to}."
+  },
+  "Toda a vida": "Whole life",
+  "Ano anterior": "Previous year",
+  "Próximo ano": "Next year",
+  "Ir para o ano": "Go to year",
+  "Sua vida, ano a ano": "Your life, year by year",
+  "Cada barra é um ano: as pessoas com quem você conversou. Escolha um ano para abrir.": "Each bar is a year: the people you talked with. Pick a year to open it.",
+  "Pessoas com quem você conversou em cada ano, de {from} a {to}": "People you talked with in each year, from {from} to {to}",
+  "já conhecidas": "already known",
+  "novas no ano": "new that year",
+  "{n} nova|{n} novas": {
+    "one": "{n} new",
+    "other": "{n} new"
+  },
+  "{n} de volta|{n} de volta": {
+    "one": "{n} back",
+    "other": "{n} back"
+  },
+  "Neste dia, {date}": "On this day, {date}",
+  "Neste dia": "On this day",
+  "Você falou com alguém nesta data em {n} ano do seu arquivo.|Você falou com alguém nesta data em {n} anos do seu arquivo.": {
+    "one": "You talked with someone on this date in {n} year of your archive.",
+    "other": "You talked with someone on this date in {n} years of your archive."
+  },
+  "e mais {n} pessoa|e mais {n} pessoas": {
+    "one": "and {n} more person",
+    "other": "and {n} more people"
+  },
+  "Mostrar mais {n} ano|Mostrar mais {n} anos": {
+    "one": "Show {n} more year",
+    "other": "Show {n} more years"
+  },
+  "Abrir a conversa": "Open the conversation",
+  "Você: {text}": "You: {text}",
+  "Nesta época do ano": "Around this time of year",
+  "Pessoas que costumam escrever para você por volta desta data.": "People who usually write to you around this date.",
+  "em {n} ano diferente, desde {year}|em {n} anos diferentes, desde {year}": {
+    "one": "in {n} different year, since {year}",
+    "other": "in {n} different years, since {year}"
+  },
+  "já se falaram este ano": "already in touch this year",
+  "este ano, ainda não": "not yet this year",
+  "Quem marcou cada época": "Who marked each era",
+  "As pessoas mais presentes de cada fase da sua vida, da mais antiga à mais recente.": "The people most present in each phase of your life, from the earliest to the latest.",
+  "{n} ano em 1º lugar|{n} anos em 1º lugar": {
+    "one": "{n} year in 1st place",
+    "other": "{n} years in 1st place"
+  },
+  "{name}: dias com contato por ano, de {from} a {to}": "{name}: days with contact per year, from {from} to {to}",
+  "{n} dia com contato|{n} dias com contato": {
+    "one": "{n} day with contact",
+    "other": "{n} days with contact"
+  },
+  "a pessoa mais presente do ano": "the most present person that year",
+  "altura: dias com contato no ano": "height: days with contact that year",
+  "1º lugar no ano": "1st place that year",
+  "2º ou 3º lugar": "2nd or 3rd place",
+  "outros anos com contato": "other years with contact",
+  "Você conversou com {n} pessoa em {days} dos {total} dias do ano.|Você conversou com {n} pessoas em {days} dos {total} dias do ano.": {
+    "one": "You talked with {n} person on {days} of the year's {total} days.",
+    "other": "You talked with {n} people on {days} of the year's {total} days."
+  },
+  "Até agora, você conversou com {n} pessoa. Dias com contato: {days}.|Até agora, você conversou com {n} pessoas. Dias com contato: {days}.": {
+    "one": "So far, you have talked with {n} person. Days with contact: {days}.",
+    "other": "So far, you have talked with {n} people. Days with contact: {days}."
+  },
+  "Nenhuma conversa em {year}.": "No conversations in {year}.",
+  "Nenhuma conversa nesta data em anos anteriores.": "No conversations on this date in earlier years.",
+  "Ainda não há conversas para contar.": "No conversations to tell yet.",
+  "Importe suas fontes e volte aqui.": "Import your sources and come back.",
+  "Dias com contato": "Days with contact",
+  "{n} a mais que em {year}|{n} a mais que em {year}": {
+    "one": "{n} more than in {year}",
+    "other": "{n} more than in {year}"
+  },
+  "{n} a menos que em {year}|{n} a menos que em {year}": {
+    "one": "{n} fewer than in {year}",
+    "other": "{n} fewer than in {year}"
+  },
+  "igual a {year}": "same as {year}",
+  "de {n} dia|de {n} dias": {
+    "one": "of {n} day",
+    "other": "of {n} days"
+  },
+  "Mensagens por canal": "Messages by channel",
+  "As pessoas de {year}": "The people of {year}",
+  "Com quem você mais conversou, pelos dias de contato.": "Who you talked with the most, by days of contact.",
+  "{n} dia|{n} dias": {
+    "one": "{n} day",
+    "other": "{n} days"
+  },
+  "posição {n}": "place {n}",
+  "primeiro ano": "first year",
+  "de volta": "back",
+  "subiu {n} posição|subiu {n} posições": {
+    "one": "up {n} place",
+    "other": "up {n} places"
+  },
+  "desceu {n} posição|desceu {n} posições": {
+    "one": "down {n} place",
+    "other": "down {n} places"
+  },
+  "subiu": "moved up",
+  "mesma posição": "same place",
+  "Chegaram em {year}": "Arrived in {year}",
+  "Pessoas com quem você falou pela primeira vez neste ano.": "People you first talked with this year.",
+  "desde {date}": "since {date}",
+  "{n} ano de contato|{n} anos de contato": {
+    "one": "{n} year in touch",
+    "other": "{n} years in touch"
+  },
+  "Reencontros": "Reunions",
+  "De volta depois de dois anos ou mais de silêncio.": "Back after two or more years of silence.",
+  "voltou em {date}": "came back on {date}",
+  "Fizeram falta": "Missed",
+  "Presentes nos três anos anteriores, sem nenhum contato em {year}.": "Present in the three years before, with no contact in {year}.",
+  "Presentes nos três anos anteriores, ainda sem contato em {year}.": "Present in the three years before, with no contact yet in {year}.",
+  "{n} dia de contato antes|{n} dias de contato antes": {
+    "one": "{n} day of contact before",
+    "other": "{n} days of contact before"
+  },
+  "voltou em {year}": "came back in {year}",
+  "sem contato desde {date}": "no contact since {date}",
+  "Ver sugestões para reconectar": "See suggestions to reconnect",
+  "O ano, dia a dia": "The year, day by day",
+  "Cada quadrado é um dia; quanto mais forte, mais pessoas.": "Each square is a day; the stronger, the more people.",
+  "Pessoas em contato em cada dia de {year}": "People in contact on each day of {year}",
+  "pessoas por dia": "people per day",
+  "O dia mais cheio foi {date}: {n} pessoa.|O dia mais cheio foi {date}: {n} pessoas.": {
+    "one": "The busiest day was {date}: {n} person.",
+    "other": "The busiest day was {date}: {n} people."
+  },
+  "A sequência mais longa: {n} dia seguido com {name}, de {from} a {to}.|A sequência mais longa: {n} dias seguidos com {name}, de {from} a {to}.": {
+    "one": "The longest streak: {n} day in a row with {name}, from {from} to {to}.",
+    "other": "The longest streak: {n} days in a row with {name}, from {from} to {to}."
+  },
+  "Como a Retrospectiva conta": "How Rewind counts",
+  "Só entram pessoas com quem houve conversa nos dois sentidos. Empresas, listas e grupos ficam de fora.": "Only people you had two-way conversations with are counted. Companies, mailing lists and group chats are left out.",
+  "Os anos seguem o horário universal (UTC), como no dossiê e em Mensagens. “Neste dia” usa o fuso deste aparelho.": "Years follow universal time (UTC), as in the profile and in Messages. “On this day” uses this device's time zone.",
+  "Quem você deixou de fora (não contatar, bloqueados, ex-parceiros) conta nos números, mas não aparece pelo nome. Isso muda em Preferências.": "People you left out (do not contact, blocked, former partners) count in the numbers but are not shown by name. You can change this in Preferences.",
+  "Quem você deixou de fora aparece na história de cada ano, mas nunca nas sugestões. Isso muda em Preferências.": "People you left out appear in each year's story, but never in suggestions. You can change this in Preferences.",
+  "Abrir a Retrospectiva": "Open Rewind"
+}

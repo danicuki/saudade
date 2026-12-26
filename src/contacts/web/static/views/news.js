@@ -5,12 +5,14 @@
 // `last_seen` never advances on open or reload; it advances only when leaving this screen or
 // clicking "Marcar tudo como visto".
 import {
-  $, api, CHANNEL_LABEL, channelIcon, date, hashQuery, html, icon, mount, N_, num, roleChip, setHashQuery, t, tn, toast,
+  $, api, CHANNEL_LABEL, channelIcon, date, hashQuery, html, icon, link, mount, N_, num, roleChip, setHashQuery, t, tn, toast,
 } from "../lib.js";
 import { sourceName } from "./home.js";
 import { avatar } from "./people.js";
+import { talkHref, todayQuery } from "./rewind.js";
 
 const PAGE_LIMIT = 50;
+const TODAY_ROWS = 3;   // years on the quiet "on this day" card
 const PERIODS = [
   ["visita", N_("Desde a última visita")],
   ["7d", N_("7 dias")],
@@ -125,6 +127,32 @@ function groupsDisclosureHtml(state, busyMore) {
   </details>`;
 }
 
+/** The quiet card at the end of the page: today's date in the oldest years of the archive, one
+ *  person each, and the way into Rewind. Names only: no message text here. */
+function todayCardHtml(today) {
+  const years = (today?.years || []).filter((g) => g.people?.length);
+  if (!years.length) return "";
+  return html`<section class="card quiet-card" id="news-today">
+    <div class="card-head">
+      <div>
+        <h2>${t("Neste dia")}</h2>
+        <p class="card-sub">${tn(today.total_years, "Você falou com alguém nesta data em {n} ano do seu arquivo.", "Você falou com alguém nesta data em {n} anos do seu arquivo.")}</p>
+      </div>
+    </div>
+    <div class="news-today-list">
+      ${years.slice(0, TODAY_ROWS).map((g) => {
+        const p = g.people[0];
+        return html`<a class="news-today-row" data-news-today="${g.year}" href="${talkHref(p, g.year)}">
+          ${avatar(p.name, p.main_role, "", p)}
+          <span class="news-today-name">${p.name || p.hint || t("(sem nome)")}</span>
+          <span class="news-today-when muted small num">${tn(g.years_ago, "há {n} ano", "há {n} anos")}</span>
+        </a>`;
+      })}
+    </div>
+    <a class="news-today-open" href="${link("/rewind")}">${t("Abrir a Retrospectiva")}</a>
+  </section>`;
+}
+
 function pageHtml(state, busyMore) {
   const d = state.data;
   const isEmpty = !state.peopleTotal && !state.convTotal && !state.groupsTotal;
@@ -183,6 +211,7 @@ function pageHtml(state, busyMore) {
     ${isEmpty
       ? html`<p class="news-empty muted" id="news-empty">${t("Nada novo desde {date}.", { date: d.since_day ? date(d.since_day) : "–" })}</p>`
       : html`${peopleCard}${convCard}`}
+    ${todayCardHtml(state.today)}
   </div>`;
 }
 
@@ -207,6 +236,7 @@ export async function render(el) {
     groupItems: [],
     groupsHasMore: false,
     groupsOpen: false,
+    today: null,   // "on this day" (Rewind), once it arrives
   };
 
   function draw() {
@@ -348,6 +378,14 @@ export async function render(el) {
   window.addEventListener("hashchange", onHashChange);
 
   await loadPeriod(state.period);
+
+  // "On this day" comes after the page and never holds it back; without it the page is whole.
+  api.get("/api/rewind/today", todayQuery()).then((res) => {
+    if (!alive || !res?.years?.length) return;
+    state.today = res;
+    // Added at the end, in place: nothing already on screen is drawn again.
+    if (!$("#news-today", el)) $(".news-page", el)?.insertAdjacentHTML("beforeend", String(todayCardHtml(res)));
+  }).catch(() => {});
 
   return () => {
     alive = false;

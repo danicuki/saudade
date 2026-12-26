@@ -111,7 +111,7 @@ export function renderMsg(m) {
 
 // ---------------------------------------------------------------- formats
 
-let nf, compactNf, pctNf, dateNf, monthNf, listNf, names, decimal;
+let nf, compactNf, pctNf, dateNf, monthNf, dayMonthNf, monthShortNf, listNf, names, decimal;
 
 function buildFormats() {
   nf = new Intl.NumberFormat(tag);
@@ -119,6 +119,8 @@ function buildFormats() {
   pctNf = new Intl.NumberFormat(tag, { style: "percent", maximumFractionDigits: 0 });
   dateNf = new Intl.DateTimeFormat(tag, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   monthNf = new Intl.DateTimeFormat(tag, { month: "short", year: "numeric", timeZone: "UTC" });
+  dayMonthNf = new Intl.DateTimeFormat(tag, { day: "numeric", month: "long", timeZone: "UTC" });
+  monthShortNf = new Intl.DateTimeFormat(tag, { month: "short", timeZone: "UTC" });
   decimal = new Intl.NumberFormat(tag).formatToParts(1.5).find((p) => p.type === "decimal")?.value || ".";
   try { names = new Intl.DisplayNames([tag], { type: "language" }); } catch { names = null; }
 }
@@ -153,6 +155,19 @@ export function monthYear(iso) {
   if (!m) return y;
   return lang === "pt" ? `${MONTHS_PT[Number(m) - 1]} ${y}` : monthNf.format(utc(y, m, 1));
 }
+
+// A day without its year is read in a leap year, so 29 February is a date too.
+const LEAP_YEAR = 2000;
+
+/** A day without its year: "03-09" (or a whole ISO day) as "9 de março" (pt), "March 9" (en). */
+export function dayMonth(iso) {
+  if (!iso) return "–";
+  const [m, d] = String(iso).slice(0, 10).split("-").slice(-2);
+  return dayMonthNf.format(utc(LEAP_YEAR, m, d));
+}
+
+/** A month by its number, 1 to 12: "mar" (pt), "Mar" (en). */
+export const monthShort = (m) => (lang === "pt" ? MONTHS_PT[Number(m) - 1] : monthShortNf.format(utc(LEAP_YEAR, m, 1)));
 
 /** "há 3 anos", "há 2 meses", "esta semana" — from an ISO day. */
 export function ago(iso) {

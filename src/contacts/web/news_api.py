@@ -26,11 +26,12 @@ screen or clicks "Marcar tudo como visto".
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from collections import defaultdict
 
-from .. import closeness, db, interactions, kinds
+from .. import db, interactions, kinds
 from ..i18n import t
 from . import actions, data
 from .server import route
@@ -52,6 +53,7 @@ FUTURE_TOLERANCE = 60
 _ALLOWED_GET_PARAMS = frozenset({"period", "limit", "people_offset", "conv_offset", "groups_offset"})
 _ALLOWED_POST_KEYS = frozenset({"at", "restore"})
 _UNSET = object()
+_INT_RE = re.compile(r"[+-]?[0-9]{1,18}")   # a whole number as `int` reads it; longer is out of every range
 
 
 # ---------------------------------------------------------------- validation
@@ -64,7 +66,7 @@ def _strict_int(raw, *, name: str, code: str, low: int, high: int) -> int:
         val = raw
     elif isinstance(raw, str):
         s = raw.strip()
-        if not s or (s[0] in "+-" and not s[1:].isdigit()) or (s[0] not in "+-" and not s.isdigit()):
+        if not _INT_RE.fullmatch(s):    # ASCII digits only: `str.isdigit` takes characters `int` refuses
             raise actions.BadRequest(name, code=code)
         val = int(s)
     else:
@@ -246,60 +248,6 @@ def _filter_real_people(con: sqlite3.Connection, have: set[str], pids: list[int]
         if pid not in card_or_chat and all(e in bad_emails for e in emails_by_pid[pid]):
             keep.discard(pid)
     return keep
-
-
-def _person_meta(con: sqlite3.Connection, have: set[str], pids: list[int]) -> dict[int, dict]:
-    """Batch-fetch display fields (roles, temperature circle, photo, DNC, hint) for `<= 100` rows."""
-    if not pids:
-        return {}
-    pids_json = data._ids(pids)
-    has_closeness = "closeness" in have
-    c_join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else (
-        "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak) c ON 0"
-    )
-    base_rows = con.execute(
-        f"SELECT p.id, p.uid, p.name, c.today, c.peak"
-        f" FROM json_each(?) j JOIN people p ON p.id = j.value {c_join}",
-        (pids_json,),
-    ).fetchall()
-
-    hints: dict[int, str] = {}
-    if {"person_identities", "identities"} <= have:
-        nameless = [pid for pid, _, name, *_ in base_rows if not name]
-        if nameless:
-            for pid, val in con.execute(
-                "SELECT pi.person_id, i.value FROM json_each(?) j"
-                " JOIN person_identities pi ON pi.person_id = j.value"
-                " JOIN identities i ON i.id = pi.identity_id"
-                " ORDER BY pi.person_id, i.kind != 'email', i.id",
-                (data._ids(nameless),),
-            ):
-                hints.setdefault(pid, val or "")
-
-    roles_map = data.roles_by_person(con, pids)
-    owner_dnc, shut_map = data.kept_out_details(con, pids)
-    with_photo = data.photos_of(con, pids)
-
-    out: dict[int, dict] = {}
-    for pid, uid, name, today, peak in base_rows:
-        roles = roles_map.get(pid, [])
-        reason = shut_map.get(pid)
-        out[pid] = {
-            "uid": uid,
-            "name": name or "",
-            "hint": "" if name else hints.get(pid, ""),
-            "today": today,
-            "peak": peak,
-            "circle": closeness.circle(today, peak),
-            "roles": roles,
-            "main_role": data.main_role(roles),
-            "dnc": pid in owner_dnc or reason is not None,
-            "dnc_owner": pid in owner_dnc,
-            "shut": reason is not None,
-            "shut_reason": reason,
-            "has_photo": pid in with_photo,
-        }
-    return out
 
 
 def _rank_score(today: float | None, peak: float | None) -> float:
@@ -773,7 +721,7 @@ def get_news(
 
     # --- 3. Assemble display items for the two paginated slices + groups ---
     needed_pids = sorted(set(page_conv_pids) | set(page_new_pids))
-    meta_by_pid = _person_meta(con, have, needed_pids)
+    meta_by_pid = data.person_meta(con, have, needed_pids)
 
     new_items = []
     for pid in page_new_pids:
