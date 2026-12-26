@@ -123,5 +123,38 @@
   },
   "({added}, {kept})": "({added}, {kept})",
   "E-mails de quem faz parte (opcional)": "Email addresses of people in it (optional)",
-  "Com e-mails (por exemplo, os assinantes exportados da sua newsletter), quem tiver algum deles já entra na lista. Depois, em Pessoas, dá para ver quem está fora dela.": "With email addresses (for example, your newsletter's exported subscribers), anyone who has one of them joins the list right away. Then, on People, you can see who is not in it."
+  "Com e-mails (por exemplo, os assinantes exportados da sua newsletter), quem tiver algum deles já entra na lista. Depois, em Pessoas, dá para ver quem está fora dela.": "With email addresses (for example, your newsletter's exported subscribers), anyone who has one of them joins the list right away. Then, on People, you can see who is not in it.",
+  "{n} sem pessoa": "{n} without a person",
+  "nome parecido com o endereço": "name similar to the address",
+  "Vincular": "Link",
+  "Buscar pessoa": "Find person",
+  "Não é ninguém da sua base: tira da fila, sem apagar o e-mail da lista": "Nobody in your archive: takes it out of the queue, without deleting the email from the list",
+  "Deixar de lado": "Set aside",
+  "Este e-mail é seu.": "This email is yours.",
+  "Este e-mail já está numa ficha que não é de uma pessoa:": "This email is already on an entry that is not a person:",
+  "Buscar a pessoa pelo nome, e-mail ou telefone": "Find the person by name, email or phone",
+  "Buscar a pessoa de {email}": "Find the person of {email}",
+  "Ninguém encontrado com esse texto.": "Nobody found with that text.",
+  "Trazer de volta": "Bring back",
+  "E-mails deixados de lado": "Emails set aside",
+  "Continuam na lista importada, fora da fila. Traga de volta quem você quiser vincular.": "They stay in the imported list, out of the queue. Bring back the ones you want to link.",
+  "Voltar para os e-mails sem pessoa": "Back to the emails without a person",
+  "E-mails sem pessoa": "Emails without a person",
+  "Vieram na importação, mas ninguém na sua base tem esses endereços. Ache de quem é cada um e vincule: o e-mail passa a ser da pessoa e ela entra na lista.": "They came in the import, but nobody in your archive has these addresses. Find whose each one is and link it: the email becomes that person's and they join the list.",
+  "Nenhum e-mail esperando: todos têm pessoa ou foram deixados de lado.": "No email waiting: every one has a person or was set aside.",
+  "Mostrar mais ({n} restante)|Mostrar mais ({n} restantes)": {
+    "one": "Show more ({n} left)",
+    "other": "Show more ({n} left)"
+  },
+  "{n} deixado de lado|{n} deixados de lado": {
+    "one": "{n} set aside",
+    "other": "{n} set aside"
+  },
+  "{email} agora é de {name}, que está na lista.": "{email} is now {name}'s, who is on the list.",
+  "{email} agora é de {name}.": "{email} is now {name}'s.",
+  "{email} deixado de lado.": "{email} set aside.",
+  "Ver os e-mails sem pessoa": "See the emails without a person",
+  "Este e-mail não está na lista.": "This email is not on the list.",
+  "mesmo nome": "same name",
+  "outro e-mail com o mesmo começo": "another email that starts the same way"
 }

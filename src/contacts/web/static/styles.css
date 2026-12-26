@@ -1468,6 +1468,24 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 .evidence .ev-text { display: block; font-size: 13px; line-height: 1.45; color: var(--text-2); overflow-wrap: anywhere; }
 .evidence mark { background: var(--warn-bg); color: var(--text); padding: 0 2px; border-radius: 3px; }
 @media (max-width: 720px) { .evidence { margin-left: 0; } }
+/* Imported addresses nobody has: one row each, with the people it may belong to. */
+.unmatched > li { display: block; padding: 10px 0; }
+.unmatched > li.current { background: var(--accent-weak); margin: 0 -10px; padding: 10px; border-radius: var(--radius-sm); border-top-color: transparent; }
+.unmatched > li.current + li { border-top-color: transparent; }
+.um-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
+.um-who { display: flex; flex-direction: column; min-width: 0; flex: 1 1 220px; }
+.um-address { font-weight: 600; overflow-wrap: anywhere; }
+.um-hint { color: var(--text-2); font-size: 12.5px; }
+.um-head .acts { display: flex; gap: 6px; flex-shrink: 0; }
+.um-note { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+.um-people { list-style: none; margin: 6px 0 0; padding: 0; }
+.um-people li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; border: 0; }
+.um-people .person-cell { min-width: 0; flex: 1; }
+.um-people .who { display: flex; flex-direction: column; min-width: 0; }
+.um-people .why { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.um-row .search { display: block; max-width: none; margin-top: 8px; }
+.um-none { margin: 6px 0 0; }
+.um-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 10px 0 0; }
 
 /* ---------------------------------------------------------------- entry links on Profile & Sources */
 

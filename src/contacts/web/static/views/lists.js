@@ -1,7 +1,9 @@
 // Your lists (#/lists, #/lists/<id>): groups the owner gathers himself ("fizeram Vipassana"),
 // kept as his word. The index makes a list; one list shows who may belong, closest first, to
 // answer one at a time (S yes, N no, → skip), the people already in it, and someone added by
-// name. What is decided leaves the screen at once, with "Desfazer".
+// name. What is decided leaves the screen at once, with "Desfazer". Imported addresses nobody
+// has wait in their own card: each with the people it may belong to and a search, to link it
+// to its person (the address becomes theirs, so they are in the list) or set it aside.
 import {
   $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, mount, num, pageTitle, score, t, timestamp, tn, toast,
 } from "../lib.js";
@@ -9,6 +11,9 @@ import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../dr
 import { avatar } from "./people.js";
 
 const REFILL = 8;   // fewer suggestions than this on screen: ask for more
+const UNMATCHED = 10;      // addresses without a person shown at first
+const UNMATCHED_MORE = 20; // ... and how many more "Mostrar mais" brings
+const UNMATCHED_REFILL = 4;
 
 export async function render(el, [id], ctx) {
   if (id) return one(el, Number(id), ctx);
@@ -142,9 +147,62 @@ function memberRow(p) {
 }
 
 function listSubtitle(d) {
-  const people = tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista");
-  if (!d.n_addresses) return people;
-  return `${people} · ${tn(d.n_addresses, "{n} e-mail importado", "{n} e-mails importados")}`;
+  const parts = [tn(d.n, "{n} pessoa na lista", "{n} pessoas na lista")];
+  if (d.n_addresses) parts.push(tn(d.n_addresses, "{n} e-mail importado", "{n} e-mails importados"));
+  if (d.n_unmatched) parts.push(t("{n} sem pessoa", { n: num(d.n_unmatched) }));
+  return parts.join(" · ");
+}
+
+// ---------------------------------------------------------------- addresses without a person
+
+const CANDIDATE_WHY = {
+  file: () => t("mesmo nome"),
+  name: () => t("nome parecido com o endereço"),
+  address: () => t("outro e-mail com o mesmo começo"),
+};
+
+/** One person an address may belong to (a candidate or a search result), with "Vincular". */
+function pickRow(address, p, said) {
+  const parts = [said, p.email || "", p.today != null ? t("hoje {score}", { score: score(p.today) }) : ""].filter(Boolean);
+  return html`<li>
+    <span class="person-cell">${avatar(p.name || p.hint, p.main_role, "", p)}<span class="who">
+      <a class="name" href="#/p/${p.uid}">${p.name || p.hint || html`<span class="muted">${t("(sem nome)")}</span>`}</a>
+      <span class="why">${parts.join(" · ")}</span></span></span>
+    <button class="btn sm" type="button" data-um-link="${p.uid}" data-address="${address}">${icon("link")}${t("Vincular")}</button>
+  </li>`;
+}
+
+function unmatchedRow(item, look) {
+  const open = look && !item.holder;
+  return html`<li class="um-row ${open ? "current" : ""}" data-address="${item.address}">
+    <div class="um-head">
+      <span class="um-who"><b class="um-address">${item.written}</b>
+        ${item.hint ? html`<span class="um-hint">${item.hint}</span>` : ""}</span>
+      <span class="acts">
+        ${!open && !item.holder ? html`<button class="btn sm" type="button" data-um-open="${item.address}">${icon("search")}${t("Buscar pessoa")}</button>` : ""}
+        <button class="btn ghost sm" type="button" data-um-aside="${item.address}"
+          title="${t("Não é ninguém da sua base: tira da fila, sem apagar o e-mail da lista")}">${icon("x")}${t("Deixar de lado")}</button>
+      </span>
+    </div>
+    ${item.holder ? html`<p class="um-note">${item.holder.me ? t("Este e-mail é seu.")
+      : html`${t("Este e-mail já está numa ficha que não é de uma pessoa:")} <a href="#/p/${item.holder.uid}">${item.holder.name || t("(sem nome)")}</a>`}</p>` : ""}
+    ${item.candidates.length ? html`<ul class="um-people">${item.candidates.map((c) => pickRow(item.address, c, CANDIDATE_WHY[c.why]?.() || ""))}</ul>` : ""}
+    ${open ? html`<label class="search">${icon("search")}<input type="search" data-um-q="${item.address}" value="${look.q}"
+        placeholder="${t("Buscar a pessoa pelo nome, e-mail ou telefone")}" autocomplete="off"
+        aria-label="${t("Buscar a pessoa de {email}", { email: item.written })}"></label>
+      ${look.found.length ? html`<ul class="um-people um-found">${look.found.map((r) => pickRow(item.address, r, ""))}</ul>`
+        : look.q.trim() && !look.busy ? html`<p class="muted small um-none">${t("Ninguém encontrado com esse texto.")}</p>` : ""}` : ""}
+  </li>`;
+}
+
+function asideRow(item) {
+  return html`<li class="um-row" data-address="${item.address}">
+    <div class="um-head">
+      <span class="um-who"><b class="um-address">${item.written}</b>
+        ${item.hint ? html`<span class="um-hint">${item.hint}</span>` : ""}</span>
+      <span class="acts"><button class="btn sm" type="button" data-um-back="${item.address}">${icon("undo")}${t("Trazer de volta")}</button></span>
+    </div>
+  </li>`;
 }
 
 function importSummaryText(r) {
@@ -185,6 +243,11 @@ async function one(el, id, ctx) {
   let importFileName = "";
   let importResult = null;
   let loadingSuggestions = true;
+  let u = { total: d.n_unmatched || 0, aside: d.n_aside || 0, items: [] };   // addresses without a person
+  let uLoading = true;
+  let uLimit = UNMATCHED;
+  let uAside = false;                                // showing the ones set aside
+  const look = { address: null, q: "", found: [], busy: false };   // the row being searched
   const inFlight = new Set();   // answered, not yet saved: a refill must not bring them back
   const opened = new Map();     // uid -> the messages behind that suggestion, shown under it
   let found = [];   // people found by name, to add
@@ -223,7 +286,8 @@ async function one(el, id, ctx) {
               <button class="btn sm" type="button" id="list-import-cancel">${t("Fechar")}</button>
             </span>
           </div>
-          ${importResult ? html`<p class="import-result" id="import-result" role="status">${importSummaryText(importResult)}</p>` : ""}
+          ${importResult ? html`<p class="import-result" id="import-result" role="status">${importSummaryText(importResult)}
+            ${importResult.unmatched && d.n_unmatched ? html` <button type="button" class="link-btn" id="import-see-unmatched">${t("Ver os e-mails sem pessoa")}</button>` : ""}</p>` : ""}
         </form>
       </section>` : ""}
       ${editing ? html`<section class="card"><form id="list-form" class="list-form">
@@ -232,13 +296,137 @@ async function one(el, id, ctx) {
           placeholder="${t("Ex.: vipassana, dhamma, goenka")}" autocomplete="off"></label>
         <span class="row"><button class="btn primary sm" type="submit">${t("Salvar")}</button>
           <button class="btn sm" type="button" id="list-edit-cancel">${t("Cancelar")}</button></span></form></section>` : ""}
+      <section class="card" id="unmatched-card" hidden></section>
       <div class="grid cols-main">
         <section class="card" id="suggest-card"></section>
         <section class="card" id="members-card"></section>
       </div>
     </div>`);
+    drawUnmatched();
     drawSuggestions();
     drawMembers();
+  }
+
+  // The addresses nobody has. One row at a time is open for a search; `focus` puts the
+  // cursor back in it after a redraw (never on the first one: the page did not ask).
+  function drawUnmatched(focus = false) {
+    const box = $("#unmatched-card", el);
+    if (!box) return;
+    box.hidden = !(u.total || u.aside);
+    if (box.hidden) { mount(box, html``); return; }
+    if (!uAside && !u.items.some((x) => x.address === look.address && !x.holder)) openRow(u.items.find((x) => !x.holder)?.address || null);
+    const more = u.total - u.items.length;
+    mount(box, uAside ? html`<div class="card-head"><h2>${t("E-mails deixados de lado")}</h2>
+        <span class="hint">${num(u.aside)}</span></div>
+      <p class="tag-note">${t("Continuam na lista importada, fora da fila. Traga de volta quem você quiser vincular.")}
+        <button type="button" class="link-btn" id="um-aside-toggle">${t("Voltar para os e-mails sem pessoa")}</button></p>
+      <ul class="list-plain unmatched">${u.items.map(asideRow)}</ul>`
+      : html`<div class="card-head"><h2>${t("E-mails sem pessoa")}</h2>
+        <span class="hint">${uLoading && !u.items.length ? t("procurando…") : num(u.total)}</span></div>
+      <p class="tag-note">${t("Vieram na importação, mas ninguém na sua base tem esses endereços. Ache de quem é cada um e vincule: o e-mail passa a ser da pessoa e ela entra na lista.")}</p>
+      ${u.items.length ? html`<ul class="list-plain unmatched">${u.items.map((x) => unmatchedRow(x, x.address === look.address ? look : null))}</ul>`
+        : uLoading ? "" : html`<p class="muted small">${t("Nenhum e-mail esperando: todos têm pessoa ou foram deixados de lado.")}</p>`}
+      ${more > 0 || u.aside ? html`<p class="um-foot">
+        ${more > 0 ? html`<button type="button" class="btn sm" id="um-more">${tn(more, "Mostrar mais ({n} restante)", "Mostrar mais ({n} restantes)")}</button>` : ""}
+        ${u.aside ? html`<button type="button" class="link-btn" id="um-aside-toggle">${tn(u.aside, "{n} deixado de lado", "{n} deixados de lado")}</button>` : ""}</p>` : ""}`);
+    if (focus) {
+      const input = $("[data-um-q]", box);
+      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    }
+  }
+
+  // Opens one row for a search. A name that came with the address and found nobody by
+  // itself starts the search (a first name alone, say).
+  function openRow(address) {
+    const item = u.items.find((x) => x.address === address);
+    Object.assign(look, { address, q: "", found: [], busy: false });
+    if (item && item.hint && !item.candidates.length) { look.q = item.hint; searchPerson(address, look.q); }
+  }
+
+  async function searchPerson(address, q) {
+    if (!q.trim()) { look.found = []; look.busy = false; return; }
+    look.busy = true;
+    let rows = [];
+    try { rows = (await api.get("/api/people", { q, size: 6 })).rows; } catch (err) { toast(err.message, "bad"); }
+    if (look.address !== address || look.q !== q) return;   // another row, or more typing since
+    const offered = new Set((u.items.find((x) => x.address === address)?.candidates || []).map((c) => c.uid));
+    look.found = rows.filter((r) => !offered.has(r.uid));
+    look.busy = false;
+    if (el.isConnected) drawUnmatched(document.activeElement?.matches?.("[data-um-q]"));
+  }
+  const searchSoon = debounce((address, q) => searchPerson(address, q), 220);
+
+  async function loadUnmatched(focus = false) {
+    uLoading = true;
+    try {
+      u = await api.get(`/api/lists/${id}/unmatched`, uAside ? { aside: 1, limit: 100 } : { limit: uLimit });
+      if (uAside && !u.aside) { uAside = false; return loadUnmatched(focus); }
+    } catch (err) { toast(err.message, "bad"); }
+    uLoading = false;
+    if (el.isConnected) drawUnmatched(focus);
+  }
+
+  function counts(r) {
+    for (const key of ["n", "n_addresses", "n_matched", "n_unmatched", "n_aside"]) if (r[key] != null) d[key] = r[key];
+    const count = $("#list-count", el);
+    if (count) count.textContent = listSubtitle(d);
+  }
+
+  // The row answered leaves at once and the next one opens; the queue refills as it empties.
+  function leave(address) {
+    u.items = u.items.filter((x) => x.address !== address);
+    drawUnmatched(true);
+    if (u.items.length < UNMATCHED_REFILL && u.total > u.items.length) loadUnmatched(true);
+  }
+
+  async function linkAddress(address, uid) {
+    const item = u.items.find((x) => x.address === address);
+    try {
+      const r = await api.post(`/api/lists/${id}/link`, { address, uid });
+      counts(r);
+      u.total = r.n_unmatched;
+      u.aside = r.n_aside;
+      s.items = s.items.filter((x) => x.uid !== r.uid);
+      leave(address);
+      drawSuggestions();
+      reloadList();
+      const said = { email: r.email, name: r.name || t("Pessoa") };
+      toast(r.in_list ? t("{email} agora é de {name}, que está na lista.", said) : t("{email} agora é de {name}.", said), "", {
+        label: t("Desfazer"),
+        run: async () => {
+          try {
+            await api.post(`/api/person/${r.uid}/remove-email`, { email: r.email });
+            await Promise.all([reloadList(), loadSuggestions(), loadUnmatched()]);
+            toast(t("Desfeito."));
+          } catch (err) { toast(err.message, "bad"); }
+        },
+      });
+    } catch (err) {
+      toast(err.message, "bad");
+      if (!item) loadUnmatched();
+    }
+  }
+
+  async function setAside(address, aside) {
+    const item = u.items.find((x) => x.address === address);
+    try {
+      const r = await api.post(`/api/lists/${id}/aside`, { address, aside });
+      counts(r);
+      u.total = r.n_unmatched;
+      u.aside = r.n_aside;
+      if (uAside && !u.aside) { uAside = false; await loadUnmatched(); } else leave(address);
+      if (!aside) return;
+      toast(t("{email} deixado de lado.", { email: item?.written || address }), "", {
+        label: t("Desfazer"),
+        run: async () => {
+          try {
+            counts(await api.post(`/api/lists/${id}/aside`, { address, aside: false }));
+            await loadUnmatched();
+            toast(t("Desfeito."));
+          } catch (err) { toast(err.message, "bad"); }
+        },
+      });
+    } catch (err) { toast(err.message, "bad"); }
   }
 
   function drawSuggestions() {
@@ -366,6 +554,7 @@ async function one(el, id, ctx) {
 
   draw();
   loadSuggestions();
+  if (u.total || u.aside) loadUnmatched(); else uLoading = false;
 
   const unbindDrawer = bindDrawer({
     path: `/lists/${id}`,
@@ -378,6 +567,10 @@ async function one(el, id, ctx) {
   el.addEventListener("input", (e) => {
     if (e.target.id === "add-q") search(e.target.value);
     else if (e.target.id === "import-text") importDraft = e.target.value;
+    else if (e.target.dataset.umQ) {
+      look.q = e.target.value;
+      if (!look.q.trim()) { look.found = []; look.busy = false; drawUnmatched(true); } else { look.busy = true; searchSoon(look.address, look.q); }
+    }
   });
   el.addEventListener("change", (e) => {
     if (e.target.id !== "import-file") return;
@@ -404,6 +597,20 @@ async function one(el, id, ctx) {
         b.classList.toggle("on", on);
         b.setAttribute("aria-pressed", String(on));
       });
+      return;
+    }
+    const umLink = e.target.closest("[data-um-link]");
+    if (umLink) { umLink.disabled = true; return linkAddress(umLink.dataset.address, umLink.dataset.umLink); }
+    const umOpen = e.target.closest("[data-um-open]");
+    if (umOpen) { openRow(umOpen.dataset.umOpen); drawUnmatched(true); return; }
+    const umAside = e.target.closest("[data-um-aside]");
+    if (umAside) { umAside.disabled = true; return setAside(umAside.dataset.umAside, true); }
+    const umBack = e.target.closest("[data-um-back]");
+    if (umBack) { umBack.disabled = true; return setAside(umBack.dataset.umBack, false); }
+    if (e.target.closest("#um-more")) { uLimit = Math.min(100, uLimit + UNMATCHED_MORE); return loadUnmatched(); }
+    if (e.target.closest("#um-aside-toggle")) { uAside = !uAside; u.items = []; drawUnmatched(); return loadUnmatched(); }
+    if (e.target.closest("#import-see-unmatched")) {
+      $("#unmatched-card", el)?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     const evBtn = e.target.closest("[data-evidence]");
@@ -480,12 +687,11 @@ async function one(el, id, ctx) {
           importDraft = "";
           importFileName = "";
         }
-        d.n = r.n;
-        d.n_addresses = r.n_addresses;
-        d.n_matched = r.n_matched;
+        counts(r);
         importBusy = false;
+        uAside = false;
         draw();
-        await Promise.all([reloadList(), loadSuggestions()]);
+        await Promise.all([reloadList(), loadSuggestions(), loadUnmatched()]);
         if (el.isConnected) draw();
       } catch (err) {
         importBusy = false;

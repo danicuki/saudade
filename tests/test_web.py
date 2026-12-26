@@ -2074,6 +2074,60 @@ def test_list_address_import_and_people_list_out_api(base):
         call(base, f"/api/lists/{lid}/delete", {})
 
 
+def test_list_addresses_without_a_person_are_listed_linked_and_set_aside_api(base):
+    """The queue of imported addresses nobody has: listed with candidates (no person id), linked
+    to a person (the address becomes theirs and they are in the list; undone by removing it),
+    set aside and brought back; bad requests are 400 and unknown lists or people 404."""
+    from contacts import db
+
+    con = db.connect()
+    uid, name = con.execute(
+        "SELECT p.uid, p.name FROM people p WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name LIKE '% %'"
+        " ORDER BY p.id LIMIT 1").fetchone()
+    con.close()
+    lid = call(base, "/api/lists", {"name": "Sem pessoa API"})[2]["id"]
+    try:
+        text = f"Name,Email\n{name},Novo.Endereco@Assinantes.example\n,ninguem.aqui@assinantes.example\n"
+        counts = call(base, f"/api/lists/{lid}/addresses", {"text": text})[2]
+        assert counts["unmatched"] == 2 and counts["n_unmatched"] == 2 and counts["n_aside"] == 0
+        assert "assinantes.example" not in json.dumps(counts)
+        found = get(base, f"/api/lists/{lid}/unmatched")
+        assert found["total"] == 2 and found["aside"] == 0
+        assert [i["written"] for i in found["items"]] == ["ninguem.aqui@assinantes.example", "novo.endereco@assinantes.example"]
+        named = found["items"][1]
+        assert named["hint"] == name and uid in [c["uid"] for c in named["candidates"]]
+        assert all("pid" not in c and c["why"] == "file" and "main_role" in c for c in named["candidates"])
+        assert len(get(base, f"/api/lists/{lid}/unmatched?limit=1")["items"]) == 1
+        assert call(base, f"/api/lists/{lid}/unmatched?limit=muitos")[0] == 400
+        assert call(base, "/api/lists/999999/unmatched")[0] == 404
+
+        link = f"/api/lists/{lid}/link"
+        assert call(base, link, {"address": "novo.endereco@assinantes.example"})[0] == 400
+        assert call(base, link, {"address": "fora.da.lista@assinantes.example", "uid": uid})[0] == 400
+        assert call(base, link, {"address": "novo.endereco@assinantes.example", "uid": "pnaoexiste"})[0] == 404
+        assert call(base, "/api/lists/999999/link", {"address": "novo.endereco@assinantes.example", "uid": uid})[0] == 404
+        st, _, linked = call(base, link, {"address": "novo.endereco@assinantes.example", "uid": uid})
+        assert st == 200 and linked["email"] == "novo.endereco@assinantes.example" and linked["uid"] == uid
+        assert linked["name"] == name and linked["in_list"] is True and linked["n"] == 1 and linked["n_unmatched"] == 1
+        assert [r["uid"] for r in get(base, f"/api/lists/{lid}")["rows"]] == [uid]
+        assert call(base, link, {"address": "novo.endereco@assinantes.example", "uid": uid})[0] == 400   # already theirs
+        # "Desfazer": the address leaves the person and waits again.
+        assert call(base, f"/api/person/{uid}/remove-email", {"email": linked["email"]})[0] == 200
+        assert get(base, f"/api/lists/{lid}")["n"] == 0 and get(base, f"/api/lists/{lid}/unmatched")["total"] == 2
+
+        aside = f"/api/lists/{lid}/aside"
+        assert call(base, aside, {"address": "ninguem.aqui@assinantes.example"})[0] == 400
+        assert call(base, aside, {"address": "fora.da.lista@assinantes.example", "aside": True})[0] == 400
+        assert call(base, "/api/lists/999999/aside", {"address": "ninguem.aqui@assinantes.example", "aside": True})[0] == 404
+        st, _, put = call(base, aside, {"address": "ninguem.aqui@assinantes.example", "aside": True})
+        assert st == 200 and put["aside"] is True and put["before"] is False and put["n_unmatched"] == 1 and put["n_aside"] == 1
+        assert [i["written"] for i in get(base, f"/api/lists/{lid}/unmatched")["items"]] == ["novo.endereco@assinantes.example"]
+        assert [i["written"] for i in get(base, f"/api/lists/{lid}/unmatched?aside=1")["items"]] == ["ninguem.aqui@assinantes.example"]
+        assert call(base, aside, {"address": "ninguem.aqui@assinantes.example", "aside": False})[2]["n_unmatched"] == 2
+    finally:
+        call(base, f"/api/lists/{lid}/delete", {})
+
+
 def test_owner_add_and_remove_email_api(base):
     from contacts import db, deliverability
 

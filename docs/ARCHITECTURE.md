@@ -283,7 +283,7 @@ separately. `contacts people` and `contacts stats` print the same layers.
 | Relationship story (writer + checks) | `story.py` | `person_story` |
 | Email deliverability | `deliverability.py` | `email_status` |
 | Relationship circles | `circles.py` | `circles`, `circle_members` (+ user edits in `circle_overrides`) |
-| Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
+| Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first; imported addresses nobody has wait in a queue with name-based candidates, to be linked to a person or set aside) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
 | Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
 | Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
 | Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
@@ -821,7 +821,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `circle_overrides` | User-assigned circle names and hidden circles |
 | `owner_relations` | User-confirmed relations between people (by identity, including `nenhuma`) |
 | `owner_kind` | User-confirmed entity kind (`pessoa`, `organizacao`, `outro`) by identity |
-| `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported normalized email addresses |
+| `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
 
 ## Configuration
 
