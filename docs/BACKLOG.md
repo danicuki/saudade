@@ -101,6 +101,14 @@ wave 3.
   screen only links to the reconnect suggestions. Also touches `views/rewind.js`, so it does
   not run at the same time as the Rewind stream.
 
+### Lists stream (`lists.py`, `web/lists_api.py`, `views/lists.js`)
+
+- An imported address of someone who is not in the archive yet can become a new person from the
+  queue of addresses without a person (today it can only be linked to someone or set aside).
+- A long queue of addresses without a person: a text filter, and an option to show first the
+  addresses with a strong candidate.
+- Remove one imported address from a list (a typo in the file), without re-importing the list.
+
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
 - **A time zone of your own.** Days and years are cut at UTC when the stream is built; only

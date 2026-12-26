@@ -3,6 +3,9 @@ and the owner's word on who is in. Names and addresses: the owner's own page onl
 
 from __future__ import annotations
 
+import re
+
+from .. import kinds
 from ..i18n import t
 from . import actions, data
 from .server import _with_roles, route
@@ -12,7 +15,8 @@ ID = r"(?P<list_id>\d{1,9})"
 
 def _module():
     return actions.need(
-        "lists", "listing", "get", "create", "update", "delete", "set_member", "member_ids", "suggestions", "import_addresses"
+        "lists", "listing", "get", "create", "update", "delete", "set_member", "member_ids", "suggestions",
+        "import_addresses", "unmatched", "address_row", "set_aside",
     )
 
 
@@ -86,7 +90,8 @@ def post_list_member(con, query, body, list_id):
 @route("POST", rf"/api/lists/{ID}/addresses")
 def post_list_addresses(con, query, body, list_id):
     """Import email addresses from free text into a list: {"text", "mode"?: "add"|"replace"}
-    -> {"read", "new", "already_there", "people_matched", "unmatched", "n_addresses", "n_matched", "n"}."""
+    -> {"read", "new", "already_there", "people_matched", "unmatched", "n_addresses", "n_matched",
+    "n_unmatched", "n_aside", "n"}."""
     text = body.get("text")
     mode = body.get("mode", "add")
     if not isinstance(text, str):
@@ -98,6 +103,69 @@ def post_list_addresses(con, query, body, list_id):
     if found is None:
         raise actions.NotFound(list_id)
     return found
+
+
+@route("GET", rf"/api/lists/{ID}/unmatched")
+def get_list_unmatched(con, query, body, list_id):
+    """The imported addresses nobody here has (lists.unmatched), each with the people it may
+    belong to; ?aside=1 lists the ones set aside, ?limit= asks for more at a time."""
+    limit = query.get("limit", "")
+    if limit and not re.fullmatch(r"[0-9]{1,3}", limit):
+        raise actions.BadRequest(t("parâmetro inválido"), code="invalid_param")
+    mod = _module()
+    found = mod.unmatched(con, int(list_id), aside=query.get("aside") == "1", **({"limit": int(limit)} if limit else {}))
+    if found is None:
+        raise actions.NotFound(list_id)
+    for item in found["items"]:
+        _with_roles(con, item["candidates"])
+        item["linkable"] = actions.clean_email(item["written"]) is not None   # what add_email takes
+    return found
+
+
+def _counts(found: dict) -> dict:
+    return {key: found[key] for key in ("n", "n_addresses", "n_matched", "n_unmatched", "n_aside")}
+
+
+@route("POST", rf"/api/lists/{ID}/link")
+def post_list_link(con, query, body, list_id):
+    """One imported address is this person's: {"address", "uid"}. The address joins the person
+    (actions.add_email, as written in the imported text), so they are in the list from now on.
+    -> {"email", "uid", "name", "in_list", ...the list's counts}; "email" is what
+    /api/person/<uid>/remove-email takes to undo it."""
+    address, uid = body.get("address"), body.get("uid")
+    if not isinstance(address, str) or not isinstance(uid, str):
+        raise actions.BadRequest(t("parâmetro inválido"), code="invalid_link")
+    mod = _module()
+    if not mod.get(con, int(list_id)):
+        raise actions.NotFound(list_id)
+    row = mod.address_row(con, int(list_id), address)
+    if row is None:
+        raise actions.BadRequest(t("Este e-mail não está na lista."), code="address_not_in_list")
+    pid = data.person_id(con, uid)
+    if pid is None:
+        raise actions.NotFound(uid)
+    if not con.execute(f"SELECT 1 FROM people p WHERE p.id = ? AND (p.is_me = 1 OR {kinds.PERSON_ONLY})", (pid,)).fetchone():
+        raise actions.BadRequest(t("Só dá para vincular um e-mail a uma pessoa."), code="not_a_person")
+    added = actions.add_email(con, uid, row["written"])   # the owner's own entry is refused there
+    live, name = con.execute("SELECT uid, name FROM people WHERE id = ?", (pid,)).fetchone()
+    return {"email": added["email"], "uid": live, "name": name or "",
+            "in_list": pid in mod.member_ids(con, int(list_id)), **_counts(_one(con, list_id))}
+
+
+@route("POST", rf"/api/lists/{ID}/aside")
+def post_list_aside(con, query, body, list_id):
+    """An imported address is nobody kept here: {"address", "aside": true | false (bring it
+    back)} -> {"address", "aside", "before", ...the list's counts}."""
+    address, aside = body.get("address"), body.get("aside")
+    if not isinstance(address, str) or aside not in (True, False):
+        raise actions.BadRequest(t("parâmetro inválido"), code="invalid_aside")
+    mod = _module()
+    if not mod.get(con, int(list_id)):
+        raise actions.NotFound(list_id)
+    found = mod.set_aside(con, int(list_id), address, aside)
+    if found is None:
+        raise actions.BadRequest(t("Este e-mail não está na lista."), code="address_not_in_list")
+    return {**found, **_counts(_one(con, list_id))}
 
 
 @route("GET", rf"/api/lists/{ID}/suggestions")

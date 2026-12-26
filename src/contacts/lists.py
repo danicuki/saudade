@@ -12,14 +12,18 @@ kept as your word, with suggestions so a group you know by heart is quick to put
 - Suggestions come closest first (closeness today or at its peak, whichever is higher): a list
   of friends is made of the people you are close to, and the strangers of a big group, who
   share the subject but not your life, come last.
+- An imported address nobody here has waits in its own queue (unmatched): each comes with the
+  people whose name fits it, so you find who it belongs to and link it, or set it aside.
 
 Names and addresses: for the owner's eyes only (the local page); nothing here prints them.
 """
 
 from __future__ import annotations
 
+import csv
 import json
 import re
+import sqlite3
 import time
 from collections import defaultdict
 
@@ -45,18 +49,47 @@ CREATE TABLE IF NOT EXISTS owner_list_addresses (
     list_id INTEGER NOT NULL,
     address TEXT NOT NULL,       -- normalized email address (normalize_address)
     created_at INTEGER NOT NULL,
+    raw TEXT,                    -- the address as it was written (written_address), when known
+    hint TEXT,                   -- the name its line carried, when there was one
+    aside INTEGER NOT NULL DEFAULT 0,   -- 1: nobody you keep here; out of the waiting queue
     PRIMARY KEY (list_id, address)
 );
 """
+# Columns a table made by an earlier version gains on the first write.
+ADDED_COLUMNS = (("raw", "TEXT"), ("hint", "TEXT"), ("aside", "INTEGER NOT NULL DEFAULT 0"))
 MAX_NAME = 60
 MAX_WORDS = 10
 MAX_WORD = 40
 SUGGESTIONS = 40        # suggestions sent at a time: the page asks for more as it empties
 MAX_CIRCLES_SAID = 3    # circles named in a suggestion's reason
+MAX_HINT = 80           # characters kept of the name an imported line carried
+UNMATCHED = 10          # addresses without a person sent at a time
+MAX_UNMATCHED = 100     # ... and at most, when the page asks for more
+MAX_ASIDE = 999         # addresses set aside sent at once (no candidates to work out)
+MAX_LOCAL = 64          # letters of an address start read for a name (the longest a mailbox can be)
+MAX_NAME_WORDS = 6      # words of a name tried when it is written together
+CANDIDATES = 3          # people offered for one address
+CANDIDATE_MIN = 45      # a fit weaker than this is not offered
+CANDIDATE_LEAD = 15     # ... nor one this far behind the best fit for the address
+RARE = 5                # a word of a name is rare when at most this many people carry it
+SAME_START = 3          # an address start shared by more people than this says nothing
+SAME_START_FIT = 60     # ... and one shared by few is a fair guess, below a name that fits well
 
 
 def ensure(con) -> None:
     db.ddl(con, SCHEMA)
+    have = _address_columns(con)
+    for column, declaration in ADDED_COLUMNS:
+        if column not in have:
+            try:
+                con.execute(f"ALTER TABLE owner_list_addresses ADD COLUMN {column} {declaration}")
+            except sqlite3.OperationalError:   # another first write added it meanwhile
+                if column not in _address_columns(con):
+                    raise
+
+
+def _address_columns(con) -> set[str]:
+    return {r[1] for r in con.execute("PRAGMA table_info(owner_list_addresses)")}
 
 
 def _has(con, table: str) -> bool:
@@ -95,10 +128,9 @@ _EXTRACT_RE = re.compile(
 )
 
 
-def normalize_address(raw: str | None) -> str | None:
-    """Canonical email address for list matching, or None if not an email address.
-    Trims, lowercases, drops a leading 'mailto:', and for gmail.com / googlemail.com ignores
-    dots and anything after '+' in the local part and folds googlemail.com into gmail.com."""
+def written_address(raw: str | None) -> str | None:
+    """An email address as it was written, tidied (trimmed, lower case, no 'mailto:'), or None
+    if it is not one. This is the form an address is sent to and shown in."""
     if not isinstance(raw, str):
         return None
     s = raw.strip().strip("<>\"'").strip()
@@ -107,7 +139,15 @@ def normalize_address(raw: str | None) -> str | None:
         if "?" in s:
             s = s.split("?", 1)[0].strip()
     s = s.lower()
-    if not _EMAIL_RE.fullmatch(s):
+    return s if _EMAIL_RE.fullmatch(s) else None
+
+
+def normalize_address(raw: str | None) -> str | None:
+    """Canonical email address for list matching, or None if not an email address.
+    Trims, lowercases, drops a leading 'mailto:', and for gmail.com / googlemail.com ignores
+    dots and anything after '+' in the local part and folds googlemail.com into gmail.com."""
+    s = written_address(raw)
+    if s is None:
         return None
     local, domain = s.split("@", 1)
     if domain in ("gmail.com", "googlemail.com"):
@@ -118,23 +158,147 @@ def normalize_address(raw: str | None) -> str | None:
     return f"{local}@{domain}"
 
 
+# A column of an exported table that holds a person's name, by its heading (accent-free, lower
+# case, words apart): "Name", "First name", "Nome completo", not "Username" or "Company name".
+_NAME_HEADING = re.compile(
+    r"(?:(?:full|first|last|given|family|display|primeiro|ultimo|segundo) )?(?:name|nome|nombre)(?: completo)?"
+    r"|firstname|lastname|fullname|surname|sobrenome|apellidos?|cognome")
+# A lone line that is a heading or a title of the file, not somebody's name.
+_HEADING_LINE = re.compile(
+    r"e ?mails?(?: address(?:es)?)?|address(?:es)?|enderecos?(?: de e ?mail)?|names?|nomes?"
+    r"|subscribers?|assinantes|contacts?|contatos?|members?|membros?")
+_NAME_TEXT = re.compile(r"[^\W\d_]+(?:[ .'’-]+[^\W\d_]+)*\.?")
+
+
+def _heading(text: str) -> str:
+    return " ".join(re.findall(r"[a-z]+", people_query._plain(text)))
+
+
+def _fields(line: str, delimiter: str | None = None) -> list[str]:
+    """One line of a table as its fields; without a delimiter, the separator it uses most
+    (comma, semicolon, tab, bar)."""
+    delimiter = delimiter or max(",;\t|", key=line.count)
+    try:
+        return next(csv.reader([line], delimiter=delimiter), [])
+    except csv.Error:
+        return line.split(delimiter)
+
+
+def _name_in(text: str) -> str:
+    """The name-like fields of a stretch of text: letters only (no dates or numbers), and
+    either two words or a capital letter, so a flag of a table ("free", "active") is no name."""
+    kept = []
+    for field in _fields(text):
+        field = " ".join(field.strip(" <>\"'()[]:").split())
+        if 2 <= len(field) <= 60 and _NAME_TEXT.fullmatch(field) and (" " in field or field[0].isupper()):
+            kept.append(field)
+    return " ".join(kept[:3])[:MAX_HINT].strip()
+
+
+def _name_of_columns(fields: list[str], columns: list[int]) -> str:
+    """The name a row of a table carries in its name columns: each word once ("Name" and
+    "First name" say the same), no address, nothing but text."""
+    words: dict[str, str] = {}
+    for i in columns:
+        value = fields[i] if i < len(fields) else ""
+        if "@" in value:
+            continue
+        for word in "".join(c if c.isprintable() else " " for c in value).split():
+            words.setdefault(people_query._plain(word), word)
+    return " ".join(words.values())[:MAX_HINT].strip()
+
+
+def _lone_name(line: str) -> str:
+    """A line that is one name and nothing else ("Ana Souza"), or ""; never a heading."""
+    if not line.strip() or len(_fields(line)) != 1 or _HEADING_LINE.fullmatch(_heading(line)):
+        return ""
+    return _name_in(line)
+
+
+def extract_entries(text: str | None) -> list[dict]:
+    """Every email address in free text (CSV, one per line, comma-separated) -> [{"address"
+    (normalized), "raw" (as written), "hint"}], each address once, in order. The hint is the
+    name that came with it: the name columns of a table with headings, "Name <address>", the
+    name-like text beside a lone address, or a name alone on the line before it (after it, in
+    a text that starts with an address); "" when there is none."""
+    if not isinstance(text, str) or "@" not in text:
+        return []
+    lines = text.splitlines()
+    name_columns: list[int] | None = None
+    delimiter = None
+    first = next((line for line in lines if line.strip()), "")
+    if "@" not in first and len(_fields(first)) > 1:   # a table with headings: one separator for every row
+        delimiter = max(",;\t|", key=first.count)
+        name_columns = [i for i, heading in enumerate(_fields(first, delimiter))
+                        if _NAME_HEADING.fullmatch(_heading(heading))]
+    names_first = True      # a name alone on a line: over its address, or under it?
+    for line in lines if name_columns is None else ():
+        if "@" in line:
+            if _EXTRACT_RE.fullmatch(line.strip()):    # an address alone comes first: names go under
+                names_first = False
+                break
+        elif _lone_name(line):
+            break
+    seen: dict[str, dict] = {}
+    above = ""              # the line before, when it was a name alone
+    waiting: dict | None = None   # the entry before, when its line was an address alone and nameless
+    for line in lines:
+        found = list(_EXTRACT_RE.finditer(line))
+        if not found:
+            lone = _lone_name(line) if name_columns is None else ""
+            if names_first:
+                above = lone
+            elif lone and waiting is not None and not waiting["hint"]:
+                waiting["hint"] = lone
+            waiting = None
+            continue
+        hints = [""] * len(found)
+        if name_columns is not None:
+            hints[0] = _name_of_columns(_fields(line, delimiter), name_columns)
+        elif len(found) == 1:
+            m = found[0]
+            hints = [_name_in(line[:m.start()] + " , " + line[m.end():]) or above]
+        else:   # several on a line: each one's name is what comes right before it
+            start = 0
+            for i, m in enumerate(found):
+                hints[i] = _name_in(line[start:m.start()])
+                start = m.end()
+        above, waiting = "", None
+        for m, hint in zip(found, hints):
+            raw = written_address(m.group(0))
+            norm = normalize_address(raw)
+            if not norm:
+                continue
+            entry = seen.setdefault(norm, {"address": norm, "raw": raw, "hint": ""})
+            if hint and not entry["hint"]:
+                entry["hint"] = hint
+            if len(found) == 1 and name_columns is None and not names_first and line.strip() == m.group(0):
+                waiting = entry
+    return list(seen.values())
+
+
 def extract_addresses(text: str | None) -> list[str]:
     """Every email address in free text (CSV, one per line, comma-separated), normalized and
     de-duplicated in order."""
-    if not isinstance(text, str) or "@" not in text:
-        return []
-    seen: dict[str, None] = {}
-    for m in _EXTRACT_RE.finditer(text):
-        norm = normalize_address(m.group(0))
-        if norm and norm not in seen:
-            seen[norm] = None
-    return list(seen)
+    return [entry["address"] for entry in extract_entries(text)]
 
 
 def _list_addresses(con, list_id: int) -> set[str]:
     if not _has(con, "owner_list_addresses"):
         return set()
     return {r[0] for r in con.execute("SELECT address FROM owner_list_addresses WHERE list_id = ?", (list_id,))}
+
+
+def _address_rows(con, list_id: int) -> list[dict]:
+    """The imported addresses of a list, as written when that is known: [{"address", "written",
+    "hint", "aside"}]. Reads a table of an earlier version (without those columns) as it is."""
+    if not _has(con, "owner_list_addresses"):
+        return []
+    have = _address_columns(con)
+    columns = ", ".join(c if c in have else f"NULL AS {c}" for c in ("raw", "hint", "aside"))
+    return [{"address": address, "written": raw or address, "hint": hint or "", "aside": bool(aside)}
+            for address, raw, hint, aside in con.execute(
+                f"SELECT address, {columns} FROM owner_list_addresses WHERE list_id = ?", (list_id,))]
 
 
 def _match_addresses(con, addrs: set[str]) -> tuple[set[int], set[str]]:
@@ -174,11 +338,14 @@ def _match_addresses(con, addrs: set[str]) -> tuple[set[int], set[str]]:
 
 def _row(con, list_id: int, name: str, words: str, created_at: int) -> dict:
     explicit = said(con, list_id).get(list_id, {})
-    addrs = _list_addresses(con, list_id)
-    by_addr, _ = _match_addresses(con, addrs)
+    rows = _address_rows(con, list_id)
+    by_addr, matched = _match_addresses(con, {r["address"] for r in rows})
+    alone = [r for r in rows if r["address"] not in matched]
     return {"id": list_id, "name": name, "words": json.loads(words or "[]"),
             "n": len(member_ids(con, list_id)), "n_out": sum(not v for v in explicit.values()),
-            "n_addresses": len(addrs), "n_matched": len(by_addr), "created_at": created_at}
+            "n_addresses": len(rows), "n_matched": len(by_addr),
+            "n_unmatched": sum(not r["aside"] for r in alone), "n_aside": sum(r["aside"] for r in alone),
+            "created_at": created_at}
 
 
 def exists(con, list_id: int) -> bool:
@@ -248,16 +415,19 @@ def delete(con, list_id: int) -> bool:
 
 def import_addresses(con, list_id: int, text: str, mode: str = "add") -> dict | None:
     """Pull every email address from `text`, store normalized in `owner_list_addresses`
-    (`mode` = 'add' or 'replace'), and return counts only. None if no such list."""
+    (`mode` = 'add' or 'replace') with the address as written and the name its line carried,
+    and return counts only. An address already there gains what this text says of it.
+    None if no such list."""
     if mode not in ("add", "replace"):
         raise ValueError(t("Modo inválido: use acrescentar ou substituir."))
     ensure(con)
     if con.execute("SELECT 1 FROM owner_lists WHERE id = ?", (list_id,)).fetchone() is None:
         return None
-    addrs = extract_addresses(text)
+    entries = extract_entries(text)
+    addrs = [entry["address"] for entry in entries]
     existing = _list_addresses(con, list_id)
     incoming = set(addrs)
-    added = [a for a in addrs if a not in existing]
+    added = [entry for entry in entries if entry["address"] not in existing]
     already = len(addrs) - len(added)
     now = int(time.time())
     if mode == "replace":
@@ -269,25 +439,256 @@ def import_addresses(con, list_id: int, text: str, mode: str = "add") -> dict | 
             )
     if added:
         con.executemany(
-            "INSERT INTO owner_list_addresses(list_id, address, created_at) VALUES (?, ?, ?)",
-            [(list_id, a, now) for a in added],
+            "INSERT INTO owner_list_addresses(list_id, address, created_at, raw, hint) VALUES (?, ?, ?, ?, ?)",
+            [(list_id, entry["address"], now, entry["raw"], entry["hint"] or None) for entry in added],
         )
+    con.executemany(
+        "UPDATE owner_list_addresses SET raw = ?, hint = COALESCE(?, hint) WHERE list_id = ? AND address = ?",
+        [(entry["raw"], entry["hint"] or None, list_id, entry["address"])
+         for entry in entries if entry["address"] in existing],
+    )
     if added or (mode == "replace" and existing != incoming):
         con.execute("UPDATE owner_lists SET updated_at = ? WHERE id = ?", (now, list_id))
     con.commit()
     matched_pids, matched_addrs = _match_addresses(con, incoming)
-    all_addrs = _list_addresses(con, list_id)
-    all_pids, _ = _match_addresses(con, all_addrs)
+    found = get(con, list_id)
     return {
         "read": len(addrs),
         "new": len(added),
         "already_there": already,
         "people_matched": len(matched_pids),
         "unmatched": len(addrs) - len(matched_addrs),
-        "n_addresses": len(all_addrs),
-        "n_matched": len(all_pids),
-        "n": len(member_ids(con, list_id)),
+        "n_addresses": found["n_addresses"],
+        "n_matched": found["n_matched"],
+        "n_unmatched": found["n_unmatched"],
+        "n_aside": found["n_aside"],
+        "n": found["n"],
     }
+
+
+# ---------------------------------------------------------------- addresses without a person
+
+def _local_key(address: str) -> str:
+    """The start of an address as people keep it across providers: letters and digits only,
+    without a '+tag' ("ana.souza+news@..." and "anasouza@..." are one)."""
+    return re.sub(r"[^a-z0-9]", "", address.split("@", 1)[0].split("+", 1)[0].lower())
+
+
+def _name_words(name: str | None) -> list[str]:
+    from .relations import _tokens
+    return _tokens(name or "")
+
+
+def _spelled(blob: str, words: list[str], used: int = 0) -> bool:
+    """Is `blob` exactly two or more of these words written together, in any order?"""
+    if not blob:
+        return used >= 2
+    words = list(dict.fromkeys(words))[:MAX_NAME_WORDS] if not used else words
+    return any(blob.startswith(w) and _spelled(blob[len(w):], [x for x in words if x != w], used + 1)
+               for w in words)
+
+
+def _apart(blob: str, a: str, b: str) -> bool:
+    """Both words are in `blob` without sharing letters ("ana" inside "mariana" does not count)."""
+    at = blob.find(a)
+    while at >= 0:
+        if b in blob[:at] or b in blob[at + len(a):]:
+            return True
+        at = blob.find(a, at + 1)
+    return False
+
+
+def _name_fit(parts: list[str], blob: str, words: list[str], rare) -> int:
+    """How well a person's name fits the start of an address, 0 to 100. `parts` are the
+    stretches of letters of that start ("ana.souza77" -> ana, souza) and `blob` is all of
+    them together; `rare(word)` says whether few people carry that word."""
+    if not words:
+        return 0
+    have = set(words)
+    best = 0
+    if len(parts) >= 2:                                   # ana.souza, souza_ana, a.souza
+        whole = {p for p in parts if len(p) >= 2 and p in have}
+        initials = [p for p in parts if len(p) == 1 and any(w[0] == p for w in have - whole)]
+        if len(whole) >= 2:
+            best = 100 if len(whole) + len(initials) >= len(parts) else 90
+        elif len(whole) == 1 and initials and len(next(iter(whole))) >= 3:
+            best = 70
+    if len(blob) >= 5:
+        if _spelled(blob, words):                         # anasouza, souzaana
+            best = max(best, 95)
+        inside = [w for w in have if len(w) >= 3 and w in blob]
+        if best < 75 and any(_apart(blob, a, b) for i, a in enumerate(inside) for b in inside[i + 1:]):
+            best = 75                                     # anapsouza, ana_souza_rj
+        if best < 65 and any(blob == a[0] + b for a in words for b in words if a != b and len(b) >= 4):
+            best = 65                                     # asouza
+        if best < CANDIDATE_MIN and any(len(w) >= 5 and rare(w) for w in inside):
+            best = CANDIDATE_MIN                          # a word few people carry
+    return best
+
+
+def _hint_fit(hint_words: list[str], words: list[str], rare) -> int:
+    """How well a person's name fits the name an imported line carried, 0 to 100."""
+    if not hint_words or not words:
+        return 0
+    shared = set(hint_words) & set(words)
+    if len(shared) >= 2:
+        if set(hint_words) == set(words):
+            return 100                                    # the same name, word for word
+        whole = shared == set(hint_words) or shared == set(words)   # one name within the other
+        return 80 if whole and words[0] in shared else 70
+    if len(shared) == 1 and any(len(w) >= 5 and rare(w) for w in shared):
+        return CANDIDATE_MIN
+    return 0
+
+
+class _People:
+    """The people an address may belong to, indexed once for a page of addresses: the words
+    of each name, who carries each word, and who has an address with a given start."""
+
+    def __init__(self, con):
+        self.words: dict[int, list[str]] = {}
+        self.by_word: dict[str, set[int]] = defaultdict(set)
+        self.by_start: dict[str, set[int]] = defaultdict(set)
+        self.emails: dict[int, list[str]] = defaultdict(list)
+        if not _has(con, "people"):
+            return
+        for pid, name in con.execute(f"SELECT p.id, p.name FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"):
+            self.words[pid] = words = _name_words(name)
+            for word in words:
+                self.by_word[word].add(pid)
+        if _has(con, "person_identities") and _has(con, "identities"):
+            for pid, value in con.execute(
+                    "SELECT pi.person_id, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+                    " WHERE i.kind = 'email' ORDER BY i.id"):
+                address = written_address(value)
+                if address and pid in self.words:
+                    self.emails[pid].append(address)
+                    key = _local_key(address)
+                    if len(key) >= 6:
+                        self.by_start[key].add(pid)
+
+    def rare(self, word: str) -> bool:
+        return len(self.by_word.get(word, ())) <= RARE
+
+    def candidates(self, written: str, hint: str) -> list[tuple[int, int, str]]:
+        """[(person id, fit, why)] for one address, best first and before any tie-break by
+        closeness: why is 'file' (the name its line carried), 'name' (the name fits the
+        address) or 'address' (another address of theirs starts the same way)."""
+        from . import orgs
+        from .dossier import _free_mail
+
+        local, domain = written.split("@", 1)
+        local = local.split("+", 1)[0]
+        parts = re.findall(r"[a-z]+", people_query._plain(local[:MAX_LOCAL]))
+        blob = "".join(parts)
+        hint_words = _name_words(hint)
+        start = _local_key(written)
+        same_start = self.by_start.get(start, set()) if len(start) >= 6 else set()
+        if len(same_start) > SAME_START or orgs.desk_address(local):   # "contato@", "financeiro@": anybody's
+            same_start = set()
+        pool: set[int] = set(same_start)
+        for word in set(parts) | set(hint_words):
+            pool |= self.by_word.get(word, set())
+        for i in range(len(blob)):
+            for j in range(i + 3, len(blob) + 1):
+                pool |= self.by_word.get(blob[i:j], set())
+        out = []
+        for pid in pool:
+            words = self.words[pid]
+            fits = (("file", _hint_fit(hint_words, words, self.rare)),
+                    ("name", _name_fit(parts, blob, words, self.rare)),
+                    ("address", SAME_START_FIT if pid in same_start else 0))
+            why, fit = max(fits, key=lambda x: x[1])
+            if fit < CANDIDATE_MIN:
+                continue
+            if hint_words and why == "name" and words[0] == hint_words[0]:
+                fit = min(100, fit + 15)               # the line's first name agrees
+            if not _free_mail(domain) and any(e.endswith("@" + domain) for e in self.emails.get(pid, ())):
+                fit = min(100, fit + 10)               # and they write from the same house
+            out.append((pid, fit, why))
+        return out
+
+
+def _holders(con, addresses: list[str]) -> dict[str, dict]:
+    """Addresses that already belong to an entry that is no person of a list (the owner, a
+    company, a mailing list): {address: {"uid", "name", "me"}}."""
+    if not addresses or not all(_has(con, x) for x in ("people", "person_identities", "identities")):
+        return {}
+    out: dict[str, dict] = {}
+    for value, uid, name, is_me in con.execute(
+            "SELECT lower(trim(i.value)), p.uid, p.name, p.is_me FROM person_identities pi"
+            " JOIN identities i ON i.id = pi.identity_id JOIN people p ON p.id = pi.person_id"
+            " WHERE i.kind = 'email' AND lower(trim(i.value)) IN (SELECT value FROM json_each(?))"
+            " ORDER BY p.is_me, p.id", (json.dumps(sorted(set(addresses))),)):
+        out[value] = {"uid": uid, "name": name or "", "me": bool(is_me)}
+    return out
+
+
+def unmatched(con, list_id: int, aside: bool = False, limit: int = UNMATCHED) -> dict | None:
+    """The imported addresses nobody here has, in the order of the alphabet -> {"total",
+    "aside", "items": [{"address", "written", "hint", "aside", "holder", "candidates"}]}.
+    `total` waits for an answer and `aside` were set aside; `aside=True` lists those instead.
+    Each waiting address comes with up to CANDIDATES people it may belong to ({pid, uid, name,
+    today, peak, why, email}: best fit first, closest first among equals), and with its `holder` when it
+    already belongs to an entry that cannot be in a list. None if there is no such list."""
+    if not exists(con, list_id):
+        return None
+    rows = _address_rows(con, list_id)
+    _, matched = _match_addresses(con, {r["address"] for r in rows})
+    alone = sorted((r for r in rows if r["address"] not in matched), key=lambda r: r["written"])
+    waiting = [r for r in alone if not r["aside"]]
+    set_aside = [r for r in alone if r["aside"]]
+    items = set_aside[:MAX_ASIDE] if aside else waiting[:max(1, min(int(limit), MAX_UNMATCHED))]
+    holders = _holders(con, [r["written"] for r in items] + [r["address"] for r in items])
+    people = _People(con) if items and not aside else None
+    picked: dict[str, list[tuple[int, int, str]]] = {}
+    for r in items:
+        r["holder"] = holders.get(r["written"]) or holders.get(r["address"])
+        picked[r["address"]] = [] if people is None or r["holder"] else people.candidates(r["written"], r["hint"])
+    pool = sorted({pid for found in picked.values() for pid, _, _ in found})
+    near = {pid: max(today or 0, peak or 0) for pid, today, peak in con.execute(
+        "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(pool),))} if pool and _has(con, "closeness") else {}
+    chosen = {}
+    for r in items:   # best fit first, closest first among equals; a clear best stands alone
+        ranked = sorted(picked[r["address"]], key=lambda c: (-c[1], -near.get(c[0], 0), c[0]))
+        chosen[r["address"]] = [c for c in ranked if c[1] >= ranked[0][1] - CANDIDATE_LEAD][:CANDIDATES]
+    shown = sorted({pid for found in chosen.values() for pid, _, _ in found})
+    facts = {pid: (uid, name) for pid, uid, name in con.execute(
+        "SELECT id, uid, name FROM people WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(shown),))} if shown else {}
+    scores = {pid: (today, peak) for pid, today, peak in con.execute(
+        "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(shown),))} if shown and _has(con, "closeness") else {}
+    for r in items:
+        start = _local_key(r["written"])
+        r["candidates"] = []
+        for pid, _, why in chosen[r["address"]]:
+            emails = people.emails.get(pid, [])
+            alike = [e for e in emails if _local_key(e) == start] if why == "address" else []
+            today, peak = scores.get(pid, (None, None))
+            r["candidates"].append({"pid": pid, "uid": facts[pid][0], "name": facts[pid][1] or "", "today": today,
+                                    "peak": peak, "why": why, "email": (alike or emails or [""])[0]})
+    return {"total": len(waiting), "aside": len(set_aside), "items": items}
+
+
+def address_row(con, list_id: int, address) -> dict | None:
+    """One imported address of a list, by its normalized or written form (_address_rows)."""
+    norm = normalize_address(address)
+    return next((r for r in _address_rows(con, list_id) if r["address"] == norm), None) if norm else None
+
+
+def set_aside(con, list_id: int, address, aside: bool) -> dict | None:
+    """You say an imported address is nobody you keep here (True), or bring it back to the
+    queue (False) -> {"address", "aside", "before"}; None if the list does not have it, or
+    when it has a person (there is nothing to set aside)."""
+    found = address_row(con, list_id, address)
+    if found is None or (aside and _match_addresses(con, {found["address"]})[1]):
+        return None
+    ensure(con)
+    con.execute("UPDATE owner_list_addresses SET aside = ? WHERE list_id = ? AND address = ?",
+                (int(bool(aside)), list_id, found["address"]))
+    con.commit()
+    return {"address": found["address"], "aside": bool(aside), "before": found["aside"]}
 
 
 def said(con, list_id: int | None = None) -> dict[int, dict[int, bool]]:

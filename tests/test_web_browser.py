@@ -3021,6 +3021,88 @@ def test_people_pager_first_last_and_page_jump(app):
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 
 
+def test_imported_addresses_without_a_person_are_linked_on_the_list_page(app):
+    """The addresses of an imported file that nobody has wait on the list's page, each with the
+    name that came with it: "Vincular" on a candidate gives the address to that person, who
+    joins the list ("Desfazer" takes it back); a search finds whoever the guess missed; "Deixar
+    de lado" takes an address out of the queue and "Trazer de volta" returns it."""
+    from contacts import db, identity
+
+    browser, _, _ = app
+    con = db.connect()
+    names = [r[0] for r in con.execute("SELECT name FROM people WHERE is_me = 0 AND kind = 'pessoa'")]
+    words = [frozenset(identity.norm_name(n or "").split()) for n in names]
+    alone = [r for r in con.execute(
+        "SELECT uid, name FROM people WHERE is_me = 0 AND kind = 'pessoa' AND name LIKE '% %' ORDER BY id")
+        if sum(frozenset(identity.norm_name(r[1]).split()) <= w for w in words) == 1][:2]
+    con.close()
+    (uid_a, name_a), (uid_b, name_b) = alone      # two people nobody else is named like
+    text = f"Name,Email\n{name_a},novo.a@assinantes.example\n,zz.sem.nome@assinantes.example\nLeitora Nova,leitora.nova@assinantes.example\n"
+    lid = api(browser, "/api/lists", {"name": "Assinantes sem pessoa"})["id"]
+    rows = "document.querySelectorAll('#unmatched-card .um-row').length"
+    in_list = "[...document.querySelectorAll('.members li')].map(li => li.dataset.uid)"
+    try:
+        show(browser, f"#/lists/{lid}", "document.querySelector('#list-import')")
+        browser.run("window.__errors = []")
+        assert browser.run("document.querySelector('#unmatched-card').hidden")     # nothing imported: no card
+        click(browser, "#list-import")
+        browser.wait("document.querySelector('#import-text')")
+        browser.run(f"document.querySelector('#import-text').value = {json.dumps(text)}")
+        click(browser, "#import-submit")
+        browser.wait(f"document.querySelector('#import-see-unmatched') && {rows} === 3")
+        assert "3 sem pessoa" in browser.run("document.querySelector('#list-count').textContent")
+        shown = browser.run("[...document.querySelectorAll('#unmatched-card .um-row')].map(r => r.dataset.address)")
+        assert shown == ["leitora.nova@assinantes.example", "novo.a@assinantes.example", "zz.sem.nome@assinantes.example"]
+        # The first row is open, and the name that came with it already searched (nobody has it).
+        browser.wait("document.querySelector('#unmatched-card .um-none')")
+        assert browser.run("document.querySelector('[data-um-q]').value") == "Leitora Nova"
+        assert "Leitora Nova" in browser.run("document.querySelector('.um-row .um-hint').textContent")
+
+        # The line named its person: one click links the address, and the person is in the list.
+        pick_a = f'[data-um-link="{uid_a}"][data-address="novo.a@assinantes.example"]'
+        assert browser.run(f"document.querySelector({json.dumps(pick_a)}).closest('li').textContent").count(name_a) == 1
+        click(browser, pick_a)
+        browser.wait(f"{rows} === 2 && {in_list}.includes({json.dumps(uid_a)})")
+        assert "novo.a@assinantes.example" in browser.run("document.querySelector('#toast').textContent")
+        assert "2 sem pessoa" in browser.run("document.querySelector('#list-count').textContent")
+        assert api(browser, "/api/people?q=novo.a@assinantes.example")["rows"][0]["uid"] == uid_a
+        click(browser, "#toast button")                                             # Desfazer
+        browser.wait(f"{rows} === 3 && !{in_list}.includes({json.dumps(uid_a)})")
+        assert api(browser, "/api/people?q=novo.a@assinantes.example")["total"] == 0
+
+        # An address that says nothing: open its row, search by name, link.
+        click(browser, '[data-um-open="zz.sem.nome@assinantes.example"]')
+        browser.wait("document.querySelector('[data-um-q]')?.dataset.umQ === 'zz.sem.nome@assinantes.example'"
+                     " && document.activeElement === document.querySelector('[data-um-q]')")
+        browser.run(f"""(() => {{
+            const input = document.querySelector('[data-um-q]');
+            input.value = {json.dumps(name_b)};
+            input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        }})()""")
+        pick_b = f'.um-found [data-um-link="{uid_b}"]'
+        browser.wait(f"document.querySelector({json.dumps(pick_b)})")
+        click(browser, pick_b)
+        browser.wait(f"{rows} === 2 && {in_list}.includes({json.dumps(uid_b)})")
+        assert api(browser, "/api/people?q=zz.sem.nome@assinantes.example")["rows"][0]["uid"] == uid_b
+
+        # Set aside, see it among the ones set aside, bring it back.
+        click(browser, '[data-um-aside="leitora.nova@assinantes.example"]')
+        browser.wait(f"{rows} === 1 && document.querySelector('#um-aside-toggle')")
+        assert "1 deixado de lado" in browser.run("document.querySelector('#um-aside-toggle').textContent")
+        assert "1 sem pessoa" in browser.run("document.querySelector('#list-count').textContent")
+        click(browser, "#um-aside-toggle")
+        browser.wait("document.querySelector('[data-um-back=\"leitora.nova@assinantes.example\"]')")
+        click(browser, '[data-um-back="leitora.nova@assinantes.example"]')
+        browser.wait(f"{rows} === 2 && !document.querySelector('[data-um-back]') && document.querySelector('[data-um-aside]')")
+        assert "2 sem pessoa" in browser.run("document.querySelector('#list-count').textContent")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, f"/api/person/{uid_b}/remove-email", {"email": "zz.sem.nome@assinantes.example"})
+        api(browser, f"/api/person/{uid_a}/remove-email", {"email": "novo.a@assinantes.example"})
+        api(browser, f"/api/lists/{lid}/delete", {})
+        show(browser, "#/lists", "document.querySelector('#new-list')")   # the next list may get this one's id
+
+
 def test_list_email_import_and_people_not_in_list_filter(app):
     """Import subscriber emails into a list on its page (showing counts and quiet imported-email
     count), then filter People by 'Na lista' and 'Fora da lista' (list_out=1 in URL)."""

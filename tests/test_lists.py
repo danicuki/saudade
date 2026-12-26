@@ -157,7 +157,7 @@ def test_import_counts_add_replace_membership_override_merge_and_deletion(con):
     r1 = lists.import_addresses(con, lst, csv_batch)
     assert r1 == {
         "read": 4, "new": 4, "already_there": 0, "people_matched": 2, "unmatched": 2,
-        "n_addresses": 4, "n_matched": 2, "n": 2,
+        "n_addresses": 4, "n_matched": 2, "n_unmatched": 2, "n_aside": 0, "n": 2,
     }
     assert lists.member_ids(con, lst) == {ana, beto}
     info = lists.get(con, lst)
@@ -260,3 +260,202 @@ def test_list_by_email_includes_person_after_owner_adds_email(con):
 
     actions.remove_email(con, "pcel000001", "lucia.manual@exemplo.example")
     assert 55 not in lists.member_ids(con, lid)
+
+
+# ---------------------------------------------------------------- addresses without a person
+
+def test_an_imported_line_keeps_the_address_as_written_and_the_name_beside_it():
+    table = ("email,first_name,last_name,tier\n"
+             "Ana.Souza+news@Gmail.com,Ana,Souza,free\n"
+             "beto@lima.example,Beto,,paid\n")
+    assert lists.extract_entries(table) == [
+        {"address": "anasouza@gmail.com", "raw": "ana.souza+news@gmail.com", "hint": "Ana Souza"},
+        {"address": "beto@lima.example", "raw": "beto@lima.example", "hint": "Beto"}]
+    # A table whose headings name no one gives no hint, whatever its other columns say.
+    assert lists.extract_entries("email,tier\nana@acme.example,Gold\n")[0]["hint"] == ""
+    # No headings: "Name <address>", several on a line, a name in another field; a date, a
+    # number or a lower-case flag is no name.
+    loose = ('Carla Dias <carla@dias.example>, "Beto Lima" <beto@lima.example>\n'
+             "Davi Corvelo; davi@corvelo.example; 2026-01-01\n"
+             "mailto:eva@nunes.example,2026-01-04,free\n")
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(loose)] == [
+        ("carla@dias.example", "Carla Dias"), ("beto@lima.example", "Beto Lima"),
+        ("davi@corvelo.example", "Davi Corvelo"), ("eva@nunes.example", "")]
+    # The same mailbox written twice is one entry: the first spelling, the first name found.
+    twice = lists.extract_entries("gil.prado@gmail.com\nGil Prado <gilprado@googlemail.com>")
+    assert twice == [{"address": "gilprado@gmail.com", "raw": "gil.prado@gmail.com", "hint": "Gil Prado"}]
+    # Name and address in two columns without headings, with a tab, or the name on the line above.
+    pairs = "Ana Souza,ana@acme.example\nBeto Lima\tbeto@lima.example\n\nCarla Dias\ncarla@dias.example\n\nsolto@blog.example"
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(pairs)] == [
+        ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "Beto Lima"),
+        ("carla@dias.example", "Carla Dias"), ("solto@blog.example", "")]
+    # ... or on the line below, in a text that starts with an address: never the next one's name.
+    under = "ana@acme.example\nAna Souza\nbeto@lima.example\nBeto Lima\ncarla@dias.example\n"
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(under)] == [
+        ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "Beto Lima"), ("carla@dias.example", "")]
+    # A heading or a title of a one-column file is nobody's name.
+    for title in ("Email", "E-mail", "Email Address", "Assinantes", "Endereços"):
+        assert [e["hint"] for e in lists.extract_entries(f"{title}\nana@acme.example\nbeto@lima.example")] == ["", ""]
+    # A table is split by the separator of its headings, whatever a field holds.
+    assert lists.extract_entries("Nome;Email\nSouza, Ana;ana@acme.example")[0]["hint"] == "Souza, Ana"
+    assert lists.extract_entries("email,name,note\nana@acme.example,Ana Souza,gosta de a; b; c; d")[0]["hint"] == "Ana Souza"
+    # Only the columns of a person's name count, each word once; the name goes to the row's first address.
+    contacts = "Name,Given Name,Family Name,Company Name,Username,Email,Invited by\nAna Souza,Ana,Souza,Acme,ana77,ana@acme.example,beto@lima.example"
+    assert [(e["raw"], e["hint"]) for e in lists.extract_entries(contacts)] == [
+        ("ana@acme.example", "Ana Souza"), ("beto@lima.example", "")]
+    assert lists.extract_entries("name,email\nana@acme.example")[0]["hint"] == ""     # a short row: no address as a name
+    headed = "Name,Email\nAna Souza,ana@acme.example\n"
+    assert lists.extract_entries(headed) == [{"address": "ana@acme.example", "raw": "ana@acme.example", "hint": "Ana Souza"}]
+    assert lists.extract_addresses(table) == ["anasouza@gmail.com", "beto@lima.example"]
+    assert lists.extract_entries(None) == [] and lists.extract_entries("sem arroba") == []
+
+
+def _queue(con, lst, **kw):
+    return {i["written"]: i for i in lists.unmatched(con, lst, **kw)["items"]}
+
+
+def _uids(item):
+    return [(c["uid"], c["why"]) for c in item["candidates"]]
+
+
+def test_addresses_nobody_has_wait_with_the_people_they_may_belong_to(con):
+    lst = lists.create(con, "Assinantes")["id"]
+    assert lists.unmatched(con, lst) == {"total": 0, "aside": 0, "items": []} and lists.unmatched(con, 999) is None
+    lists.import_addresses(con, lst, (
+        "ana@acme.example\n"                      # Ana's own: matched, never in the queue
+        "ana.souza@outra.example\n"               # her name, with a separator
+        "souzaana77@outra.example\n"              # her name written together, the other way round
+        "b.lima@outra.example\n"                  # an initial and a surname
+        "ccorvelo@outra.example\n"                # a surname only one person carries
+        "Fabio Velho <fv2020@outra.example>\n"    # nothing in the address: the name of the line
+        "gil@outra.example\n"                     # a first name alone says too little
+        "zzz@outra.example\n"))
+    found = lists.unmatched(con, lst)
+    assert found["total"] == 7 and found["aside"] == 0
+    assert [i["written"] for i in found["items"]] == sorted(i["written"] for i in found["items"])
+    queue = _queue(con, lst)
+    assert "ana@acme.example" not in queue
+    assert _uids(queue["ana.souza@outra.example"]) == [("pana000001", "name")]
+    assert _uids(queue["souzaana77@outra.example"]) == [("pana000001", "name")]
+    assert _uids(queue["b.lima@outra.example"]) == [("pbeto00001", "name")]
+    assert _uids(queue["ccorvelo@outra.example"]) == [("pdavi00001", "name")]
+    assert _uids(queue["fv2020@outra.example"]) == [("pfabio0001", "file")]
+    assert queue["fv2020@outra.example"]["hint"] == "Fabio Velho"
+    assert queue["gil@outra.example"]["candidates"] == [] and queue["zzz@outra.example"]["candidates"] == []
+    # A candidate comes with one address of theirs to tell them by, never with the person id gone.
+    cand = queue["ana.souza@outra.example"]["candidates"][0]
+    assert cand["name"] == "Ana Souza" and cand["email"] == "ana@acme.example" and cand["pid"] == 2
+    assert lists.get(con, lst)["n_unmatched"] == 7 and lists.unmatched(con, lst, limit=2)["total"] == 7
+    assert len(lists.unmatched(con, lst, limit=2)["items"]) == 2
+
+
+def test_candidates_weigh_the_name_the_address_and_who_is_closer(con):
+    # Two people of one name: the closer one comes first; the organisation and the owner never.
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (20, 'pana000002', 'Ana Souza', 0, 'pessoa')")
+    con.execute("INSERT INTO identities VALUES (60, 'email', 'aninha.rock@antiga.example')")
+    con.execute("INSERT INTO person_identities VALUES (20, 60)")
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (21, 'pempresa02', 'Souza Ana Ltda', 0, 'organizacao')")
+    con.execute("CREATE TABLE IF NOT EXISTS closeness (person_id INTEGER PRIMARY KEY, today REAL, peak REAL)")
+    con.execute("DELETE FROM closeness")
+    con.executemany("INSERT INTO closeness(person_id, today, peak) VALUES (?, ?, ?)", [(2, 10, 20), (20, 5, 60)])
+    con.commit()
+    lst = lists.create(con, "Assinantes")["id"]
+    lists.import_addresses(con, lst, "ana_souza@outra.example\naninha.rock@nova.example\ncontato@nova.example\n"
+                                     "eu.mesmo@outra.example")
+    queue = _queue(con, lst)
+    assert _uids(queue["ana_souza@outra.example"]) == [("pana000002", "name"), ("pana000001", "name")]
+    assert [c["peak"] for c in queue["ana_souza@outra.example"]["candidates"]] == [60, 20]
+    # Another address of hers starts the same way: a fair guess, shown with that address.
+    assert _uids(queue["aninha.rock@nova.example"]) == [("pana000002", "address")]
+    assert queue["aninha.rock@nova.example"]["candidates"][0]["email"] == "aninha.rock@antiga.example"
+    # A clear best stands alone: the line names her in full, the other only shares two words.
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (22, 'pana000003', 'Ana Souza Prado', 0, 'pessoa')")
+    con.execute("INSERT INTO identities VALUES (61, 'phone', '+5511900000022')")
+    con.execute("INSERT INTO person_identities VALUES (22, 61)")
+    lists.import_addresses(con, lst, "Ana Souza Prado <asp@outra.example>\nAna Prado Lima <apl@outra.example>")
+    queue = _queue(con, lst)
+    assert _uids(queue["asp@outra.example"]) == [("pana000003", "file")]
+    assert queue["asp@outra.example"]["candidates"][0]["email"] == ""      # she has no address yet
+    assert _uids(queue["apl@outra.example"]) == [("pana000003", "file")]   # two words shared: a weaker guess
+    # A desk address is anybody's, though the company's own starts the same way.
+    assert queue["contato@nova.example"]["candidates"] == []
+    assert queue["eu.mesmo@outra.example"]["candidates"] == []
+
+
+def test_a_name_fits_an_address_by_degrees():
+    def fit(local, name, rare=lambda w: False):
+        import re
+        parts = re.findall(r"[a-z]+", local)
+        return lists._name_fit(parts, "".join(parts), lists._name_words(name), rare)
+
+    assert fit("ana.souza", "Ana Souza") == 100 and fit("souza_ana", "Ana de Souza") == 100
+    assert fit("ana.souza.rj", "Ana Souza") == 90 and fit("a.souza", "Ana Souza") == 70
+    assert fit("anasouza", "Ana Souza") == 95 and fit("souzaanalima", "Ana Souza Lima") == 95
+    assert fit("anapsouza", "Ana Souza") == 75 and fit("asouza", "Ana Souza") == 65
+    assert fit("mariana", "Ana Maria") == 0          # letters shared by both words: not two words
+    assert fit("ana", "Ana Souza") == 0 and fit("souza", "Ana Souza") == 0
+    assert fit("xsouzax", "Ana Souza", rare=lambda w: True) == lists.CANDIDATE_MIN
+    assert fit("qualquer", "") == 0
+    assert fit("hahahahahahahahahahahahahahahahahahahahahahahahaha", "Ha Haha Hahaha Hahahaha Hahahahaha Ha Haha Hahahahahaha Hahahahahahaha Hahahahahahahaha Hahahahahahahahaha") in (0, 75, 95)   # and quickly
+    words = lists._name_words
+    assert lists._hint_fit(words("Souza, Ana"), words("Ana de Souza"), lambda w: False) == 100
+    assert lists._hint_fit(words("Ana Souza"), words("Ana Souza Lima"), lambda w: False) == 80
+    assert lists._hint_fit(words("Ana Souza Lima"), words("Ana Souza"), lambda w: False) == 80
+    assert lists._hint_fit(words("Souza Lima"), words("Ana Souza Lima"), lambda w: False) == 70
+    assert lists._hint_fit(words("Ana"), words("Ana Souza"), lambda w: False) == 0
+    assert lists._hint_fit(words("Corvelo"), words("Davi Corvelo"), lambda w: True) == lists.CANDIDATE_MIN
+
+
+def test_an_address_already_on_a_company_or_on_you_says_so_and_offers_nobody(con):
+    lst = lists.create(con, "Assinantes")["id"]
+    lists.import_addresses(con, lst, "contato@empresa.example, me@example.org")
+    queue = _queue(con, lst)
+    assert queue["contato@empresa.example"]["holder"] == {"uid": "pempresa01", "name": "Empresa Exemplo", "me": False}
+    assert queue["me@example.org"]["holder"]["me"] is True
+    assert all(i["candidates"] == [] for i in queue.values())
+
+
+def test_an_address_set_aside_leaves_the_queue_and_comes_back(con):
+    lst = lists.create(con, "Assinantes")["id"]
+    lists.import_addresses(con, lst, "Leitor.Um@gmail.com, leitor2@blog.example")
+    assert lists.set_aside(con, lst, "leitor.um@gmail.com", True) == {
+        "address": "leitorum@gmail.com", "aside": True, "before": False}
+    assert lists.get(con, lst)["n_unmatched"] == 1 and lists.get(con, lst)["n_aside"] == 1
+    assert list(_queue(con, lst)) == ["leitor2@blog.example"]
+    aside = lists.unmatched(con, lst, aside=True)
+    assert [i["written"] for i in aside["items"]] == ["leitor.um@gmail.com"] and aside["items"][0]["candidates"] == []
+    assert aside["total"] == 1 and aside["aside"] == 1
+    # Importing the same text again keeps what you said of it.
+    lists.import_addresses(con, lst, "leitor.um@gmail.com")
+    assert lists.get(con, lst)["n_aside"] == 1
+    assert lists.set_aside(con, lst, "leitorum@gmail.com", False)["before"] is True
+    assert lists.get(con, lst)["n_unmatched"] == 2 and lists.get(con, lst)["n_aside"] == 0
+    assert lists.set_aside(con, lst, "ninguem@blog.example", True) is None
+    lists.import_addresses(con, lst, "ana@acme.example")          # has a person: nothing to set aside
+    assert lists.set_aside(con, lst, "ana@acme.example", True) is None and lists.get(con, lst)["n_aside"] == 0
+    assert lists.set_aside(con, lst, "isto não é e-mail", True) is None
+
+
+def test_a_table_of_an_earlier_version_is_read_as_it_is_and_gains_its_columns_on_a_write(con):
+    con.executescript(
+        "CREATE TABLE owner_lists (id INTEGER PRIMARY KEY, name TEXT NOT NULL, words TEXT NOT NULL DEFAULT '[]',"
+        " created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);"
+        "CREATE TABLE owner_list_members (list_id INTEGER NOT NULL, anchor INTEGER NOT NULL, member INTEGER NOT NULL,"
+        " updated_at INTEGER NOT NULL, PRIMARY KEY (list_id, anchor));"
+        "CREATE TABLE owner_list_addresses (list_id INTEGER NOT NULL, address TEXT NOT NULL,"
+        " created_at INTEGER NOT NULL, PRIMARY KEY (list_id, address));"
+        "INSERT INTO owner_lists VALUES (1, 'Antiga', '[]', 1, 1);"
+        "INSERT INTO owner_list_addresses VALUES (1, 'anasouza@gmail.com', 1), (1, 'ana@acme.example', 1);")
+    before = con.execute("SELECT sql FROM sqlite_master WHERE name = 'owner_list_addresses'").fetchone()[0]
+    found = lists.unmatched(con, 1)                       # a read: nothing is written
+    assert [(i["written"], i["hint"], i["aside"]) for i in found["items"]] == [("anasouza@gmail.com", "", False)]
+    assert _uids(found["items"][0]) == [("pana000001", "name")]
+    assert lists.get(con, 1)["n_unmatched"] == 1
+    assert con.execute("SELECT sql FROM sqlite_master WHERE name = 'owner_list_addresses'").fetchone()[0] == before
+    # Importing the same file again brings back how each address was written, and its name.
+    lists.import_addresses(con, 1, "Ana Souza <ana.souza@gmail.com>")
+    item = lists.unmatched(con, 1)["items"][0]
+    assert (item["address"], item["written"], item["hint"]) == ("anasouza@gmail.com", "ana.souza@gmail.com", "Ana Souza")
+    assert _uids(item) == [("pana000001", "file")]
+    names = backup.export(con)["tables"]["owner_list_addresses"]["columns"]
+    assert names == ["list_id", "address", "created_at", "raw", "hint", "aside"]

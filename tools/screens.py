@@ -52,7 +52,7 @@ def main() -> None:
     if not cdp.chromium():
         raise SystemExit("sem Chromium nesta máquina")
     demo.generate(out / "demo.db", n_people=160, quiet=True)
-    from contacts import circles, db, lists, settings
+    from contacts import circles, db, identity, lists, settings
     from contacts.web import server
 
     # The demo's own preferences say the language (a run before may have left another one).
@@ -63,6 +63,19 @@ def main() -> None:
     made = lists.create(con, "Vôlei e viagens", ["vôlei", "viagem"])
     for item in lists.suggestions(con, made["id"])["items"][:3]:
         lists.set_member(con, made["id"], item["pid"], True)
+    # ... and an imported file of names and addresses: two are known, the others belong to
+    # people of the demo under another address, or to nobody.
+    known = con.execute(
+        "SELECT p.name, MIN(i.value) FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name LIKE '% %' GROUP BY p.id ORDER BY p.id LIMIT 6").fetchall()
+    lines = ["Name,Email"] + [f"{name},{email}" for name, email in known[:2]]
+    for n, (name, _) in enumerate(known[2:]):
+        words = [w for w in identity.norm_name(name).split() if len(w) > 2]
+        local = (".".join(words[:2]), "".join(words[:2]), words[0][0] + words[-1], words[0] + "77")[n]
+        lines.append(f"{name if n != 1 else ''},{local}@assinantes.example")
+    lines += ["Leitora Nova,leitora.nova@boletim.example", ",contato@boletim.example"]
+    lists.import_addresses(con, made["id"], "\n".join(lines))
     con.close()
 
     srv = server.make_server(0)
