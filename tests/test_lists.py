@@ -266,10 +266,10 @@ def test_list_by_email_includes_person_after_owner_adds_email(con):
 
 def test_an_imported_line_keeps_the_address_as_written_and_the_name_beside_it():
     table = ("email,first_name,last_name,tier\n"
-             "Ana.Souza+news@Gmail.com,Ana,Souza,free\n"
+             "Ana.Souza.Inventada+news@Gmail.com,Ana,Souza,free\n"
              "beto@lima.example,Beto,,paid\n")
     assert lists.extract_entries(table) == [
-        {"address": "anasouza@gmail.com", "raw": "ana.souza+news@gmail.com", "hint": "Ana Souza"},
+        {"address": "anasouzainventada@gmail.com", "raw": "ana.souza.inventada+news@gmail.com", "hint": "Ana Souza"},
         {"address": "beto@lima.example", "raw": "beto@lima.example", "hint": "Beto"}]
     # A table whose headings name no one gives no hint, whatever its other columns say.
     assert lists.extract_entries("email,tier\nana@acme.example,Gold\n")[0]["hint"] == ""
@@ -282,8 +282,8 @@ def test_an_imported_line_keeps_the_address_as_written_and_the_name_beside_it():
         ("carla@dias.example", "Carla Dias"), ("beto@lima.example", "Beto Lima"),
         ("davi@corvelo.example", "Davi Corvelo"), ("eva@nunes.example", "")]
     # The same mailbox written twice is one entry: the first spelling, the first name found.
-    twice = lists.extract_entries("gil.prado@gmail.com\nGil Prado <gilprado@googlemail.com>")
-    assert twice == [{"address": "gilprado@gmail.com", "raw": "gil.prado@gmail.com", "hint": "Gil Prado"}]
+    twice = lists.extract_entries("gil.prado.inventado@gmail.com\nGil Prado <gilpradoinventado@googlemail.com>")
+    assert twice == [{"address": "gilpradoinventado@gmail.com", "raw": "gil.prado.inventado@gmail.com", "hint": "Gil Prado"}]
     # Name and address in two columns without headings, with a tab, or the name on the line above.
     pairs = "Ana Souza,ana@acme.example\nBeto Lima\tbeto@lima.example\n\nCarla Dias\ncarla@dias.example\n\nsolto@blog.example"
     assert [(e["raw"], e["hint"]) for e in lists.extract_entries(pairs)] == [
@@ -306,7 +306,7 @@ def test_an_imported_line_keeps_the_address_as_written_and_the_name_beside_it():
     assert lists.extract_entries("name,email\nana@acme.example")[0]["hint"] == ""     # a short row: no address as a name
     headed = "Name,Email\nAna Souza,ana@acme.example\n"
     assert lists.extract_entries(headed) == [{"address": "ana@acme.example", "raw": "ana@acme.example", "hint": "Ana Souza"}]
-    assert lists.extract_addresses(table) == ["anasouza@gmail.com", "beto@lima.example"]
+    assert lists.extract_addresses(table) == ["anasouzainventada@gmail.com", "beto@lima.example"]
     assert lists.extract_entries(None) == [] and lists.extract_entries("sem arroba") == []
 
 
@@ -417,18 +417,18 @@ def test_an_address_already_on_a_company_or_on_you_says_so_and_offers_nobody(con
 
 def test_an_address_set_aside_leaves_the_queue_and_comes_back(con):
     lst = lists.create(con, "Assinantes")["id"]
-    lists.import_addresses(con, lst, "Leitor.Um@gmail.com, leitor2@blog.example")
-    assert lists.set_aside(con, lst, "leitor.um@gmail.com", True) == {
-        "address": "leitorum@gmail.com", "aside": True, "before": False}
+    lists.import_addresses(con, lst, "Leitor.Inventado@gmail.com, leitor2@blog.example")
+    assert lists.set_aside(con, lst, "leitor.inventado@gmail.com", True) == {
+        "address": "leitorinventado@gmail.com", "aside": True, "before": False}
     assert lists.get(con, lst)["n_unmatched"] == 1 and lists.get(con, lst)["n_aside"] == 1
     assert list(_queue(con, lst)) == ["leitor2@blog.example"]
     aside = lists.unmatched(con, lst, aside=True)
-    assert [i["written"] for i in aside["items"]] == ["leitor.um@gmail.com"] and aside["items"][0]["candidates"] == []
+    assert [i["written"] for i in aside["items"]] == ["leitor.inventado@gmail.com"] and aside["items"][0]["candidates"] == []
     assert aside["total"] == 1 and aside["aside"] == 1
     # Importing the same text again keeps what you said of it.
-    lists.import_addresses(con, lst, "leitor.um@gmail.com")
+    lists.import_addresses(con, lst, "leitor.inventado@gmail.com")
     assert lists.get(con, lst)["n_aside"] == 1
-    assert lists.set_aside(con, lst, "leitorum@gmail.com", False)["before"] is True
+    assert lists.set_aside(con, lst, "leitorinventado@gmail.com", False)["before"] is True
     assert lists.get(con, lst)["n_unmatched"] == 2 and lists.get(con, lst)["n_aside"] == 0
     assert lists.set_aside(con, lst, "ninguem@blog.example", True) is None
     lists.import_addresses(con, lst, "ana@acme.example")          # has a person: nothing to set aside
@@ -445,17 +445,17 @@ def test_a_table_of_an_earlier_version_is_read_as_it_is_and_gains_its_columns_on
         "CREATE TABLE owner_list_addresses (list_id INTEGER NOT NULL, address TEXT NOT NULL,"
         " created_at INTEGER NOT NULL, PRIMARY KEY (list_id, address));"
         "INSERT INTO owner_lists VALUES (1, 'Antiga', '[]', 1, 1);"
-        "INSERT INTO owner_list_addresses VALUES (1, 'anasouza@gmail.com', 1), (1, 'ana@acme.example', 1);")
+        "INSERT INTO owner_list_addresses VALUES (1, 'anasouzainventada@gmail.com', 1), (1, 'ana@acme.example', 1);")
     before = con.execute("SELECT sql FROM sqlite_master WHERE name = 'owner_list_addresses'").fetchone()[0]
     found = lists.unmatched(con, 1)                       # a read: nothing is written
-    assert [(i["written"], i["hint"], i["aside"]) for i in found["items"]] == [("anasouza@gmail.com", "", False)]
+    assert [(i["written"], i["hint"], i["aside"]) for i in found["items"]] == [("anasouzainventada@gmail.com", "", False)]
     assert _uids(found["items"][0]) == [("pana000001", "name")]
     assert lists.get(con, 1)["n_unmatched"] == 1
     assert con.execute("SELECT sql FROM sqlite_master WHERE name = 'owner_list_addresses'").fetchone()[0] == before
     # Importing the same file again brings back how each address was written, and its name.
-    lists.import_addresses(con, 1, "Ana Souza <ana.souza@gmail.com>")
+    lists.import_addresses(con, 1, "Ana Souza <ana.souza.inventada@gmail.com>")
     item = lists.unmatched(con, 1)["items"][0]
-    assert (item["address"], item["written"], item["hint"]) == ("anasouza@gmail.com", "ana.souza@gmail.com", "Ana Souza")
+    assert (item["address"], item["written"], item["hint"]) == ("anasouzainventada@gmail.com", "ana.souza.inventada@gmail.com", "Ana Souza")
     assert _uids(item) == [("pana000001", "file")]
     names = backup.export(con)["tables"]["owner_list_addresses"]["columns"]
     assert names == ["list_id", "address", "created_at", "raw", "hint", "aside"]
