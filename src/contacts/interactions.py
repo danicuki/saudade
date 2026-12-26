@@ -13,6 +13,11 @@ reads the same pairs, so the ranking and the dossier agree.
 `people.id` changes on every rebuild of people, so the stream is rebuilt in
 full, with set-based SQL, whenever the people or the sources change (a cheap
 fingerprint tells). It takes seconds; nothing here is expensive to redo.
+
+Two summaries and one index are derived from the stream and live and die with
+it (`derive`): `interaction_channels` (one row per person and channel),
+`interaction_years` (one row per person and UTC year) and an index by month-day,
+so "this date in earlier years" reads a few hundred rows, not the whole stream.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import time
 
 from . import db, i18n
 
-VERSION = "2"            # bump when the rows change meaning, so the stream is redone
+VERSION = "3"            # bump when the rows or what is derived from them change, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
 FUTURE_SLACK = 2 * 86400  # clocks and time zones; anything beyond is a broken date too
 
@@ -47,7 +52,19 @@ SCHEMA = [
         first_ts INTEGER, last_ts INTEGER,
         PRIMARY KEY (person_id, channel)
     )""",
+    # Per person and year, so a year of someone's life is one row (Rewind counts from this and a slice of the stream).
+    """CREATE TABLE interaction_years (
+        person_id INTEGER NOT NULL,
+        year INTEGER NOT NULL,        -- UTC year of `day`
+        days INTEGER NOT NULL,        -- distinct days with contact
+        n_in INTEGER NOT NULL,        -- messages from them (calls apart)
+        n_out INTEGER NOT NULL,       -- messages from the owner (calls apart)
+        n_calls INTEGER NOT NULL,
+        first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL,
+        PRIMARY KEY (person_id, year)
+    ) WITHOUT ROWID""",
 ]
+TABLES = ("interactions", "interaction_channels", "interaction_years")
 
 # CROSS JOIN pins the order: the flags are read per message found, never scanned per address
 # (left to the planner, a fresh archive took 20 minutes instead of a second).
@@ -133,6 +150,22 @@ SELECT person_id, channel,
 FROM interactions GROUP BY person_id, channel
 """
 
+YEARS_SQL = """
+INSERT INTO interaction_years
+SELECT person_id, CAST(substr(day, 1, 4) AS INTEGER), COUNT(DISTINCT day),
+       SUM(direction = 'in' AND kind != 'call'), SUM(direction = 'out' AND kind != 'call'),
+       SUM(kind = 'call'), MIN(ts), MAX(ts)
+FROM interactions GROUP BY 1, 2
+"""
+
+# What `derive` adds to a filled stream. The month-day index is on an expression: a query uses
+# it only when it writes the same `substr(day, 6)`.
+DERIVED_INDEXES = (
+    "CREATE INDEX idx_ic_last ON interaction_channels(last_ts, person_id)",
+    "CREATE INDEX idx_iy_year ON interaction_years(year, days)",
+    "CREATE INDEX idx_interactions_md ON interactions(substr(day, 6), person_id)",
+)
+
 
 def _has(con, table: str) -> bool:
     return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
@@ -152,7 +185,17 @@ def fingerprint(con) -> str:
 
 
 def is_fresh(con) -> bool:
-    return _has(con, "interaction_channels") and db.get_meta(con, "interactions_fingerprint") == fingerprint(con)
+    return (_has(con, "interaction_channels") and _has(con, "interaction_years")
+            and db.get_meta(con, "interactions_fingerprint") == fingerprint(con))
+
+
+def derive(con) -> None:
+    """Fill the two summaries from the stream and create their indexes. The stream is filled and
+    the summaries are empty (as right after `SCHEMA`); `build` and hand-made test bases call it."""
+    con.execute(CHANNELS_SQL)
+    con.execute(YEARS_SQL)
+    for statement in DERIVED_INDEXES:
+        con.execute(statement)
 
 
 def build(con, quiet: bool = False) -> dict[str, int]:
@@ -162,8 +205,8 @@ def build(con, quiet: bool = False) -> dict[str, int]:
     con.commit()
     con.execute("BEGIN IMMEDIATE")
     try:
-        con.execute("DROP TABLE IF EXISTS interactions")
-        con.execute("DROP TABLE IF EXISTS interaction_channels")
+        for table in TABLES:
+            con.execute(f"DROP TABLE IF EXISTS {table}")
         for statement in SCHEMA:
             con.execute(statement)
         params = {"min_ts": MIN_TS, "max_ts": int(time.time()) + FUTURE_SLACK}
@@ -171,8 +214,7 @@ def build(con, quiet: bool = False) -> dict[str, int]:
             con.execute(EMAIL_SQL, params)
         con.execute(CHAT_SQL.format(pairs=chat_pairs(con)), params)
         con.execute("CREATE INDEX idx_interactions_person ON interactions(person_id, ts)")
-        con.execute(CHANNELS_SQL)
-        con.execute("CREATE INDEX idx_ic_last ON interaction_channels(last_ts, person_id)")
+        derive(con)
         db.set_meta(con, "interactions_fingerprint", fingerprint(con))
         con.commit()
     except BaseException:

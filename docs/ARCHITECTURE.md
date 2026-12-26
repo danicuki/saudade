@@ -271,7 +271,7 @@ separately. `contacts people` and `contacts stats` print the same layers.
 
 | Component | Module | Output |
 |---|---|---|
-| Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls |
+| Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls; derived with it: `interaction_channels` (per person and channel), `interaction_years` (per person and UTC year: days, messages, calls, first and last contact) and an index by month-day (`substr(day, 6)`) |
 | Closeness today / at peak | `closeness.py` | `closeness` |
 | Main conversation language (daily votes; last 3 years win when sufficient; omitted when text is too short) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
 | Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
@@ -526,8 +526,8 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
 comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
-Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Circles**, **Ties**, **Companies**,
-**Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
+Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Rewind**, **Circles**, **Ties**,
+**Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
 **What's new** (`#/news`, `web/news_api.py`): people who appeared and conversations that
 moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on
@@ -545,6 +545,46 @@ last date, a long-silence badge (`silence_years >= 1`) when resuming after a yea
 active group chats folded separately in `groups`. `last_seen` never advances on `GET /api/news`
 (reloading does not clear the screen) and advances only via `POST /api/news/seen` when leaving
 the screen or clicking **Mark all as seen** (with **Undo**).
+
+**Rewind** (`#/rewind`, `rewind.py`, `web/rewind_api.py`): the user's life in people, year by
+year, and today's date in earlier years. `rewind.py` only reads (no model, nothing logged,
+printed or sent out) and returns person ids and numbers; `web/rewind_api.py` checks the
+parameters and turns ids into display fields. The counting reads only `interaction_years`, a
+slice of `interactions` (one year by `ts`, or one date through the month-day index) and
+`closeness`. Two things read more: each "on this day" row also carries one line of that day's
+conversation (the first chat text the other person wrote, or the mail subject), and who may be
+named comes from the same exclusion rule as campaigns (`campaigns.excluded_people_codes`).
+Three endpoints:
+`GET /api/rewind/life` (one row per year from the first year with three people to the last
+with anyone: people, new, back after two years of silence, messages, calls; and up to twelve
+"era" lanes, the people who most often held one of the three first places of a year),
+`GET /api/rewind/year?year=` (totals, messages by channel, the day grid, the busiest day and
+the longest streak of days in a row with one person, the ten most present people with their
+movement since the year before, arrivals, reunions, and people present in the three years
+before and absent in this one) and
+`GET /api/rewind/today?day=&tz=` (who the user exchanged messages with on this date in earlier
+years, with one line of the conversation and a thread Messages opens, and "traditions").
+**Places in a year** go by days with contact, in either direction, so a year whose sent mail
+is missing still has its people; on equal days, people the user talked with both ways come
+first, then the most messages. Messages and calls are counted apart everywhere: a person only
+phoned in a year is listed with their calls, and a day of calls only is not part of "on this
+day". **Traditions** are people who wrote around the date (three days on each side, on UTC
+days) in at least three earlier seasons, the last no more than five years ago, and whose days
+around the date are too many to be chance: with all their days of contact spread evenly over
+the year, seeing that many inside the window must have a probability of at most 0.002 (a
+Poisson tail, `rewind.TRADITION_CHANCE`). Three days around the date make a tradition for
+someone with twelve days of contact in all and none for someone in touch every week, so on
+most dates of most archives the section is empty and is not drawn. **Who counts:** only people in the ranking (a `closeness` row), so never the
+user, an organisation, a list, a one-sided sender or a group chat. **Who is named:** people the
+user left out (do not contact; blocked or muted under `blocked_as_do_not_contact`; former
+partners under `exclude_past_romance`) count in every number but are named only when the
+setting `rewind_show_kept_out` is on (default off), and never under missed people or
+traditions, which read as suggestions; someone the user called a company is never named.
+**Time:** years are UTC years, as `interactions.day`, the Profile timeline and the Messages
+filters; "on this day" follows the user's clock: the page sends its local date and its offset
+from UTC (`tz`, minutes east), and the server never guesses the date. A row opens Messages at
+its moment with `#/messages?person=&thread=&at=<epoch>`: the reader loads the window around
+`at` and scrolls to the first message from then on.
 
 **Messages** (`#/messages`, `web/messages_api.py`, `text_index.py`): read-only conversation
 browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
@@ -810,6 +850,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `data_languages` | `["pt", "en"]` | You: Languages in your archive (`pt`, `en`, `it`, `es`). Vocabulary enabled when parsing messages, headers, bounces, and kinship. | `contacts update` |
 | `blocked_as_do_not_contact` | `true` | Who stays out of suggestions: Blocked and muted people count as "do not contact" (Twitter/X, Signal, WhatsApp) — excluded from suggestions, groups, newsletter exports, and online lookups. | next action |
 | `exclude_past_romance` | `true` | Who stays out of suggestions: Keep former partners (confirmed, likely, or uncertain model guesses) out of campaigns, groups, and online lookups unless added manually. | next action |
+| `rewind_show_kept_out` | `false` | Who stays out of suggestions: Show people you left out in Rewind. Off: people marked "do not contact" and, following the two settings above, blocked people and former partners count in Rewind's numbers but are not shown by name. On: they appear in each year's story, and still never under "Missed" or "Around this time of year". | next action |
 | `exclude_never_replied` | `true` | Who stays out of suggestions: Leave out people who received messages from you and never wrote back, unless you labeled their role or closeness. | next action |
 | `show_photos` | `true` | Photos: Show local photos of people in place of initials across screens. | next action |
 | `photo_sources` | `["agenda", "whatsapp", "linkedin", "twitter", "pasta"]` | Photos: Priority order when multiple local sources have a photo for the same person; uncheck a source to hide its photos. | next action |

@@ -206,6 +206,61 @@ def test_channel_summary_matches_the_stream():
         "email", "telegram"}
 
 
+def test_the_stream_keeps_one_row_per_person_and_year_and_an_index_by_month_day():
+    con = synthetic_db()
+    interactions.build(con, quiet=True)
+    # One row per person and UTC year, counted here by hand from the stream.
+    want = {}
+    for pid, ts, day, direction, kind in con.execute("SELECT person_id, ts, day, direction, kind FROM interactions"):
+        row = want.setdefault((pid, int(day[:4])), {"days": set(), "in": 0, "out": 0, "calls": 0, "ts": []})
+        row["days"].add(day)
+        row["calls" if kind == "call" else direction] += 1
+        row["ts"].append(ts)
+    got = {(pid, year): rest for pid, year, *rest in con.execute(
+        "SELECT person_id, year, days, n_in, n_out, n_calls, first_ts, last_ts FROM interaction_years")}
+    assert got == {key: [len(r["days"]), r["in"], r["out"], r["calls"], min(r["ts"]), max(r["ts"])]
+                   for key, r in want.items()}
+    assert len({year for _, year in got}) > 1 and got[(2, 2026)][3] == 1     # more than one year; Ana's call
+    # The years add up to the channels: both are summaries of the same rows.
+    assert con.execute("SELECT SUM(n_in), SUM(n_out), SUM(n_calls) FROM interaction_years").fetchone() == \
+        con.execute("SELECT SUM(n_in), SUM(n_out), SUM(n_calls) FROM interaction_channels").fetchone()
+    # A date in every year is read through the month-day index, and a year through its own.
+    plan = " ".join(r[3] for r in con.execute(
+        "EXPLAIN QUERY PLAN SELECT person_id, ts FROM interactions WHERE substr(day, 6) IN ('11-15', '11-16')"))
+    assert "idx_interactions_md" in plan
+    plan = " ".join(r[3] for r in con.execute(
+        "EXPLAIN QUERY PLAN SELECT person_id FROM interaction_years WHERE year = 2026 ORDER BY days DESC"))
+    assert "idx_iy_year" in plan
+    md = _day(NOW - 5 * DAY)[5:]
+    assert _count(con, "SELECT COUNT(*) FROM interactions INDEXED BY idx_interactions_md WHERE substr(day, 6) = ?",
+                  md) == _count(con, "SELECT COUNT(*) FROM interactions WHERE day LIKE ?", "%-" + md)
+    # A second build starts from nothing: no row twice.
+    interactions.build(con, quiet=True)
+    assert _count(con, "SELECT COUNT(*) FROM interaction_years") == len(want)
+
+
+def test_a_stream_built_before_the_year_table_is_rebuilt_on_first_use():
+    con = synthetic_db()
+    interactions.build(con, quiet=True)
+    assert interactions.is_fresh(con)
+    # A base from the version before: the same people and sources, no year table, no month-day index.
+    con.execute("DROP TABLE interaction_years")
+    con.execute("DROP INDEX idx_interactions_md")
+    old = "|".join(["2"] + interactions.fingerprint(con).split("|")[1:])
+    db.set_meta(con, "interactions_fingerprint", old)
+    con.commit()
+    assert interactions.is_fresh(con) is False
+    assert interactions.ensure(con) is True
+    assert _count(con, "SELECT COUNT(*) FROM interaction_years") > 0
+    assert _count(con, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_interactions_md'") == 1
+    assert interactions.ensure(con) is False
+    # The table alone missing is enough, whatever the stored fingerprint says.
+    con.execute("DROP TABLE interaction_years")
+    con.commit()
+    assert interactions.is_fresh(con) is False and interactions.ensure(con) is True
+    assert _count(con, "SELECT COUNT(*) FROM interaction_years") > 0
+
+
 def test_rebuilt_when_people_are_renumbered():
     con = synthetic_db()
     assert interactions.ensure(con) is True     # never built

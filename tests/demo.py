@@ -29,7 +29,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -665,6 +665,111 @@ def write_icq(con, people: list[dict], seed: int) -> int:
         rows,
     )
     db.set_meta(con, "imported_at:icq", int(NOW.timestamp()) - 86400)
+    return len(rows)
+
+
+def rewind_day() -> str:
+    """The date the Rewind scenes are written for: today on the UTC calendar (never before
+    NOW), as YYYY-MM-DD. 29 February counts as the 28th, so the date exists in every year."""
+    day = datetime.fromtimestamp(max(NOW.timestamp(), time.time()), timezone.utc).date()
+    return day.replace(day=28).isoformat() if (day.month, day.day) == (2, 29) else day.isoformat()
+
+
+REWIND_REUNIONS = (2012, 2015, 2019, 2023)   # the years someone comes back after a long silence
+
+
+def rewind_cast(people: list[dict]) -> dict[str, list]:
+    """Who plays what in the Rewind scenes, chosen by rule (no draw, so a test can ask again):
+    - "today": three people of little contact who write around the demo day (`rewind_day`);
+    - "birthday": three more who write around their own birthday, so another date has a story;
+    - "reunions": (year, person) for each year of REWIND_REUNIONS, someone whose contact ended
+      four to eight calendar years before (three to eight years of silence).
+    Only people in the address book with a phone (the card joins their one-to-one chat to their
+    mail), never a company, a partner, or the first acquaintances (the demo calls two of them
+    "not a person")."""
+    acquaintances = [p["i"] for p in people if p["arch"] == "conhecido"]
+    pool = [p for p in people if p["phone"] and p["in_agenda"] and p["arch"] not in ("org", "romance")
+            and p["i"] not in acquaintances[:4]]
+
+    def expected_days(p: dict) -> float:
+        return sum((min(y1, NOW.year) - y0 + 1) * rate for y0, y1, rate in p["periods"])
+
+    quiet, dates = [], set()
+    for p in pool:
+        if expected_days(p) <= 20 and p["birthday"][5:] not in dates and len(quiet) < 6:
+            quiet.append(p)
+            dates.add(p["birthday"][5:])
+    taken = {p["i"] for p in quiet}
+    reunions = []
+    for year in REWIND_REUNIONS:
+        for p in pool:
+            last = max(y1 for _, y1, _ in p["periods"])
+            if p["i"] not in taken and year - 8 <= last <= year - 4 and expected_days(p) >= 8:
+                reunions.append((year, p))
+                taken.add(p["i"])
+                break
+    return {"today": quiet[:3], "birthday": quiet[3:], "reunions": reunions}
+
+
+def write_rewind(con, people: list[dict], seed: int) -> int:
+    """Invented one-to-one chats that give Rewind something to tell (see `rewind_cast`): a short
+    exchange around the same date in six to nine earlier years, once already this year, and a
+    few days of talk after years of silence. Only chat messages, for people and identities that
+    exist, in the person's own chat when there is one; an independent RNG stream, so the
+    earlier draws stay as they were."""
+    from contacts import db
+
+    rnd = random.Random(seed ^ 0x2E71D)
+    cast = rewind_cast(people)
+    live = max(NOW.timestamp(), time.time())
+    today = datetime.strptime(rewind_day(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    rows = []
+
+    def chat(p: dict) -> tuple[int, int]:
+        member = db.identity_id(con, "phone", p["phone"])
+        found = con.execute("SELECT id FROM chat_threads WHERE source = 'whatsapp' AND ext_id = ? AND is_group = 0",
+                            (f"whatsapp-{p['i']}",)).fetchone()
+        if found:
+            return found[0], member
+        cur = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', ?, NULL, 0)",
+                          (f"whatsapp-{p['i']}",))
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (cur.lastrowid, member))
+        return cur.lastrowid, member
+
+    def exchange(p: dict, noon: datetime, latest: float | None = None) -> None:
+        """Their greeting between 12:00 and 13:30 UTC (the same day on most clocks), then the owner's answer."""
+        thread, member = chat(p)
+        theirs = noon.timestamp() + rnd.randint(0, 5400)
+        mine = theirs + rnd.randint(120, 1200)
+        if latest is not None:
+            theirs, mine = min(theirs, latest - 300), min(mine, latest)
+        rows.append((thread, int(theirs), member, 0, "text", rnd.choice(CHAT[p["lang"]]), 0, 0))
+        rows.append((thread, int(mine), None, 1, "text", rnd.choice(CHAT[HOME]), 0, 0))
+
+    def yearly(p: dict, month: int, day: int, before: int, drift: bool) -> None:
+        for year in sorted(rnd.sample(range(before - 10, before), rnd.randint(6, 9))):
+            noon = datetime(year, month, day, 12, tzinfo=timezone.utc)
+            exchange(p, noon + timedelta(days=rnd.choice((-1, 0, 0, 1)) if drift else 0))
+
+    for k, p in enumerate(cast["today"]):
+        yearly(p, today.month, today.day, today.year, drift=k == 2)
+    if cast["today"]:   # this year's too, for one of them: never later than ten minutes ago
+        exchange(cast["today"][0], today.replace(hour=12), latest=live - 600)
+    for k, p in enumerate(cast["birthday"]):
+        month, day = int(p["birthday"][5:7]), int(p["birthday"][8:])
+        yearly(p, month, day, today.year, drift=k == 2)
+    for year, p in cast["reunions"]:
+        thread, member = chat(p)
+        first = datetime(year, rnd.randint(2, 11), rnd.randint(1, 20), rnd.randint(9, 20), tzinfo=timezone.utc)
+        for d in range(rnd.randint(3, 5)):
+            ts = (first + timedelta(days=d)).timestamp() + rnd.randint(0, 3600)
+            mine = rnd.random() < 0.5
+            for line in range(rnd.randint(3, 6)):
+                rows.append((thread, int(ts) + line * rnd.randint(40, 200), None if mine else member, int(mine), "text",
+                             rnd.choice(CHAT[HOME if mine else p["lang"]]), 0, 0))
+                mine = not mine
+    con.executemany("INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
     return len(rows)
 
 
@@ -1680,6 +1785,7 @@ def _generate(out: Path, n_people: int, seed: int, quiet: bool) -> dict:
     counts = write_raw(con, people, rnd)
     write_groups_and_social(con, people, rnd)
     counts["chat"] += write_icq(con, people, seed)
+    counts["chat"] += write_rewind(con, people, seed)
     con.commit()
     from contacts import identity
 
