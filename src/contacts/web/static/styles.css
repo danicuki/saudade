@@ -1739,3 +1739,148 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
   .news-actions { padding-top: 2px; }
   .news-proof { max-width: 100%; white-space: normal; height: auto; min-height: 22px; padding: 2px 8px; }
 }
+
+/* ---------------------------------------------------------------- rewind (#/rewind) */
+
+/* Fifteen sections: on a short window the list scrolls, so the foot stays in reach. The padding
+   keeps an item's focus ring inside the scrolling box. */
+.nav { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; padding: 3px; margin: -3px; }
+
+.rewind-page { max-width: 980px; }
+.rewind-body { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.rewind-body:focus { outline: none; }   /* it takes the focus after a travel from one of its links; nothing to press */
+.rewind-crumb {
+  display: inline-block; margin-bottom: 2px; font-size: 11.5px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--muted);
+}
+.rewind-crumb:hover { color: var(--accent); text-decoration: none; }
+.rewind-page h1.num { font-size: 32px; line-height: 1.1; }
+.rewind-travel { align-items: center; gap: 4px; }
+.rewind-travel select { min-width: 132px; }
+.rewind-travel .btn.sm { height: 32px; min-height: 32px; min-width: 32px; }
+
+/* The strip and the day grid are drawn at their own size, one unit per pixel. */
+.life-strip svg, .year-grid svg { width: auto; max-width: 100%; height: auto; }
+.life-strip { min-height: 132px; }
+.life-strip .life-known { fill: var(--accent); opacity: .45; }
+.life-strip .life-new { fill: var(--accent); }
+.life-strip .life-band { fill: var(--accent-weak); }
+.life-strip .year-hit { cursor: pointer; }
+.life-strip .year-hit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.life-strip text.year-tick-on { fill: var(--accent); font-weight: 600; }
+.legend i.k-life-known { background: var(--accent); opacity: .45; }
+.legend i.k-life-new { background: var(--accent); }
+
+/* "On this day": one block per year, the year in its own column. */
+.rewind-years { display: flex; flex-direction: column; }
+.rewind-year {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 2px 16px; padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.rewind-year[hidden] { display: none; }
+.rewind-year:first-child { border-top: 0; padding-top: 2px; }
+.rewind-year:last-child { padding-bottom: 2px; }
+.rewind-year-head { display: flex; flex-direction: column; padding-top: 4px; min-width: 0; }
+.rewind-year-head a { color: var(--text); align-self: flex-start; }
+.rewind-year-head a:hover { color: var(--accent); text-decoration: none; }
+.rewind-year-head strong { font-family: var(--font-serif); font-size: 19px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.2; }
+.rewind-year-rows { min-width: 0; }
+.rewind-more { padding: 6px 0 2px 40px; }
+.rewind-none { padding: 2px 0; }
+.rewind-words {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2); font-family: var(--font-serif); font-size: 14px; line-height: 1.45;
+}
+.rewind-words:empty { display: none; }
+.rewind-kept .icon { width: 12px; height: 12px; }
+.rewind-due { background: var(--accent-weak); border-color: transparent; color: var(--accent); font-weight: 500; }
+
+/* Who marked each era: every person's years on one shared span. */
+.era-lanes { display: flex; flex-direction: column; gap: 10px; }
+.era-lane { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 4px 16px; align-items: center; min-width: 0; }
+.era-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.era-name { display: flex; flex-direction: column; min-width: 0; }
+.era-name .news-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.era-meta { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.era-axis { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.era-axis i { flex: 1; height: 1px; background: var(--axis); }
+.era-chart { border-bottom: 1px solid var(--border); }
+.era-lane svg { width: 100%; height: 26px; }
+.era-cell { fill: var(--text-2); opacity: .35; }
+.era-cell.top { fill: var(--accent); opacity: .55; }
+.era-cell.first { opacity: 1; }
+.era-cell:has(+ .era-hit:hover) { opacity: 1; }
+.era-hit { fill: transparent; cursor: pointer; }
+.era-sel { fill: var(--accent-weak); }
+.era-legend { margin-top: 12px; }
+.legend i.k-era-first, .legend i.k-era-top { background: var(--accent); }
+.legend i.k-era-top { opacity: .55; }
+.legend i.k-era-other { background: var(--text-2); opacity: .35; }
+
+/* One year: the numbers, the people, the day grid. */
+.rewind-hero { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.rewind-tiles.n4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.rewind-tiles.n5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.rewind-channels { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.rewind-channels h2 { font-size: 12.5px; font-weight: 500; color: var(--text-2); letter-spacing: 0; }
+.rewind-mix { display: flex; gap: 2px; height: 10px; border-radius: var(--radius-pill); overflow: hidden; background: var(--surface-2); }
+.rewind-mix span { flex: 1 1 0; min-width: 3px; }
+.rewind-channels .legend { margin-top: 0; }
+.rewind-channels .legend b { font-weight: 600; color: var(--text); }
+.rewind-rank { flex: none; width: 22px; text-align: right; color: var(--muted); font-weight: 600; }
+.rewind-move { gap: 3px; padding: 0 7px; }
+.rewind-move .icon { width: 12px; height: 12px; }
+.rewind-days { display: inline-flex; align-items: center; gap: 6px; }
+a.rewind-came-back { color: var(--accent); }
+a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
+.rewind-reconnect { font-size: 13px; font-weight: 500; }
+/* Arrivals and reunions side by side: each card as tall as its own list, the action as an icon. */
+.rewind-pair { align-items: start; }
+@media (min-width: 981px) { .rewind-pair .news-act-label { display: none; } }
+/* The grid's column is as wide as a grid of 16 px days; the two sentences take the rest. */
+.rewind-rhythm { display: grid; grid-template-columns: minmax(0, 592px) minmax(220px, 1fr); gap: 16px 28px; align-items: center; }
+.rewind-grid-box { min-width: 0; }
+.rewind-records { display: flex; flex-direction: column; gap: 12px; font-family: var(--font-serif); font-size: 15.5px; line-height: 1.55; }
+.rewind-record-link { font-family: var(--font-sans); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+/* A day without contact steps back, so the lightest day with someone is not taken for it. */
+.year-grid .yg-0 { fill: var(--surface-2); }
+.year-grid .yg-1, .year-grid .yg-2, .year-grid .yg-3, .year-grid .yg-4 { fill: var(--accent); }
+.year-grid .yg-1 { opacity: .25; } .year-grid .yg-2 { opacity: .45; } .year-grid .yg-3 { opacity: .7; } .year-grid .yg-4 { opacity: 1; }
+.year-grid .yg-busiest { stroke: var(--text); stroke-width: 1.5; }
+.year-grid .yg-later { fill: none; stroke: var(--border); stroke-width: 1; }
+.year-grid text.yg-month { fill: var(--text-2); }
+.year-grid a:hover text { fill: var(--accent); text-decoration: underline; }
+.year-grid-legend { margin-top: 10px; }
+.legend i.yg-0 { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.legend i.yg-1, .legend i.yg-2, .legend i.yg-3, .legend i.yg-4 { background: var(--accent); }
+.legend i.yg-1 { opacity: .25; } .legend i.yg-2 { opacity: .45; } .legend i.yg-3 { opacity: .7; } .legend i.yg-4 { opacity: 1; }
+
+/* The quiet "on this day" card at the end of What's new. */
+.news-today-list { display: flex; flex-direction: column; margin-top: 2px; }
+.news-today-row {
+  display: flex; align-items: center; gap: 10px; padding: 6px; margin: 0 -6px; border-radius: var(--radius-sm);
+  color: var(--text); min-width: 0;
+}
+.news-today-row:hover { background: var(--surface-2); text-decoration: none; }
+.news-today-row .avatar { width: 24px; height: 24px; font-size: 10px; }
+.news-today-name { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.news-today-when { margin-left: auto; flex: none; white-space: nowrap; }
+.news-today-open { display: inline-block; margin-top: 8px; font-size: 13px; font-weight: 500; }
+
+@media (max-width: 900px) {
+  .rewind-tiles.n4, .rewind-tiles.n5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rewind-tiles.n5 > .tile:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 860px) {
+  .rewind-rhythm { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .rewind-page h1.num { font-size: 28px; }
+  .life-strip { min-height: 110px; }
+  .rewind-tiles.n4 > .tile:first-child { grid-column: auto; }
+  .rewind-year { grid-template-columns: minmax(0, 1fr); }
+  .rewind-year-head { flex-direction: row; align-items: baseline; gap: 8px; padding-top: 0; }
+  .era-lanes { gap: 14px; }
+  .era-lane { grid-template-columns: minmax(0, 1fr); }
+  .era-axis-row > span { display: none; }
+}

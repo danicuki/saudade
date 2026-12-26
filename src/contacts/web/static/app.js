@@ -12,6 +12,7 @@ import * as people from "./views/people.js";
 import * as person from "./views/person.js";
 import * as messages from "./views/messages.js";
 import * as map from "./views/map.js";
+import * as rewind from "./views/rewind.js";
 import * as circles from "./views/circles.js";
 import * as lists from "./views/lists.js";
 import * as ties from "./views/ties.js";
@@ -39,6 +40,7 @@ const ROUTES = [
   [/^\/p\/([\w-]+)$/, person, "people"],
   [/^\/messages$/, messages, "messages"],
   [/^\/map$/, map, "map"],
+  [/^\/rewind$/, rewind, "rewind"],
   [/^\/circles(?:\/([\w-]+))?$/, circles, "circles"],
   [/^\/lists(?:\/(\d+))?$/, lists, "list"],
   [/^\/ties$/, ties, "ties"],
@@ -52,6 +54,7 @@ const ROUTES = [
 const NAV = [
   ["#/", "home", N_("Início")], ["#/news", "news", N_("Novidades")],
   ["#/people", "people", N_("Pessoas")], ["#/messages", "messages", N_("Mensagens")], ["#/map", "map", N_("Mapa")],
+  ["#/rewind", "rewind", N_("Retrospectiva")],
   ["#/circles", "circles", N_("Círculos")], ["#/lists", "list", N_("Listas")], ["#/ties", "ties", N_("Laços")], ["#/companies", "orgs", N_("Empresas")],
   ["#/review", "review", N_("Revisar")], ["#/outreach", "share", N_("Divulgar")], ["#/ask", "ask", N_("Perguntar")],
   ["#/sources", "sources", N_("Fontes")], ["#/preferences", "settings", N_("Preferências")],
@@ -183,6 +186,9 @@ async function route({ keepScroll = false, keep = null } = {}) {
     const m = path.match(pattern);
     if (!m) continue;
     drawNav(section);
+    // On a short window the list scrolls: the section just opened comes into sight. Here and
+    // not in drawNav, which also runs for a badge or a language while the owner may be scrolling.
+    $("#nav a.active")?.scrollIntoView({ block: "nearest" });
     document.title = section === "home" ? BRAND : pageTitle(SCREEN[section] ? t(SCREEN[section]) : "");
     if (!keepScroll) window.scrollTo(0, 0);
     mount(root, html`<div class="loading">${t("Carregando…")}</div>`);
@@ -253,7 +259,8 @@ const KINDS = [
   ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
 ];
 const SCREEN = {
-  home: N_("Início"), news: N_("Novidades"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"), circles: N_("Círculos"),
+  home: N_("Início"), news: N_("Novidades"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"),
+  rewind: N_("Retrospectiva"), circles: N_("Círculos"),
   list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
   sources: N_("Fontes"), ask: N_("Perguntar"), settings: N_("Preferências"),
 };

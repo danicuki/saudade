@@ -22,8 +22,13 @@ page itself can get wrong. Skipped where there is no Chromium.
   them, a second person shows how the two are tied, and another address reloads the screen.
 - Ask: a list question shows the table; "who is the most..." shows the person, bold and
   linked, with no table; what nobody could use ("Não usei") is said apart, as a warning.
+- Rewind: the cover (the date in earlier years with a line of words, who writes around this
+  date, the people of each era) and one year (numbers, people, arrivals, reunions, missed, the
+  day grid); travelling by the strip, the keyboard, the arrows and the select never remounts;
+  a row opens Messages at its moment; What's new ends with a quiet "on this day" card.
 """
 
+import contextlib
 import json
 import threading
 
@@ -76,6 +81,13 @@ def click(browser, selector):
     browser.run(f"document.querySelector({json.dumps(selector)}).click()")
 
 
+# Rewind is one view for the cover and for every year: its body says which one it shows.
+REWIND_READY = {
+    "#/rewind": "document.querySelector('#rewind-body')?.dataset.year === ''",
+    "#/rewind?year=2015": "document.querySelector('#rewind-body')?.dataset.year === '2015' && document.querySelector('#rewind-grid svg')",
+}
+
+
 def test_addresses_are_in_english_and_the_old_ones_still_open(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
@@ -111,8 +123,9 @@ def test_every_screen_renders(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
     for hash_ in ("#/", "#/news", "#/people", f"#/p/{uid}", "#/messages", "#/map", "#/review/duplicates", "#/review/roles",
-                  "#/review/merged", "#/outreach", "#/sources", "#/preferences", "#/people?q=%2B55", "#/ties", "#/lists"):
-        show(browser, hash_, "document.querySelector('#view .page, #view .empty')")
+                  "#/review/merged", "#/outreach", "#/sources", "#/preferences", "#/people?q=%2B55", "#/ties", "#/lists",
+                  "#/rewind", "#/rewind?year=2015"):
+        show(browser, hash_, REWIND_READY.get(hash_, "document.querySelector('#view .page, #view .empty')"))
         assert not browser.run("!!document.querySelector('.error-box')"), hash_
     assert browser.run("window.__errors") == []
 
@@ -367,8 +380,8 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en'")
     assert browser.run("window.__samePage") is True   # no reload
-    assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Circles", "Lists", "Ties", "Companies", "Review", "Outreach", "Ask",
-                                   "Sources", "Preferences"]
+    assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Rewind", "Circles", "Lists", "Ties", "Companies", "Review",
+                                   "Outreach", "Ask", "Sources", "Preferences"]
     foot = browser.run("document.querySelector('#side-foot').textContent")
     assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
     assert browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').getAttribute('aria-pressed')") == "true"
@@ -2676,8 +2689,8 @@ def test_person_photos_appear_with_ring_and_fall_back_to_initials_without_layout
 
 
 def test_mobile_390_no_horizontal_scroll_and_sources_ticks(app):
-    """At 390 px, Home, People, Person, Circles, and Review fit without horizontal scroll,
-    and the Sources coverage axis year ticks never overlap."""
+    """At 390 px, Home, People, Person, Circles, Review, and Rewind fit without horizontal
+    scroll, and the Sources coverage axis year ticks never overlap."""
     from contacts import circles, db
 
     browser, _, _ = app
@@ -2698,6 +2711,7 @@ def test_mobile_390_no_horizontal_scroll_and_sources_ticks(app):
             ("#/review/roles", "document.querySelector('.role-card, #body .empty')"),
             ("#/review/merged", "document.querySelector('.merged-card, #body .empty')"),
             ("#/review/relations", "document.querySelector('#deduce, #body .empty')"),
+            *REWIND_READY.items(),
         ]
         for hash_, ready in targets:
             show(browser, hash_, ready)
@@ -3650,6 +3664,7 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
             *([f"#/messages?source=icq&thread={icq_tid}"] if icq_tid else []),
             f"#/messages?person={uid}",
             "#/map",
+            *REWIND_READY,
             "#/circles",
             *([f"#/circles/{circle_key}"] if circle_key else []),
             "#/ties",
@@ -3679,7 +3694,7 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
             '.avatar', '.lang-switch', 'select[data-key="interface_language"] option',
             'select[data-key="language"] option', 'select[data-key="shared_language"] option',
             '.msg-bubble-text', '.msg-thr-snip', '.msg-thr-subj', '.msg-email-body',
-            '.msg-email-subj', '.msgs li span:last-child', 'script', 'style', '[hidden]'
+            '.msg-email-subj', '.msgs li span:last-child', '.rewind-words', 'script', 'style', '[hidden]'
           ];
           for (const sel of strip) clone.querySelectorAll(sel).forEach((n) => n.remove());
           const chunks = [clone.innerText || clone.textContent || ''];
@@ -3702,6 +3717,8 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
             if route_hash.startswith("#/messages"):
                 browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')")
+            if route_hash in REWIND_READY:   # the cover and a year are one view: wait for the one asked for
+                browser.wait(REWIND_READY[route_hash])
             if route_hash == "#/ask":
                 # Also exercise an Ask query on screen so the rendered answer is checked too.
                 browser.run("""(() => {
@@ -3908,3 +3925,902 @@ def test_story_paragraphs_and_low_support_render_on_profile_and_drawer(app):
             con2.close()
 
     assert [e for e in browser.run("window.__errors || []") if "ResizeObserver" not in e] == []
+
+
+# ---------------------------------------------------------------- Rewind (#/rewind)
+
+
+def rewind_day() -> str:
+    """The day the demo tells its yearly conversations on (tests/demo.py)."""
+    import demo
+
+    return demo.rewind_day()
+
+
+def pt_num(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
+@contextlib.contextmanager
+def utc_clock(browser):
+    """The page's own calendar in UTC, as the demo's days are: "today" is the same day for both."""
+    browser.call("Emulation.setTimezoneOverride", timezoneId="UTC")
+    try:
+        yield
+    finally:
+        browser.call("Emulation.setTimezoneOverride", timezoneId="")
+
+
+def hover(browser, selector):
+    """The mouse over the middle of an element, as the charts hear it."""
+    browser.run(f"""(() => {{
+        const hit = document.querySelector({json.dumps(selector)});
+        const r = hit.getBoundingClientRect();
+        hit.dispatchEvent(new MouseEvent('mousemove', {{ bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }}));
+    }})()""")
+
+
+@contextlib.contextmanager
+def answering(browser, path, change):
+    """Inside, what the page asks of `path` comes back changed by `change`, a JavaScript function
+    `(answer, url) => answer` (or a Response, to answer something else altogether)."""
+    browser.run(f"""(() => {{
+        const real = window.fetch, change = {change};
+        window.__realFetch = real;
+        window.fetch = async (url, init) => {{
+            if (!String(url).split('?')[0].endsWith({json.dumps(path)})) return real(url, init);
+            const out = await change(await (await real(url, init)).json(), String(url));
+            return out instanceof Response ? out
+                : new Response(JSON.stringify(out), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }});
+        }};
+    }})()""")
+    try:
+        yield
+    finally:
+        browser.run("window.fetch = window.__realFetch; delete window.__realFetch")
+
+
+# The text of the tooltip on screen (each chart owns one; at most one shows).
+TIP = "([...document.querySelectorAll('.tooltip')].find(e => e.style.display === 'block')?.textContent || '')"
+
+
+def reader_at(browser, thread, at):
+    """What the Messages reader shows of the moment `at` (an epoch second) of a conversation:
+    whether the first message from then on is drawn and inside the reader's window."""
+    return browser.run(f"""fetch('/api/messages/thread?limit=100&id=' + encodeURIComponent({json.dumps(thread)}) + '&around={at}:0')
+      .then(r => r.json()).then((res) => {{
+        const first = res.messages.find((m) => m.ts >= {at}) ?? res.messages.at(-1);
+        const stream = document.querySelector('#msg-stream');
+        const node = stream?.querySelector(`[data-msg-id="${{first.id}}"]`);
+        if (!node) return {{ drawn: false }};
+        const a = stream.getBoundingClientRect(), b = node.getBoundingClientRect();
+        return {{
+          drawn: true,
+          seen: b.bottom > a.top && b.top < a.bottom && b.top < window.innerHeight && b.bottom > 0,
+          year: new Date(first.ts * 1000).getFullYear(),
+          days: [...stream.querySelectorAll('.msg-day-sep')].map((s) => s.textContent.trim()),
+        }};
+      }})""")
+
+
+MESSAGES_READY = ("location.hash.startsWith('#/messages?') && document.querySelector('#msg-stream [data-msg-id]')"
+                  " && !document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')")
+
+
+def test_rewind_cover_shows_this_day_traditions_and_eras_and_opens_the_conversation_on_that_day(app):
+    """#/rewind?day=<the demo's day>: the date in earlier years, oldest first, each row with one
+    line of that day's words (written as text); who usually writes around this date, with both
+    chips; the people of each era; and "Abrir a conversa" opens Messages on that day."""
+    browser, _, _ = app
+    day = rewind_day()
+    browser.run("window.__errors = []")
+    nav = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
+    assert nav.index("#/rewind") == nav.index("#/map") + 1 and len(nav) == 15
+    with utc_clock(browser):
+        today = api(browser, f"/api/rewind/today?day={day}&tz=0")
+        life = api(browser, "/api/rewind/life")
+        show(browser, f"#/rewind?day={day}", f"document.querySelector('#rewind-body')?.dataset.day === '{day}'")
+        assert browser.run("document.querySelector('#nav a.active').getAttribute('href')") == "#/rewind"
+        assert browser.run("document.querySelector('.rewind-page h1').textContent") == "Retrospectiva"
+        sub = browser.run("document.querySelector('.rewind-page .page-head .sub').textContent")
+        assert str(life["span"]["first"]) in sub and str(life["span"]["last"]) in sub
+        assert len(life["years"]) >= 25
+        # The cover has no year selected: no arrows, the select on "Toda a vida", no band on the strip.
+        assert not browser.run("!!document.querySelector('#rewind-prev, #rewind-next, #rewind-strip-chart .life-band')")
+        assert browser.run("document.querySelector('#rewind-year').selectedOptions[0].textContent") == "Toda a vida"
+        assert browser.run("document.querySelectorAll('#rewind-strip-chart .year-hit').length") == len(life["years"])
+        # The strip is one stop for the Tab key, however many years: with no year open, the newest.
+        assert browser.run("[...document.querySelectorAll('#rewind-strip-chart .year-hit[tabindex=\"0\"]')].map(h => h.dataset.year)") == [
+            str(life["span"]["last"])]
+        assert browser.run("document.querySelectorAll('#rewind-strip-chart .year-hit[tabindex=\"-1\"]').length") == len(life["years"]) - 1
+
+        # On this day: the years, oldest first; the first six show, the rest on request.
+        years = [g["year"] for g in today["years"]]
+        assert len(years) >= 5 and years == sorted(years)
+        groups = "[...document.querySelectorAll('#rewind-today .rewind-year')]"
+        assert browser.run(f"{groups}.map(g => Number(g.dataset.year))") == years
+        assert browser.run(f"{groups}.filter(g => !g.hidden).length") == min(6, len(years))
+        oldest = today["years"][0]
+        head = browser.run("document.querySelector('#rewind-today .rewind-year-head').textContent")
+        assert str(oldest["year"]) in head and f"há {oldest['years_ago']} ano" in head
+        if len(years) > 6:
+            assert str(len(years) - 6) in browser.run("document.querySelector('#rewind-more-years').textContent")
+            click(browser, "#rewind-more-years")
+            assert browser.run(f"{groups}.every(g => !g.hidden)")
+            assert not browser.run("!!document.querySelector('#rewind-more-years')")
+        # One line of that day's words per row, written as text (never as markup).
+        said = [(g["year"], p) for g in today["years"] for p in g["people"] if (p.get("words") or {}).get("text")]
+        assert len({year for year, _ in said}) >= 5
+        year, person = said[0]
+        words = person["words"]
+        line = f'#rewind-today .rewind-year[data-year="{year}"] .rewind-row[data-uid="{person["uid"]}"] .rewind-words'
+        assert browser.run(f"document.querySelector({json.dumps(line)}).textContent") == (
+            f"Você: {words['text']}" if words["mine"] else words["text"])
+        assert browser.run("[...document.querySelectorAll('.rewind-words')].every(w => w.children.length === 0 && w.textContent)")
+        assert browser.run("document.querySelectorAll('#rewind-today .rewind-words').length") == len(said)
+
+        # Who usually writes around this date: both chips, and both ways out of each row.
+        usual = today["traditions"]
+        assert len(usual) >= 3 and {bool(p["this_year"]) for p in usual} == {True, False}
+        rows = "[...document.querySelectorAll('#rewind-traditions .rewind-row')]"
+        assert browser.run(f"{rows}.map(r => r.dataset.uid)") == [p["uid"] for p in usual]
+        assert "já se falaram este ano" in browser.run("document.querySelector('#rewind-traditions [data-this-year=\"1\"]').textContent")
+        assert "este ano, ainda não" in browser.run("document.querySelector('#rewind-traditions [data-this-year=\"0\"]').textContent")
+        assert browser.run(f"{rows}.every(r => r.querySelector('a[data-rewind-talk][href^=\"#/messages?person=\"]')"
+                           " && r.querySelector('a[data-rewind-profile][href^=\"#/p/\"]'))")
+        first = usual[0]
+        text = browser.run(f"document.querySelector('#rewind-traditions .rewind-row[data-uid=\"{first['uid']}\"]').textContent")
+        assert f"em {first['seasons']} anos diferentes, desde {first['first_year']}" in text
+
+        # Who marked each era: one lane per person, in the order of their time, a cell per year.
+        lanes = life["eras"]["lanes"]
+        assert len(lanes) >= 6
+        drawn = "[...document.querySelectorAll('#rewind-eras .era-lane[data-uid]')]"
+        assert browser.run(f"{drawn}.map(l => l.dataset.uid)") == [lane["uid"] for lane in lanes]
+        assert browser.run(f"{drawn}.every(l => l.querySelector('a.news-name[href^=\"#/p/\"]') && l.querySelector('svg .era-cell'))")
+        lane = lanes[0]
+        cells = [y for y in lane["years"] if y["days"] > 0]
+        assert browser.run(f"document.querySelectorAll('.era-lane[data-uid=\"{lane['uid']}\"] .era-cell').length") == len(cells)
+        hover(browser, f'.era-lane[data-uid="{lane["uid"]}"] .era-hit[data-year="{cells[0]["year"]}"]')
+        tip = browser.run(TIP)
+        assert str(cells[0]["year"]) in tip and f"{cells[0]['days']} dia" in tip and "com contato" in tip
+        # The three shades of a cell and its height are said under the lanes.
+        assert browser.run("[...document.querySelectorAll('#rewind-eras .era-legend > span')].map(s => s.textContent.trim())") == [
+            "altura: dias com contato no ano", "1º lugar no ano", "2º ou 3º lugar", "outros anos com contato"]
+
+        # A reading screen: every row leads to the person's page, and there is no main action.
+        assert browser.run("[...document.querySelectorAll('.rewind-page .rewind-row')].every(r => r.querySelector('a[href^=\"#/p/\"]'))")
+        assert not browser.run("!!document.querySelector('.rewind-page .btn.primary')")
+        assert browser.run("document.querySelector('#rewind-how').open") is False
+
+        # "Abrir a conversa" opens Messages at that moment: a message of that day is in view.
+        year, person = next((g["year"], p) for g in today["years"] for p in g["people"] if p.get("thread"))
+        talk = f'#rewind-today .rewind-year[data-year="{year}"] .rewind-row[data-uid="{person["uid"]}"] a[data-rewind-talk]'
+        href = browser.run(f"document.querySelector({json.dumps(talk)}).getAttribute('href')")
+        assert href.startswith(f"#/messages?person={person['uid']}&thread=") and href.endswith(f"&at={person['at']}")
+        click(browser, talk)
+        browser.wait(MESSAGES_READY)
+        assert browser.run("location.hash") == href
+        reader = reader_at(browser, person["thread"], person["at"])
+        assert reader["drawn"] and reader["seen"] and reader["year"] == year
+        assert any(str(year) in text for text in reader["days"])
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_travels_between_years_by_strip_keyboard_arrows_and_select_without_remounting(app):
+    """One mount for the whole trip: a click on a bar, Enter or Space on a focused bar (the arrows
+    move the focus), previous and next, the select, "Toda a vida", a cell of an era and the
+    browser's Back only load the year asked for; leaving the screen takes its tooltips away."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    life = api(browser, "/api/rewind/life")
+    years = [y["year"] for y in life["years"]]
+
+    def shown(year):
+        return (f"document.querySelector('#rewind-body')?.dataset.year === '{year}'"
+                f" && document.querySelector('.rewind-page h1').textContent === '{year}'")
+
+    def choose(value):
+        browser.run(f"""(() => {{
+            const s = document.querySelector('#rewind-year');
+            s.value = '{value}';
+            s.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+
+    key = "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: %s, bubbles: true, cancelable: true }))"
+    focused = "document.activeElement.dataset.year"
+    show(browser, "#/people", "document.querySelector('#q')")
+    tips = browser.run("document.querySelectorAll('.tooltip').length")
+    show(browser, "#/rewind", REWIND_READY["#/rewind"] + " && document.querySelector('#rewind-strip-chart .year-hit')")
+    browser.run("window.__rewindPage = document.querySelector('.rewind-page');"
+                " window.__rewindStrip = document.querySelector('#rewind-strip'); performance.clearResourceTimings()")
+    asked = "performance.getEntriesByType('resource').filter(e => e.name.includes('/api/rewind/%s')).length"
+
+    # A click on a bar opens that year: the band, the bold tick, the head and the select follow.
+    browser.run("document.querySelector('.year-hit[data-year=\"2016\"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))")
+    browser.wait(shown(2016))
+    assert browser.run("location.hash") == "#/rewind?year=2016"
+    assert browser.run("[...document.querySelectorAll('.year-hit[aria-pressed=\"true\"]')].map(h => h.dataset.year)") == ["2016"]
+    assert browser.run("document.querySelectorAll('#rewind-strip-chart .life-band').length") == 1
+    assert browser.run("document.querySelector('#rewind-strip-chart text.year-tick-on').textContent") == "2016"
+    assert browser.run("document.querySelector('#rewind-year').value") == "2016"
+    assert browser.run("document.querySelector('.rewind-crumb').getAttribute('href')") == "#/rewind"
+    stops = "[...document.querySelectorAll('#rewind-strip-chart .year-hit[tabindex=\"0\"]')].map(h => h.dataset.year)"
+    assert browser.run(stops) == ["2016"]              # the Tab key stops once on the strip: at the year open
+
+    # The keyboard: the arrows move the focus along the bars and open nothing; Enter and Space
+    # open the bar in focus, and the focus stays on it after the redraw.
+    browser.run("document.querySelector('.year-hit[data-year=\"2016\"]').focus()")
+    browser.run(key % "'ArrowRight'")
+    assert browser.run(focused) == "2017"
+    assert browser.run(stops) == ["2017"]              # ...and the stop goes with the arrows, so Shift+Tab comes back here
+    browser.run(key % "'ArrowRight'")
+    browser.run(key % "'ArrowLeft'")
+    assert browser.run(focused) == "2017" and browser.run("location.hash") == "#/rewind?year=2016"
+    browser.run(key % "'Enter'")
+    browser.wait(shown(2017))
+    assert browser.run(focused) == "2017"
+    browser.run(key % "'ArrowLeft'")
+    browser.run(key % "'ArrowLeft'")
+    browser.run(key % "' '")
+    browser.wait(shown(2015))
+    assert browser.run(focused) == "2015" and browser.run(stops) == ["2015"]
+    # At the ends the focus has nowhere further to go.
+    browser.run(f"document.querySelector('.year-hit[data-year=\"{years[0]}\"]').focus()")
+    browser.run(key % "'ArrowLeft'")
+    assert browser.run(focused) == str(years[0])
+
+    # Previous and next, as the year itself names them.
+    y2015 = api(browser, "/api/rewind/year?year=2015")
+    assert browser.run("document.querySelector('#rewind-prev').getAttribute('href')") == f"#/rewind?year={y2015['prev']}"
+    click(browser, "#rewind-next")
+    browser.wait(shown(y2015["next"]))
+    click(browser, "#rewind-prev")
+    browser.wait(shown(2015))
+
+    # The select lists every year, newest first, after "Toda a vida"; the first year has no way back.
+    span = life["span"]
+    assert browser.run("[...document.querySelector('#rewind-year').options].map(o => o.value)") == [
+        "", *(str(year) for year in range(span["last"], span["first"] - 1, -1))]
+    choose(years[0])
+    browser.wait(shown(years[0]))
+    assert browser.run("document.querySelector('#rewind-prev').disabled") is True
+    assert browser.run("document.querySelector('#rewind-next').tagName") == "A"
+    choose(years[-1])
+    browser.wait(shown(years[-1]))
+    assert browser.run("document.querySelector('#rewind-next').disabled") is True
+    choose("")
+    browser.wait("location.hash === '#/rewind' && " + REWIND_READY["#/rewind"]
+                 + " && document.querySelector('.rewind-page h1').textContent === 'Retrospectiva'")
+    assert not browser.run("!!document.querySelector('#rewind-strip-chart .life-band, #rewind-prev, .rewind-crumb')")
+
+    # A cell of an era opens its year; the browser's Back returns to the cover.
+    era_year = browser.run("Number(document.querySelector('#rewind-eras .era-hit').dataset.year)")
+    browser.run("document.querySelector('#rewind-eras .era-hit').dispatchEvent(new MouseEvent('click', { bubbles: true }))")
+    browser.wait(shown(era_year))
+    browser.run("history.back()")
+    browser.wait(REWIND_READY["#/rewind"])
+
+    # The same page all along: nothing was mounted again and the life was asked for once.
+    assert browser.run("window.__rewindPage === document.querySelector('.rewind-page') && window.__rewindPage.isConnected")
+    assert browser.run("window.__rewindStrip === document.querySelector('#rewind-strip')")
+    assert browser.run(asked % "life") == 0 and browser.run(asked % "year") >= 8
+
+    # Leaving the screen takes its tooltips with it.
+    assert browser.run("document.querySelectorAll('.tooltip').length") > tips
+    show(browser, "#/people", "document.querySelector('#q')")
+    assert browser.run("document.querySelectorAll('.tooltip').length") == tips
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_year_shows_numbers_people_arrivals_reunions_missed_and_the_day_grid(app):
+    """#/rewind?year=2015: the tiles and the channel counts are the API's; the year's people in
+    their order with how each moved; who arrived, who came back, who was missed; the day grid
+    with its months, its busiest day and a tooltip; and what a year without reunions, a year
+    with no conversation and a year that is no year show."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    life = api(browser, "/api/rewind/life")
+    y = api(browser, "/api/rewind/year?year=2015")
+    show(browser, "#/rewind?year=2015", REWIND_READY["#/rewind?year=2015"])
+    assert browser.run("document.querySelector('.rewind-page h1').textContent") == "2015"
+    totals = y["totals"]
+    sub = browser.run("document.querySelector('.rewind-page .page-head .sub').textContent")
+    assert sub == f"Você conversou com {totals['people']} pessoas em {totals['days']} dos {totals['days_total']} dias do ano."
+
+    # The numbers are the API's.
+    tile = "document.querySelector('#rewind-hero [data-tile=\"%s\"] .value')?.textContent"
+    for code, value in (("people", totals["people"]), ("days", totals["days"]), ("in", totals["n_in"]), ("out", totals["n_out"])):
+        assert browser.run(tile % code) == pt_num(value), code
+    assert browser.run(tile % "calls") == (pt_num(totals["calls"]) if totals["calls"] else None)
+    assert f"de {totals['days_total']} dias" in browser.run("document.querySelector('#rewind-hero [data-tile=\"days\"] .foot').textContent")
+    counts = browser.run("Object.fromEntries([...document.querySelectorAll('.rewind-channels .legend [data-channel]')]"
+                         ".map(s => [s.dataset.channel, s.querySelector('b').textContent]))")
+    assert counts == {c["channel"]: pt_num(c["n"]) for c in y["channels"] if c["n"] > 0}
+    assert browser.run("document.querySelectorAll('.rewind-mix > span').length") == len(counts)
+
+    # The year's people, in their order, each with how it moved (said in words for who asks).
+    people = y["people"]
+    assert len(people) == 10
+    rows = "[...document.querySelectorAll('#rewind-people .rewind-row')]"
+    assert browser.run(f"{rows}.map(r => r.dataset.uid)") == [p["uid"] for p in people]
+    assert browser.run(f"{rows}.map(r => r.querySelector('.rewind-rank').textContent)") == [str(p["rank"]) for p in people]
+    assert browser.run(f"{rows}.map(r => r.querySelector('.rewind-move').dataset.move)") == [p["move"] for p in people]
+    assert browser.run(f"{rows}.every(r => r.querySelector('.rewind-move').getAttribute('aria-label')"
+                       " && r.querySelector('.rewind-move').title === r.querySelector('.rewind-move').getAttribute('aria-label'))")
+    top = people[0]
+    assert browser.run(f"{rows}[0].querySelector('a[data-rewind-msgs]').getAttribute('href')") == f"#/messages?person={top['uid']}&from=2015&to=2015"
+    top_text = browser.run(f"{rows}[0].textContent")
+    assert f"{pt_num(top['days'])} dias" in top_text and f"{pt_num(top['n'])} mensagens" in top_text
+    assert "ligaç" not in browser.run("document.querySelector('#rewind-people').textContent")
+
+    # Who arrived and who came back, side by side.
+    assert len(y["new"]) >= 3 and len(y["back"]) >= 1
+    assert browser.run("[...document.querySelectorAll('#rewind-new .rewind-row')].map(r => r.dataset.uid)") == [p["uid"] for p in y["new"]]
+    assert browser.run("[...document.querySelectorAll('#rewind-back .rewind-row')].map(r => r.dataset.uid)") == [p["uid"] for p in y["back"]]
+    assert browser.run("document.querySelector('.rewind-pair > #rewind-new + #rewind-back') !== null")
+    assert browser.run("document.querySelector('#rewind-new .hint').textContent") == f"{y['new_total']} pessoas"
+    back = y["back"][0]
+    back_text = browser.run("document.querySelector('#rewind-back .rewind-row').textContent")
+    assert f"depois de {back['silent_years']} anos" in back_text and "voltou em" in back_text
+    assert browser.run("[...document.querySelectorAll('#rewind-new .rewind-row, #rewind-back .rewind-row')]"
+                       ".every(r => r.querySelector('a[data-rewind-talk][href^=\"#/messages?person=\"]'))")
+
+    # A card's corner counts everyone; when its list is shorter, one line says how many it leaves out.
+    def left_out(card):
+        rest = y[f"{card}_total"] - len(y[card])
+        return None if rest <= 0 else "e mais 1 pessoa" if rest == 1 else f"e mais {rest} pessoas"
+
+    assert left_out("new") and left_out("missed")             # the demo's 2015 has more of both than it lists
+    for card in ("new", "back", "missed"):
+        assert browser.run(f"document.querySelector('#rewind-{card} [data-rewind-more]')?.textContent ?? null") == left_out(card), card
+    assert browser.run("document.querySelector('#rewind-missed .hint').textContent") == f"{y['missed_total']} pessoas"
+
+    # Who was missed: no conversation to open, the person's page instead; whoever came back
+    # later links to that year, and one quiet link leads to the suggestions.
+    missed = y["missed"]
+    assert len(missed) >= 3
+    rows = "[...document.querySelectorAll('#rewind-missed .rewind-row')]"
+    assert browser.run(f"{rows}.map(r => r.dataset.uid)") == [p["uid"] for p in missed]
+    assert browser.run(f"{rows}.every(r => r.querySelector('a[data-rewind-profile]') && !r.querySelector('[data-rewind-talk]'))")
+    assert browser.run(f"{rows}.map(r => r.querySelector('a.rewind-came-back')?.getAttribute('href') ?? null)") == [
+        f"#/rewind?year={p['back_year']}" if p.get("back_year") else None for p in missed]
+    assert browser.run("document.querySelector('#rewind-missed .rewind-reconnect')?.getAttribute('href') ?? null") == (
+        "#/outreach/new?kind=reconnect" if any(not p.get("back_year") for p in missed) else None)
+
+    # Every row leads to the person's page; a reading screen has no main action.
+    assert browser.run("[...document.querySelectorAll('.rewind-page .rewind-row')].every(r => r.querySelector('a[href^=\"#/p/\"]'))")
+    assert not browser.run("!!document.querySelector('.rewind-page .btn.primary')")
+
+    # The day grid: twelve months that open Messages, every day of the year, the busiest outlined.
+    assert browser.run("[...document.querySelectorAll('#rewind-grid text.yg-month')].map(m => m.textContent)") == [
+        "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+    assert browser.run("[...document.querySelectorAll('#rewind-grid a')].map(a => a.getAttribute('href'))") == [
+        f"#/messages?from=2015-{m:02d}&to=2015-{m:02d}" for m in range(1, 13)]
+    assert browser.run("document.querySelectorAll('#rewind-grid .yg-cell').length") == 365
+    # The legend starts with the day without contact, then the shades.
+    assert browser.run("[...document.querySelectorAll('#rewind-grid-legend .legend > span')].slice(0, 2).map(s => s.textContent.trim())") == [
+        "pessoas por dia", "nenhum contato"]
+    assert browser.run("[...document.querySelectorAll('#rewind-grid-legend i')].map(i => i.className)")[:2] == ["yg-0", "yg-1"]
+    busiest = y["records"]["busiest"]
+    by_day = {md: (people_n, messages) for md, people_n, messages in y["days"]}
+    assert busiest and by_day[busiest["day"][5:]][0] == busiest["people"] == max(p for p, _ in by_day.values())
+    assert browser.run("document.querySelectorAll('#rewind-grid .yg-busiest').length") == 1
+    hover(browser, "#rewind-grid .yg-busiest")
+    tip = browser.run(TIP)
+    assert f"{busiest['people']} pessoa" in tip and f"{pt_num(by_day[busiest['day'][5:]][1])} mensage" in tip and "2015" in tip
+    assert f"{busiest['people']} pessoa" in browser.run("document.querySelector('[data-record=\"busiest\"]').textContent")
+    streak = y["records"]["streak"]
+    assert streak and browser.run("document.querySelector('[data-record=\"streak\"] a').getAttribute('href')") == f"#/p/{streak['uid']}"
+    assert f"{streak['days']} dias seguidos com {streak['name']}" in browser.run("document.querySelector('[data-record=\"streak\"]').textContent")
+
+    # The strip marks the year, and its tooltip tells that year's numbers.
+    hover(browser, '#rewind-strip-chart .year-hit[data-year="2015"]')
+    in_life = next(row for row in life["years"] if row["year"] == 2015)
+    tip = browser.run(TIP)
+    assert "2015" in tip and f"{in_life['people']} pessoas" in tip and f"{pt_num(in_life['n_in'] + in_life['n_out'])} mensagens" in tip
+
+    # A year without reunions draws no reunions card (and no empty column beside the arrivals).
+    quiet = next((row["year"] for row in life["years"] if not api(browser, f"/api/rewind/year?year={row['year']}")["back"]), None)
+    assert quiet is not None
+    show(browser, f"#/rewind?year={quiet}", f"document.querySelector('#rewind-body')?.dataset.year === '{quiet}'")
+    assert not browser.run("!!document.querySelector('#rewind-back, .rewind-pair')")
+    assert browser.run("!!document.querySelector('#rewind-hero')")
+
+    # A year whose fullest day had one person has no busiest day to tell: no sentence, no outline.
+    plain = next((row["year"] for row in life["years"]
+                  if (api(browser, f"/api/rewind/year?year={row['year']}")["records"]["busiest"] or {}).get("people") == 1), None)
+    assert plain is not None
+    show(browser, f"#/rewind?year={plain}", f"document.querySelector('#rewind-body')?.dataset.year === '{plain}' && document.querySelector('#rewind-grid svg')")
+    assert not browser.run("!!document.querySelector('[data-record=\"busiest\"], #rewind-grid .yg-busiest')")
+    assert browser.run("document.querySelectorAll('#rewind-grid .yg-cell').length") >= 365
+
+    # Someone only phoned in a year is told by their calls, never as "0 mensagens".
+    with answering(browser, "/api/rewind/year", "(y) => { y.people[0].n = 0; y.people[0].calls = 7; y.people[1].calls = 3; return y; }"):
+        show(browser, "#/rewind?year=2015", REWIND_READY["#/rewind?year=2015"])
+        told = browser.run("[...document.querySelectorAll('#rewind-people .rewind-row .news-count')].slice(0, 2).map(c => c.textContent)")
+        assert told == ["7 ligações", f"{pt_num(people[1]['n'])} mensagens"]
+    show(browser, f"#/rewind?year={plain}", f"document.querySelector('#rewind-body')?.dataset.year === '{plain}'")
+
+    # A year with no conversation says so, with the strip still there; what is no year is ignored.
+    before = life["span"]["first"] - 1
+    show(browser, f"#/rewind?year={before}", f"document.querySelector('#rewind-body')?.dataset.year === '{before}'")
+    assert browser.run("document.querySelector('#rewind-empty').textContent").strip() == f"Nenhuma conversa em {before}."
+    assert browser.run("!!document.querySelector('#rewind-strip-chart .year-hit') && !document.querySelector('#rewind-hero')")
+    # One step away is the archive's first year; there is nothing before.
+    assert browser.run("document.querySelector('#rewind-next').getAttribute('href')") == f"#/rewind?year={life['span']['first']}"
+    assert browser.run("document.querySelector('#rewind-prev').disabled")
+    for address in ("#/rewind?year=abcd", "#/rewind?year=0001", "#/rewind?day=2015-02-30", "#/rewind?day=0001-01-02"):
+        show(browser, address, REWIND_READY["#/rewind"])
+        assert browser.run("document.querySelector('.rewind-page h1').textContent") == "Retrospectiva", address
+        assert not browser.run("!!document.querySelector('.error-box')"), address
+        show(browser, "#/rewind?year=2015", REWIND_READY["#/rewind?year=2015"])
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_tells_the_year_still_going_on_as_so_far(app):
+    """The current year: "Até agora…", no next year to go to, the days so far in the grid and
+    the days not lived yet as outlines without a tooltip."""
+    browser, _, _ = app
+    life = api(browser, "/api/rewind/life")
+    now = life["span"]["current"]
+    y = api(browser, f"/api/rewind/year?year={now}")
+    shown = f"document.querySelector('#rewind-body')?.dataset.year === '{now}'"
+    if y["empty"]:   # the first hours of a year: nobody yet, and the page says so
+        show(browser, f"#/rewind?year={now}", shown)
+        assert browser.run("document.querySelector('#rewind-empty').textContent").strip() == f"Nenhuma conversa em {now}."
+        return
+    assert y["partial"] and y["next"] is None
+    show(browser, f"#/rewind?year={now}", f"{shown} && document.querySelector('#rewind-grid svg')")
+    totals = y["totals"]
+    sub = browser.run("document.querySelector('.rewind-page .page-head .sub').textContent")
+    people = "1 pessoa" if totals["people"] == 1 else f"{totals['people']} pessoas"
+    assert sub == f"Até agora, você conversou com {people}. Dias com contato: {totals['days']}."
+    assert f"de {totals['days_total']} dia" in browser.run("document.querySelector('#rewind-hero [data-tile=\"days\"] .foot').textContent")
+    # No year after this one: the arrow stays in its place, switched off.
+    assert browser.run("(() => { const b = document.querySelector('#rewind-next'); return [b.tagName, b.disabled]; })()") == ["BUTTON", True]
+    assert browser.run("document.querySelector('#rewind-prev').getAttribute('href')") == f"#/rewind?year={y['prev']}"
+    whole = browser.run(f"Math.round((Date.UTC({now} + 1, 0, 1) - Date.UTC({now}, 0, 1)) / 86400000)")
+    assert browser.run("[document.querySelectorAll('#rewind-grid .yg-cell').length, document.querySelectorAll('#rewind-grid .yg-later').length]") == [
+        totals["days_total"], whole - totals["days_total"]]
+    if y["missed"]:
+        assert f"ainda sem contato em {now}" in browser.run("document.querySelector('#rewind-missed .card-sub').textContent")
+    # The first day with someone in a year: the sentence holds no word that must agree with the days.
+    with answering(browser, "/api/rewind/year", "(y) => { y.totals.days = 1; y.totals.people = 1; return y; }"):
+        show(browser, "#/rewind", REWIND_READY["#/rewind"])
+        show(browser, f"#/rewind?year={now}", f"{shown} && document.querySelector('#rewind-grid svg')")
+        assert browser.run("document.querySelector('.rewind-page .page-head .sub').textContent") == (
+            "Até agora, você conversou com 1 pessoa. Dias com contato: 1.")
+    show(browser, "#/rewind", REWIND_READY["#/rewind"])
+
+
+def test_rewind_with_no_conversation_to_tell_says_so_and_draws_no_chart(app):
+    """An archive with nobody yet (the life answer without a span): one quiet sentence that
+    says what to do, and no strip, no year control and no empty card."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    show(browser, "#/", "document.querySelector('#view .page')")
+    nothing = {"span": None, "shows_kept_out": False, "years": [], "eras": {"max_days": 0, "lanes": []}}
+    browser.run(f"""(() => {{
+        const real = window.fetch;
+        window.__realFetch = real;
+        window.fetch = (url, init) => (String(url).split('?')[0].endsWith('/api/rewind/life')
+            ? Promise.resolve(new Response({json.dumps(json.dumps(nothing))}, {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }}))
+            : real(url, init));
+    }})()""")
+    try:
+        show(browser, "#/rewind", "document.querySelector('#rewind-empty')")
+        assert browser.run("document.querySelector('.rewind-page h1').textContent") == "Retrospectiva"
+        assert browser.run("[...document.querySelectorAll('#rewind-empty p')].map(p => p.textContent)") == [
+            "Ainda não há conversas para contar.", "Importe suas fontes e volte aqui."]
+        assert not browser.run("!!document.querySelector('#rewind-strip, #rewind-body, #rewind-year, .rewind-page svg:not(.icon), .rewind-page .btn')")
+        assert browser.run("window.__errors") == []
+    finally:
+        browser.run("window.fetch = window.__realFetch; delete window.__realFetch")
+    # With the archive back, the same address tells the story again.
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/rewind", REWIND_READY["#/rewind"])
+    assert browser.run("!!document.querySelector('#rewind-strip-chart .year-hit')")
+
+
+def test_rewind_cover_says_so_when_this_date_has_no_earlier_conversation(app):
+    """A date nobody wrote on in earlier years (a young archive): the cover still names the
+    date, with one quiet sentence, so it does not read as a page that failed to load. When
+    there were conversations and nobody in them may be named, the years are counted, no row."""
+    browser, _, _ = app
+    day = rewind_day()
+    browser.run("window.__errors = []")
+    show(browser, "#/people", "document.querySelector('#q')")
+    ready = f"document.querySelector('#rewind-body')?.dataset.day === '{day}'"
+    with utc_clock(browser):
+        with answering(browser, "/api/rewind/today", "(a) => ({ ...a, total_years: 0, total_people: 0, years: [], traditions: [] })"):
+            show(browser, f"#/rewind?day={day}", ready)
+            assert browser.run("document.querySelector('#rewind-today h2').textContent").startswith("Neste dia, ")
+            assert browser.run("[...document.querySelectorAll('#rewind-today p')].map(p => p.textContent)") == [
+                "Nenhuma conversa nesta data em anos anteriores."]
+            assert not browser.run("!!document.querySelector('#rewind-today .rewind-year, #rewind-traditions, #rewind-more-years')")
+            assert browser.run("!!document.querySelector('#rewind-eras') && !!document.querySelector('#rewind-strip-chart .year-hit')")
+        show(browser, "#/people", "document.querySelector('#q')")
+        with answering(browser, "/api/rewind/today", "(a) => ({ ...a, total_years: 3, years: [], traditions: [] })"):
+            show(browser, f"#/rewind?day={day}", ready)
+            assert browser.run("[...document.querySelectorAll('#rewind-today p')].map(p => p.textContent)") == [
+                "Você falou com alguém nesta data em 3 anos do seu arquivo."]
+            assert not browser.run("!!document.querySelector('#rewind-today .rewind-year')")
+    show(browser, "#/people", "document.querySelector('#q')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_keeps_the_readers_place_across_a_conversation_and_the_focus_across_a_travel(app):
+    """Open a conversation far down "Neste dia" and come back: every year is still open and the
+    page is where it was; a fresh visit starts at the top. Travelling by a link of the body,
+    the keyboard's focus goes to the new body (named by the title), not back to the window."""
+    browser, _, _ = app
+    day = rewind_day()
+    browser.run("window.__errors = []")
+    cover = f"document.querySelector('#rewind-body')?.dataset.day === '{day}'"
+    hidden = "document.querySelectorAll('#rewind-today .rewind-year[hidden]').length"
+    with utc_clock(browser):
+        today = api(browser, f"/api/rewind/today?day={day}&tz=0")
+        groups = today["years"]
+        assert len(groups) > 6
+        show(browser, "#/people", "document.querySelector('#q')")
+        show(browser, f"#/rewind?day={day}", cover)
+        assert browser.run(hidden) == len(groups) - 6 and browser.run("window.scrollY") == 0
+        click(browser, "#rewind-more-years")
+        last = groups[-1]
+        person = last["people"][0]
+        talk = f'#rewind-today .rewind-year[data-year="{last["year"]}"] .rewind-row[data-uid="{person["uid"]}"] a[data-rewind-talk]'
+        browser.run(f"document.querySelector({json.dumps(talk)}).scrollIntoView({{ block: 'center' }})")
+        place = browser.run("window.scrollY")
+        assert place > 400
+        click(browser, talk)
+        browser.wait(MESSAGES_READY)
+        assert browser.run("window.scrollY") == 0
+
+        # Back: the same years open, the same place.
+        browser.run("history.back()")
+        browser.wait(f"{cover} && Math.abs(window.scrollY - {place}) <= 2")
+        assert browser.run(hidden) == 0 and not browser.run("!!document.querySelector('#rewind-more-years')")
+        box = browser.run(f"document.querySelector({json.dumps(talk)}).getBoundingClientRect().top")
+        assert 0 < box < 900
+
+        # A link of the body that travels inside Rewind (the year of a group): the new body takes
+        # the focus, named by its title, and starts at its top.
+        year_link = f'#rewind-today .rewind-year[data-year="{last["year"]}"] .rewind-year-head a'
+        browser.run(f"document.querySelector({json.dumps(year_link)}).focus()")
+        click(browser, year_link)
+        browser.wait(f"document.querySelector('#rewind-body')?.dataset.year === '{last['year']}'")
+        assert browser.run("document.activeElement.id") == "rewind-body" and browser.run("window.scrollY") == 0
+        assert browser.run("document.getElementById(document.activeElement.getAttribute('aria-labelledby')).textContent") == str(last["year"])
+        assert browser.run("document.activeElement.getAttribute('role')") == "region"
+        # Back to the cover without leaving the screen: the same place again.
+        browser.run("history.back()")
+        browser.wait(f"{cover} && Math.abs(window.scrollY - {place}) <= 2")
+        assert browser.run(hidden) == 0
+        # The crumb above a year is gone on the cover: the focus goes to the year select beside it.
+        click(browser, year_link)
+        browser.wait(f"document.querySelector('#rewind-body')?.dataset.year === '{last['year']}'")
+        browser.run("document.querySelector('#rewind-crumb').focus()")
+        click(browser, "#rewind-crumb")
+        browser.wait("location.hash === '#/rewind' && " + REWIND_READY["#/rewind"])
+        assert browser.run("document.activeElement.id") == "rewind-year"
+
+        # A fresh visit to the same date starts at the top, with the first six years.
+        show(browser, "#/people", "document.querySelector('#q')")
+        show(browser, f"#/rewind?day={day}", cover)
+        assert browser.run("window.scrollY") == 0 and browser.run(hidden) == len(groups) - 6
+        assert browser.run("document.activeElement.id") != "rewind-body"
+    show(browser, "#/people", "document.querySelector('#q')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_stays_on_the_year_shown_when_another_fails_and_reads_the_address_again_after_a_slow_start(app):
+    """A year that fails to load leaves the page, the address and the select on the year shown,
+    so asking again tries again. An address that changes while the first answer is still on its
+    way is the one that gets drawn."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    def shown(year):
+        return (f"document.querySelector('#rewind-body')?.dataset.year === '{year}'"
+                f" && document.querySelector('.rewind-page h1').textContent === '{year}'")
+
+    state = ("[location.hash, document.querySelector('.rewind-page h1').textContent, document.querySelector('#rewind-year').value,"
+             " document.querySelector('#rewind-body').dataset.year]")
+    bar = "document.querySelector('.year-hit[data-year=\"2016\"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))"
+    fail_once = """(y, url) => (url.includes('year=2016') && !window.__failed
+        ? (window.__failed = true, new Response(JSON.stringify({ error: 'ocupado', code: 'internal' }),
+                                               { status: 500, headers: { 'Content-Type': 'application/json' } }))
+        : y)"""
+    show(browser, "#/people", "document.querySelector('#q')")
+    show(browser, "#/rewind?year=2015", REWIND_READY["#/rewind?year=2015"])
+    with answering(browser, "/api/rewind/year", fail_once):
+        # By the strip: the failure is said, and everything still says 2015.
+        browser.run("window.__failed = false")
+        browser.run(bar)
+        browser.wait("window.__failed && document.querySelector('#toast.show.bad')")
+        assert browser.run(state) == ["#/rewind?year=2015", "2015", "2015", "2015"]
+        assert browser.run("[...document.querySelectorAll('.year-hit[aria-pressed=\"true\"]')].map(h => h.dataset.year)") == ["2015"]
+        # The same bar again: this time the year comes.
+        browser.run(bar)
+        browser.wait(shown(2016))
+        assert browser.run(state) == ["#/rewind?year=2016", "2016", "2016", "2016"]
+        # By the select, the same: it goes back to the year shown, and choosing again works.
+        choose = """(() => { const s = document.querySelector('#rewind-year'); s.value = '%s';
+                            s.dispatchEvent(new Event('change', { bubbles: true })); })()"""
+        browser.run(choose % 2015)
+        browser.wait(shown(2015))
+        browser.run("window.__failed = false; document.querySelector('#toast')?.classList.remove('show')")
+        browser.run(choose % 2016)
+        browser.wait("window.__failed && document.querySelector('#toast.show.bad')")
+        assert browser.run(state) == ["#/rewind?year=2015", "2015", "2015", "2015"]
+        click(browser, "#rewind-next")
+        browser.wait(shown(2016))
+    assert not browser.run("!!document.querySelector('.error-box')")
+
+    # The first answer takes its time (after an upgrade it rebuilds the stream) and the owner
+    # asks for the cover meanwhile: the cover is drawn, and the page answers from then on.
+    show(browser, "#/people", "document.querySelector('#q')")
+    with answering(browser, "/api/rewind/life", "async (life) => { await new Promise((done) => setTimeout(done, 500)); return life; }"):
+        browser.run("location.hash = '#/rewind?year=2015'; setTimeout(() => { location.hash = '#/rewind'; }, 120)")
+        browser.wait("location.hash === '#/rewind' && " + REWIND_READY["#/rewind"]
+                     + " && document.querySelector('.rewind-page h1').textContent === 'Retrospectiva'")
+        assert browser.run("document.querySelector('#rewind-year').value") == ""
+        assert not browser.run("!!document.querySelector('#rewind-strip-chart .life-band, #rewind-crumb')")
+    browser.run(bar)
+    browser.wait(shown(2016))
+    show(browser, "#/people", "document.querySelector('#q')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_rewind_in_english_at_390_px_has_no_horizontal_scroll_and_readable_ticks(app):
+    """On a phone, in English: the cover and a year fit the window, the labels inside the charts
+    keep a readable size, and the arrows and the select are the way to travel (large enough)."""
+    browser, _, _ = app
+    day = rewind_day()
+    browser.run("window.__errors = []")
+    show(browser, "#/people", "document.querySelector('#q')")
+    fits = "document.documentElement.scrollWidth <= window.innerWidth"
+    heights = "[...document.querySelectorAll('%s')].map(e => e.getBoundingClientRect().height)"
+    try:
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 390")
+        with utc_clock(browser):
+            show(browser, f"#/rewind?day={day}", f"document.querySelector('#rewind-body')?.dataset.day === '{day}'")
+            assert browser.run(fits)
+            assert browser.run("document.querySelector('.rewind-page h1').textContent") == "Rewind"
+            text = browser.run("document.querySelector('#view').innerText")
+            for said in ("Your life, year by year", "On this day", "Around this time of year", "Who marked each era", "How Rewind counts"):
+                assert said in text, said
+            for left in ("Retrospectiva", "Neste dia", "Nesta época", "Quem marcou"):
+                assert left not in text, left
+            ticks = browser.run(heights % "#rewind-strip-chart svg text")
+            assert len(ticks) >= 5 and min(ticks) >= 9
+            # Each lane keeps its name above its years, and the years keep their height.
+            lane = browser.run("""(() => {
+                const l = document.querySelector('#rewind-eras .era-lane[data-uid]');
+                const who = l.querySelector('.era-who').getBoundingClientRect(), svg = l.querySelector('svg').getBoundingClientRect();
+                return { above: who.bottom <= svg.top + 1, height: svg.height, width: svg.width };
+            })()""")
+            assert lane["above"] and lane["height"] >= 24 and lane["width"] >= 200
+
+        show(browser, "#/rewind?year=2015", REWIND_READY["#/rewind?year=2015"])
+        assert browser.run(fits)
+        text = browser.run("document.querySelector('#view').innerText")
+        for said in ("The people of 2015", "Arrived in 2015", "Reunions", "Missed", "The year, day by day", "Messages by channel"):
+            assert said in text, said
+        for left in ("As pessoas de", "Chegaram em", "Fizeram falta", "dia a dia"):
+            assert left not in text, left
+        assert browser.run("[...document.querySelectorAll('#rewind-grid text.yg-month')].map(m => m.textContent)") == [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        for labels in ("#rewind-strip-chart svg text", "#rewind-grid svg text"):
+            sizes = browser.run(heights % labels)
+            assert len(sizes) >= 5 and min(sizes) >= 9, labels
+        # The grid is drawn at the phone's width: all 31 days inside its box.
+        assert browser.run("""(() => {
+            const box = document.querySelector('#rewind-grid').getBoundingClientRect();
+            return [...document.querySelectorAll('#rewind-grid .yg-cell')].every((c) => {
+              const r = c.getBoundingClientRect();
+              return r.left >= box.left - 1 && r.right <= box.right + 1 && r.width >= 6;
+            });
+        })()""")
+        # The bars are thin here: the arrows and the select are the way to travel.
+        sizes = browser.run("[...document.querySelectorAll('#rewind-prev, #rewind-year, #rewind-next')]"
+                            ".map(e => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); })")
+        assert len(sizes) == 3 and min(sizes) >= 24
+        click(browser, "#rewind-next")
+        browser.wait("document.querySelector('#rewind-body')?.dataset.year === '2016'")
+        assert browser.run(fits)
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+            browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_news_shows_a_quiet_on_this_day_card_that_opens_rewind(app):
+    """#/news ends with "Neste dia": the three oldest years of today's date, one person each,
+    each row opening that conversation at its moment, no message text, and the way into
+    Rewind. The card stays when the period changes and under "Nada novo desde …"."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    with utc_clock(browser):
+        api(browser, "/api/news/seen", {"restore": None})
+        today = api(browser, f"/api/rewind/today?day={rewind_day()}&tz=0")
+        years = today["years"]
+        assert years
+        try:
+            show(browser, "#/news", "document.querySelector('#news-conversations') && document.querySelector('#news-today')")
+            assert browser.run("document.querySelector('.news-page').lastElementChild.id") == "news-today"
+            assert browser.run("document.querySelector('#news-today').classList.contains('quiet-card')")
+            assert browser.run("document.querySelector('#news-today h2').textContent") == "Neste dia"
+            assert f"em {today['total_years']} anos do seu arquivo" in browser.run("document.querySelector('#news-today .card-sub').textContent")
+            shown = years[:3]
+            rows = "[...document.querySelectorAll('#news-today .news-today-row')]"
+            assert browser.run(f"{rows}.map(r => Number(r.dataset.newsToday))") == [g["year"] for g in shown]
+            assert browser.run(f"{rows}.map(r => r.querySelector('.news-today-name').textContent)") == [g["people"][0]["name"] for g in shown]
+            assert browser.run(f"{rows}.map(r => r.querySelector('.news-today-when').textContent)") == [
+                "há 1 ano" if g["years_ago"] == 1 else f"há {g['years_ago']} anos" for g in shown]
+            first = shown[0]["people"][0]
+            assert first["thread"] and first["at"]
+            assert browser.run(f"{rows}[0].getAttribute('href')") == browser.run(
+                f"import('/static/links.js').then(m => m.link('/messages', {json.dumps({'person': first['uid'], 'thread': first['thread'], 'at': first['at']})}))")
+            # Names only: no line of a message here, no main action.
+            words = [p["words"]["text"] for g in shown for p in g["people"][:1] if len((p.get("words") or {}).get("text") or "") >= 6]
+            card = browser.run("document.querySelector('#news-today').textContent")
+            assert not any(text in card for text in words)
+            assert not browser.run("!!document.querySelector('#news-today .rewind-words, #news-today .btn.primary')")
+
+            # The card stays through a redraw: another period, and "nothing new" (then Undo).
+            click(browser, '[data-period="7d"]')
+            browser.wait("location.hash === '#/news?period=7d' && document.querySelector('[data-period=\"7d\"].on')")
+            assert browser.run("document.querySelectorAll('#news-today').length") == 1
+            click(browser, '[data-period="visita"]')
+            browser.wait("location.hash === '#/news' && document.querySelector('[data-period=\"visita\"].on') && document.querySelector('#news-conversations')")
+            click(browser, "#news-mark-seen")
+            browser.wait("document.querySelector('#news-empty') && document.querySelector('#toast.show button')")
+            assert browser.run("document.querySelector('#news-empty').nextElementSibling.id") == "news-today"
+            click(browser, "#toast button")
+            browser.wait("document.querySelector('#news-conversations')")
+            assert browser.run("document.querySelector('.news-page').lastElementChild.id") == "news-today"
+
+            # A row opens that conversation at its moment; the link under them opens Rewind.
+            click(browser, "#news-today .news-today-row")
+            browser.wait(MESSAGES_READY)
+            reader = reader_at(browser, first["thread"], first["at"])
+            assert reader["drawn"] and reader["seen"] and reader["year"] == shown[0]["year"]
+            show(browser, "#/news", "document.querySelector('#news-today .news-today-open')")
+            assert browser.run("document.querySelector('#news-today .news-today-open').textContent") == "Abrir a Retrospectiva"
+            click(browser, "#news-today .news-today-open")
+            browser.wait("location.hash === '#/rewind' && " + REWIND_READY["#/rewind"])
+            assert browser.run("document.querySelector('#nav a.active').getAttribute('href')") == "#/rewind"
+        finally:
+            show(browser, "#/people", "document.querySelector('#q')")
+            api(browser, "/api/news/seen", {"restore": None})
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_messages_opens_a_conversation_at_the_moment_the_address_gives(app):
+    """#/messages?…&thread=…&at=<epoch second>: a long conversation opens on the first message
+    from that moment on, not at its end; a choice made inside Messages drops the moment from
+    the address; an `at` that is no number is ignored."""
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
+    threads = api(browser, f"/api/messages/threads?person={uid}&size=50")["threads"]
+    long = max((th for th in threads if th["source"] != "email" and not th["is_group"]), key=lambda th: th["count"])
+    assert long["count"] > 400
+    tid = long["id"]
+    newest = api(browser, f"/api/messages/thread?id={tid}&limit=100")
+    early = api(browser, f"/api/messages/thread?id={tid}&limit=100&month={newest['months'][1]}")["messages"]
+    moment = early[len(early) // 2]
+    last_id = newest["messages"][-1]["id"]
+    drawn = "!!document.querySelector('#msg-stream [data-msg-id=\"%s\"]')"
+    opened = "new URLSearchParams(location.hash.split('?')[1]).get('thread')"
+
+    show(browser, f"#/messages?person={uid}&thread={tid}&at={moment['ts']}", MESSAGES_READY)
+    browser.wait(drawn % moment["id"])
+    reader = reader_at(browser, tid, moment["ts"])
+    assert reader["drawn"] and reader["seen"] and any(str(reader["year"]) in text for text in reader["days"])
+    assert not browser.run(drawn % last_id)   # the end of the conversation is far from here
+    assert browser.run(opened) == tid and f"at={moment['ts']}" in browser.run("location.hash")
+    # Earlier and later messages are still one step away.
+    assert browser.run("!!document.querySelector('#msg-load-before') && !!document.querySelector('#msg-load-after')")
+
+    # A choice made inside Messages (another conversation) leaves the moment behind.
+    other = next(th["id"] for th in threads if th["id"] != tid)
+    browser.run(f"document.querySelector('[data-open-thread={json.dumps(other)}]').click()")
+    browser.wait(f"{opened} === {json.dumps(other)} && !document.querySelector('#msg-reader-pane .loading')")
+    assert "at=" not in browser.run("location.hash")
+    # Back in the first conversation without a moment: it opens at its end, as always.
+    browser.run(f"document.querySelector('[data-open-thread={json.dumps(tid)}]').click()")
+    browser.wait(f"{opened} === {json.dumps(tid)} && " + drawn % last_id)
+    assert not browser.run(drawn % moment["id"])
+
+    # Another moment in the address moves the reader, with Messages already open.
+    later = early[-1]
+    show(browser, f"#/messages?person={uid}&thread={tid}&at={later['ts']}", MESSAGES_READY + " && " + drawn % later["id"])
+    assert reader_at(browser, tid, later["ts"])["seen"]
+    # What is no number is ignored: coming from another screen, the conversation opens at its end.
+    show(browser, "#/people", "document.querySelector('#q')")
+    show(browser, f"#/messages?person={uid}&thread={tid}&at=ontem", MESSAGES_READY + " && " + drawn % last_id)
+    assert not browser.run(drawn % moment["id"])
+    # So is a number too long to be a moment: no error, the conversation at its end.
+    show(browser, "#/people", "document.querySelector('#q')")
+    show(browser, f"#/messages?person={uid}&thread={tid}&at=99999999999999999999", MESSAGES_READY + " && " + drawn % last_id)
+    assert not browser.run("!!document.querySelector('.error-box')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_day_and_month_formats_follow_the_language(app):
+    """dayMonth and monthShort (i18n.js through lib.js): a day without its year, 29 February
+    included, and the short month names, in Portuguese and in English."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    got = browser.run("""import('/static/lib.js').then(async (L) => {
+      const sample = () => [L.dayMonth('2015-03-09'), L.dayMonth('11-30'), L.dayMonth('02-29'), L.dayMonth('2016-07-01'), L.dayMonth(''),
+        L.monthShort(1), L.monthShort('05'), L.monthShort(12)];
+      const pt = sample();
+      await L.setLocale('en', { remember: false });
+      const en = sample();
+      await L.setLocale('pt', { remember: false });
+      return { pt, en, back: L.dayMonth('2015-03-09') };
+    })""")
+    assert got["pt"] == ["9 de março", "30 de novembro", "29 de fevereiro", "1 de julho", "–", "jan", "mai", "dez"]
+    assert got["en"] == ["March 9", "November 30", "February 29", "July 1", "–", "Jan", "May", "Dec"]
+    assert got["back"] == "9 de março"
+
+
+def test_the_navigation_foot_stays_reachable_on_a_short_window(app):
+    """Fifteen items in the navigation: on a short window (1280 x 640) the list scrolls on its
+    own, so the foot (comment, language) stays on screen and the last item can still be reached,
+    and a section opened far down the list comes into sight; on the usual window nothing scrolls."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    measure = """(() => {
+        const nav = document.querySelector('#nav'), foot = document.querySelector('#side-foot');
+        nav.scrollTop = nav.scrollHeight;
+        const last = nav.querySelector('a:last-child').getBoundingClientRect(), box = nav.getBoundingClientRect();
+        const end = foot.getBoundingClientRect();
+        return { items: nav.querySelectorAll('a').length, scrolls: nav.scrollHeight > nav.clientHeight + 1,
+                 foot_bottom: end.bottom, foot_top: end.top, nav_bottom: box.bottom, last_bottom: last.bottom,
+                 window: window.innerHeight, page_scrolls: document.documentElement.scrollWidth > window.innerWidth };
+    })()"""
+    usual = browser.run(measure)
+    assert usual["items"] == 15 and not usual["scrolls"] and usual["foot_bottom"] <= usual["window"]
+    try:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=640, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerHeight === 640")
+        short = browser.run(measure)
+        assert short["scrolls"]                                       # the list scrolls, not the page's rail
+        assert short["foot_bottom"] <= 640 and short["foot_top"] >= short["nav_bottom"] - 1   # the foot is whole, under the list
+        assert short["last_bottom"] <= short["nav_bottom"] + 1        # scrolled to its end, the last item shows
+        assert not short["page_scrolls"]
+        # The language switch in the foot can be pressed where it is.
+        spot = browser.run("""(() => {
+            const b = document.querySelector('.lang-switch [data-lang="en"]').getBoundingClientRect();
+            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return !!top?.closest('.lang-switch');
+        })()""")
+        assert spot
+        # A section at the end of the list, opened from the list's top: its item scrolls into sight.
+        in_sight = """(() => {
+            const nav = document.querySelector('#nav').getBoundingClientRect();
+            const item = document.querySelector('#nav a.active').getBoundingClientRect();
+            return item.top >= nav.top - 1 && item.bottom <= nav.bottom + 1;
+        })()"""
+        browser.run("document.querySelector('#nav').scrollTop = 0")
+        show(browser, "#/preferences", "document.querySelector('#nav a.active')?.getAttribute('href') === '#/preferences'"
+                                       " && document.querySelector('#view .page')")
+        assert browser.run(in_sight) and browser.run("document.querySelector('#nav').scrollTop") > 0
+        assert browser.run("window.scrollY") == 0
+        show(browser, "#/", "document.querySelector('#nav a.active')?.getAttribute('href') === '#/' && document.querySelector('#view .page')")
+        assert browser.run(in_sight)
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        show(browser, "#/", "document.querySelector('#view .page')")
+        browser.run("document.querySelector('#nav').scrollTop = 0")

@@ -22,8 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 SCREENS = ("inicio", "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
-           "mapa", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar", "rev-lote",
-           "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
+           "mapa", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
+           "rev-lote", "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
 
 def main() -> None:
@@ -85,6 +85,8 @@ def main() -> None:
                   "msg-busca": f"#/messages?q=disquete&thread={hit_tid}",
                   "msg-pessoa": f"#/messages?person={uid}",
                   "mapa": "#/map", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
+                  # The cover is pinned to the day the demo tells its yearly conversations on.
+                  "retrospectiva": f"#/rewind?day={demo.rewind_day()}", "retro-ano": "#/rewind?year=2015",
                   "listas": "#/lists", "lista": f"#/lists/{made['id']}",
                   "empresas": "#/companies", "revisar": "#/review", "rev-papeis": "#/review/roles",
                   "rev-lote": "#/review/duplicates?mode=batch", "rev-juncoes": "#/review/merged", "rev-relacoes": "#/review/relations",
@@ -97,6 +99,8 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name in ("retrospectiva", "retro-ano"):   # one view for both: wait for the page asked for
+                browser.wait("document.querySelector('#rewind-body')?.dataset.year === '%s'" % ("2015" if name == "retro-ano" else ""))
             if name == "mensagens" or name.startswith("msg-"):
                 browser.wait("!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
                              " && document.querySelector('#msg-list-pane .msg-thr-list, #msg-list-pane .empty')")

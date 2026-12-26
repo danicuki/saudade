@@ -95,6 +95,30 @@ wave 3.
 ### Campaigns stream (`campaigns.py`, `web/campaigns_api.py`, `views/share.js`)
 
 - A campaign can leave out the members of a chosen list (e.g. people already subscribed).
+- **Write from Rewind.** A "write" link per person on **Rewind** (a reunion, someone missed,
+  someone who usually writes around this date), going through the campaign rules: never for
+  "do not contact", the blocked, or anyone the settings keep out of suggestions. Today the
+  screen only links to the reconnect suggestions. Also touches `views/rewind.js`, so it does
+  not run at the same time as the Rewind stream.
+
+### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
+
+- **A time zone of your own.** Days and years are cut at UTC when the stream is built; only
+  "On this day" follows the device's time zone, shifted when it is asked. Add a generic
+  setting (a time zone, default UTC) applied where `interactions.py` derives each row's day,
+  so a late-evening message lands on the day its owner lived it. It changes the stream's
+  fingerprint and every count by day or year (profile, Messages, Rewind), so it is one rebuild.
+- **Weekday and hour rhythm** of a year (which days of the week, which hours), once days are
+  local: at UTC the hours would be wrong for most people.
+- **All-time records** ("your busiest year", "the longest streak ever", "the longest silence
+  before a reunion"), computed once when the stream is built and stored, not on every page.
+- **Small things left on the Rewind page.** The day grid's legend does not explain the hollow
+  squares of days not yet lived in the current year. A card whose count is above zero but whose
+  list is empty (arrivals that did not matter, people who may not be named) is not drawn at all.
+  The strip has no Home and End keys. A one-year archive reads "from 2026 to 2026".
+- **A moment beyond 64 bits.** `GET /api/messages/thread?around=<number>:0` answers 500, not
+  400, when the number does not fit a database integer (`messages_api._parse_cursor`). The page
+  no longer sends one; only a hand-typed request does. Touches `web/messages_api.py`.
 
 ### Stream L: lexicon consolidation (`lexicon/*.py`, `languages.py`, `campaigns.py`, `dossier.py`)
 

@@ -8,8 +8,8 @@ import {
 import { link, linkQuery } from "./links.js";
 
 export {
-  ago, compact, currentLang, currentTag, date, esc, join, languageName, monthYear, N_, num, NX_, pct, raw, renderMsg,
-  score, setLocale, storedLang, t, tHtml, tn, tx,
+  ago, compact, currentLang, currentTag, date, dayMonth, esc, join, languageName, monthShort, monthYear, N_, num, NX_, pct,
+  raw, renderMsg, score, setLocale, storedLang, t, tHtml, tn, tx,
 } from "./i18n.js";
 export { link };
 
@@ -168,7 +168,7 @@ export async function runningJob() {
 }
 
 // ---------------------------------------------------------------- formatting
-// num, compact, pct, score, date, monthYear, ago and languageName follow the interface language
+// num, compact, pct, score, date, dayMonth, monthShort, monthYear, ago and languageName follow the interface language
 // (i18n.js); in Portuguese they write what they always wrote.
 
 export function timestamp(ts) {
@@ -276,6 +276,7 @@ const PATHS = {
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.1 4.4 1.8 5 5.4"/>',
   messages: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4 3.5V14h-.5A1.5 1.5 0 0 1 3 12.5Z"/><path d="M17 8.5h2.5A1.5 1.5 0 0 1 21 10v6.5a1.5 1.5 0 0 1-1.5 1.5H19v3l-3.5-3H11.5a1.5 1.5 0 0 1-1.4-1"/>',
   map: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="2"/>',
+  rewind: '<path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 5v5h5"/><path d="M12 8v4.5l3 1.8"/>',
   ties: '<circle cx="5.5" cy="6.5" r="2.5"/><circle cx="18.5" cy="8" r="2.5"/><circle cx="11" cy="18" r="2.5"/><path d="M7.9 7 16 7.7"/><path d="m6.8 8.7 3 7.1"/><path d="m17 10.1-4.6 5.9"/>',
   circles: '<circle cx="8.5" cy="9" r="5.5"/><circle cx="15.5" cy="9" r="5.5"/><circle cx="12" cy="15" r="5.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/>',
@@ -314,6 +315,8 @@ const PATHS = {
   note: '<path d="M5 4h10l4 4v12H5Z"/><path d="M14 4v5h5"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   arrowRight: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
   arrowLeft: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+  arrowUp: '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
+  arrowDown: '<path d="M12 5v14"/><path d="m6 13 6 6 6-6"/>',
   firstPage: '<path d="M6 6v12"/><path d="M17 7l-5 5 5 5"/>',
   lastPage: '<path d="M18 6v12"/><path d="M7 7l5 5-5 5"/>',
   upload: '<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/>',
