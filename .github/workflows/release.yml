@@ -9,7 +9,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [desktop]   # while the app is being built on this branch; removed at the merge
   workflow_dispatch:
 
 permissions:
