@@ -7,8 +7,10 @@ build and never reaches a user. It works in a throwaway folder with invented dat
   home      the folder is created where the program was pointed
   server    the pages, the fonts and the English catalog are served; the key guards the API
   sqlite    the database engine has full-text search and JSON
-  pipeline  a tiny invented mailbox and address book go through extraction, the parallel
-            mail index (worker processes), identification and the fast update chain
+  pipeline  the way of the welcome screen, by the pages' own requests: a tiny invented mailbox
+            and address book are sent, recognized and put in place, and one job builds the
+            map (extraction, the parallel mail index with worker processes, identification,
+            the fast update chain)
   window    (--window) the native window opens and the page draws its navigation
 
 Prints one line per check and returns 0 only when every check passed.
@@ -40,8 +42,9 @@ def _message(gm: int, labels: str, sender: str, to: str, day: int, subject: str)
             f"From: {sender}\nTo: {to}\nSubject: {subject}\n\nInvented text for the self-test.\n\n").encode()
 
 
-def write_sample(home: Path) -> None:
-    """A Takeout-shaped zip, an address book and the owner's address, all invented."""
+def write_sample(folder: Path) -> tuple[Path, Path]:
+    """What a new user would have downloaded: a Takeout-shaped zip and an address book, all
+    invented. Returns the two files."""
     parts, gm = [], 100
     for round_ in range(3):
         for name, address in PEOPLE:
@@ -50,16 +53,33 @@ def write_sample(home: Path) -> None:
             gm += 1
             parts.append(_message(gm, "Sent", f"Dona Exemplo <{OWNER}>", f"{name} <{address}>", 2 + round_ * 7,
                                   f"Re: hello {round_}"))
-    takeout = home / "data" / "takeout"
-    takeout.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(takeout / "takeout-smoke.zip", "w") as z:
+    folder.mkdir(parents=True, exist_ok=True)
+    mail = folder / "takeout-smoke.zip"
+    with zipfile.ZipFile(mail, "w") as z:
         z.writestr("Takeout/Mail/All mail Including Spam and Trash.mbox", b"".join(parts))
-    book = home / "sources" / "contacts"
-    book.mkdir(parents=True, exist_ok=True)
     cards = "".join(f"BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nN:{name.split()[1]};{name.split()[0]};;;\n"
                     f"EMAIL;TYPE=INTERNET:{address}\nEND:VCARD\n" for name, address in PEOPLE)
-    (book / "smoke.vcf").write_text(cards, encoding="utf-8")
-    (home / "data" / "config.json").write_text(json.dumps({"me": [OWNER]}), encoding="utf-8")
+    book = folder / "contacts.vcf"
+    book.write_text(cards, encoding="utf-8", newline="\n")
+    return mail, book
+
+
+def _call(method: str, url: str, key: str, body: bytes | dict | None = None) -> tuple[int, dict]:
+    """A request as the page makes it: the key, the page's own origin, JSON back."""
+    origin = "/".join(url.split("/", 3)[:3])
+    headers = {"X-Contatos-Key": key, "Origin": origin}
+    if isinstance(body, dict):
+        body, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+    request = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try:
+            return error.code, json.loads(raw or b"{}")
+        except ValueError:
+            return error.code, {}
 
 
 def _get(url: str, key: str | None = None) -> tuple[int, bytes]:
@@ -98,24 +118,41 @@ def _check_sqlite() -> str:
 
 
 def _check_pipeline(home: Path, base: str, key: str) -> str:
-    from . import cli, db
-    from .web import updates_api
+    """The way of the welcome screen, through the same requests the pages make: the files are
+    sent, recognized and put in place, and one job builds the map."""
+    from . import db
 
-    write_sample(home)
-    for command in (["extract"], ["ingest"], ["identify"]):
-        cli.main(command)
+    status, meta = _call("GET", base + "/api/meta", key)
+    assert status == 200 and meta["setup"]["first_run"], "an empty folder is not seen as a first run"
+    mail, book = write_sample(home / "downloads")
+    for file, kind in ((mail, "gmail"), (book, "contacts")):
+        status, sent = _call("PUT", f"{base}/api/intake/upload?name={file.name}&hint={kind}", key, file.read_bytes())
+        assert status == 200 and sent.get("ok") and sent.get("kind") == kind, \
+            f"{file.name} was not recognized: {status} {sent.get('kind')} {sent.get('reason') or sent.get('code')}"
+        status, placed = _call("POST", base + "/api/intake/accept", key, {"id": sent["id"]})
+        assert status == 200 and placed.get("ok"), f"{file.name} was not put in place: {status} {placed.get('code')}"
+    status, started = _call("POST", base + "/api/intake/build", key, {"email": OWNER})
+    assert status == 200 and started.get("job"), f"the map did not start: {status} {started.get('code')}"
+    assert started["steps"][:3] == ["extrair", "indexar", "identificar"], f"steps: {started.get('steps')}"
+    deadline = time.monotonic() + 900
+    while True:
+        status, job = _call("GET", f"{base}/api/jobs/{started['job']}", key)
+        if status != 200 or job.get("status") != "running":
+            break
+        assert time.monotonic() < deadline, f"the map was still being built after 15 minutes ({job.get('detail')})"
+        time.sleep(0.5)
+    assert job.get("status") == "done", f"building the map failed: {job.get('error')}"
     con = db.connect()
     try:
         messages = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-        assert messages == 6 * len(PEOPLE), f"{messages} messages indexed"
-        updates_api.run_step(con, "atualizar_rapido")
-        con.commit()
     finally:
         con.close()
-    status, body = _get(base + "/api/people", key)
-    listed = json.loads(body)
+    assert messages == 6 * len(PEOPLE), f"{messages} messages indexed"
+    status, listed = _call("GET", base + "/api/people", key)
     total = listed.get("total", len(listed.get("people", ())))
     assert status == 200 and total >= len(PEOPLE), f"/api/people: {status}, {total} people"
+    status, meta = _call("GET", base + "/api/meta", key)
+    assert status == 200 and not meta["setup"]["first_run"], "still a first run after the map was built"
     return f"{messages} messages, {total} people"
 
 

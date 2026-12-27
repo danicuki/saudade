@@ -290,7 +290,7 @@ def test_recognize_every_source_and_never_trust_extension_alone(tmp_path):
     res = intake.recognize(vcf, name="contacts.vcf")
     assert res["ok"] and res["kind"] == "contacts" and res["detail"]["cards"] == 1
     fake_vcf = tmp_path / "not_really.vcf"
-    fake_vcf.write_text("hello world", encoding="utf-8")
+    fake_vcf.write_text("0000 sem cartao aqui 0000", encoding="utf-8")
     assert intake.recognize(fake_vcf)["kind"] is None
 
     # LinkedIn
@@ -366,10 +366,11 @@ def test_recognize_rejections_and_reason_codes(tmp_path):
         z.writestr("Takeout/Mail/User Settings/Labs.json", "{}")
     assert intake.recognize(part2)["reason"] == "takeout_part"
 
-    # Unzipped raw Gmail Takeout .mbox
+    # A Gmail mailbox already out of its zip (Safari unzips downloads) is taken as it is
     raw_mbox = tmp_path / "All mail.mbox"
     raw_mbox.write_bytes(make_gmail_mbox(1))
-    assert intake.recognize(raw_mbox)["reason"] == "unzipped_takeout"
+    unzipped = intake.recognize(raw_mbox)
+    assert unzipped["ok"] and unzipped["kind"] == "gmail" and unzipped["detail"]["format"] == "mbox"
 
     # Unknown plain file
     other = tmp_path / "notes.txt"
@@ -489,6 +490,42 @@ def test_place_gmail_accounts_reextraction_and_zip_pruning(workspace, tmp_path):
     assert pruned == 2
     assert not list((workspace / "data" / "takeout").glob("*.zip"))
     assert not list((workspace / "sources" / "gmail-2").glob("*.zip"))
+
+
+def test_place_a_gmail_mailbox_already_unzipped(workspace, tmp_path):
+    """Safari unzips what it downloads: the user has the .mbox, not the zip. It goes straight
+    to where the mail index reads it, with nothing to extract, for the first account and for
+    another one."""
+    staging = tmp_path / "g"
+    staging.mkdir()
+    takeout = workspace / "data" / "takeout"
+
+    first = staging / "All mail Including Spam and Trash.mbox"
+    first.write_bytes(make_gmail_mbox(3))
+    placed = intake.place(first, "gmail", name=first.name)
+    assert placed["account"] == "primary" and not first.exists()
+    assert (takeout / "all-mail.mbox").read_bytes() == make_gmail_mbox(3)
+    assert not intake.gmail_needs_extract()
+    assert [a["id"] for a in intake.gmail_accounts()] == ["primary"]
+
+    # a zip sent later for the same account replaces the mailbox, and is extracted again
+    newer = make_gmail_zip(staging / "newer.zip", n_messages=5)
+    intake.place(newer, "gmail", name="takeout-newer.zip", account="primary")
+    assert not (takeout / "all-mail.mbox").exists() and intake.gmail_needs_extract()
+
+    # and an unzipped mailbox over a zip removes the zip: one source of truth per account
+    again = staging / "again.mbox"
+    again.write_bytes(make_gmail_mbox(2))
+    intake.place(again, "gmail", name="again.mbox", account="primary")
+    assert not list(takeout.glob("*.zip")) and (takeout / "all-mail.mbox").is_file()
+    assert not intake.gmail_needs_extract()
+
+    second = staging / "other.mbox"
+    second.write_bytes(make_gmail_mbox(1))
+    placed = intake.place(second, "gmail", name="other.mbox", account="new")
+    assert placed["account"] == "gmail-2" and (takeout / "gmail-2.mbox").is_file()
+    assert [a["id"] for a in intake.gmail_accounts()] == ["primary", "gmail-2"]
+    assert not intake.gmail_needs_extract()
 
 
 # ---------------------------------------------------------------- state & interrupted ingest

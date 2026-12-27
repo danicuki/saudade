@@ -24,11 +24,12 @@ const REASON_HELP = {
   no_mail_in_takeout: N_("Este arquivo é do Google Takeout, mas não traz os e-mails do Gmail. No Google Takeout, marque \"E-mail\" (\"Mail\") e peça uma nova exportação."),
   takeout_part: N_("Este arquivo é uma parte de um Google Takeout dividido e o arquivo .mbox não está nesta parte. Envie a parte que contém o .mbox (dica: escolha pacotes de 50 GB para vir num arquivo só)."),
   multiple_mboxes: N_("Este arquivo .zip contém mais de uma caixa de e-mail (.mbox). Envie um arquivo .zip por conta."),
-  unzipped_takeout: N_("Parece que você descompactou a exportação do Google Takeout. Envie o arquivo .zip original baixado do Google, sem descompactar."),
   facebook_json: N_("Esta exportação do Facebook está em formato JSON. Peça novamente escolhendo o formato HTML, que é o formato lido pelo Saudade."),
   empty: N_("Este arquivo está vazio (0 bytes)."),
   unknown: N_("Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar."),
 };
+
+const FOLDER_HELP = N_("Isto é uma pasta: o navegador descompactou o arquivo que você baixou. Arraste o arquivo .zip original (procure também no Lixo) ou compacte a pasta de novo. No caso do Gmail, abra a pasta e arraste o arquivo que termina em .mbox.");
 
 const STEP_LABELS = [
   [1, N_("Boas-vindas")],
@@ -777,7 +778,16 @@ export async function render(el, _params, ctx) {
     el.querySelector(".welcome-page")?.classList.remove("is-dragging");
     const zone = e.target.closest("[data-drop-zone], [data-source-card]");
     const hint = zone?.dataset?.dropZone || zone?.dataset?.sourceCard || "";
-    enqueueFiles(e.dataTransfer.files, hint);
+    // A folder cannot be sent (a browser that unzips downloads leaves one): say what to drag.
+    const items = [...(e.dataTransfer.items || [])];
+    const files = [...e.dataTransfer.files].filter((file, i) => {
+      const entry = items[i]?.webkitGetAsEntry?.();
+      if (!entry?.isDirectory) return true;
+      uploadAlerts.push({ name: file.name || "", text: t(FOLDER_HELP) });
+      return false;
+    });
+    if (files.length) enqueueFiles(files, hint);
+    else if (step === 2) renderUploadBox(); else goToStep(2);
   });
 
   el.addEventListener("click", async (e) => {

@@ -5,8 +5,9 @@
 1. The self-test (`--smoke --window`): invented data through the whole fast chain inside the
    packaged program, then the native window opens on it. A picture of the screen is taken
    while the window is up (window.png).
-2. A plain start on an empty folder: the app comes up, a second start finds it and leaves,
-   a picture is taken (first-run.png), and the app closes when asked.
+2. A plain start on an empty folder: the app comes up on the welcome guide (first-run-alone.png),
+   a second start finds it and leaves (first-run.png), and the app closes when asked.
+3. A start at the guide's "your data" step, for its picture in the real window (welcome-data.png).
 
 Exit code 0 only when all of it worked. Standard library only.
 """
@@ -94,24 +95,50 @@ def plain_start(app: str, out: Path) -> bool:
         key = (home / "data" / "contacts.db.web.key").read_text(encoding="utf-8").strip()
         pong = ask(port, key, "/api/desktop/ping")
         print(f"plain start: port {port}, {pong}")
-        time.sleep(12)   # the window and its first screen, alone
+        time.sleep(10)   # the window and its first screen, alone
         screenshot(out / "first-run-alone.png")
         second = subprocess.run([app], env=env, timeout=120)
         print(f"plain start: a second start left with exit {second.returncode}")
-        time.sleep(8)   # the window and its first screen
+        time.sleep(5)   # the window, brought forward
         screenshot(out / "first-run.png")
         meta = ask(port, key, "/api/meta")
         ask(port, key, "/api/desktop/quit", post=True)
         code = first.wait(timeout=60)
-        print(f"plain start: closed with exit {code}; desktop = {meta.get('desktop')}")
+        print(f"plain start: closed with exit {code}; desktop = {meta.get('desktop')}; setup = {meta.get('setup')}")
+        ok = (pong.get("app") == "saudade" and second.returncode == 0 and code == 0
+              and (meta.get("desktop") or {}).get("mode") == "window" and not state.exists()
+              and (meta.get("setup") or {}).get("first_run") is True)
+        ok = data_step(app, env, home, out) and ok
         log = home / "logs" / "saudade.log"
         if log.is_file():
             print(log.read_text(encoding="utf-8", errors="replace")[-3000:])
-        return (pong.get("app") == "saudade" and second.returncode == 0 and code == 0
-                and (meta.get("desktop") or {}).get("mode") == "window" and not state.exists())
+        return ok
     finally:
         if first.poll() is None:
             first.kill()
+
+
+def data_step(app: str, env: dict, home: Path, out: Path) -> bool:
+    """The guide's second step (where each service's files are asked for and dragged in), in
+    the real window: only its picture, for a person to look at."""
+    process = subprocess.Popen([app], env={**env, "SAUDADE_START_AT": "#/welcome?step=2"})
+    try:
+        state = home / "data" / "app.json"
+        if not wait_for(state, 180, process):
+            print(f"data step: the app did not come up (exit {process.poll()})")
+            return False
+        port = json.loads(state.read_text(encoding="utf-8"))["port"]
+        key = (home / "data" / "contacts.db.web.key").read_text(encoding="utf-8").strip()
+        time.sleep(10)
+        screenshot(out / "welcome-data.png")
+        guide = ask(port, key, "/api/intake")
+        ask(port, key, "/api/desktop/quit", post=True)
+        code = process.wait(timeout=60)
+        print(f"data step: {len(guide.get('sources') or [])} sources offered; closed with exit {code}")
+        return code == 0 and len(guide.get("sources") or []) >= 5
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def main() -> int:

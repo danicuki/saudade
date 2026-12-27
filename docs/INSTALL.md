@@ -73,8 +73,9 @@ Saudade starts empty and walks you through bringing your own archives in:
 1. **Ask each service for a copy of your data.** The app shows, for each one (Gmail, your
    address book, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and which
    options to pick. Some services send the file in minutes, others take a day or two.
-2. **Drag each file into the app** when it arrives. Do not unzip anything: Saudade reads the
-   file as it comes and tells you what it recognized.
+2. **Drag each file into the app** when it arrives. There is no need to unzip anything:
+   Saudade reads the file as it comes and tells you what it recognized. (Safari unzips what it
+   downloads; if you find a folder where you expected a `.zip`, the guide says what to drag.)
 3. **Build your map.** One button reads everything, finds the people and works out who you
    were close to. A large mailbox takes from twenty minutes to more than an hour; keep the
    window open (you can minimize it).

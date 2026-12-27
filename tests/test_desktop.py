@@ -259,3 +259,13 @@ def test_starting_the_server_asks_no_name_service(monkeypatch):
         assert srv.address().startswith(f"http://127.0.0.1:{srv.server_port}/")
     finally:
         srv.server_close()
+
+
+def test_the_window_opens_at_a_screen_of_the_app_only():
+    from contacts import desktop
+
+    home = "http://127.0.0.1:47650/?t=abc"
+    assert desktop.start_address(home, "") == home
+    assert desktop.start_address(home, "#/welcome?step=2") == home + "#/welcome?step=2"
+    for elsewhere in ("https://outside.example/", "//outside.example", "#/x\"><script>", "javascript:1", "/api/desktop/quit"):
+        assert desktop.start_address(home, elsewhere) == home

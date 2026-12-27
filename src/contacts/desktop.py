@@ -21,6 +21,7 @@ import contextlib
 import json
 import multiprocessing
 import os
+import re
 import sys
 import threading
 import time
@@ -38,6 +39,7 @@ IDLE_QUIT = 300        # browser mode: seconds without a sign of the page before
 WINDOW = (1280, 860)
 MIN_WINDOW = (400, 560)
 SCREEN_MARGIN = (40, 110)   # what the system's bars and the window's own frame take
+START_ENV = "SAUDADE_START_AT"   # a screen to open at, for a check that takes its picture: "#/welcome?step=2"
 LOG_BYTES = 2_000_000
 
 
@@ -285,6 +287,13 @@ def _serve_browser(shell: Shell, url: str, jobs) -> None:
         pass
 
 
+def start_address(address: str, at: str | None = None) -> str:
+    """The address the window opens: the app's own, at a given screen when asked (only a
+    screen of the app: `#/…`)."""
+    at = os.environ.get(START_ENV, "") if at is None else at
+    return address + at if re.fullmatch(r"#/[\w/?=&-]*", at) else address
+
+
 def run(home: Path, browser: bool = False) -> int:
     """Open the app on `home` (already prepared). Returns the process exit code."""
     from . import db
@@ -306,10 +315,11 @@ def run(home: Path, browser: bool = False) -> int:
     threading.Thread(target=srv.serve_forever, daemon=True, name="web").start()
     print(f"{APP}: 127.0.0.1:{port}, {shell.mode}", flush=True)
     try:
+        address = start_address(srv.address())
         if windowed:
-            _open_window(shell, srv.address(), home, server.JOBS)
+            _open_window(shell, address, home, server.JOBS)
         else:
-            _serve_browser(shell, srv.address(), server.JOBS)
+            _serve_browser(shell, address, server.JOBS)
     finally:
         desktop_api.SHELL = None
         with contextlib.suppress(OSError):

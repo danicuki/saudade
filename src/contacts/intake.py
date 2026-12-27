@@ -56,16 +56,16 @@ CATALOG: tuple[dict, ...] = (
         "wait": N_("De minutos a 2 dias"),
         "url": "https://takeout.google.com/",
         "extra_urls": (),
-        "expected_file": N_("takeout-…zip (não descompacte)"),
+        "expected_file": N_("takeout-…zip (ou o arquivo .mbox de dentro dele)"),
         "steps": (
             N_("Abra o Google Takeout conectado na sua conta do Google."),
             N_("Clique em \"Desmarcar tudo\" e marque apenas \"E-mail\" (\"Mail\")."),
             N_("Clique em \"Próxima etapa\"."),
             N_("Escolha destino \"Enviar link de download por e-mail\", frequência \"Exportar uma vez\", tipo \".zip\" e tamanho \"50 GB\" (para o e-mail vir num arquivo só)."),
             N_("Clique em \"Criar exportação\" e aguarde o aviso do Google por e-mail."),
-            N_("Baixe o arquivo .zip e arraste-o para cá sem descompactar."),
+            N_("Baixe o arquivo .zip e arraste-o para cá como veio."),
         ),
-        "note": N_("Não descompacte o arquivo .zip baixado. Depois de extrair as mensagens, o Saudade apaga a cópia interna do .zip para economizar espaço (o original continua onde você baixou)."),
+        "note": N_("Não precisa descompactar o arquivo .zip. Se o seu navegador já descompactou (o Safari faz isso sozinho), abra a pasta Takeout → Mail (ou E-mail) e arraste o arquivo que termina em .mbox. Depois de extrair as mensagens, o Saudade apaga a cópia interna do .zip para economizar espaço (o original continua onde você baixou)."),
     },
     {
         "key": "contacts",
@@ -721,9 +721,11 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
                 "detail": {"format": "json", **tg_detail},
             }
 
-    # 4. Raw unzipped Gmail Takeout .mbox.
+    # 4. A Gmail mailbox already out of its zip (some browsers, Safari among them, unzip what
+    #    they download): taken as it is, with nothing left to extract.
     if GMAIL_FROM.match(head):
-        return {"ok": False, "kind": None, "reason": "unzipped_takeout", "size": size, "files": 1, "detail": {}}
+        return {"ok": True, "kind": "gmail", "reason": None, "size": size, "files": 1,
+                "detail": {"format": "mbox", "mbox_size": size}}
 
     # 5. Zip archive (tested by content, regardless of extension such as `.part`).
     try:
@@ -942,6 +944,7 @@ def place(
                 accounts=[a["id"] for a in existing],
             )
 
+        unzipped = info["detail"].get("format") == "mbox"   # the mailbox itself: nothing to extract
         if chosen == "primary":
             takeout.mkdir(parents=True, exist_ok=True)
             for old_zip in list(takeout.glob("*.zip")):
@@ -950,6 +953,9 @@ def place(
             # Mark primary mailbox for fresh extraction by removing the old extracted .mbox.
             if mbox.is_file():
                 mbox.unlink(missing_ok=True)
+            if unzipped:
+                dest = _move_private(src, mbox)
+                return {"kind": kind, "account": "primary", "path": dest.name}
             safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
             dest = _move_private(src, takeout / safe)
             return {"kind": kind, "account": "primary", "path": dest.name}
@@ -969,6 +975,9 @@ def place(
         extra_mbox = takeout / f"{acct_name}.mbox"
         if extra_mbox.is_file():
             extra_mbox.unlink(missing_ok=True)
+        if unzipped:
+            dest = _move_private(src, extra_mbox)
+            return {"kind": kind, "account": acct_name, "path": dest.name}
         safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
         dest = _move_private(src, folder / safe)
         return {"kind": kind, "account": acct_name, "path": f"{acct_name}/{dest.name}"}

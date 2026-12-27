@@ -118,7 +118,7 @@ def handle_upload(handler: Handler, query: dict) -> dict:
             raise actions.BadRequest(t("tamanho do envio não confere com Content-Length"), code="size_mismatch")
 
         info = intake.recognize(part_path, name=raw_name)
-        if info["ok"] and info["kind"] == "gmail":
+        if info["ok"] and info["kind"] == "gmail" and info["detail"].get("format") != "mbox":
             try:
                 intake.check_disk_space(length, kind_hint="gmail", name=raw_name, already_written=True)
             except intake.IntakeError as exc:

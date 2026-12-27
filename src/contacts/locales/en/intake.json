@@ -57,14 +57,11 @@
   "Espaço em disco insuficiente: livres {free} GB, necessários cerca de {needed} GB.": "Not enough free disk space: {free} GB available, about {needed} GB required.",
   "Toda mensagem enviada e recebida desde o começo da conta.": "Every message sent and received since the account began.",
   "De minutos a 2 dias": "Minutes to 2 days",
-  "takeout-…zip (não descompacte)": "takeout-…zip (do not unzip)",
   "Abra o Google Takeout conectado na sua conta do Google.": "Open Google Takeout signed in to your Google account.",
   "Clique em \"Desmarcar tudo\" e marque apenas \"E-mail\" (\"Mail\").": "Click \"Deselect all\" and check only \"Mail\".",
   "Clique em \"Próxima etapa\".": "Click \"Next step\".",
   "Escolha destino \"Enviar link de download por e-mail\", frequência \"Exportar uma vez\", tipo \".zip\" e tamanho \"50 GB\" (para o e-mail vir num arquivo só).": "Choose \"Send download link via email\", frequency \"Export once\", file type \".zip\", and file size \"50 GB\" (so your mail comes in a single file).",
   "Clique em \"Criar exportação\" e aguarde o aviso do Google por e-mail.": "Click \"Create export\" and wait for Google's email when it is ready.",
-  "Baixe o arquivo .zip e arraste-o para cá sem descompactar.": "Download the .zip file and drag it here without unzipping.",
-  "Não descompacte o arquivo .zip baixado. Depois de extrair as mensagens, o Saudade apaga a cópia interna do .zip para economizar espaço (o original continua onde você baixou).": "Do not unzip the downloaded .zip file. Once messages are extracted, Saudade deletes its internal copy of the .zip to save disk space (your original download stays untouched).",
   "Agenda de contatos": "Address book",
   "Nomes, telefones e e-mails, que ligam os números das conversas às pessoas.": "Names, phone numbers and email addresses that link chat numbers to real people.",
   "Imediato": "Immediate",
@@ -116,7 +113,6 @@
   "Este arquivo é do Google Takeout, mas não traz os e-mails do Gmail. No Google Takeout, marque \"E-mail\" (\"Mail\") e peça uma nova exportação.": "This file is from Google Takeout, but it does not contain Gmail messages. In Google Takeout, check \"Mail\" and request a new export.",
   "Este arquivo é uma parte de um Google Takeout dividido e o arquivo .mbox não está nesta parte. Envie a parte que contém o .mbox (dica: escolha pacotes de 50 GB para vir num arquivo só).": "This file is one part of a split Google Takeout archive, and the .mbox mailbox is not in this part. Upload the part that holds the .mbox file (tip: choose 50 GB archives so mail arrives in a single file).",
   "Este arquivo .zip contém mais de uma caixa de e-mail (.mbox). Envie um arquivo .zip por conta.": "This .zip archive contains more than one .mbox mailbox. Upload one .zip file per email account.",
-  "Parece que você descompactou a exportação do Google Takeout. Envie o arquivo .zip original baixado do Google, sem descompactar.": "It looks like you unzipped your Google Takeout export. Upload the original .zip file downloaded from Google without unzipping it.",
   "Esta exportação do Facebook está em formato JSON. Peça novamente escolhendo o formato HTML, que é o formato lido pelo Saudade.": "This Facebook export is in JSON format. Please request a new export in HTML format, which is what Saudade reads.",
   "Este arquivo está vazio (0 bytes).": "This file is empty (0 bytes).",
   "Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar.": "Could not recognize which service this file came from. Open the guide for your source to check which file to download.",
@@ -256,5 +252,9 @@
   "Indexando e-mail: {n} mensagem ({pct})…|Indexando e-mail: {n} mensagens ({pct})…": {
     "one": "Indexing email: {n} message ({pct})…",
     "other": "Indexing email: {n} messages ({pct})…"
-  }
+  },
+  "Não precisa descompactar o arquivo .zip. Se o seu navegador já descompactou (o Safari faz isso sozinho), abra a pasta Takeout → Mail (ou E-mail) e arraste o arquivo que termina em .mbox. Depois de extrair as mensagens, o Saudade apaga a cópia interna do .zip para economizar espaço (o original continua onde você baixou).": "There is no need to unzip the .zip file. If your browser has already unzipped it (Safari does that by itself), open the folder Takeout → Mail and drag the file that ends in .mbox. After extracting the messages, Saudade deletes its internal copy of the .zip to save space (the original stays where you downloaded it).",
+  "Baixe o arquivo .zip e arraste-o para cá como veio.": "Download the .zip file and drag it here as it came.",
+  "takeout-…zip (ou o arquivo .mbox de dentro dele)": "takeout-…zip (or the .mbox file inside it)",
+  "Isto é uma pasta: o navegador descompactou o arquivo que você baixou. Arraste o arquivo .zip original (procure também no Lixo) ou compacte a pasta de novo. No caso do Gmail, abra a pasta e arraste o arquivo que termina em .mbox.": "This is a folder: the browser unzipped the file you downloaded. Drag the original .zip file (look in the Trash too) or compress the folder again. For Gmail, open the folder and drag the file that ends in .mbox."
 }

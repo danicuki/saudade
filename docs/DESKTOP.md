@@ -103,15 +103,18 @@ on the app's folder). Python runs in UTF-8 mode in both.
 
 `saudade --smoke` is a self-test that runs **inside the packaged program**, in a throwaway
 folder, with invented data: the pages and the English catalog are served, SQLite has full-text
-search, a tiny mailbox and address book go through extraction, the parallel mail index (real
-worker processes), identification and the fast update chain, and with `--window` the native
-window opens and the pages start. A file left out of the bundle or a library that behaves
-differently on one system fails it.
+search, and a tiny mailbox and address book take the way of the welcome guide, by the same
+requests the pages make (sent, recognized, put in place, then one job: extraction, the parallel
+mail index with real worker processes, identification and the fast update chain). With
+`--window` the native window opens and the pages start. A file left out of the bundle or a
+library that behaves differently on one system fails it.
 
 `python packaging/check_app.py <program> <results folder>` runs that self-test with the
-window, takes a picture of the screen, then starts the app plainly on an empty folder, starts
-it a second time (which must find the first and leave), takes another picture and asks the app
-to close.
+window and takes a picture of the screen; starts the app plainly on an empty folder (it must
+come up on the welcome guide), starts it a second time (which must find the first and leave),
+and asks it to close; then starts it once more at the guide's "your data" step, for a picture
+of that screen in the real window. `SAUDADE_START_AT` (`#/…`, a screen of the app) is what
+opens the window at a given screen.
 
 `tests/test_desktop.py` covers the folder on each system, the single instance, the routes
 above and their refusals, and runs the self-test (without a window) from a clean process.

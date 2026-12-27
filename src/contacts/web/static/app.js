@@ -415,6 +415,17 @@ async function start() {
   ctx.meta = meta || { roles: [], channels: [], topics: [], modules: {}, demo: false };
   setCircleThresholds(ctx.meta.circles);
   setDesktop(ctx.meta.desktop);
+  // A file dropped outside a place that takes files would make the window (or the tab) open
+  // that file in place of the app. Places that take files handle the drop themselves first.
+  for (const kind of ["dragover", "drop"]) {
+    window.addEventListener(kind, (e) => {
+      if (e.target?.closest?.('input[type="file"]')) return;   // the browser's own way of taking a file
+      if (e.dataTransfer?.types?.includes?.("Files") && !e.defaultPrevented) {
+        e.preventDefault();
+        if (kind === "dragover") e.dataTransfer.dropEffect = "none";
+      }
+    });
+  }
   drawStatic();
   drawNav(ctx.active || "home");
   drawFoot();
