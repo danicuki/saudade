@@ -27,6 +27,16 @@ or `$SAUDADE_HOME`. `desktop.prepare()` puts it in `CONTACTS_ROOT` **before** an
 `contacts.paths`: that is why `desktop.py` imports nothing else from the package at the top.
 A `CONTACTS_ROOT` already in the environment (a developer's checkout) is kept.
 
+### The first start
+
+When the folder has no preferences file yet, `desktop.first_settings()` writes two: the
+language (`language`, which the interface follows) and the country of phone numbers
+(`default_region`), read from the computer's own settings (`desktop.system_locale()`:
+`NSLocale` on macOS, the user's UI language and regional format on Windows, `LANG` elsewhere).
+A language the screens are not written in falls back to English. After that only the
+Preferences screen changes them. With an empty database the pages open on the welcome guide
+(`meta.setup.first_run`).
+
 ### One instance, one port
 
 The app tries the ports 47650–47659 in order (the terminal's `contacts web` keeps 8765). A

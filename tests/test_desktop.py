@@ -225,7 +225,7 @@ def test_the_self_test_passes_from_a_clean_process(tmp_path):
     result = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {}
     failed = [c for c in result.get("checks", []) if not c["ok"]]
     assert done.returncode == 0 and result.get("ok") and not failed, (failed, done.stdout[-1500:], done.stderr[-1500:])
-    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline", "awake"]
+    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline", "awake", "locale"]
 
 
 def test_the_window_fits_the_screen_it_opens_on():
@@ -233,12 +233,17 @@ def test_the_window_fits_the_screen_it_opens_on():
 
     from contacts import desktop
 
-    assert desktop.window_size([Screen(width=2560, height=1440)]) == desktop.WINDOW
-    small = desktop.window_size([Screen(width=1280, height=720)])   # a common laptop, shown at 150%
+    assert desktop.window_size(Screen(width=2560, height=1440)) == desktop.WINDOW
+    small = desktop.window_size(Screen(width=1280, height=720))   # a common laptop, shown at 150%
     assert small[0] < 1280 and small[1] < 720
-    assert desktop.window_size([Screen(width=300, height=200)]) == desktop.MIN_WINDOW
-    for nothing in (None, [], [Screen()]):
+    assert desktop.window_size(Screen(width=300, height=200)) == desktop.MIN_WINDOW
+    for nothing in (None, Screen()):
         assert desktop.window_size(nothing) == desktop.WINDOW
+
+    second, main = Screen(x=-1920, y=0, width=1920, height=1080), Screen(x=0, y=0, width=1280, height=720)
+    assert desktop.main_screen([second, main]) is main      # the main one, wherever it is listed
+    assert desktop.main_screen([second]) is second
+    assert desktop.main_screen([]) is None and desktop.main_screen(None) is None
 
 
 def test_starting_the_server_asks_no_name_service(monkeypatch):
@@ -291,3 +296,32 @@ def test_staying_awake_is_asked_only_while_wanted_and_never_fails():
     stop.set()
     thread.join(5)
     assert not thread.is_alive()
+
+
+def test_the_first_start_follows_the_computers_language_and_country(tmp_path, monkeypatch):
+    from contacts import desktop, paths, settings
+
+    assert desktop.locale_parts("pt-BR") == ("pt", "BR")
+    assert desktop.locale_parts("en_US.UTF-8") == ("en", "US")
+    assert desktop.locale_parts("zh-Hans-CN") == ("zh", "CN")
+    assert desktop.locale_parts("es") == ("es", "")
+    assert desktop.locale_parts("C") == ("", "") and desktop.locale_parts("") == ("", "")
+    language, country = desktop.system_locale()   # whatever this machine says: only its shape
+    assert isinstance(language, str) and (country == "" or (len(country) == 2 and country.isupper()))
+
+    def fresh(name: str) -> None:
+        monkeypatch.setattr(paths, "CONFIG", tmp_path / name)
+
+    fresh("english.json")
+    assert desktop.first_settings(("en", "US")) == {"language": "en", "default_region": "US"}
+    assert settings.get("language") == "en" and settings.get("default_region") == "US"
+    # the file exists now: the next start changes nothing, whatever the system says
+    assert desktop.first_settings(("pt", "BR")) == {}
+    assert settings.get("language") == "en"
+
+    fresh("french.json")     # a language people write in, with screens not written in it yet
+    assert desktop.first_settings(("fr", "FR")) == {"language": "fr", "interface_language": "en", "default_region": "FR"}
+    fresh("japanese.json")   # neither: English is the wider guess
+    assert desktop.first_settings(("ja", "JP")) == {"language": "en", "default_region": "JP"}
+    fresh("silent.json")     # a system that says nothing: the defaults stand, nothing is written
+    assert desktop.first_settings(("", "")) == {} and not (tmp_path / "silent.json").exists()

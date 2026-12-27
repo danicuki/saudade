@@ -68,7 +68,10 @@ moment the setup uses the internet.
 
 ## The first time you open it
 
-Saudade starts empty and walks you through bringing your own archives in:
+Saudade opens in your computer's language when it is English or Portuguese (English
+otherwise; the switch is at the bottom of the side bar), and takes the country for phone
+numbers without a country code from the computer's region. Both can be changed in
+**Preferences**. It starts empty and walks you through bringing your own archives in:
 
 1. **Ask each service for a copy of your data.** The app shows, for each one (Gmail, your
    address book, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and which

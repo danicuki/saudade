@@ -105,6 +105,8 @@ def plain_start(app: str, out: Path) -> bool:
         ask(port, key, "/api/desktop/quit", post=True)
         code = first.wait(timeout=60)
         print(f"plain start: closed with exit {code}; desktop = {meta.get('desktop')}; setup = {meta.get('setup')}")
+        chosen = home / "data" / "config.json"   # what the first start took from the system
+        print("plain start: first settings =", chosen.read_text(encoding="utf-8") if chosen.is_file() else "none")
         ok = (pong.get("app") == "saudade" and second.returncode == 0 and code == 0
               and (meta.get("desktop") or {}).get("mode") == "window" and not state.exists()
               and (meta.get("setup") or {}).get("first_run") is True)

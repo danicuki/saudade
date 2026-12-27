@@ -281,12 +281,21 @@ def _guard_close(window, jobs, stop: threading.Event) -> None:
         awake.set(False)
 
 
-def window_size(screens) -> tuple[int, int]:
+def main_screen(screens):
+    """The screen the window opens on: the main one (its corner is where the desktop's
+    coordinates start), else the first; None when there is none to ask."""
+    try:
+        return next((s for s in screens if s.x == 0 and s.y == 0), screens[0])
+    except Exception:
+        return None
+
+
+def window_size(screen) -> tuple[int, int]:
     """The size of the window when it opens: comfortable, and never larger than the screen
     (a small laptop, or a display set to show everything bigger), with room left for the
     system's own bars."""
     try:
-        room = (int(screens[0].width) - SCREEN_MARGIN[0], int(screens[0].height) - SCREEN_MARGIN[1])
+        room = (int(screen.width) - SCREEN_MARGIN[0], int(screen.height) - SCREEN_MARGIN[1])
     except Exception:   # no screen to ask (or one that does not say its size)
         return WINDOW
     return tuple(max(least, min(wanted, fits)) for wanted, fits, least in zip(WINDOW, room, MIN_WINDOW))
@@ -301,13 +310,16 @@ def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
         texts = _texts()
     webview.settings["ALLOW_DOWNLOADS"] = True
     try:
-        screens = webview.screens
+        screen = main_screen(webview.screens)
     except Exception:
-        screens = None
-    width, height = window_size(screens)
+        screen = None
+    width, height = window_size(screen)
+    # Windows puts a new window wherever it pleases, part of it off a small screen: there the
+    # window is centred on the main screen by name. macOS and Linux centre it by themselves.
+    placed = {"screen": screen} if sys.platform == "win32" and screen is not None else {}
     window = webview.create_window(
         APP, url, width=width, height=height, min_size=MIN_WINDOW,
-        text_select=True, zoomable=True, background_color="#FAF6EF", localization=texts)
+        text_select=True, zoomable=True, background_color="#FAF6EF", localization=texts, **placed)
     shell.window = window
     stop = threading.Event()
     threading.Thread(target=_guard_close, args=(window, jobs, stop), daemon=True, name="close-guard").start()
@@ -336,6 +348,70 @@ def _serve_browser(shell: Shell, url: str, jobs) -> None:
         stop.set()
 
 
+def locale_parts(tag: str) -> tuple[str, str]:
+    """("pt", "BR") from "pt-BR", "pt_BR.UTF-8" or "zh-Hans-CN"; "" for what the tag does not say."""
+    found = re.match(r"([A-Za-z]{2,3})(?:[-_][A-Za-z]{4})?(?:[-_]([A-Za-z]{2}))?(?![A-Za-z])", tag or "")
+    return (found.group(1).lower(), (found.group(2) or "").upper()) if found else ("", "")
+
+
+def system_locale() -> tuple[str, str]:
+    """The language and the country this computer is set to, as its owner chose them in the
+    system's settings: ("pt", "BR"). "" where the system does not say. Nothing leaves the
+    computer for this."""
+    language = country = ""
+    try:
+        if sys.platform == "darwin":
+            from Foundation import NSLocale
+
+            spoken = NSLocale.preferredLanguages()
+            language, country = locale_parts(str(spoken[0]) if spoken else "")
+            country = str(NSLocale.currentLocale().countryCode() or "").upper() or country
+        elif sys.platform == "win32":
+            import ctypes
+            import locale
+
+            kernel = ctypes.windll.kernel32
+            language = locale_parts(locale.windows_locale.get(kernel.GetUserDefaultUILanguage(), ""))[0]
+            name = ctypes.create_unicode_buffer(85)
+            if kernel.GetUserDefaultLocaleName(name, 85):   # the regional format: the country
+                formats = locale_parts(name.value)
+                language, country = language or formats[0], formats[1]
+        else:
+            for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+                if os.environ.get(name):
+                    language, country = locale_parts(os.environ[name])
+                    break
+    except Exception:   # a system that does not answer: the app's own defaults stand
+        return "", ""
+    return language, country
+
+
+def first_settings(where: tuple[str, str] | None = None) -> dict:
+    """The first start on a folder (no preferences file yet): the language and the country of
+    the phone numbers follow the computer's own settings, where it says them. From then on
+    only the Preferences screen decides. Returns what was written."""
+    from . import i18n, settings
+
+    if settings.path().exists():
+        return {}
+    language, country = system_locale() if where is None else where
+    updates: dict = {}
+    if language in settings.LANGUAGES:
+        updates["language"] = language
+        if language not in i18n.offered():   # a language the screens are not written in yet
+            updates["interface_language"] = "en"
+    elif language:
+        updates["language"] = "en"
+    if re.fullmatch(r"[A-Z]{2}", country):
+        updates["default_region"] = country
+    try:
+        if updates:
+            settings.save(updates)
+    except ValueError:
+        return {}
+    return updates
+
+
 def start_address(address: str, at: str | None = None) -> str:
     """The address the window opens: the app's own, at a given screen when asked (only a
     screen of the app: `#/…`)."""
@@ -353,6 +429,7 @@ def run(home: Path, browser: bool = False) -> int:
     if port is not None:   # already open: bring that window forward and leave
         _ask(port, key, "/api/desktop/show", post=True)
         return 0
+    first_settings()
     srv = _bind(server)
     srv.key = key
     port = srv.server_address[1]

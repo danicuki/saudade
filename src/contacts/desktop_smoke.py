@@ -12,6 +12,7 @@ build and never reaches a user. It works in a throwaway folder with invented dat
             map (extraction, the parallel mail index with worker processes, identification,
             the fast update chain)
   awake     the system agrees to keep the computer awake while a job runs (macOS, Windows)
+  locale    the system says its language and country (the first start follows them)
   window    (--window) the native window opens and the page draws its navigation
 
 Prints one line per check and returns 0 only when every check passed.
@@ -116,6 +117,16 @@ def _check_sqlite() -> str:
     finally:
         con.close()
     return sqlite3.sqlite_version
+
+
+def _check_locale() -> str:
+    """The system says which language and country it is set to (the first start follows them)."""
+    from . import desktop
+
+    language, country = desktop.system_locale()
+    if sys.platform in ("darwin", "win32"):
+        assert language, "the system did not say its language"
+    return f"{language or '?'}-{country or '?'}"
 
 
 def _check_awake() -> str:
@@ -253,6 +264,7 @@ def run(window: bool = False, hold: float = 0.0, report: str | None = None) -> i
             check("sqlite", _check_sqlite)
             check("pipeline", _check_pipeline, home, base, srv.key)
             check("awake", _check_awake)
+            check("locale", _check_locale)
             if window:
                 check("window", _check_window, srv.address(), hold, Path(f"{report}.drawn") if report else None)
     finally:
