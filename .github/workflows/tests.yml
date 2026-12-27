@@ -34,4 +34,4 @@ jobs:
       - name: Install
         run: uv sync --locked
       - name: Tests
-        run: uv run --no-sync pytest -q -p no:cacheprovider tests/
+        run: uv run --no-sync pytest -q -p no:cacheprovider --continue-on-collection-errors tests/
