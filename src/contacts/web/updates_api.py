@@ -8,6 +8,7 @@ confirmation (`confirm: true`), and nothing ever contacts `:cloud` models.
 
 from __future__ import annotations
 
+import inspect
 import math
 import time
 from datetime import date
@@ -20,6 +21,9 @@ from .server import JOBS, _me_needs_identify, _public_job, route
 
 # Step registry: key -> (label, group, requires_confirm)
 STEP_INFO: dict[str, tuple[str, str, bool]] = {
+    "extrair": (N_("Extrair e-mail"), "rapido", False),
+    "indexar": (N_("Indexar e-mail"), "rapido", False),
+    "identificar": (N_("Identificar seus endereços"), "rapido", False),
     "importar": (N_("Importar fontes"), "rapido", False),
     "identify": (N_("Reidentificar seus endereços"), "rapido", False),
     "pessoas": (N_("Pessoas"), "rapido", False),
@@ -41,7 +45,7 @@ STEP_INFO: dict[str, tuple[str, str, bool]] = {
 }
 
 FAST_CHAIN = ("importar", "pessoas", "matches", "emails", "circulos")
-SOURCES_STEPS = frozenset({"importar", "pessoas", "circulos", "lacos", "emails",
+SOURCES_STEPS = frozenset({"extrair", "indexar", "identificar", "importar", "identify", "pessoas", "circulos", "lacos", "emails",
                            "temas", "historias", "papeis", "empresas", "juiz"})
 PREFS_STEPS = frozenset({"identify", "atualizar_rapido", "orgs_regras", "circulos", "matches",
                          "emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"})
@@ -178,6 +182,52 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
     needs_recut = ingest.body_new_stale(con) if "messages" in have else False
 
     out: list[dict] = []
+
+    # --- Gmail extraction & indexing steps (shown on the main base when Gmail files or mail exist) ---
+    if _main_base():
+        from .. import intake
+
+        gmail_disk = intake._inspect_source_disk("gmail")
+        ingested_at = _meta_int(con, "ingested_at")
+        ingest_running = db.get_meta(con, "ingest_state") == "running"
+        if gmail_disk["files"] or "messages" in have or ingest_running:
+            if gmail_disk.get("needs_extract"):
+                out.append(_step("extrair", status="desatualizado", detail=t("zip aguardando extração"), now=now))
+            elif gmail_disk.get("mboxes"):
+                mbox_ts = max(int(p.stat().st_mtime) for p in gmail_disk["mboxes"])
+                out.append(_step("extrair", status="ok", detail=data.age_label(data.age_days(mbox_ts, now)) or t("extraído"),
+                                 ts=mbox_ts, now=now))
+            else:
+                out.append(_step("extrair", status="ok" if ingested_at else "nunca",
+                                 detail=t("já extraído") if ingested_at else t("nenhum zip do Gmail recebido"),
+                                 ts=ingested_at, now=now, available=bool(gmail_disk.get("zips"))))
+
+            if ingest_running:
+                out.append(_step("indexar", status="desatualizado", detail=t("leitura interrompida no meio"),
+                                 ts=ingested_at, now=now))
+            elif intake.gmail_needs_ingest(con):
+                out.append(_step("indexar", status="nunca" if ingested_at is None else "desatualizado",
+                                 detail=t("aguardando indexação") if ingested_at is None else t("caixa mais nova que o índice"),
+                                 ts=ingested_at, now=now))
+            elif ingested_at is not None:
+                out.append(_step("indexar", status="ok",
+                                 detail=data.age_label(data.age_days(ingested_at, now)) or t("em dia"),
+                                 ts=ingested_at, now=now))
+            else:
+                out.append(_step("indexar", status="nunca", detail=t("ainda não indexado"), now=now,
+                                 available=bool(gmail_disk.get("mboxes"))))
+
+            identified_at = _meta_int(con, "identified_at")
+            if "messages" not in have:
+                out.append(_step("identificar", status="nunca", detail=t("depende da indexação do e-mail"),
+                                 now=now, available=False))
+            elif needs_id or (ingested_at is not None and identified_at != ingested_at):
+                out.append(_step("identificar", status="desatualizado", detail=t("endereços seus para conferir"),
+                                 ts=identified_at, now=now))
+            else:
+                out.append(_step("identificar", status="ok",
+                                 detail=data.age_label(data.age_days(identified_at, now)) or t("em dia"),
+                                 ts=identified_at, now=now))
 
     # --- Fast steps (no local model) ---
     if newest_other is not None:
@@ -494,14 +544,57 @@ def _main_base() -> bool:
     return str(db.DB) != ":memory:" and Path(db.DB).resolve() == (paths.DATA / "contacts.db").resolve()
 
 
-def run_step(con, key: str) -> None:
+def run_step(con, key: str, on_progress=None) -> None:
     """Execute one update step synchronously. Monkeypatched in tests for heavy/GPU steps."""
-    from .. import circles, cli, closeness, orgs, ties
+    from .. import circles, cli, closeness, extract, ingest, intake, orgs, ties
 
-    if key == "importar":
+    if key == "extrair":
+        if not _main_base():
+            raise actions.BadRequest(t("esta base não é a principal: extrair o e-mail só na base principal"))
+
+        def _ext_prog(done_b: int, total_b: int) -> None:
+            if on_progress is None:
+                return
+            frac = (done_b / total_b) if total_b > 0 else 0.0
+            if total_b < 2**30:
+                detail = t("Extraindo e-mail: {done} MB de {total} MB…",
+                           done=i18n.fmt_num(done_b / 2**20, 0), total=i18n.fmt_num(total_b / 2**20, 0))
+            else:
+                detail = t("Extraindo e-mail: {done} GB de {total} GB…",
+                           done=i18n.fmt_num(done_b / 2**30, 2), total=i18n.fmt_num(total_b / 2**30, 2))
+            on_progress(frac, detail)
+
+        with extract.using_progress(_ext_prog if on_progress is not None else None):
+            cli.main(["extract"])
+    elif key == "indexar":
+        if not _main_base():
+            raise actions.BadRequest(t("esta base não é a principal: indexar o e-mail só na base principal"))
+
+        def _ing_prog(done_b: int, total_b: int, n_msgs: int) -> None:
+            if on_progress is None:
+                return
+            frac = (done_b / total_b) if total_b > 0 else 0.0
+            detail = tn(
+                n_msgs,
+                "Indexando e-mail: {n} mensagem ({pct})…",
+                "Indexando e-mail: {n} mensagens ({pct})…",
+                pct=i18n.fmt_pct(frac),
+            )
+            on_progress(frac, detail)
+
+        with ingest.using_progress(_ing_prog if on_progress is not None else None):
+            cli.main(["ingest"])
+        if con is not None and _main_base():
+            intake.mark_imported_fingerprints(con)
+    elif key == "identificar":
+        if con is not None:
+            _run_identify(con)
+    elif key == "importar":
         if not _main_base():
             raise actions.BadRequest(t("esta base não é a principal: importar as fontes só na base principal"))
         cli.main(["import"])
+        if con is not None:
+            intake.mark_imported_fingerprints(con)
     elif key == "identify":
         from .. import text_index
 
@@ -618,17 +711,24 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
                 raise SystemExit(t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=type(exc).__name__)) from None
         done_labels: list[str] = []
         warnings: list[str] = []
+        takes_progress = "on_progress" in inspect.signature(run_step).parameters
         for idx, key in enumerate(ordered):
             step_label = t(STEP_INFO[key][0])
             progress(idx, total, t("Etapa {step}/{total}: {label}…", step=idx + 1, total=total, label=step_label))
+
+            def _sub(frac: float, detail_text: str, base_idx: int = idx) -> None:
+                clamped = max(0.0, min(0.99, float(frac)))
+                progress(round(base_idx + clamped, 3), total, detail_text)
+
+            call_kw = {"on_progress": _sub} if takes_progress else {}
             if allow_import_warn and key == "importar":
                 try:
-                    run_step(job_con, key)
+                    run_step(job_con, key, **call_kw)
                 except SystemExit as exc:
                     warnings.append(str(exc))
                     continue
             else:
-                run_step(job_con, key)
+                run_step(job_con, key, **call_kw)
             done_labels.append(step_label)
         progress(total, total, t("Pronto."))
         done_text = ", ".join(done_labels) if done_labels else t("concluído")

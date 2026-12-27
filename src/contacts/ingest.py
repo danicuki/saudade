@@ -10,12 +10,16 @@ Console output is aggregate numbers only.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import mmap
 import multiprocessing as mp
 import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 from . import db, i18n, paths
 from .mbox import GMAIL_FROM, parse_message, scan_boundaries
@@ -28,8 +32,25 @@ _MBOX_AT_IMPORT = MBOX
 _SOURCES_AT_IMPORT = paths.SOURCES
 SOURCES = _SOURCES_AT_IMPORT
 
+_file: BinaryIO | None = None
 _mm: mmap.mmap | None = None
 _langs: tuple[str, ...] | None = None
+_PROGRESS: contextvars.ContextVar[Callable[[int, int, int], None] | None] = contextvars.ContextVar(
+    "ingest_progress", default=None
+)
+
+
+@contextlib.contextmanager
+def using_progress(on_progress: Callable[[int, int, int], None] | None):
+    token = _PROGRESS.set(on_progress)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+def _mbox_primary() -> Path:
+    return Path(MBOX if MBOX != _MBOX_AT_IMPORT else paths.MBOX)
 
 
 def _sources_dir() -> Path:
@@ -39,16 +60,25 @@ def _sources_dir() -> Path:
         return Path(paths.SOURCES)
     if db.SOURCES != _SOURCES_AT_IMPORT:
         return Path(db.SOURCES)
-    if MBOX != _MBOX_AT_IMPORT:
-        base = Path(MBOX).parents[2] if Path(MBOX).parent.name == "takeout" else Path(MBOX).parent
+    primary = _mbox_primary()
+    if primary != _MBOX_AT_IMPORT:
+        base = primary.parents[2] if primary.parent.name == "takeout" else primary.parent
         return base / "sources"
     return Path(paths.SOURCES)
 
 
 def _open(path: str, langs: tuple[str, ...] | None = None) -> None:
-    global _mm, _langs
-    f = open(path, "rb")
-    _mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    global _file, _mm, _langs
+    if _mm is not None:
+        with contextlib.suppress(OSError, ValueError):
+            _mm.close()
+        _mm = None
+    if _file is not None:
+        with contextlib.suppress(OSError):
+            _file.close()
+        _file = None
+    _file = open(path, "rb")
+    _mm = mmap.mmap(_file.fileno(), 0, access=mmap.ACCESS_READ)
     _langs = langs
 
 
@@ -172,7 +202,7 @@ def relay_mboxes(folder: Path | None = None) -> list[tuple[Path, str]]:
 
 def mbox_path(mbox_file: str | None, mbox: Path | None = None) -> Path | None:
     """Resolve `messages.mbox_file` back to its file on disk."""
-    primary = Path(mbox) if mbox is not None else Path(MBOX)
+    primary = Path(mbox) if mbox is not None else _mbox_primary()
     if not mbox_file:
         return primary
     if "/" in mbox_file:
@@ -184,13 +214,14 @@ def mboxes() -> list[Path]:
     """Every Gmail account's mbox: all-mail.mbox (the first account), the other accounts'
     (`<conta>.mbox` beside it, from `contacts extract`), and any incremental relay mboxes under
     `sources/relay/gmail/` so a full rebuild keeps messages that arrived after Takeout."""
-    others = sorted(p for p in MBOX.parent.glob("*.mbox") if p != MBOX) if MBOX.parent.exists() else []
-    takeout = ([MBOX] if MBOX.exists() else []) + others
+    primary = _mbox_primary()
+    others = sorted(p for p in primary.parent.glob("*.mbox") if p != primary) if primary.parent.exists() else []
+    takeout = ([primary] if primary.exists() else []) + others
     return takeout + [p for p, _ in relay_mboxes()]
 
 
 def _mbox_label(path: Path, relay_map: dict[Path, str]) -> str | None:
-    if path == MBOX:
+    if path == _mbox_primary():
         return None
     return relay_map.get(path, path.name)
 
@@ -277,17 +308,27 @@ def _write_rows(
     return done_bytes, new_mids, merged_mids, touched_aids
 
 
-def ingest(workers: int = 8) -> None:
+def ingest(
+    workers: int = 8,
+    *,
+    on_progress: Callable[[int, int, int], None] | None = None,
+    mp_context=None,
+) -> None:
+    cb = on_progress if on_progress is not None else _PROGRESS.get()
     relay_list = relay_mboxes()
     relay_map = dict(relay_list)
     files = mboxes()
+    primary = _mbox_primary()
     if not files:
-        raise SystemExit(i18n.t("{mbox} não existe; rode `contacts extract` primeiro", mbox=MBOX))
+        raise SystemExit(i18n.t("{mbox} não existe; rode `contacts extract` primeiro", mbox=primary))
     started = time.monotonic()
     total = sum(f.stat().st_size for f in files)
     print(i18n.t("Procurando mensagens em {gb} GB ({accounts} conta(s) do Gmail)...",
                  gb=f"{total / 2**30:.1f}", accounts=len(files)), flush=True)
+    if cb is not None:
+        cb(0, total, 0)
 
+    pool_factory = mp_context.Pool if mp_context is not None else mp.Pool
     con = db.connect()  # WAL with synchronous=NORMAL: this file also holds the owner's decisions
     try:
         db.set_meta(con, "ingest_state", "running")
@@ -324,14 +365,18 @@ def ingest(workers: int = 8) -> None:
                 if len(files) == 1:
                     raise SystemExit(i18n.t("Nenhum separador de mensagem do Gmail encontrado; o formato é outro?"))
                 done_bytes += size
+                if cb is not None:
+                    cb(min(done_bytes, total), total, state["next_id"] - 1)
                 continue
             state["here_gm"] = {}
             state["here_msgid"] = {}
-            with mp.Pool(workers, initializer=_open, initargs=(str(path), langs)) as pool:
+            with pool_factory(workers, initializer=_open, initargs=(str(path), langs)) as pool:
                 for rows in pool.imap(_work, _tasks(offsets, size)):
                     batch_bytes, _, _, _ = _write_rows(con, rows, mbox_file=name, suffix=db.STAGED, state=state)
                     done_bytes += batch_bytes
                     con.commit()
+                    if cb is not None:
+                        cb(min(done_bytes, total), total, state["next_id"] - 1)
                     if total and done_bytes / total >= next_report:
                         print(
                             "  " + i18n.t(
@@ -367,6 +412,8 @@ def ingest(workers: int = 8) -> None:
             con.execute("DELETE FROM meta WHERE key = ?", (RELAY_GMAIL_META,))
             con.commit()
         con.execute("PRAGMA optimize")
+        if cb is not None:
+            cb(total, total, state["next_id"] - 1)
     finally:
         con.close()  # an interrupted run: the open batch rolls back, the old mailbox stays
 

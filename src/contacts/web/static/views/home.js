@@ -184,6 +184,27 @@ export async function render(el) {
   const p = d.people;
   const pendingMatches = d.matches.available ? d.matches.n : 0;
   setBadge("review", pendingMatches + d.roles_uncertain);
+
+  if (!p.total && !d.orgs && !d.lists && !(d.sources && d.sources.length)) {
+    mount(el, html`<div class="page">
+      <div class="page-head">
+        <div>
+          <h1>${t("Início")}</h1>
+          <p class="sub">${t("Mapa privado das pessoas da sua vida, só neste computador.")}</p>
+        </div>
+      </div>
+      <section class="card home-empty-invite" id="home-empty">
+        <div class="empty">
+          ${icon("sources")}
+          <p><strong>${t("Seu mapa ainda está vazio.")}</strong></p>
+          <p class="muted">${t("Traga suas exportações de e-mail, agenda, mensageiros ou redes sociais passo a passo. Tudo fica guardado apenas neste computador.")}</p>
+          <p class="empty-actions"><a class="btn primary" id="home-bring-data" href="#/welcome">${icon("upload")}${t("Trazer meus dados")}</a></p>
+        </div>
+      </section>
+    </div>`);
+    return;
+  }
+
   const active = d.campaigns.available ? d.campaigns.items.filter((c) => c.status !== "encerrada") : [];
   const firstYear = d.sources.map((s) => s.first).filter(Boolean).sort()[0]?.slice(0, 4);
   const years = firstYear ? new Date().getFullYear() - Number(firstYear) : null;

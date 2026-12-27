@@ -207,6 +207,8 @@ def _optional(fn) -> dict:
 
 @route("GET", "/api/meta")
 def get_meta(con, query, body):
+    from .. import intake
+
     topics, _ = data.person_topics(con)
     modules = {name: data.optional(name) is not None
                for name in ("dossier", "resolve", "campaigns", "deliverability", "topics", "story", "interactions")}
@@ -217,7 +219,7 @@ def get_meta(con, query, body):
             "layers": [{"key": k, "label": label, "hint": hint} for k, label, hint in data.kinds.LAYERS],
             "demo": str(db.DB).endswith("demo.db"), "lang": i18n.current(), "langs": _langs(),
             "desktop": desktop_api.state(),
-            "person_langs": data.person_langs(con)}
+            "person_langs": data.person_langs(con), "setup": {"first_run": intake.first_run(con)}}
 
 
 def _langs() -> list[dict]:
@@ -967,6 +969,10 @@ class Handler(BaseHTTPRequestHandler):
         with i18n.using(self._negotiate()):
             self._post()
 
+    def do_PUT(self) -> None:
+        with i18n.using(self._negotiate()):
+            self._put()
+
     def _get(self) -> None:
         if not self._host_ok():
             return
@@ -1018,6 +1024,39 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._error(HTTPStatus.BAD_REQUEST, "json", t("esperava um objeto"))
         self._api("POST", urlsplit(self.path).path, body)
+
+    def _put(self) -> None:
+        if not self._host_ok() or not self._need_key():
+            self.close_connection = True
+            return
+        origin = self.headers.get("Origin")
+        if origin not in self._allowed_origins():
+            self.close_connection = True
+            return self._error(HTTPStatus.FORBIDDEN, "origin", t("origem não permitida"))
+        url = urlsplit(self.path)
+        if url.path != "/api/intake/upload":
+            self.close_connection = True
+            return self._error(HTTPStatus.NOT_FOUND, "unknown_route", t("rota desconhecida"))
+        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        try:
+            result = intake_api.handle_upload(self, query)
+            self._json(HTTPStatus.OK, result)
+        except actions.BadRequest as exc:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    getattr(exc, "code", None) or "bad_request",
+                    str(exc),
+                    **(getattr(exc, "extra", None) or {}),
+                )
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception as exc:
+            self.close_connection = True
+            data.log(t("{method} {path} falhou ({error})", method="PUT", path=url.path, error=type(exc).__name__))
+            traceback.print_exc()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", type(exc).__name__)
 
     def _api(self, method: str, path: str, body) -> None:
         query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
@@ -1132,6 +1171,9 @@ class Server(ThreadingHTTPServer):
 
 def make_server(port: int = 8765) -> Server:
     """Bound to 127.0.0.1 only; port 0 picks a free one (tests). A new key every start."""
+    from .. import intake
+
+    intake.cleanup_staging()
     server = Server((HOST, port), Handler)
     server.key = secrets.token_urlsafe(32)
     return server
@@ -1199,3 +1241,4 @@ from . import rewind_api  # noqa: E402,F401  (registers the Rewind routes)
 from . import settings_api  # noqa: E402,F401  (registers the preferences routes)
 from . import ties_api  # noqa: E402,F401  (registers the routes of the ties between people)
 from . import updates_api  # noqa: E402,F401  (registers the Sources update panel routes)
+from . import intake_api  # noqa: E402,F401  (registers the first-run intake routes)

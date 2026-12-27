@@ -21,7 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCREENS = ("inicio", "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
+SCREENS = ("inicio", "boas-vindas", "boas-vindas-dados", "boas-vindas-montar", "boas-vindas-pronto",
+           "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
            "mapa", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
            "rev-lote", "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
@@ -52,8 +53,11 @@ def main() -> None:
     if not cdp.chromium():
         raise SystemExit("sem Chromium nesta máquina")
     demo.generate(out / "demo.db", n_people=160, quiet=True)
-    from contacts import circles, db, identity, lists, settings
+    from contacts import circles, db, identity, lists, pipeline, settings
     from contacts.web import server
+
+    # Never contact a running local Ollama while taking deterministic demo screenshots.
+    pipeline.missing_models = lambda: (_ for _ in ()).throw(SystemExit("offline"))
 
     # The demo's own preferences say the language (a run before may have left another one).
     settings.save({"interface_language": args.lang or "auto"})
@@ -92,7 +96,10 @@ def main() -> None:
         circle = browser.run("fetch('/api/circles').then(r => r.json()).then(j => (j.circles || [])[0]?.key || '')")
         icq_tid = browser.run("fetch('/api/messages/threads?source=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hit_tid = browser.run("fetch('/api/messages/threads?q=disquete&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
-        hashes = {"inicio": "#/", "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
+        hashes = {"inicio": "#/",
+                  "boas-vindas": "#/welcome?step=1", "boas-vindas-dados": "#/welcome?step=2",
+                  "boas-vindas-montar": "#/welcome?step=3", "boas-vindas-pronto": "#/welcome?step=4",
+                  "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
                   "mensagens": "#/messages",
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
                   "msg-busca": f"#/messages?q=disquete&thread={hit_tid}",
@@ -112,6 +119,15 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name.startswith("boas-vindas"):
+                want_step = {"boas-vindas": "1", "boas-vindas-dados": "2", "boas-vindas-montar": "3", "boas-vindas-pronto": "4"}[name]
+                browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")
+            if name == "boas-vindas-dados":
+                browser.run("document.querySelector('[data-toggle-card=\"gmail\"]')?.click()")
+                browser.wait("document.querySelector('[data-source-card=\"gmail\"].is-open')")
+            if name == "boas-vindas-pronto":
+                browser.wait("document.querySelector('#intake-ai-card details.how-it-works')")
+                browser.run("document.querySelector('#intake-ai-card details.how-it-works').open = true")
             if name in ("retrospectiva", "retro-ano"):   # one view for both: wait for the page asked for
                 browser.wait("document.querySelector('#rewind-body')?.dataset.year === '%s'" % ("2015" if name == "retro-ano" else ""))
             if name == "mensagens" or name.startswith("msg-"):

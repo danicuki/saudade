@@ -3688,8 +3688,10 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
     import io
     import re
     import demo
-    from contacts import circles, db, lists, paths, relations, roles_estimate, settings
+    from contacts import circles, db, lists, paths, pipeline, relations, roles_estimate, settings
     from contacts.web import server
+
+    monkeypatch.setattr(pipeline, "missing_models", lambda: (_ for _ in ()).throw(SystemExit("offline")))
 
     en_dir = tmp_path / "en_sweep"
     en_dir.mkdir()
@@ -3767,6 +3769,10 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
             "#/ask",
             "#/sources",
             "#/preferences",
+            "#/welcome?step=1",
+            "#/welcome?step=2",
+            "#/welcome?step=3",
+            "#/welcome?step=4",
         ]
 
         # Extract visible UI text + tooltips/placeholders/aria-labels while stripping demo
@@ -3818,6 +3824,18 @@ def test_english_demo_every_screen_has_no_portuguese_only_words(tmp_path, monkey
             if route_hash == "#/preferences" and browser.run("!!document.querySelector('#comment-open')"):
                 click(browser, "#comment-open")
                 browser.wait("document.querySelector('#comment[open]')")
+            if route_hash.startswith("#/welcome?step="):
+                want_step = route_hash.split("step=", 1)[1]
+                browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")
+            if route_hash == "#/welcome?step=2":
+                browser.run("""(() => {
+                  const keys = [...document.querySelectorAll('[data-toggle-card]')].map(b => b.dataset.toggleCard);
+                  for (const k of keys) document.querySelector(`[data-toggle-card="${k}"]`)?.click();
+                })()""")
+                browser.wait("document.querySelector('[data-source-card=\"gmail\"].is-open')")
+            if route_hash == "#/welcome?step=4":
+                browser.wait("document.querySelector('#intake-ai-card details.how-it-works')")
+                browser.run("document.querySelector('#intake-ai-card details.how-it-works').open = true")
 
             assert not browser.run("!!document.querySelector('.error-box')"), route_hash
             text = browser.run(extract_js)
@@ -4907,3 +4925,214 @@ def test_the_navigation_foot_stays_reachable_on_a_short_window(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
         show(browser, "#/", "document.querySelector('#view .page')")
         browser.run("document.querySelector('#nav').scrollTop = 0")
+
+
+def test_welcome_wizard_end_to_end_with_file_inputs_empty_home_and_mobile(tmp_path, monkeypatch):
+    """Full first-run onboarding journey in headless Chromium using DOM.setFileInputFiles:
+    first-run redirect -> language switch -> Not now -> empty Home invitation -> Sources Add data ->
+    cross-source upload recognition -> build with owner email -> pending owner address confirmation ->
+    local AI card -> populated Home, with zero horizontal overflow at 390 px."""
+    import io
+    import zipfile
+
+    from contacts import (
+        db,
+        ingest,
+        paths,
+        pipeline,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from contacts.web import server
+    from test_ingest import InlinePool
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+
+    # Simulate Ollama without intercepting local test server or Chromium CDP HTTP calls.
+    class FakeOllama(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    real_urlopen = pipeline.urllib.request.urlopen
+
+    def fake_urlopen(req, *a, **kw):
+        target = req if isinstance(req, str) else req.full_url
+        if target == pipeline.OLLAMA_TAGS:
+            return FakeOllama(b'{"models": []}')
+        return real_urlopen(req, *a, **kw)
+
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_urlopen)
+
+    # Build tiny synthetic Takeout zip (with an extra address carrying the owner's display name) + vCard
+    incoming = tmp_path / "downloads"
+    incoming.mkdir()
+    takeout_zip = incoming / "takeout-2026.zip"
+    mbox_bytes = (
+        b"From 1700000000000001001@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        b"X-GM-THRID: 1700000000000002001\nX-Gmail-Labels: Sent\n"
+        b"Date: Mon, 05 Mar 2018 10:00:00 +0000\nMessage-ID: <w1@mail.example>\n"
+        b"From: Dono Inventado <dono@mail.example>\nTo: Clara Inventada <clara@amigo.example>\n"
+        b"Subject: oi Clara\n\nTudo bem por ai?\n\n"
+        b"From 1700000000000001002@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        b"X-GM-THRID: 1700000000000002001\nX-Gmail-Labels: Inbox\n"
+        b"Date: Mon, 05 Mar 2018 10:15:00 +0000\nMessage-ID: <w2@mail.example>\n"
+        b"From: Clara Inventada <clara@amigo.example>\nTo: Dono Inventado <dono@mail.example>\n"
+        b"Subject: Re: oi Clara\n\nTudo otimo!\n\n"
+        b"From 1700000000000001003@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        b"X-GM-THRID: 1700000000000002001\nX-Gmail-Labels: Sent\n"
+        b"Date: Mon, 05 Mar 2018 10:20:00 +0000\nMessage-ID: <w3@mail.example>\n"
+        b"From: Dono Inventado <dono@mail.example>\nTo: Beto Inventado <beto@amigo.example>\n"
+        b"Subject: oi Beto\n\nVamos conversar.\n\n"
+        b"From 1700000000000001004@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        b"X-GM-THRID: 1700000000000002002\nX-Gmail-Labels: Inbox\n"
+        b"Date: Tue, 06 Mar 2018 09:00:00 +0000\nMessage-ID: <w4@mail.example>\n"
+        b"From: Dono Inventado <antigo@outro.example>\nTo: Dono Inventado <dono@mail.example>\n"
+        b"Subject: encaminhando 1\n\nNota antiga 1.\n\n"
+        b"From 1700000000000001005@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+        b"X-GM-THRID: 1700000000000002003\nX-Gmail-Labels: Inbox\n"
+        b"Date: Tue, 06 Mar 2018 09:05:00 +0000\nMessage-ID: <w5@mail.example>\n"
+        b"From: Dono Inventado <antigo@outro.example>\nTo: Dono Inventado <dono@mail.example>\n"
+        b"Subject: encaminhando 2\n\nNota antiga 2.\n\n"
+    )
+    with zipfile.ZipFile(takeout_zip, "w") as z:
+        z.writestr("Takeout/Mail/All mail.mbox", mbox_bytes)
+
+    vcard_file = incoming / "contacts.vcf"
+    vcard_file.write_text(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Clara Inventada\r\n"
+        "EMAIL:clara@amigo.example\r\nTEL;TYPE=CELL:+55 11 90000-2222\r\nEND:VCARD\r\n",
+        encoding="utf-8",
+    )
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    try:
+        # 1. First visit without a chosen hash redirects straight to #/welcome (Step 1)
+        wb.go(f"{base}/?t={srv.key}")
+        wb.wait("location.hash.startsWith('#/welcome') && document.querySelector('#welcome-start')")
+        assert "Tudo fica neste computador" in wb.run("document.querySelector('#view').textContent")
+
+        # Language switch on Step 1 translates live to English and back
+        click(wb, '.welcome-hero .lang-switch [data-lang="en"]')
+        wb.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Welcome to Saudade'")
+        assert "Everything stays on this computer" in wb.run("document.querySelector('#view').textContent")
+        click(wb, '.welcome-hero .lang-switch [data-lang="pt"]')
+        wb.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#view h1')?.textContent === 'Bem-vindo ao Saudade'")
+
+        # 2. "Agora não" dismisses setup and shows the empty Home invitation (not zeros)
+        click(wb, "#welcome-later")
+        wb.wait("location.hash === '#/' && document.querySelector('#home-empty')")
+        empty_text = wb.run("document.querySelector('#view').textContent")
+        assert "Trazer meus dados" in empty_text and "0 pessoas" not in empty_text
+
+        # Sources screen has "Adicionar dados" opening Step 2
+        show(wb, "#/sources", "document.querySelector('#src-add-data')")
+        click(wb, "#src-add-data")
+        wb.wait("location.hash.startsWith('#/sources/add') && document.querySelector('#intake-global-input')")
+
+        # 3. Open LinkedIn card, mark "Já pedi, estou esperando", then drop Gmail zip onto LinkedIn input
+        click(wb, '[data-toggle-card="linkedin"]')
+        wb.wait('document.querySelector(\'[data-wait="linkedin"]\')')
+        click(wb, '[data-wait="linkedin"]')
+        wb.wait('document.querySelector(\'[data-unwait="linkedin"]\')')
+
+        wb.call("DOM.enable")
+
+        def set_files(selector, paths_list):
+            root_id = wb.call("DOM.getDocument")["root"]["nodeId"]
+            node_id = wb.call("DOM.querySelector", nodeId=root_id, selector=selector)["nodeId"]
+            wb.call("DOM.setFileInputFiles", nodeId=node_id, files=[str(p) for p in paths_list])
+
+        set_files('input[data-intake-input="linkedin"]', [takeout_zip])
+        wb.wait("document.querySelector('.intake-recognized')")
+        rec_text = wb.run("document.querySelector('.intake-recognized').textContent")
+        assert "LinkedIn" in rec_text and "Gmail" in rec_text  # cross-source mismatch detected and explained
+        click(wb, ".intake-recognized [data-accept-upload]")
+        wb.wait('document.querySelector(\'[data-source-card="gmail"].st-received\')')
+
+        # Upload vCard via the page-level file input
+        set_files("#intake-global-input", [vcard_file])
+        wb.wait("document.querySelector('.intake-recognized')")
+        assert "Agenda de contatos" in wb.run("document.querySelector('.intake-recognized').textContent")
+        click(wb, ".intake-recognized [data-accept-upload]")
+        wb.wait('document.querySelector(\'[data-source-card="contacts"].st-received\')')
+
+        # 390 px responsive check on Step 2 (with open card)
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        wb.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        wb.wait("window.innerWidth === 1280")
+
+        # 4. Step 3 — Montar: enter owner email and run full build
+        click(wb, "#welcome-go-build")
+        wb.wait("document.querySelector('#intake-build-btn') && document.querySelector('#intake-owner-email')")
+        wb.run("""(() => {
+            const inp = document.querySelector('#intake-owner-email');
+            inp.value = 'dono@mail.example';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-build-btn")
+
+        # Advances automatically to Step 4 (Pronto) once build job completes
+        wb.wait("document.querySelector('#welcome-open-app') && document.querySelector('#intake-ai-card .how-it-works')", timeout=30.0)
+        step4_text = wb.run("document.querySelector('#view').textContent")
+        assert "encontrada" in step4_text and "ollama pull" in step4_text
+
+        # Confirm/reject pending owner candidate address ("Estes endereços também são seus?")
+        assert wb.run("!!document.querySelector('[data-me-reject=\"antigo@outro.example\"]')")
+        click(wb, '[data-me-reject="antigo@outro.example"]')
+        wb.wait("!document.querySelector('[data-me-row=\"antigo@outro.example\"]')")
+
+        # 390 px responsive check on Step 4
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        wb.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        wb.wait("window.innerWidth === 1280")
+
+        # 5. "Abrir o Saudade" goes to populated Home
+        click(wb, "#welcome-open-app")
+        wb.wait("location.hash === '#/' && document.querySelector('#home-layers')")
+        assert "Clara Inventada" in wb.run("fetch('/api/people').then(r => r.json()).then(j => JSON.stringify(j.rows))")
+        assert [e for e in wb.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()

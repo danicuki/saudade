@@ -109,6 +109,18 @@ wave 3.
   addresses with a strong candidate.
 - Remove one imported address from a list (a typo in the file), without re-importing the list.
 
+### Data intake & onboarding stream (`intake.py`, `web/intake_api.py`, `views/welcome.js`)
+
+- Import per-conversation WhatsApp chat exports (`.txt` / `.zip` exported one chat at a time from
+  the phone).
+- One-click local import from WhatsApp Desktop on the same Mac.
+- Read large archives in place without copying them into `data/` or `sources/` (via the desktop
+  app's native file picker).
+- Download local Ollama models from the UI, plus smaller model profiles for everyday computers with
+  less RAM.
+- "Explore with sample data" mode on first run before bringing in personal archives.
+- Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
+
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
 - **A time zone of your own.** Days and years are cut at UTC when the stream is built; only

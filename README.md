@@ -205,6 +205,19 @@ from another computer, forward the port over SSH:
 
 The interface is intentionally not exposed on the local network.
 
+## Bringing your data in from the screen
+
+On a fresh database, opening Saudade in your browser launches the **Welcome** assistant
+(`#/welcome`), and at any time later you can click **Add data** on **Sources** (`#/sources/add`):
+
+1. Pick a platform to see step-by-step instructions and a direct link to its export page (you can
+   mark long exports as *requested* and start right away with whatever you already have).
+2. Drag the downloaded `.zip`, `.vcf`, `.json`, or `.sqlite` file straight onto the page. Saudade
+   streams multi-gigabyte archives directly to local disk, verifies what is inside without
+   trusting the file extension, and places it in the right folder automatically.
+3. Click **Build my map** to run backup, Gmail extraction and indexing, owner address detection,
+   source imports, people linking, and closeness circles in one local job with live progress.
+
 ## Adding new exports
 
 Drop new export files into `sources/<platform>/` and run `uv run contacts update`.
