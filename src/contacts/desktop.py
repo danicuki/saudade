@@ -376,13 +376,13 @@ def system_locale() -> tuple[str, str]:
             if kernel.GetUserDefaultLocaleName(name, 85):   # the regional format: the country
                 formats = locale_parts(name.value)
                 language, country = language or formats[0], formats[1]
-        else:
-            for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
-                if os.environ.get(name):
-                    language, country = locale_parts(os.environ[name])
-                    break
-    except Exception:   # a system that does not answer: the app's own defaults stand
-        return "", ""
+    except Exception:   # a system that does not answer here: the environment may still say
+        language = country = ""
+    if not language:
+        for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            if os.environ.get(name):
+                language, country = locale_parts(os.environ[name])
+                break
     return language, country
 
 

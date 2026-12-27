@@ -124,7 +124,7 @@ def _check_locale() -> str:
     from . import desktop
 
     language, country = desktop.system_locale()
-    if sys.platform in ("darwin", "win32"):
+    if desktop.frozen() and sys.platform in ("darwin", "win32"):   # the packaged app carries what asks
         assert language, "the system did not say its language"
     return f"{language or '?'}-{country or '?'}"
 
@@ -136,10 +136,10 @@ def _check_awake() -> str:
     awake = desktop.Awake()
     held = awake.set(True)
     released = not awake.set(False)
-    if sys.platform in ("darwin", "win32"):
+    if desktop.frozen() and sys.platform in ("darwin", "win32"):   # the packaged app carries what asks
         assert held and released, f"held {held}, released {released}"
-        return "held and let go"
-    return "not asked on this system"
+    assert released, "the request was not let go"
+    return "held and let go" if held else "not held here"
 
 
 def _check_pipeline(home: Path, base: str, key: str) -> str:
