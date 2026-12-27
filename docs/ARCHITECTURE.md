@@ -526,8 +526,44 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
 comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
-Screens: **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Rewind**, **Circles**, **Ties**,
+Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
+
+**First-run intake** (`#/welcome`, `#/sources/add`, `intake.py`, `web/intake_api.py`, `views/welcome.js`):
+lets non-technical users bring in archives without touching a terminal.
+- `intake.CATALOG` lists the offered sources in order (`gmail`, `contacts`, `linkedin`, `facebook`,
+  `twitter`, `telegram`, `signal`, `whatsapp`, `icq`), with translated step-by-step guides and
+  export URLs.
+- `PUT /api/intake/upload?name=<name>&hint=<kind>` checks `Host`, access key, `Origin`, main-base
+  guard (`updates_api._main_base()`), and free disk space (`shutil.disk_usage`, requiring ~2.5×
+  zip size for Gmail Takeout), then streams the raw body in 2 MB chunks directly to
+  `data/intake/<token>.part` (never into RAM, bypassing the 1 MB JSON `POST` cap). Dropped uploads
+  or `Content-Length` mismatches delete `.part` immediately, and `make_server` removes orphaned
+  `.part` files on startup.
+- `intake.recognize` identifies the source by inspecting internal archive entries and magic bytes
+  without full extraction (zip central directory + header samples, SQLite `sqlite_master`,
+  `BEGIN:VCARD`, Telegram JSON keys), returning structured reason codes (`not_a_zip`,
+  `no_mail_in_takeout`, `takeout_part`, `facebook_json`, `unzipped_takeout`, `unknown`, …) when a
+  file does not match.
+- `POST /api/intake/accept` calls `intake.place`, moving the staged file to its canonical target
+  with sanitized names (never using paths from inside an archive): `contacts`, `whatsapp`, and
+  `linkedin` replace older files; `facebook`, `twitter`, `telegram`, `icq`, and `signal` keep older
+  exports alongside (`signal` writes the recovery key to `sources/signal/key.txt`, mode `0600`,
+  never echoed or logged); `gmail` places the first account in `data/takeout/` and extra accounts
+  in `sources/gmail-<n>/`, removing the target `.mbox` when replacing an existing account so
+  `extract` re-extracts it.
+- `intake.state(con)` derives the full assistant state (`none`, `received`, `imported`, `problem`,
+  `ingest_interrupted`, `owner_emails`, `pending_me`, free disk space, and `first_run`) strictly
+  from disk and SQLite so setup can be closed and resumed days later. `GET /api/meta` exposes
+  `setup.first_run` so `app.js` opens `#/welcome` automatically on a fresh empty database.
+- `POST /api/intake/build` runs one background job (with backup beforehand): `extrair` →
+  `indexar` → `identificar` (when new mail is present, pruning internal Takeout `.zip` copies once
+  the `.mbox` is extracted) → `FAST_CHAIN`, streaming byte and message progress from
+  `extract.extract` and `ingest.ingest` (`multiprocessing` `spawn`-safe). `POST /api/intake/me`
+  saves or confirms owner email addresses (`identity.pending_me`, `identity.curate_me`), and
+  `GET /api/intake/ai` reports local Ollama readiness (`pipeline.OLLAMA_TAGS`,
+  `pipeline.gpu_models()`, and stdlib physical RAM detection) without downloading models or running
+  inference.
 
 **What's new** (`#/news`, `web/news_api.py`): people who appeared and conversations that
 moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on

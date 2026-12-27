@@ -49,7 +49,8 @@ send every message.
 
 | Screen | Purpose |
 |---|---|
-| **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. |
+| **Welcome** | First-run onboarding and data-intake assistant (`#/welcome`, `#/sources/add`): privacy guarantee, language choice, step-by-step export guides with direct links for each platform, drag-and-drop upload with content-based file recognition, one-click map building with live progress, confirmation of your own email addresses, and an optional local-AI readiness guide. |
+| **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. On an empty database, invites you directly to bring in your data. |
 | **What's new** | People who appeared since your last visit (or in the last 7, 30, or 90 days) — distinguishing a first-ever conversation from a newly imported contact — and conversations that moved, closest first, with long-silence badges ("after 3 years") and active group chats folded on their own line. |
 | **People** | People only. Search and filters (circle, role, channel, working email, conversation text, in or not in one of your lists), sorted by closeness today or at peak, with page navigation and batch actions. |
 | **Messages** | Browse and read your conversations across personal email and every imported messenger (WhatsApp, Signal, Telegram, ICQ, LinkedIn, Facebook, Twitter/X), filtered by source (with per-source message facets), person (direct chats, shared groups, and email), text search with match navigation, date range, direction, and groups. |
