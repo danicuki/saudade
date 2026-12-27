@@ -239,3 +239,23 @@ def test_the_window_fits_the_screen_it_opens_on():
     assert desktop.window_size([Screen(width=300, height=200)]) == desktop.MIN_WINDOW
     for nothing in (None, [], [Screen()]):
         assert desktop.window_size(nothing) == desktop.WINDOW
+
+
+def test_starting_the_server_asks_no_name_service(monkeypatch):
+    """Looking up the name of 127.0.0.1 makes macOS ask the user for the local-network
+    permission (and wait for the answer). The server never needs that name."""
+    import socket
+
+    from contacts.web import server
+
+    def asked(*_a, **_k):
+        raise AssertionError("the server asked the system's name service")
+
+    for lookup in ("getfqdn", "gethostbyaddr", "gethostbyname", "gethostbyname_ex", "getaddrinfo", "getnameinfo"):
+        monkeypatch.setattr(socket, lookup, asked)
+    srv = server.make_server(0)
+    try:
+        assert srv.server_name == "127.0.0.1" and srv.server_port == srv.server_address[1]
+        assert srv.address().startswith(f"http://127.0.0.1:{srv.server_port}/")
+    finally:
+        srv.server_close()

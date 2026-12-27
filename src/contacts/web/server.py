@@ -41,6 +41,7 @@ import os
 import re
 import secrets
 import socket
+import socketserver
 import sqlite3
 import threading
 import time
@@ -1117,7 +1118,12 @@ class Server(ThreadingHTTPServer):
     def server_bind(self) -> None:
         if WINDOWS:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # Not `HTTPServer.server_bind`: it looks up the name of the address (`socket.getfqdn`),
+        # a question to the system's name service. On macOS that question makes the system ask
+        # the user to let the program "find devices on local networks", and the start waits
+        # for the answer. The address is this computer's own; its name is never needed.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def address(self) -> str:
         """The address to open, with the key (shown once, in the terminal)."""
