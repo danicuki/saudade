@@ -752,21 +752,61 @@ def identify() -> None:
         ))
 
 
+def pending_me(con) -> list[dict]:
+    """Unconfirmed candidate addresses of the owner (`confirmed IS NULL`), without printing them."""
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "me" not in tables:
+        return []
+    return [
+        {"email": email, "source": source, "n_sent": int(n or 0)}
+        for email, source, n in con.execute(
+            "SELECT email, source, n_sent FROM me WHERE confirmed IS NULL ORDER BY n_sent DESC, email ASC"
+        )
+    ]
+
+
+def curate_me(
+    con,
+    *,
+    add: list[str] | None = None,
+    confirm: list[str] | None = None,
+    reject: list[str] | None = None,
+    confirm_all: bool = False,
+) -> int:
+    """Record owner confirmations, additions, or rejections in `me` without printing addresses."""
+    changed = 0
+    for email in add or ():
+        norm = email.strip().lower()
+        if norm:
+            cur = con.execute(
+                "INSERT INTO me(email, source, confirmed) VALUES (?, 'seed', 1) "
+                "ON CONFLICT(email) DO UPDATE SET confirmed = 1",
+                (norm,),
+            )
+            changed += max(cur.rowcount, 0)
+    for email in confirm or ():
+        norm = email.strip().lower()
+        if norm:
+            cur = con.execute("UPDATE me SET confirmed = 1 WHERE email = ?", (norm,))
+            changed += max(cur.rowcount, 0)
+    for email in reject or ():
+        norm = email.strip().lower()
+        if norm:
+            cur = con.execute("UPDATE me SET confirmed = 0 WHERE email = ?", (norm,))
+            changed += max(cur.rowcount, 0)
+    if confirm_all:
+        cur = con.execute("UPDATE me SET confirmed = 1 WHERE confirmed IS NULL")
+        changed += max(cur.rowcount, 0)
+    if add or confirm or reject or confirm_all:
+        con.commit()
+    return changed
+
+
 def print_me(add: list[str] | None = None, reject: list[str] | None = None, confirm_all: bool = False) -> None:
     """Show (and curate) the owner's addresses. Prints addresses: run it yourself."""
     con = db.connect()
     try:
-        for email in add or ():
-            con.execute(
-                "INSERT INTO me(email, source, confirmed) VALUES (?, 'seed', 1) "
-                "ON CONFLICT(email) DO UPDATE SET confirmed = 1",
-                (email.strip().lower(),),
-            )
-        for email in reject or ():
-            con.execute("UPDATE me SET confirmed = 0 WHERE email = ?", (email.strip().lower(),))
-        if confirm_all:
-            con.execute("UPDATE me SET confirmed = 1 WHERE confirmed IS NULL")
-        con.commit()
+        curate_me(con, add=add, reject=reject, confirm_all=confirm_all)
         state = {None: t("a conferir"), 1: t("seu"), 0: t("não é seu")}
         for email, source, n, confirmed in con.execute(
             "SELECT email, source, n_sent, confirmed FROM me ORDER BY confirmed IS NULL DESC, n_sent DESC"
