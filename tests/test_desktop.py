@@ -325,3 +325,31 @@ def test_the_first_start_follows_the_computers_language_and_country(tmp_path, mo
     assert desktop.first_settings(("ja", "JP")) == {"language": "en", "default_region": "JP"}
     fresh("silent.json")     # a system that says nothing: the defaults stand, nothing is written
     assert desktop.first_settings(("", "")) == {} and not (tmp_path / "silent.json").exists()
+
+
+def test_another_programs_database_opens_read_only_whatever_its_folder_is_called(tmp_path):
+    """A Windows profile carries its owner's name: a space, an accent, `#` or `%` in the path
+    must not stop a messenger's database from being read."""
+    import sqlite3
+
+    from contacts import db
+
+    folder = tmp_path / "José #1 50% & amigos"
+    folder.mkdir()
+    file = folder / "Chat Storage.sqlite"
+    con = sqlite3.connect(file)
+    con.execute("CREATE TABLE t (n)")
+    con.execute("INSERT INTO t VALUES (7)")
+    con.commit()
+    con.close()
+
+    ro = db.read_only(file)
+    try:
+        assert ro.execute("SELECT n FROM t").fetchone()[0] == 7
+        with pytest.raises(sqlite3.OperationalError):
+            ro.execute("INSERT INTO t VALUES (8)")
+    finally:
+        ro.close()
+    with pytest.raises(sqlite3.OperationalError):   # read-only never creates a missing file
+        db.read_only(folder / "missing.sqlite").execute("SELECT 1")
+    assert not (folder / "missing.sqlite").exists()

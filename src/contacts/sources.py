@@ -404,11 +404,10 @@ def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: 
     reference (thread -> its messages); a group found among them takes over that thread and its
     reference. The file is the relay's own small format (relay/mac_relay.py), never the app's
     database: no keys, no sessions."""
-    import sqlite3
 
     # The backup keys its ACIs as bytes; here they are text, as Signal Desktop writes them.
     by_aci = {(str(uuid.UUID(bytes=k)) if isinstance(k, bytes) else k): v for k, v in by_aci.items()}
-    src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    src = db.read_only(path)
     try:
         meta = dict(src.execute("SELECT key, value FROM meta"))
         if meta.get("format") != SIGNAL_DESKTOP_FORMAT:
@@ -565,13 +564,11 @@ def _wa_take(index: dict, key: tuple, fits, near: int | None = None):
 
 
 def import_whatsapp(con) -> bool | None:
-    import sqlite3
-
     folders = whatsapp_folders()
     if not folders:
         print(t("WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)"))
         return None
-    srcs = [(f, sqlite3.connect(f"file:{f / 'ChatStorage.sqlite'}?mode=ro", uri=True)) for f in folders]
+    srcs = [(f, db.read_only(f / 'ChatStorage.sqlite')) for f in folders]
     db.clear_chats(con, "whatsapp")
     db.clear_cards(con, "whatsapp")
 
@@ -581,7 +578,7 @@ def import_whatsapp(con) -> bool | None:
     push: dict[str, str] = {}
     for folder, src in srcs:
         if (folder / "ContactsV2.sqlite").is_file():
-            contacts = sqlite3.connect(f"file:{folder / 'ContactsV2.sqlite'}?mode=ro", uri=True)
+            contacts = db.read_only(folder / 'ContactsV2.sqlite')
             for jid, lid, name, business in contacts.execute(
                 "SELECT ZWHATSAPPID, ZLID, ZFULLNAME, ZBUSINESSNAME FROM ZWAADDRESSBOOKCONTACT"
             ):

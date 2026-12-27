@@ -443,7 +443,7 @@ def _looks_like_signal_metadata(meta_bytes: bytes) -> bool:
 
 def _recognize_sqlite(path: Path, size: int) -> dict:
     try:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        con = db.read_only(path)
         try:
             tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if {"ZWACHATSESSION", "ZWAMESSAGE"} <= tbls:
