@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import multiprocessing as mp
+import os
 import sqlite3
 import struct
 import urllib.error
@@ -445,7 +446,7 @@ def test_place_rules_replacement_versus_alongside_and_hostile_names(workspace, t
     res_sig = intake.place(sig1, "signal", name="signal.zip", key=rec_key)
     assert res_sig["has_key"] is True and rec_key not in json.dumps(res_sig)
     key_file = workspace / "sources" / "signal" / "key.txt"
-    assert key_file.is_file() and (key_file.stat().st_mode & 0o077) == 0
+    assert key_file.is_file() and (os.name == "nt" or (key_file.stat().st_mode & 0o077) == 0)
     assert len(list(sb.open_backup(workspace / "sources" / "signal", rec_key))) >= 4
 
 

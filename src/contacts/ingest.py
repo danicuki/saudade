@@ -67,8 +67,11 @@ def _sources_dir() -> Path:
     return Path(paths.SOURCES)
 
 
-def _open(path: str, langs: tuple[str, ...] | None = None) -> None:
-    global _file, _mm, _langs
+def _close() -> None:
+    """Let go of the mailbox. A worker process does it by ending; whoever opens one in a
+    process that goes on (a test's in-process pool) must, or Windows keeps the file locked
+    against the next extraction."""
+    global _file, _mm
     if _mm is not None:
         with contextlib.suppress(OSError, ValueError):
             _mm.close()
@@ -77,6 +80,11 @@ def _open(path: str, langs: tuple[str, ...] | None = None) -> None:
         with contextlib.suppress(OSError):
             _file.close()
         _file = None
+
+
+def _open(path: str, langs: tuple[str, ...] | None = None) -> None:
+    global _file, _mm, _langs
+    _close()
     _file = open(path, "rb")
     _mm = mmap.mmap(_file.fileno(), 0, access=mmap.ACCESS_READ)
     _langs = langs
