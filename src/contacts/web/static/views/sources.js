@@ -42,7 +42,7 @@ function stepRow(s, busy) {
   </li>`;
 }
 
-function jobMarkup(job, notice) {
+export function jobMarkup(job, notice) {
   if (job && job.status === "running") {
     const frac = job.total ? job.done / job.total : null;
     const text = renderMsg(job.detail || job.label);
@@ -98,6 +98,7 @@ export async function render(el) {
           <p class="sub">${sub}</p>
         </div>
         <div class="actions">
+          <a class="btn" id="src-add-data" href="#/sources/add">${icon("plus")}${t("Adicionar dados")}</a>
           <button class="btn primary" type="button" id="src-run-all" ${busy ? "disabled" : ""}>${icon("refresh")}${t("Atualizar tudo")}</button>
         </div>
       </div>

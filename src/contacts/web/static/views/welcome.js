@@ -1,0 +1,1000 @@
+// First-run onboarding and add-data assistant (#/welcome and #/sources/add).
+// Four numbered steps: 1. Welcome, 2. Your data, 3. Build, 4. Ready.
+import {
+  $, api, copyText, currentLang, currentTag, date, hashQuery, html, icon, mount, N_, num, renderMsg,
+  setHashQuery, t, tHtml, tn, toast, waitJob,
+} from "../lib.js";
+import { langDecided } from "../i18n.js";
+import { jobMarkup } from "./sources.js";
+
+const SOURCE_ICON = {
+  gmail: "email",
+  contacts: "people",
+  linkedin: "linkedin",
+  facebook: "facebook",
+  twitter: "twitter",
+  telegram: "telegram",
+  signal: "signal",
+  whatsapp: "whatsapp",
+  icq: "icq",
+};
+
+const REASON_HELP = {
+  not_a_zip: N_("Este arquivo não é um .zip válido ou o download ainda não terminou. Confira se o download acabou e envie novamente."),
+  no_mail_in_takeout: N_("Este arquivo é do Google Takeout, mas não traz os e-mails do Gmail. No Google Takeout, marque \"E-mail\" (\"Mail\") e peça uma nova exportação."),
+  takeout_part: N_("Este arquivo é uma parte de um Google Takeout dividido e o arquivo .mbox não está nesta parte. Envie a parte que contém o .mbox (dica: escolha pacotes de 50 GB para vir num arquivo só)."),
+  multiple_mboxes: N_("Este arquivo .zip contém mais de uma caixa de e-mail (.mbox). Envie um arquivo .zip por conta."),
+  unzipped_takeout: N_("Parece que você descompactou a exportação do Google Takeout. Envie o arquivo .zip original baixado do Google, sem descompactar."),
+  facebook_json: N_("Esta exportação do Facebook está em formato JSON. Peça novamente escolhendo o formato HTML, que é o formato lido pelo Saudade."),
+  empty: N_("Este arquivo está vazio (0 bytes)."),
+  unknown: N_("Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar."),
+};
+
+const STEP_LABELS = [
+  [1, N_("Boas-vindas")],
+  [2, N_("Seus dados")],
+  [3, N_("Montar")],
+  [4, N_("Pronto")],
+];
+
+function fmtGb(bytes, digits = 2) {
+  const gb = Math.max(0, Number(bytes || 0)) / (1024 ** 3);
+  return new Intl.NumberFormat(currentTag(), {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(gb);
+}
+
+function fmtSize(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b >= 1024 ** 3) return t("{n} GB", { n: fmtGb(b, 2) });
+  if (b >= 1024 ** 2) {
+    const mb = new Intl.NumberFormat(currentTag(), { maximumFractionDigits: 1 }).format(b / (1024 ** 2));
+    return t("{n} MB", { n: mb });
+  }
+  const kb = new Intl.NumberFormat(currentTag(), { maximumFractionDigits: 0 }).format(Math.max(1, Math.round(b / 1024)));
+  return t("{n} KB", { n: kb });
+}
+
+function uploadViaXhr(file, hint, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const qs = new URLSearchParams({ name: file.name || "arquivo" });
+    if (hint) qs.set("hint", hint);
+    xhr.open("PUT", `/api/intake/upload?${qs.toString()}`);
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    if (langDecided()) xhr.setRequestHeader("X-Contatos-Lang", currentLang());
+
+    xhr.upload.addEventListener("progress", (ev) => {
+      if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total);
+    });
+    xhr.addEventListener("load", () => {
+      let payload = null;
+      try { payload = JSON.parse(xhr.responseText || "{}"); } catch { payload = null; }
+      if (xhr.status === 401) window.dispatchEvent(new Event("needkey"));
+      if (xhr.status >= 200 && xhr.status < 300 && payload) {
+        resolve({ okHttp: true, payload });
+      } else {
+        const msg = (payload && payload.error) || t("erro {status}", { status: xhr.status });
+        resolve({ okHttp: false, error: msg, code: (payload && payload.code) || "" });
+      }
+    });
+    xhr.addEventListener("error", () => reject(new Error(t("Falha de conexão durante o envio do arquivo."))));
+    xhr.addEventListener("abort", () => resolve({ aborted: true }));
+    if (onProgress) onProgress(0, file.size || 0, xhr);
+    xhr.send(file);
+  });
+}
+
+export async function render(el, _params, ctx) {
+  const ac = new AbortController();
+  const basePath = (location.hash.slice(1) || "/welcome").split("?")[0] === "/sources/add" ? "/sources/add" : "/welcome";
+  let d = await api.get("/api/intake", null, { signal: ac.signal });
+  if (!el.isConnected || ac.signal.aborted) return () => ac.abort();
+
+  let aiInfo = null;
+  let aiLoading = false;
+  let activeJob = d.running_job || null;
+  let buildNotice = null;
+  let followingId = null;
+
+  const qStep = Number(hashQuery().get("step") || 0);
+  let step = [1, 2, 3, 4].includes(qStep) ? qStep : (
+    (activeJob && activeJob.status === "running") || d.ingest_interrupted ? 3
+      : basePath === "/sources/add" ? 2
+        : d.first_run ? 1 : 2
+  );
+
+  const openCards = new Set();
+  const problemSource = (d.sources || []).find((s) => s.status === "problem");
+  if (problemSource) openCards.add(problemSource.key);
+
+  const uploadQueue = [];
+  let activeUpload = null; // { name, loaded, total, xhr, queued }
+  let recognizedItems = []; // [{ id, name, size, kind, detail, mismatchFrom, accountChoice, signalKey }]
+  let uploadAlerts = []; // [{ name, text }]
+  let typedOwnerEmail = "";
+  let dragDepth = 0;
+
+  const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
+  const sourceTitle = (key) => sourceByKey(key)?.name || key;
+
+  function ensureAiLoaded() {
+    if (aiInfo || aiLoading || ac.signal.aborted) return;
+    aiLoading = true;
+    api.get("/api/intake/ai", null, { signal: ac.signal }).then((info) => {
+      aiInfo = info;
+      aiLoading = false;
+      if (el.isConnected && !ac.signal.aborted && step === 4) draw();
+    }).catch(() => {
+      aiLoading = false;
+    });
+  }
+
+  function goToStep(nextStep, replace = false) {
+    step = nextStep;
+    setHashQuery(basePath, { step: nextStep }, replace);
+    if (step === 4) ensureAiLoaded();
+    draw();
+    window.scrollTo(0, 0);
+  }
+
+  function renderUploadBox() {
+    const slot = $("#intake-upload-slot", el);
+    if (!slot) return;
+    if (!activeUpload && !recognizedItems.length && !uploadAlerts.length) {
+      mount(slot, "");
+      return;
+    }
+    const progFrac = activeUpload && activeUpload.total > 0
+      ? Math.max(0, Math.min(1, activeUpload.loaded / activeUpload.total))
+      : 0;
+    const gmailEntry = sourceByKey("gmail");
+    const gmailAccounts = gmailEntry?.accounts || [];
+
+    mount(slot, html`<div class="intake-live-stack" role="status" aria-live="polite">
+      ${activeUpload ? html`<div class="card intake-upload-bar">
+        <div class="spread">
+          <strong>${t("Enviando {name}…", { name: activeUpload.name })}</strong>
+          <button class="btn sm" type="button" id="intake-upload-cancel">${icon("x")}${t("Cancelar")}</button>
+        </div>
+        <div class="intake-progress-track">
+          <span id="intake-upload-fill" style="width:${(100 * progFrac).toFixed(1)}%"></span>
+        </div>
+        <div class="spread small muted">
+          <span id="intake-upload-bytes" class="num">${t("{sent} GB de {total} GB ({size})", {
+            sent: fmtGb(activeUpload.loaded, 2),
+            total: fmtGb(activeUpload.total, 2),
+            size: fmtSize(activeUpload.total),
+          })}</span>
+          ${uploadQueue.length ? html`<span>${tn(uploadQueue.length, "+ {n} arquivo aguardando na fila", "+ {n} arquivos aguardando na fila")}</span>` : ""}
+        </div>
+      </div>` : ""}
+
+      ${uploadAlerts.map((al, idx) => html`<div class="jobbar bad intake-alert-row">
+        ${icon("alert")}
+        <div class="jobbar-text">
+          <strong>${al.name}:</strong> ${al.text}
+        </div>
+        <button class="btn sm ghost" type="button" data-dismiss-alert="${idx}" aria-label="${t("Fechar")}">${icon("x")}</button>
+      </div>`)}
+
+      ${recognizedItems.map((item) => html`<div class="card intake-recognized" data-recognized-id="${item.id}">
+        <div class="card-head">
+          <div class="row">
+            <span class="ch ch-${item.kind}">${icon(SOURCE_ICON[item.kind] || "check")}</span>
+            <strong>${t("Reconhecido: exportação de {source}", { source: sourceTitle(item.kind) })}</strong>
+          </div>
+          <span class="muted small num">${item.name} · ${fmtSize(item.size)}</span>
+        </div>
+        ${item.mismatchFrom ? html`<p class="intake-mismatch">${t("Este arquivo não é de {opened}: é uma exportação de {detected}. Deseja guardá-lo em {detected}?", {
+          opened: sourceTitle(item.mismatchFrom),
+          detected: sourceTitle(item.kind),
+        })}</p>` : ""}
+        ${item.kind === "gmail" && gmailAccounts.length > 0 ? html`<fieldset class="intake-choice">
+          <legend>${t("Já existe uma conta do Gmail aqui. É uma versão nova desta conta ou outra conta?")}</legend>
+          ${gmailAccounts.map((acc) => html`<label class="intake-radio">
+            <input type="radio" name="gmail-acct-${item.id}" value="${acc.id}" data-gmail-acct="${item.id}" ${item.accountChoice === acc.id ? "checked" : ""}>
+            <span>${acc.id === "primary"
+              ? t("É uma versão mais nova da conta principal")
+              : t("É uma versão mais nova de {account}", { account: acc.id })}</span>
+          </label>`)}
+          <label class="intake-radio">
+            <input type="radio" name="gmail-acct-${item.id}" value="new" data-gmail-acct="${item.id}" ${item.accountChoice === "new" ? "checked" : ""}>
+            <span>${t("É outra conta do Gmail")}</span>
+          </label>
+        </fieldset>` : ""}
+        ${item.kind === "signal" ? html`<div class="intake-key-inline">
+          <label class="field">${t("Chave de recuperação do backup do Signal")}
+            <input type="password" autocomplete="off" data-rec-signal-key="${item.id}" value="${item.signalKey || ""}"
+              placeholder="${t("Digite a chave do backup (fica só neste computador)")}">
+          </label>
+        </div>` : ""}
+        <div class="row intake-rec-actions">
+          <button class="btn primary sm" type="button" data-accept-upload="${item.id}">${icon("check")}${t("Guardar em {source}", { source: sourceTitle(item.kind) })}</button>
+          <button class="btn sm ghost" type="button" data-discard-upload="${item.id}">${t("Descartar")}</button>
+        </div>
+      </div>`)}
+    </div>`);
+  }
+
+  function updateLiveUploadNumbers() {
+    if (!activeUpload) return;
+    const fill = $("#intake-upload-fill", el);
+    const labelEl = $("#intake-upload-bytes", el);
+    if (!fill || !labelEl) {
+      renderUploadBox();
+      return;
+    }
+    const frac = activeUpload.total > 0 ? Math.max(0, Math.min(1, activeUpload.loaded / activeUpload.total)) : 0;
+    fill.style.width = `${(100 * frac).toFixed(1)}%`;
+    labelEl.textContent = t("{sent} GB de {total} GB ({size})", {
+      sent: fmtGb(activeUpload.loaded, 2),
+      total: fmtGb(activeUpload.total, 2),
+      size: fmtSize(activeUpload.total),
+    });
+  }
+
+  async function processQueue() {
+    if (activeUpload || !uploadQueue.length || ac.signal.aborted) return;
+    const next = uploadQueue.shift();
+    activeUpload = { name: next.file.name || "arquivo", loaded: 0, total: next.file.size || 0, xhr: null };
+    renderUploadBox();
+
+    let res;
+    try {
+      res = await uploadViaXhr(next.file, next.hint, (loaded, total, xhr) => {
+        if (!activeUpload) return;
+        if (xhr) activeUpload.xhr = xhr;
+        activeUpload.loaded = loaded;
+        activeUpload.total = total || next.file.size || 0;
+        updateLiveUploadNumbers();
+      });
+    } catch (err) {
+      activeUpload = null;
+      uploadAlerts.push({ name: next.file.name || "arquivo", text: err.message });
+      renderUploadBox();
+      processQueue();
+      return;
+    }
+
+    activeUpload = null;
+    if (ac.signal.aborted) return;
+    if (res.aborted) {
+      renderUploadBox();
+      processQueue();
+      return;
+    }
+    if (!res.okHttp) {
+      uploadAlerts.push({ name: next.file.name || "arquivo", text: res.error });
+      renderUploadBox();
+      processQueue();
+      return;
+    }
+
+    const p = res.payload;
+    if (!p.ok || !p.kind) {
+      const key = REASON_HELP[p.reason] || REASON_HELP.unknown;
+      uploadAlerts.push({ name: p.name || next.file.name || "arquivo", text: t(key) });
+    } else {
+      const onlyOpen = openCards.size === 1 ? [...openCards][0] : "";
+      const expected = next.hint || onlyOpen;
+      const mismatchFrom = expected && expected !== p.kind ? expected : null;
+      const gmailAccounts = sourceByKey("gmail")?.accounts || [];
+      recognizedItems.push({
+        id: p.id,
+        name: p.name,
+        size: p.size,
+        kind: p.kind,
+        detail: p.detail || {},
+        mismatchFrom,
+        accountChoice: gmailAccounts.length ? gmailAccounts[0].id : "primary",
+        signalKey: "",
+      });
+    }
+    renderUploadBox();
+    processQueue();
+  }
+
+  function enqueueFiles(fileList, hint = "") {
+    const files = [...(fileList || [])].filter(Boolean);
+    if (!files.length) return;
+    if (!d.main_base) {
+      toast(t("Esta é a base de demonstração: para trazer seus arquivos, abra o Saudade na sua base principal."), "bad");
+      return;
+    }
+    for (const file of files) uploadQueue.push({ file, hint });
+    if (step !== 2) goToStep(2);
+    processQueue();
+  }
+
+  function sourceStatusPill(s) {
+    if (s.status === "imported") {
+      return html`<span class="pill src-st st-ok">${s.has_new_files ? t("Importado · novo arquivo pronto") : t("Importado")}</span>`;
+    }
+    if (s.status === "received") {
+      return html`<span class="pill intake-pill-ready">${t("Arquivo recebido")}</span>`;
+    }
+    if (s.status === "problem") {
+      return html`<span class="pill src-st st-warn">${t("Precisa de atenção")}</span>`;
+    }
+    if (s.waiting_since) {
+      return html`<span class="pill src-st st-muted">${t("Esperando arquivo")}</span>`;
+    }
+    if (s.coming_soon) {
+      return html`<span class="pill src-st st-muted">${t("Em breve, de um jeito mais simples")}</span>`;
+    }
+    return html`<span class="pill src-st st-muted">${t("Não adicionado")}</span>`;
+  }
+
+  function sourceImportedLine(s) {
+    const imp = s.imported;
+    if (!imp) return "";
+    const parts = [];
+    if (imp.messages) parts.push(tn(imp.messages, "{n} mensagem", "{n} mensagens"));
+    else if (imp.social_events) parts.push(tn(imp.social_events, "{n} sinal", "{n} sinais"));
+    if (imp.people) parts.push(tn(imp.people, "{n} pessoa", "{n} pessoas"));
+    else if (imp.cards) parts.push(tn(imp.cards, "{n} contato", "{n} contatos"));
+    if (imp.imported_at) parts.push(t("importado em {day}", { day: date(imp.imported_at) }));
+    return parts.length ? html`<p class="small muted intake-imp-summary">${parts.join(" · ")}</p>` : "";
+  }
+
+  function renderSourceCard(s) {
+    const isOpen = openCards.has(s.key);
+    const wa = s.whatsapp_files;
+    return html`<article class="card intake-card ${isOpen ? "is-open" : ""} st-${s.status}" data-source-card="${s.key}">
+      <button class="intake-card-head" type="button" data-toggle-card="${s.key}" aria-expanded="${isOpen ? "true" : "false"}">
+        <span class="ch ch-${s.key}">${icon(SOURCE_ICON[s.key] || "sources")}</span>
+        <span class="intake-card-title">
+          <span class="intake-card-top">
+            <strong>${s.name}</strong>
+            ${sourceStatusPill(s)}
+          </span>
+          <span class="intake-card-brings">${s.brings}</span>
+          <span class="intake-card-wait muted small">${s.coming_soon ? s.wait : t("Pedido de exportação: {wait}", { wait: s.wait })}</span>
+        </span>
+        <span class="intake-caret" aria-hidden="true">${isOpen ? "▾" : "▸"}</span>
+      </button>
+
+      ${s.problem_text ? html`<p class="intake-problem" role="status">${icon("alert")}<span>${s.problem_text}</span></p>` : ""}
+      ${sourceImportedLine(s)}
+      ${wa && (wa.chats || wa.contacts) ? html`<p class="small muted intake-wa-files">
+        ${wa.chats ? "✓ ChatStorage.sqlite" : "○ ChatStorage.sqlite"} · ${wa.contacts ? "✓ ContactsV2.sqlite" : "○ ContactsV2.sqlite"}
+      </p>` : ""}
+      ${s.waiting_since && !isOpen ? html`<p class="small muted intake-wait-note">${t("Pedido marcado em {day}.", { day: date(s.waiting_since) })}</p>` : ""}
+
+      ${isOpen ? html`<div class="intake-card-body">
+        <ol class="intake-steps">
+          ${(s.steps || []).map((line) => html`<li>${line}</li>`)}
+        </ol>
+
+        ${s.url || (s.extra_urls && s.extra_urls.length) ? html`<div class="row intake-ext-links">
+          ${s.url ? html`<a class="btn sm" href="${s.url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Abrir a página de exportação")}</a>` : ""}
+          ${(s.extra_urls || []).map((u) => html`<a class="btn sm ghost" href="${u.url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Abrir {service}", { service: u.label })}</a>`)}
+        </div>` : ""}
+
+        <p class="intake-expected">${tHtml("<b>O que você vai receber:</b> {file}", { file: s.expected_file })}</p>
+        ${s.note ? html`<p class="tag-note">${s.note}</p>` : ""}
+
+        <label class="intake-drop" data-drop-zone="${s.key}">
+          <input type="file" multiple data-intake-input="${s.key}" aria-label="${t("Escolher arquivo de {source}", { source: s.name })}">
+          ${icon("upload")}
+          <span><strong>${t("Arraste o arquivo para cá ou escolha no computador")}</strong></span>
+        </label>
+
+        ${s.key === "signal" && (s.files_count > 0 || s.problem === "missing_signal_key") ? html`<div class="intake-signal-box">
+          <label class="field" for="intake-signal-saved-key">${s.has_key
+            ? t("Atualizar a chave de recuperação do Signal (uma chave já está salva localmente)")
+            : t("Digite a chave de recuperação do backup do Signal")}
+            <div class="row">
+              <input type="password" id="intake-signal-saved-key" autocomplete="off" placeholder="${t("Chave do backup do Signal")}">
+              <button class="btn sm" type="button" id="intake-save-signal-key">${t("Salvar chave")}</button>
+            </div>
+          </label>
+        </div>` : ""}
+
+        ${s.can_wait && s.status === "none" ? html`<div class="row intake-wait-row">
+          ${s.waiting_since
+            ? html`<span class="small muted">${t("Marcado como pedido em {day}. Você pode continuar com o que já tem e voltar quando o arquivo chegar.", { day: date(s.waiting_since) })}</span>
+                <button class="btn sm ghost" type="button" data-unwait="${s.key}">${t("Desmarcar")}</button>`
+            : html`<button class="btn sm ghost" type="button" data-wait="${s.key}">${t("Já pedi, estou esperando")}</button>`}
+        </div>` : ""}
+      </div>` : ""}
+    </article>`;
+  }
+
+  function renderStep1() {
+    const langs = ctx.meta?.langs?.length ? ctx.meta.langs : [{ code: "pt", name: "Português" }, { code: "en", name: "English" }];
+    const nowLang = currentLang();
+    return html`<section class="card welcome-hero">
+      <h1>${t("Bem-vindo ao Saudade")}</h1>
+      <p class="welcome-lead">${t("O Saudade reúne anos de e-mails, agendas, mensageiros e redes sociais em um mapa das pessoas da sua vida: quem está perto hoje, de quem você se afastou com o tempo e como reencontrar cada pessoa.")}</p>
+      <p class="welcome-lead">${t("Empresas, serviços e listas automáticas ficam separados das pessoas reais, para você enxergar suas relações e conversas em um só lugar.")}</p>
+
+      <div class="welcome-privacy">
+        ${icon("lock")}
+        <div>
+          <strong>${t("Tudo fica neste computador; nada é enviado a lugar nenhum.")}</strong>
+          <p class="muted small">${t("Seus arquivos exportados, o banco de dados e até a inteligência artificial opcional rodam somente nesta máquina, sem nuvem e sem cadastro.")}</p>
+        </div>
+      </div>
+
+      <div class="welcome-lang-row">
+        <span class="small muted">${t("Língua da interface")}</span>
+        <div class="lang-switch" role="group" aria-label="${t("Língua da interface")}">
+          ${langs.map((l) => html`<button type="button" class="${l.code === nowLang ? "on" : ""}" data-lang="${l.code}" lang="${l.code}"
+            aria-pressed="${l.code === nowLang ? "true" : "false"}">${l.name}</button>`)}
+        </div>
+      </div>
+
+      <div class="row welcome-actions">
+        <button class="btn primary" type="button" id="welcome-start">${t("Escolher meus dados")}${icon("arrowRight")}</button>
+        <button class="btn ghost" type="button" id="welcome-later">${t("Agora não")}</button>
+      </div>
+      <p class="tag-note">${t("Se preferir conhecer as telas antes, clique em \"Agora não\". Você pode abrir este assistente quando quiser pelo Início ou pelo botão \"Adicionar dados\" na tela Fontes.")}</p>
+    </section>`;
+  }
+
+  function renderStep2() {
+    const mainSources = (d.sources || []).filter((s) => s.group !== "other");
+    const otherSources = (d.sources || []).filter((s) => s.group === "other");
+    const readyCount = (d.sources || []).filter((s) => s.status === "received" || s.status === "imported").length;
+    return html`<div class="stack intake-step2">
+      <section class="card intake-intro-card">
+        <div class="spread">
+          <div>
+            <h1>${t("Seus dados")}</h1>
+            <p class="sub">${t("Abra cada serviço que você usa para ver onde pedir o arquivo. Você pode começar agora com o que já tem no computador e acrescentar o resto depois.")}</p>
+          </div>
+          <span class="pill src-st st-muted num">${t("{gb} GB livres em disco", { gb: fmtGb(d.disk?.free_bytes || 0, 1) })}</span>
+        </div>
+
+        ${!d.main_base ? html`<div class="jobbar bad" role="status" style="margin-top:12px">
+          ${icon("alert")}
+          <span class="jobbar-text">${t("Você está na base de demonstração. Para trazer seus próprios arquivos, inicie o Saudade na sua base principal.")}</span>
+        </div>` : html`<label class="intake-drop intake-drop-any" for="intake-global-input" style="margin-top:12px">
+          <input type="file" id="intake-global-input" multiple data-intake-input="" aria-label="${t("Escolher arquivos exportados no computador")}">
+          ${icon("upload")}
+          <span><strong>${t("Arraste qualquer arquivo para cá ou escolha no computador")}</strong>
+            <small class="muted">${t("O Saudade olha dentro do arquivo sem extrair tudo e reconhece a fonte automaticamente.")}</small></span>
+        </label>`}
+      </section>
+
+      <div id="intake-upload-slot"></div>
+
+      <div class="stack intake-cards-list">
+        ${mainSources.map(renderSourceCard)}
+      </div>
+
+      ${otherSources.length ? html`<details class="card how-it-works intake-other-group" ${otherSources.some((s) => openCards.has(s.key) || s.status !== "none") ? "open" : ""}>
+        <summary>${t("Outras fontes")}</summary>
+        <div class="how-body stack" style="margin-top:10px">
+          ${otherSources.map(renderSourceCard)}
+        </div>
+      </details>` : ""}
+
+      <div class="spread welcome-foot-bar">
+        <button class="btn" type="button" data-go-step="1">${icon("arrowLeft")}${t("Voltar")}</button>
+        <div class="row">
+          ${readyCount ? html`<span class="small muted">${tn(readyCount, "{n} fonte pronta", "{n} fontes prontas")}</span>` : ""}
+          <button class="btn primary" type="button" id="welcome-go-build" data-go-step="3">${t("Continuar para montar")}${icon("arrowRight")}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderStep3() {
+    const busy = Boolean(activeJob && activeJob.status === "running");
+    const received = (d.sources || []).filter((s) => s.status === "received");
+    const imported = (d.sources || []).filter((s) => s.status === "imported");
+    const problems = (d.sources || []).filter((s) => s.status === "problem");
+    const waiting = (d.sources || []).filter((s) => s.waiting_since && s.status === "none");
+    const canBuild = d.main_base && !busy && (received.length > 0 || imported.length > 0 || d.ingest_interrupted);
+
+    return html`<div class="stack intake-step3">
+      ${d.ingest_interrupted && !busy ? html`<section class="card intake-interrupted" role="status">
+        <div class="row">
+          ${icon("alert")}
+          <strong>${t("A leitura do e-mail parou no meio.")}</strong>
+        </div>
+        <p class="muted">${t("Se você já tinha mensagens importadas antes, elas continuam intactas. Clique no botão abaixo para retomar a leitura e terminar de montar o mapa.")}</p>
+      </section>` : ""}
+
+      <section class="card">
+        <h1>${t("Montar meu mapa")}</h1>
+        <p class="sub" style="margin-top:4px">${t("O Saudade vai fazer uma cópia de segurança, ler os arquivos recebidos e juntar os contatos de cada canal nas mesmas pessoas.")}</p>
+
+        <div id="intake-build-job" style="margin-top:14px">${jobMarkup(activeJob, buildNotice)}</div>
+
+        ${received.length || imported.length || problems.length ? html`<div class="intake-summary-lists" style="margin-top:14px">
+          ${received.length ? html`<div class="intake-sum-group">
+            <span class="section-title">${t("Pronto para entrar agora")}</span>
+            <div class="chips">${received.map((s) => html`<span class="chip">${icon(SOURCE_ICON[s.key] || "check")}${s.name}</span>`)}</div>
+          </div>` : ""}
+          ${imported.length ? html`<div class="intake-sum-group">
+            <span class="section-title">${t("Já importado na base")}</span>
+            <div class="chips">${imported.map((s) => html`<span class="chip">${icon("check")}${s.name}</span>`)}</div>
+          </div>` : ""}
+          ${problems.length ? html`<div class="intake-sum-group">
+            <span class="section-title">${t("Com pendência")}</span>
+            <div class="stack" style="gap:6px">${problems.map((s) => html`<p class="small intake-problem-inline">${icon("alert")}<b>${s.name}:</b> ${s.problem_text || ""}</p>`)}</div>
+          </div>` : ""}
+          ${waiting.length ? html`<div class="intake-sum-group">
+            <span class="section-title">${t("Aguardando arquivo para depois")}</span>
+            <div class="chips">${waiting.map((s) => html`<span class="chip">${s.name}</span>`)}</div>
+          </div>` : ""}
+        </div>` : html`<div class="empty" style="padding:20px 10px">
+          <p>${t("Nenhum arquivo foi recebido ainda.")}</p>
+          <p class="muted">${t("Volte ao passo anterior para escolher e arrastar pelo menos uma exportação.")}</p>
+        </div>`}
+
+        ${d.needs_owner_email ? html`<div class="intake-owner-box" style="margin-top:16px">
+          <label class="field" for="intake-owner-email">${t("Qual é o seu endereço de e-mail principal nesta conta do Gmail?")}
+            <input type="email" id="intake-owner-email" value="${typedOwnerEmail}" placeholder="${t("voce@exemplo.com")}" autocomplete="email">
+          </label>
+          <p class="tag-note">${t("O Saudade parte deste endereço para separar o que você escreveu do que recebeu e descobrir seus outros endereços.")}</p>
+        </div>` : ""}
+
+        <div class="intake-honest-notes" style="margin-top:16px">
+          <p class="tag-note">${t("Quanto tempo leva: agenda e mensageiros costumam terminar em menos de um minuto; um arquivo grande de e-mail leva de 20 minutos a mais de uma hora.")}</p>
+          <p class="tag-note">${t("Depois de extrair o e-mail, a cópia interna do arquivo .zip é apagada para economizar espaço em disco (o original continua onde você baixou).")}</p>
+          <p class="tag-note"><strong>${t("Mantenha esta janela aberta enquanto o mapa estiver sendo montado.")}</strong></p>
+        </div>
+
+        <div class="spread welcome-foot-bar" style="margin-top:18px">
+          <button class="btn" type="button" data-go-step="2" ${busy ? "disabled" : ""}>${icon("arrowLeft")}${t("Voltar aos dados")}</button>
+          <div class="row">
+            ${d.summary?.people > 0 && !busy ? html`<button class="btn ghost" type="button" data-go-step="4">${t("Ver resumo")}</button>` : ""}
+            <button class="btn primary" type="button" id="intake-build-btn" ${canBuild ? "" : "disabled"}>
+              ${icon("refresh")}${d.ingest_interrupted ? t("Continuar leitura e montar meu mapa") : t("Montar meu mapa")}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  function renderAiCard() {
+    if (!aiInfo) {
+      return html`<section class="card" id="intake-ai-card">
+        <div class="card-head"><h2>${t("Inteligência local (opcional)")}</h2></div>
+        <p class="muted small">${t("Verificando memória e modelos locais neste computador…")}</p>
+      </section>`;
+    }
+    const pill = aiInfo.ready
+      ? html`<span class="pill src-st st-ok">${t("Pronta neste computador")}</span>`
+      : aiInfo.ollama_running
+        ? html`<span class="pill src-st st-warn">${t("Faltam modelos")}</span>`
+        : html`<span class="pill src-st st-muted">${t("Opcional · desligada")}</span>`;
+
+    return html`<section class="card" id="intake-ai-card">
+      <div class="card-head">
+        <h2>${t("Inteligência local (opcional)")}</h2>
+        ${pill}
+      </div>
+      <p>${t("Todo o resto do Saudade já funciona sem ela: lista de pessoas, proximidade e temperatura, mapa, conversas, retrospectiva, círculos, laços, empresas, listas e revisão de duplicatas.")}</p>
+      <p class="muted" style="margin-top:6px">${t("Com modelos locais no seu computador, você ganha histórias escritas de cada relação, classificação mais fina de papéis e empresas, agrupamento por temas, rascunhos pessoais e respostas abertas em Perguntar — tudo sem enviar nada para fora.")}</p>
+      <p class="tag-note" style="margin-top:8px">
+        ${t("Os modelos usados hoje são grandes (dezenas de GB) e pedem um computador com bastante memória RAM ou placa de vídeo dedicada.")}
+        ${aiInfo.ram_gb != null ? " " + t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }) : ""}
+      </p>
+
+      <details class="how-it-works" style="margin-top:12px" ${aiInfo.ollama_running ? "open" : ""}>
+        <summary>${t("Como ativar neste computador")}</summary>
+        <div class="how-body">
+          <ol class="intake-steps">
+            <li>
+              <span>${aiInfo.ollama_running
+                ? t("O Ollama já está respondendo localmente em 127.0.0.1:11434.")
+                : t("Instale e abra o Ollama neste computador (ele roda localmente em 127.0.0.1:11434).")}</span>
+              ${!aiInfo.ollama_running && aiInfo.ollama_url ? html` <a class="btn sm" href="${aiInfo.ollama_url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Baixar o Ollama")}</a>` : ""}
+            </li>
+            <li>
+              <span>${t("Baixe os modelos locais necessários:")}</span>
+              <ul class="intake-model-list">
+                ${(aiInfo.models || []).map((m) => html`<li class="intake-model-row">
+                  <code>${m.name}</code>
+                  ${m.installed
+                    ? html`<span class="pill src-st st-ok">${t("instalado")}</span>`
+                    : html`<code class="intake-pull-cmd">ollama pull ${m.name}</code>
+                        <button class="btn sm ghost" type="button" data-copy-cmd="ollama pull ${m.name}">${icon("copy")}${t("Copiar")}</button>`}
+                </li>`)}
+              </ul>
+            </li>
+            <li>${t("Depois, abra a tela Fontes e rode as etapas do modelo local (Temas, Papéis, Empresas e Histórias) quando quiser.")}</li>
+          </ol>
+        </div>
+      </details>
+    </section>`;
+  }
+
+  function renderStep4() {
+    const sum = d.summary || { people: 0, ranked: 0, orgs: 0, lists: 0, sources_imported: 0 };
+    const pending = d.pending_me || [];
+    const busy = Boolean(activeJob && activeJob.status === "running");
+
+    return html`<div class="stack intake-step4">
+      <section class="card intake-done-hero">
+        <h1>${tn(sum.people, "{n} pessoa encontrada", "{n} pessoas encontradas")}</h1>
+        <p class="sub" style="margin-top:4px">${t("{sources} · {ranked} · {orgs} e {lists} separadas.", {
+          sources: tn(sum.sources_imported, "{n} fonte importada", "{n} fontes importadas"),
+          ranked: tn(sum.ranked, "{n} pessoa com proximidade", "{n} pessoas com proximidade"),
+          orgs: tn(sum.orgs, "{n} empresa", "{n} empresas"),
+          lists: tn(sum.lists, "{n} lista de e-mail", "{n} listas de e-mail"),
+        })}</p>
+      </section>
+
+      ${pending.length > 0 || d.me_needs_identify ? html`<section class="card" id="intake-pending-me">
+        <div class="card-head">
+          <h2>${t("Estes endereços também são seus?")}</h2>
+          <span class="hint">${t("só contam como seus depois que você confirmar")}</span>
+        </div>
+        ${pending.length ? html`<ul class="intake-me-list">
+          ${pending.map((row) => html`<li class="intake-me-row" data-me-row="${row.email}">
+            <div class="intake-me-info">
+              <code>${row.email}</code>
+              <span class="small muted">${row.source === "sent" ? t("achado em Enviados") : t("aparece com o seu nome")} · ${tn(row.n_sent, "{n} mensagem enviada", "{n} mensagens enviadas")}</span>
+            </div>
+            <div class="row">
+              <button class="btn sm" type="button" data-me-confirm="${row.email}">${icon("check")}${t("Sim, é meu")}</button>
+              <button class="btn sm ghost" type="button" data-me-reject="${row.email}">${t("Não é meu")}</button>
+            </div>
+          </li>`)}
+        </ul>` : ""}
+        ${d.me_needs_identify ? html`<div class="row" style="margin-top:10px">
+          <button class="btn sm" type="button" id="intake-reidentify" ${busy ? "disabled" : ""}>${icon("refresh")}${t("Recalcular pessoas com os endereços confirmados")}</button>
+        </div>` : ""}
+        <div id="intake-me-job" style="margin-top:8px">${busy ? jobMarkup(activeJob, null) : ""}</div>
+      </section>` : ""}
+
+      ${renderAiCard()}
+
+      <div class="spread welcome-foot-bar">
+        <button class="btn" type="button" data-go-step="2">${icon("plus")}${t("Adicionar mais dados")}</button>
+        <button class="btn primary" type="button" id="welcome-open-app">${t("Abrir o Saudade")}${icon("arrowRight")}</button>
+      </div>
+    </div>`;
+  }
+
+  function draw() {
+    mount(el, html`<div class="page welcome-page ${dragDepth > 0 && step === 2 ? "is-dragging" : ""}" data-welcome-step="${step}">
+      <nav class="welcome-steps" aria-label="${t("Passos da configuração inicial")}">
+        <ol>
+          ${STEP_LABELS.map(([numStep, lbl]) => {
+            const active = numStep === step;
+            const done = numStep < step;
+            return html`<li>
+              <button type="button" class="welcome-step-btn ${active ? "active" : ""} ${done ? "done" : ""}"
+                data-go-step="${numStep}" ${active ? html`aria-current="step"` : ""}>
+                <span class="step-num num">${done ? "✓" : numStep}</span>
+                <span class="step-label">${t(lbl)}</span>
+              </button>
+            </li>`;
+          })}
+        </ol>
+      </nav>
+
+      ${step === 1 ? renderStep1() : step === 2 ? renderStep2() : step === 3 ? renderStep3() : renderStep4()}
+    </div>`);
+    if (step === 2) renderUploadBox();
+  }
+
+  async function followJob(jobId, advanceOnDone = false) {
+    if (followingId === jobId || ac.signal.aborted) return;
+    followingId = jobId;
+    try {
+      const finished = await waitJob(jobId, (j) => {
+        if (ac.signal.aborted) return;
+        activeJob = j;
+        const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
+        if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
+      }, { every: 500, signal: ac.signal });
+      if (ac.signal.aborted || !finished) return;
+      activeJob = null;
+      d = await api.get("/api/intake", null, { signal: ac.signal });
+      if (ac.signal.aborted) return;
+      if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+      if (finished.status === "done") {
+        buildNotice = { bad: false, text: renderMsg(finished.result?.message) || t("Mapa montado com sucesso.") };
+        toast(t("Mapa montado com sucesso."));
+        if (advanceOnDone) {
+          goToStep(4, true);
+          return;
+        }
+      } else {
+        buildNotice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
+        toast(buildNotice.text, "bad");
+      }
+      draw();
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      activeJob = null;
+      buildNotice = { bad: true, text: err.message };
+      draw();
+    } finally {
+      followingId = null;
+    }
+  }
+
+  if (step === 4) ensureAiLoaded();
+  draw();
+  if (activeJob && activeJob.status === "running") {
+    followJob(activeJob.id, activeJob.meta?.kind === "intake_build");
+  }
+
+  // Event delegation
+  el.addEventListener("input", (e) => {
+    if (e.target.id === "intake-owner-email") {
+      typedOwnerEmail = e.target.value;
+    }
+    const sigKeyInput = e.target.closest("[data-rec-signal-key]");
+    if (sigKeyInput) {
+      const item = recognizedItems.find((r) => r.id === sigKeyInput.dataset.recSignalKey);
+      if (item) item.signalKey = sigKeyInput.value;
+    }
+  });
+
+  el.addEventListener("change", (e) => {
+    const fileInput = e.target.closest("input[type=file][data-intake-input]");
+    if (fileInput && fileInput.files?.length) {
+      const chosen = [...fileInput.files];
+      const hint = fileInput.dataset.intakeInput || "";
+      fileInput.value = "";
+      enqueueFiles(chosen, hint);
+      return;
+    }
+    const radio = e.target.closest("input[data-gmail-acct]");
+    if (radio) {
+      const item = recognizedItems.find((r) => r.id === radio.dataset.gmailAcct);
+      if (item) item.accountChoice = radio.value;
+    }
+  });
+
+  el.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes?.("Files")) return;
+    e.preventDefault();
+    dragDepth += 1;
+    el.querySelector(".welcome-page")?.classList.add("is-dragging");
+  });
+
+  el.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes?.("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+
+  el.addEventListener("dragleave", (e) => {
+    if (!e.dataTransfer?.types?.includes?.("Files")) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) el.querySelector(".welcome-page")?.classList.remove("is-dragging");
+  });
+
+  el.addEventListener("drop", (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    el.querySelector(".welcome-page")?.classList.remove("is-dragging");
+    const zone = e.target.closest("[data-drop-zone], [data-source-card]");
+    const hint = zone?.dataset?.dropZone || zone?.dataset?.sourceCard || "";
+    enqueueFiles(e.dataTransfer.files, hint);
+  });
+
+  el.addEventListener("click", async (e) => {
+    const stepBtn = e.target.closest("[data-go-step]");
+    if (stepBtn && !stepBtn.disabled) {
+      goToStep(Number(stepBtn.dataset.goStep));
+      return;
+    }
+
+    if (e.target.closest("#welcome-start")) {
+      goToStep(2);
+      return;
+    }
+
+    if (e.target.closest("#welcome-later")) {
+      try {
+        await api.post("/api/intake/dismiss", { dismissed: true });
+        if (ctx.meta?.setup) ctx.meta.setup.first_run = false;
+      } catch { /* ignore */ }
+      toast(t("Você pode voltar quando quiser pelo Início ou pelo botão Adicionar dados em Fontes."));
+      location.hash = "#/";
+      return;
+    }
+
+    if (e.target.closest("#welcome-open-app")) {
+      try {
+        await api.post("/api/intake/dismiss", { dismissed: true });
+        if (ctx.meta?.setup) ctx.meta.setup.first_run = false;
+      } catch { /* ignore */ }
+      location.hash = "#/";
+      return;
+    }
+
+    const cardToggle = e.target.closest("[data-toggle-card]");
+    if (cardToggle) {
+      const key = cardToggle.dataset.toggleCard;
+      if (openCards.has(key)) openCards.delete(key);
+      else openCards.add(key);
+      draw();
+      return;
+    }
+
+    if (e.target.closest("#intake-upload-cancel")) {
+      if (activeUpload?.xhr) activeUpload.xhr.abort();
+      return;
+    }
+
+    const alertClose = e.target.closest("[data-dismiss-alert]");
+    if (alertClose) {
+      uploadAlerts.splice(Number(alertClose.dataset.dismissAlert), 1);
+      renderUploadBox();
+      return;
+    }
+
+    const acceptBtn = e.target.closest("[data-accept-upload]");
+    if (acceptBtn) {
+      const id = acceptBtn.dataset.acceptUpload;
+      const item = recognizedItems.find((r) => r.id === id);
+      if (!item) return;
+      acceptBtn.disabled = true;
+      try {
+        const body = { id: item.id, kind: item.kind };
+        if (item.kind === "gmail") body.account = item.accountChoice || "primary";
+        if (item.kind === "signal" && item.signalKey?.trim()) body.key = item.signalKey.trim();
+        const resp = await api.post("/api/intake/accept", body);
+        d = resp.state;
+        if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+        recognizedItems = recognizedItems.filter((r) => r.id !== id);
+        toast(t("Arquivo guardado em {source}.", { source: sourceTitle(item.kind) }));
+        draw();
+      } catch (err) {
+        acceptBtn.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const discardBtn = e.target.closest("[data-discard-upload]");
+    if (discardBtn) {
+      const id = discardBtn.dataset.discardUpload;
+      recognizedItems = recognizedItems.filter((r) => r.id !== id);
+      renderUploadBox();
+      api.post("/api/intake/discard", { id }).catch(() => {});
+      return;
+    }
+
+    const waitBtn = e.target.closest("[data-wait]");
+    if (waitBtn) {
+      try {
+        const resp = await api.post("/api/intake/waiting", { kind: waitBtn.dataset.wait, waiting: true });
+        d = resp.state;
+        draw();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const unwaitBtn = e.target.closest("[data-unwait]");
+    if (unwaitBtn) {
+      try {
+        const resp = await api.post("/api/intake/waiting", { kind: unwaitBtn.dataset.unwait, waiting: false });
+        d = resp.state;
+        draw();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-save-signal-key")) {
+      const input = $("#intake-signal-saved-key", el);
+      const val = input?.value?.trim() || "";
+      if (!val) {
+        toast(t("Digite a chave de recuperação do backup do Signal."), "bad");
+        return;
+      }
+      try {
+        const resp = await api.post("/api/intake/signal-key", { key: val });
+        d = resp.state;
+        if (input) input.value = "";
+        toast(t("Chave do Signal salva localmente."));
+        draw();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-build-btn")) {
+      const btn = e.target.closest("#intake-build-btn");
+      const emailVal = ($("#intake-owner-email", el)?.value || typedOwnerEmail || "").trim();
+      if (d.needs_owner_email && !emailVal) {
+        toast(t("Informe o seu endereço de e-mail principal antes de montar o mapa."), "bad");
+        $("#intake-owner-email", el)?.focus();
+        return;
+      }
+      btn.disabled = true;
+      buildNotice = null;
+      try {
+        const payload = emailVal ? { email: emailVal } : {};
+        const started = await api.post("/api/intake/build", payload);
+        const labelText = t("Iniciando montagem…");
+        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: started.steps?.length || null, meta: { kind: "intake_build" } };
+        draw();
+        followJob(started.job, true);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const meConfirm = e.target.closest("[data-me-confirm]");
+    if (meConfirm) {
+      const email = meConfirm.dataset.meConfirm;
+      meConfirm.disabled = true;
+      try {
+        const resp = await api.post("/api/intake/me", { email, action: "confirm" });
+        d = resp.state;
+        toast(t("Endereço confirmado como seu."));
+        draw();
+      } catch (err) {
+        meConfirm.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const meReject = e.target.closest("[data-me-reject]");
+    if (meReject) {
+      const email = meReject.dataset.meReject;
+      meReject.disabled = true;
+      try {
+        const resp = await api.post("/api/intake/me", { email, action: "reject" });
+        d = resp.state;
+        toast(t("Marcado como não sendo seu."));
+        draw();
+      } catch (err) {
+        meReject.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-reidentify")) {
+      const btn = e.target.closest("#intake-reidentify");
+      btn.disabled = true;
+      try {
+        const started = await api.post("/api/people/rebuild", { identify: true });
+        activeJob = { id: started.job, label: t("Recalculando…"), detail: t("Recalculando…"), status: "running", done: 0, total: 4 };
+        draw();
+        followJob(started.job, false);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const copyBtn = e.target.closest("[data-copy-cmd]");
+    if (copyBtn) {
+      copyText(copyBtn.dataset.copyCmd);
+    }
+  });
+
+  window.addEventListener("hashchange", () => {
+    const curPath = (location.hash.slice(1) || "").split("?")[0];
+    if (curPath !== basePath) return;
+    const nextStep = Number(hashQuery().get("step") || 0);
+    if ([1, 2, 3, 4].includes(nextStep) && nextStep !== step) {
+      step = nextStep;
+      if (step === 4) ensureAiLoaded();
+      draw();
+      window.scrollTo(0, 0);
+    }
+  }, { signal: ac.signal });
+
+  return () => ac.abort();
+}
