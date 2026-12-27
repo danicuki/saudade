@@ -263,13 +263,20 @@ def _capture_help(argv: list[str], capsys) -> str:
     return " ".join(capsys.readouterr().out.split())
 
 
+def _two_names(help_text: str, first: str, second: str, value: str) -> bool:
+    """An option with two names in a help text. Python writes it `--a V, --b V` up to 3.12 and
+    `--a, --b V` from 3.13 on."""
+    return f"{first} {value}, {second} {value}" in help_text or f"{first}, {second} {value}" in help_text
+
+
+
 def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     # Portuguese (default in tests)
     out_pt = _capture_help(["--help"], capsys)
     assert "Mapa privado e local das pessoas no seu arquivo de e-mail." in out_pt
     assert "COMANDO" in out_pt
     # argparse writes an option with two names in one of two ways, by Python version
-    assert "--lingua {pt,en}, --lang {pt,en}" in out_pt or "--lingua, --lang {pt,en}" in out_pt
+    assert _two_names(out_pt, "--lingua", "--lang", "{pt,en}")
     assert "atualizar (update)" in out_pt
     assert "roda a cadeia inteira na ordem certa" in out_pt
 
@@ -278,7 +285,7 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     out_en = _capture_help(["--help"], capsys)
     assert "Private, local map of the people in your email archive." in out_en
     assert "COMMAND" in out_en
-    assert "--lang {pt,en}, --lingua {pt,en}" in out_en or "--lang, --lingua {pt,en}" in out_en
+    assert _two_names(out_en, "--lang", "--lingua", "{pt,en}")
     assert "update (atualizar)" in out_en
     assert "outreach (share, divulgar)" in out_en
     assert "memory (memoria)" in out_en
@@ -290,7 +297,7 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     update_en = _capture_help(["update", "--help"], capsys)
     assert "usage: contacts update " in update_en
     assert "--no-gpu, --sem-gpu" in update_en
-    assert "--from N, --desde N" in update_en or "--from, --desde N" in update_en   # Python 3.13 writes the value once
+    assert _two_names(update_en, "--from", "--desde", "N")
     assert "fast steps only, without the local model" in update_en
     assert "passos rápidos" not in update_en
 
@@ -299,23 +306,23 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
 
     ask_en = _capture_help(["memory", "ask", "--help"], capsys)
     assert "question" in ask_en
-    assert "--person PERSON, --pessoa PERSON" in ask_en
+    assert _two_names(ask_en, "--person", "--pessoa", "PERSON")
     assert "--no-groups, --sem-grupos" in ask_en
     assert "--show-passages, --mostrar-trechos" in ask_en
     assert "pergunta" not in ask_en
 
     outreach_en = _capture_help(["outreach", "--help"], capsys)
-    assert "--version LANG TITLE URL, --versao LANG TITLE URL" in outreach_en
+    assert _two_names(outreach_en, "--version", "--versao", "LANG TITLE URL")
     assert "IDIOMA" not in outreach_en and "TITULO" not in outreach_en
 
     circles_en = _capture_help(["circles", "--help"], capsys)
     assert "--no-names, --sem-nomear" in circles_en
-    assert "--join JOIN, --juntar JOIN" in circles_en
-    assert "--cap CAP, --teto CAP" in circles_en
-    assert "--threads THREADS, --fios THREADS" in circles_en
+    assert _two_names(circles_en, "--join", "--juntar", "JOIN")
+    assert _two_names(circles_en, "--cap", "--teto", "CAP")
+    assert _two_names(circles_en, "--threads", "--fios", "THREADS")
 
     backup_en = _capture_help(["backup", "--help"], capsys)
-    assert "--keep KEEP, --manter KEEP" in backup_en
+    assert _two_names(backup_en, "--keep", "--manter", "KEEP")
     assert "how many copies to keep (default: 3)" in backup_en
 
     enrich_en = _capture_help(["enrich", "--help"], capsys)
