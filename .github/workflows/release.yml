@@ -68,6 +68,15 @@ jobs:
         if: runner.os == 'Windows'
         run: uv run --no-sync python packaging/check_app.py dist\Saudade\Saudade.exe results
 
+      - name: What the system logged about the app's network use (macOS)
+        if: runner.os == 'macOS' && always()
+        run: |
+          # Only lines about the local-network permission: who asked for what. No user data
+          # exists on a build machine.
+          log show --last 8m --style compact --info --predicate '(eventMessage CONTAINS[c] "local network" OR eventMessage CONTAINS[c] "localnetwork" OR eventMessage CONTAINS[c] "org.saudade.app") AND NOT (process == "log")' 2>/dev/null | cut -c1-500 | tail -400 > results/network-log.txt || true
+          log show --last 8m --style compact --info --predicate 'process == "mDNSResponder" AND (eventMessage CONTAINS "Saudade" OR eventMessage CONTAINS[c] "saudade")' 2>/dev/null | cut -c1-500 | tail -200 > results/network-names.txt || true
+          wc -l results/network-log.txt results/network-names.txt
+
       - name: Disk image (macOS)
         if: runner.os == 'macOS'
         run: |

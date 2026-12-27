@@ -45,6 +45,11 @@ send every message.
 5. **Fills in public details**, only when you turn it on per provider (Gravatar, GitHub, a
    personal website the person lists in their signature), logging every outbound request first.
 
+It comes in two forms. The **desktop app** (macOS and Windows) is for anyone: an installer, an
+icon, a window of its own, and the data in the user's own account; closing the window closes
+it ([INSTALL.md](INSTALL.md)). The **terminal** form (`contacts …`) is for a home server or a
+developer, and is the only one that receives data from the relay.
+
 ## First-version screens
 
 | Screen | Purpose |

@@ -42,7 +42,7 @@ def _copy(z: zipfile.ZipFile, info: zipfile.ZipInfo, target: Path) -> None:
                 pct = 100 * done / max(info.file_size, 1)
                 print(f"  {target.name}: {done / 2**30:.0f} GB ({pct:.0f}%)", flush=True)
                 next_report += 1 << 30
-    tmp.rename(target)
+    tmp.replace(target)   # over an older, shorter extraction too (rename refuses that on Windows)
     secs = time.monotonic() - started
     print("  " + t("extraído: {name} ({gb} GB em {secs}s)",
                    name=target.name, gb=f"{done / 2**30:.2f}", secs=f"{secs:.0f}"))

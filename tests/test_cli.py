@@ -290,7 +290,7 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     update_en = _capture_help(["update", "--help"], capsys)
     assert "usage: contacts update " in update_en
     assert "--no-gpu, --sem-gpu" in update_en
-    assert "--from N, --desde N" in update_en
+    assert "--from N, --desde N" in update_en or "--from, --desde N" in update_en   # Python 3.13 writes the value once
     assert "fast steps only, without the local model" in update_en
     assert "passos rápidos" not in update_en
 

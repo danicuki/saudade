@@ -69,10 +69,22 @@ with local models; nothing leaves it unless you turn it on, provider by provider
   </tr>
 </table>
 
+- Installing the desktop app (macOS and Windows): [docs/INSTALL.md](docs/INSTALL.md)
 - How the system is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- How the desktop app and its installers are built: [docs/DESKTOP.md](docs/DESKTOP.md)
 - What it does and how newsletter outreach works: [docs/PRODUCT.md](docs/PRODUCT.md)
 - How to test, validate, and give feedback: [docs/VALIDATE.md](docs/VALIDATE.md)
 - What happens to your data (also the privacy policy for your Google OAuth client): [docs/PRIVACY.md](docs/PRIVACY.md)
+
+## Install
+
+The simple way is the **desktop app**: download the installer for **macOS** or **Windows** from
+the [Releases](../../releases) page. Saudade opens in a window of its own and walks you through
+bringing your archives in, with no terminal. Step by step, including what each system asks the
+first time you open it: [docs/INSTALL.md](docs/INSTALL.md).
+
+The rest of this page describes the terminal way (`uv run contacts …`). It works on Linux, macOS
+and Windows, and is what a home server or a developer uses.
 
 ## Daily use
 

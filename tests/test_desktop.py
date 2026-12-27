@@ -226,3 +226,16 @@ def test_the_self_test_passes_from_a_clean_process(tmp_path):
     failed = [c for c in result.get("checks", []) if not c["ok"]]
     assert done.returncode == 0 and result.get("ok") and not failed, (failed, done.stdout[-1500:], done.stderr[-1500:])
     assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline"]
+
+
+def test_the_window_fits_the_screen_it_opens_on():
+    from types import SimpleNamespace as Screen
+
+    from contacts import desktop
+
+    assert desktop.window_size([Screen(width=2560, height=1440)]) == desktop.WINDOW
+    small = desktop.window_size([Screen(width=1280, height=720)])   # a common laptop, shown at 150%
+    assert small[0] < 1280 and small[1] < 720
+    assert desktop.window_size([Screen(width=300, height=200)]) == desktop.MIN_WINDOW
+    for nothing in (None, [], [Screen()]):
+        assert desktop.window_size(nothing) == desktop.WINDOW

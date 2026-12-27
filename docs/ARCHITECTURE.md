@@ -546,6 +546,16 @@ active group chats folded separately in `groups`. `last_seen` never advances on 
 (reloading does not clear the screen) and advances only via `POST /api/news/seen` when leaving
 the screen or clicking **Mark all as seen** (with **Undo**).
 
+**Desktop app** (`desktop.py`, `desktop_smoke.py`, `web/desktop_api.py`, `packaging/`): the same
+server and pages in a native window (the system's own web view, through pywebview), packed with
+PyInstaller into installers for macOS and Windows. `desktop.py` chooses the user's data folder
+and sets `CONTACTS_ROOT` before anything reads `paths`, opens one instance per folder (ports
+47650–47659, `data/app.json`), and sends what the program prints to `logs/saudade.log`. The
+`/api/desktop/*` routes (open a link in the user's own programs, save a file to Downloads,
+bring the window forward) answer only while the app runs, never under `contacts web`.
+`saudade --smoke` is a self-test the installers' build runs inside each packaged program. All
+of it is described in [DESKTOP.md](DESKTOP.md).
+
 **Rewind** (`#/rewind`, `rewind.py`, `web/rewind_api.py`): the user's life in people, year by
 year, and today's date in earlier years. `rewind.py` only reads (no model, nothing logged,
 printed or sent out) and returns person ids and numbers; `web/rewind_api.py` checks the

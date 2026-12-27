@@ -37,6 +37,7 @@ STATE_FILE = "app.json"
 IDLE_QUIT = 300        # browser mode: seconds without a sign of the page before the app leaves
 WINDOW = (1280, 860)
 MIN_WINDOW = (400, 560)
+SCREEN_MARGIN = (40, 110)   # what the system's bars and the window's own frame take
 LOG_BYTES = 2_000_000
 
 
@@ -233,6 +234,17 @@ def _guard_close(window, jobs, stop: threading.Event) -> None:
             window.confirm_close = jobs.running() is not None
 
 
+def window_size(screens) -> tuple[int, int]:
+    """The size of the window when it opens: comfortable, and never larger than the screen
+    (a small laptop, or a display set to show everything bigger), with room left for the
+    system's own bars."""
+    try:
+        room = (int(screens[0].width) - SCREEN_MARGIN[0], int(screens[0].height) - SCREEN_MARGIN[1])
+    except Exception:   # no screen to ask (or one that does not say its size)
+        return WINDOW
+    return tuple(max(least, min(wanted, fits)) for wanted, fits, least in zip(WINDOW, room, MIN_WINDOW))
+
+
 def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
     import webview
 
@@ -241,8 +253,13 @@ def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
     with i18n.using(i18n.preferred()):
         texts = _texts()
     webview.settings["ALLOW_DOWNLOADS"] = True
+    try:
+        screens = webview.screens
+    except Exception:
+        screens = None
+    width, height = window_size(screens)
     window = webview.create_window(
-        APP, url, width=WINDOW[0], height=WINDOW[1], min_size=MIN_WINDOW,
+        APP, url, width=width, height=height, min_size=MIN_WINDOW,
         text_select=True, zoomable=True, background_color="#FAF6EF", localization=texts)
     shell.window = window
     stop = threading.Event()
@@ -325,10 +342,19 @@ def _fatal(home: Path | None, error: BaseException) -> None:
             subprocess.run(["osascript", "-e", script], check=False, timeout=60)
 
 
+def _workers_start_fresh() -> None:
+    """The mail index starts worker processes of this same program. They must start fresh
+    (never as a copy of a process that already has a window and server threads), on every
+    system alike; `freeze_support` is what lets a packaged program be started as a worker."""
+    multiprocessing.freeze_support()
+    with contextlib.suppress(RuntimeError):   # already chosen by whoever imported us
+        multiprocessing.set_start_method("spawn")
+
+
 def cli_main(argv: list[str] | None = None) -> None:
     """`saudade --cli …` and the installed `saudade-cli`: every `contacts` command, on the
     app's folder."""
-    multiprocessing.freeze_support()
+    _workers_start_fresh()
     prepare()
     from . import cli
 
@@ -336,7 +362,7 @@ def cli_main(argv: list[str] | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    multiprocessing.freeze_support()   # first: the mail index starts worker processes of this same program
+    _workers_start_fresh()   # first of all: a worker process enters here too
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--cli"]:
         return cli_main(argv[1:])

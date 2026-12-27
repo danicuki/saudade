@@ -2302,9 +2302,10 @@ def test_merged_review_clues_circles_org_band_and_english_facts(app):
 
     # Clicking 'com empresa' shows the left-out desk-address merge and hides the main-list notice.
     click(browser, '[data-band="org"]')
-    browser.wait("document.querySelector('[data-band=\"org\"]').classList.contains('on') && document.querySelector('.merged-card')")
+    # Wait for the new band's own card: the card of the band before stays until the list redraws.
+    browser.wait("document.querySelector('[data-band=\"org\"]').classList.contains('on') && "
+                 "document.querySelector('.merged-card')?.textContent.includes('clinica-modelo.example')")
     assert browser.run("!document.querySelector('[data-orgs-left-out]')") is True
-    assert "clinica-modelo.example" in browser.run("document.querySelector('.merged-card').textContent")
 
     # Switch to English: everything on #/review/merged (including facts and bands) renders in English.
     try:

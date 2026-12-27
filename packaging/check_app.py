@@ -50,10 +50,12 @@ def wait_for(path: Path, seconds: float, process: subprocess.Popen | None = None
 
 def self_test(app: str, out: Path) -> bool:
     report = out / "smoke.json"
-    process = subprocess.Popen([app, "--smoke", "--window", "--hold", "8", "--report", str(report)])
+    process = subprocess.Popen([app, "--smoke", "--window", "--hold", "16", "--report", str(report)])
     if wait_for(Path(str(report) + ".drawn"), 600, process):
         time.sleep(3)   # let the first screen finish drawing
         screenshot(out / "window.png")
+        time.sleep(9)   # anything the system asks late (a permission) shows by now
+        screenshot(out / "window-late.png")
     try:
         code = process.wait(timeout=600)
     except subprocess.TimeoutExpired:
@@ -92,6 +94,8 @@ def plain_start(app: str, out: Path) -> bool:
         key = (home / "data" / "contacts.db.web.key").read_text(encoding="utf-8").strip()
         pong = ask(port, key, "/api/desktop/ping")
         print(f"plain start: port {port}, {pong}")
+        time.sleep(12)   # the window and its first screen, alone
+        screenshot(out / "first-run-alone.png")
         second = subprocess.run([app], env=env, timeout=120)
         print(f"plain start: a second start left with exit {second.returncode}")
         time.sleep(8)   # the window and its first screen
