@@ -84,7 +84,8 @@ You can start with whatever you already have and add the rest later, from the **
 screen.
 
 Closing the window closes Saudade. If it is in the middle of a long job, it asks before
-closing.
+closing. While a job runs, Saudade keeps the computer from going to sleep on its own; on a
+laptop, leave the lid open and the charger connected until it finishes.
 
 ## Where your data is kept
 

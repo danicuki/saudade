@@ -225,7 +225,7 @@ def test_the_self_test_passes_from_a_clean_process(tmp_path):
     result = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {}
     failed = [c for c in result.get("checks", []) if not c["ok"]]
     assert done.returncode == 0 and result.get("ok") and not failed, (failed, done.stdout[-1500:], done.stderr[-1500:])
-    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline"]
+    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline", "awake"]
 
 
 def test_the_window_fits_the_screen_it_opens_on():
@@ -269,3 +269,25 @@ def test_the_window_opens_at_a_screen_of_the_app_only():
     assert desktop.start_address(home, "#/welcome?step=2") == home + "#/welcome?step=2"
     for elsewhere in ("https://outside.example/", "//outside.example", "#/x\"><script>", "javascript:1", "/api/desktop/quit"):
         assert desktop.start_address(home, elsewhere) == home
+
+
+def test_staying_awake_is_asked_only_while_wanted_and_never_fails():
+    from contacts import desktop
+
+    awake = desktop.Awake()
+    assert awake.set(False) is False          # nothing held, nothing asked
+    awake.set(True)                           # the answer depends on the system
+    assert awake.set(False) is False and awake._token is None
+
+    # the watcher works with no window (browser mode) and lets go when it stops
+    class Jobs:
+        def running(self):
+            return {"label": "importando"}
+
+    stop = threading.Event()
+    thread = threading.Thread(target=desktop._guard_close, args=(None, Jobs(), stop), daemon=True)
+    thread.start()
+    stop.wait(1.3)
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive()

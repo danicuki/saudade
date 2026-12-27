@@ -60,8 +60,11 @@ the pages; the pages call the local server.
 ### Closing
 
 Closing the window ends the app. While a job runs (`JOBS.running()`), the window asks first
-(`desktop._guard_close` flips pywebview's `confirm_close`). There is no tray icon and nothing
-keeps running in the background: see the backlog.
+(`desktop._guard_close` flips pywebview's `confirm_close`) and the app asks the system to keep
+the computer awake (`desktop.Awake`: an activity on macOS, which also keeps App Nap away; the
+thread's execution state on Windows), because reading a large mailbox takes an hour. The
+request ends with the job. There is no tray icon and nothing keeps running in the background:
+see the backlog.
 
 ### Browser mode
 

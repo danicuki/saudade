@@ -11,6 +11,7 @@ build and never reaches a user. It works in a throwaway folder with invented dat
             and address book are sent, recognized and put in place, and one job builds the
             map (extraction, the parallel mail index with worker processes, identification,
             the fast update chain)
+  awake     the system agrees to keep the computer awake while a job runs (macOS, Windows)
   window    (--window) the native window opens and the page draws its navigation
 
 Prints one line per check and returns 0 only when every check passed.
@@ -115,6 +116,19 @@ def _check_sqlite() -> str:
     finally:
         con.close()
     return sqlite3.sqlite_version
+
+
+def _check_awake() -> str:
+    """The system agrees to keep the computer awake while a job runs, and lets go after."""
+    from . import desktop
+
+    awake = desktop.Awake()
+    held = awake.set(True)
+    released = not awake.set(False)
+    if sys.platform in ("darwin", "win32"):
+        assert held and released, f"held {held}, released {released}"
+        return "held and let go"
+    return "not asked on this system"
 
 
 def _check_pipeline(home: Path, base: str, key: str) -> str:
@@ -238,6 +252,7 @@ def run(window: bool = False, hold: float = 0.0, report: str | None = None) -> i
             check("server", _check_server, base, srv.key)
             check("sqlite", _check_sqlite)
             check("pipeline", _check_pipeline, home, base, srv.key)
+            check("awake", _check_awake)
             if window:
                 check("window", _check_window, srv.address(), hold, Path(f"{report}.drawn") if report else None)
     finally:

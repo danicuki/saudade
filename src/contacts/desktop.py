@@ -229,11 +229,56 @@ def _web_view_ready() -> bool:
     return True
 
 
+class Awake:
+    """While a job runs the computer does not fall asleep on its own, and the system does not
+    slow the app down for being behind other windows: reading a large mailbox takes an hour.
+    Asked of the system only for as long as the job lasts. Linux: nothing is asked."""
+
+    def __init__(self) -> None:
+        self.held = False
+        self._token = None
+
+    def set(self, wanted: bool) -> bool:
+        """Returns whether the system is holding the computer awake for us now."""
+        if wanted == self.held:
+            return self.held
+        try:
+            if sys.platform == "darwin":
+                from Foundation import NSProcessInfo
+
+                info = NSProcessInfo.processInfo()
+                if wanted:   # NSActivityUserInitiated: no idle sleep, no App Nap
+                    self._token = info.beginActivityWithOptions_reason_(0x00FFFFFF, "a job is running")
+                    self.held = self._token is not None
+                else:
+                    info.endActivity_(self._token)
+                    self._token, self.held = None, False
+            elif sys.platform == "win32":
+                import ctypes
+
+                continuous, system_required = 0x80000000, 0x00000001
+                # The state belongs to the calling thread: set and cleared by the same one.
+                before = ctypes.windll.kernel32.SetThreadExecutionState(
+                    continuous | (system_required if wanted else 0))
+                self.held = bool(wanted and before)
+        except Exception:   # a system without the call: the job runs all the same
+            self.held = False
+        return self.held
+
+
 def _guard_close(window, jobs, stop: threading.Event) -> None:
-    """While a job runs, closing the window asks first."""
-    while not stop.wait(1.0):
-        with contextlib.suppress(Exception):
-            window.confirm_close = jobs.running() is not None
+    """While a job runs, closing the window asks first, and the computer stays awake."""
+    awake = Awake()
+    try:
+        while not stop.wait(1.0):
+            running = False
+            with contextlib.suppress(Exception):
+                running = jobs.running() is not None
+                if window is not None:
+                    window.confirm_close = running
+            awake.set(running)
+    finally:
+        awake.set(False)
 
 
 def window_size(screens) -> tuple[int, int]:
@@ -278,6 +323,8 @@ def _serve_browser(shell: Shell, url: str, jobs) -> None:
     import webbrowser
 
     webbrowser.open(url)
+    stop = threading.Event()
+    threading.Thread(target=_guard_close, args=(None, jobs, stop), daemon=True, name="awake").start()
     try:
         while not shell.leaving.wait(5.0):
             idle = time.monotonic() - shell.seen
@@ -285,6 +332,8 @@ def _serve_browser(shell: Shell, url: str, jobs) -> None:
                 break
     except KeyboardInterrupt:
         pass
+    finally:
+        stop.set()
 
 
 def start_address(address: str, at: str | None = None) -> str:
