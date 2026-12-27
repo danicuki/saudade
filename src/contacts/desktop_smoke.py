@@ -42,7 +42,7 @@ def _message(gm: int, labels: str, sender: str, to: str, day: int, subject: str)
 
 def write_sample(home: Path) -> None:
     """A Takeout-shaped zip, an address book and the owner's address, all invented."""
-    parts, gm = [], 1700000000000000000
+    parts, gm = [], 100
     for round_ in range(3):
         for name, address in PEOPLE:
             gm += 1
