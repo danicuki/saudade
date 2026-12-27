@@ -40,6 +40,8 @@ import json
 import os
 import re
 import secrets
+import socket
+import socketserver
 import sqlite3
 import threading
 import time
@@ -57,6 +59,7 @@ from . import actions, data
 
 STATIC = Path(__file__).parent / "static"
 HOST = "127.0.0.1"
+WINDOWS = os.name == "nt"
 MAX_BODY = 1 << 20
 KEY_HEADER = "X-Contatos-Key"
 LANG_HEADER = "X-Contatos-Lang"
@@ -204,6 +207,8 @@ def _optional(fn) -> dict:
 
 @route("GET", "/api/meta")
 def get_meta(con, query, body):
+    from .. import intake
+
     topics, _ = data.person_topics(con)
     modules = {name: data.optional(name) is not None
                for name in ("dossier", "resolve", "campaigns", "deliverability", "topics", "story", "interactions")}
@@ -213,7 +218,8 @@ def get_meta(con, query, body):
             "circles": {"close": close_band, "present": present_band, "past_peak": past_peak},
             "layers": [{"key": k, "label": label, "hint": hint} for k, label, hint in data.kinds.LAYERS],
             "demo": str(db.DB).endswith("demo.db"), "lang": i18n.current(), "langs": _langs(),
-            "person_langs": data.person_langs(con)}
+            "desktop": desktop_api.state(),
+            "person_langs": data.person_langs(con), "setup": {"first_run": intake.first_run(con)}}
 
 
 def _langs() -> list[dict]:
@@ -963,6 +969,10 @@ class Handler(BaseHTTPRequestHandler):
         with i18n.using(self._negotiate()):
             self._post()
 
+    def do_PUT(self) -> None:
+        with i18n.using(self._negotiate()):
+            self._put()
+
     def _get(self) -> None:
         if not self._host_ok():
             return
@@ -1014,6 +1024,39 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._error(HTTPStatus.BAD_REQUEST, "json", t("esperava um objeto"))
         self._api("POST", urlsplit(self.path).path, body)
+
+    def _put(self) -> None:
+        if not self._host_ok() or not self._need_key():
+            self.close_connection = True
+            return
+        origin = self.headers.get("Origin")
+        if origin not in self._allowed_origins():
+            self.close_connection = True
+            return self._error(HTTPStatus.FORBIDDEN, "origin", t("origem não permitida"))
+        url = urlsplit(self.path)
+        if url.path != "/api/intake/upload":
+            self.close_connection = True
+            return self._error(HTTPStatus.NOT_FOUND, "unknown_route", t("rota desconhecida"))
+        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        try:
+            result = intake_api.handle_upload(self, query)
+            self._json(HTTPStatus.OK, result)
+        except actions.BadRequest as exc:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self._error(
+                    HTTPStatus.BAD_REQUEST,
+                    getattr(exc, "code", None) or "bad_request",
+                    str(exc),
+                    **(getattr(exc, "extra", None) or {}),
+                )
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except Exception as exc:
+            self.close_connection = True
+            data.log(t("{method} {path} falhou ({error})", method="PUT", path=url.path, error=type(exc).__name__))
+            traceback.print_exc()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", type(exc).__name__)
 
     def _api(self, method: str, path: str, body) -> None:
         query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
@@ -1105,8 +1148,21 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Unix: the port can be taken again at once after a restart. On Windows the same option
+    # means something else (a second program may take a port already in use), so there the
+    # port is asked for exclusively instead.
+    allow_reuse_address = not WINDOWS
     key: str = ""
+
+    def server_bind(self) -> None:
+        if WINDOWS:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        # Not `HTTPServer.server_bind`: it looks up the name of the address (`socket.getfqdn`),
+        # a question to the system's name service. On macOS that question makes the system ask
+        # the user to let the program "find devices on local networks", and the start waits
+        # for the answer. The address is this computer's own; its name is never needed.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def address(self) -> str:
         """The address to open, with the key (shown once, in the terminal)."""
@@ -1115,6 +1171,9 @@ class Server(ThreadingHTTPServer):
 
 def make_server(port: int = 8765) -> Server:
     """Bound to 127.0.0.1 only; port 0 picks a free one (tests). A new key every start."""
+    from .. import intake
+
+    intake.cleanup_staging()
     server = Server((HOST, port), Handler)
     server.key = secrets.token_urlsafe(32)
     return server
@@ -1127,7 +1186,9 @@ def stored_key(path: Path) -> str:
     key lasts this run only."""
     try:
         info = path.stat()
-        if info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        # Windows has no owner id or permission bits to check: the file sits in the user's own
+        # profile, which other accounts cannot read.
+        if WINDOWS or (info.st_uid == os.getuid() and not info.st_mode & 0o077):
             key = path.read_text().strip()
             if len(key) >= 40:
                 return key
@@ -1170,6 +1231,7 @@ def serve(port: int = 8765) -> None:
 
 
 from . import campaigns_api  # noqa: E402,F401  (registers the campaign routes)
+from . import desktop_api  # noqa: E402,F401  (registers what the pages ask of the desktop app)
 from . import memoria_api  # noqa: E402,F401  (registers the Ask routes)
 from . import lists_api  # noqa: E402,F401  (registers the Lists routes)
 from . import news_api  # noqa: E402,F401  (registers the What's new routes)
@@ -1179,3 +1241,4 @@ from . import rewind_api  # noqa: E402,F401  (registers the Rewind routes)
 from . import settings_api  # noqa: E402,F401  (registers the preferences routes)
 from . import ties_api  # noqa: E402,F401  (registers the routes of the ties between people)
 from . import updates_api  # noqa: E402,F401  (registers the Sources update panel routes)
+from . import intake_api  # noqa: E402,F401  (registers the first-run intake routes)

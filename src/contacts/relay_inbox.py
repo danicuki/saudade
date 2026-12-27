@@ -13,7 +13,6 @@ and runs `contacts relay receive`, which imports the sources and runs the fast c
 
 from __future__ import annotations
 
-import fcntl
 import getpass
 import json
 import shutil
@@ -25,6 +24,11 @@ from pathlib import Path
 
 from . import paths
 from .i18n import t
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl: `_lock` uses msvcrt there
+    fcntl = None
 
 UNIT = "contacts-relay"
 MANIFEST = "pronto.json"
@@ -89,8 +93,13 @@ def _lock():
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("w")
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:  # held by another run (BlockingIOError on Unix)
         handle.close()
         return None
     return handle

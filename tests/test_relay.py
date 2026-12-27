@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="module")
 def relay():
+    if os.name == "nt":
+        pytest.skip("the relay runs on the owner's Mac (it uses fcntl and launchd)")
     spec = importlib.util.spec_from_file_location("mac_relay", ROOT / "relay" / "mac_relay.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

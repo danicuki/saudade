@@ -1,0 +1,1445 @@
+"""First-run data intake: export catalog, file recognition without full extraction,
+safe placement into source folders, and derived disk + database state.
+
+No network requests and no local-model calls happen here (`ai_status` only checks
+whether local Ollama answers on 127.0.0.1:11434 when explicitly asked by the UI).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import struct
+import time
+import zipfile
+from pathlib import Path
+
+from . import db, identity, paths, settings, signal_backup, sources_twitter
+from .i18n import N_, t
+from .mbox import GMAIL_FROM
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_DATA = (_REPO_ROOT / "data").resolve()
+
+GMAIL_DISK_FACTOR = 2.5
+OTHER_DISK_FACTOR = 1.25
+MIN_FREE_PAD = 32 * 1024 * 1024  # 32 MB safety cushion
+
+
+class IntakeError(ValueError):
+    """A user-recoverable intake error carrying a stable `code` and optional metadata."""
+
+    def __init__(self, message: str, code: str = "bad_request", **extra):
+        super().__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+# Ordered source catalog shown by the onboarding assistant (#/welcome).
+# All prose is stored with N_() and translated at render time, never at module import.
+CATALOG: tuple[dict, ...] = (
+    {
+        "key": "gmail",
+        "db_key": "gmail",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": True,
+        "name": "Gmail",
+        "brings": N_("Toda mensagem enviada e recebida desde o começo da conta."),
+        "wait": N_("De minutos a 2 dias"),
+        "url": "https://takeout.google.com/",
+        "extra_urls": (),
+        "expected_file": N_("takeout-…zip (ou o arquivo .mbox de dentro dele)"),
+        "steps": (
+            N_("Abra o Google Takeout conectado na sua conta do Google."),
+            N_("Clique em \"Desmarcar tudo\" e marque apenas \"E-mail\" (\"Mail\")."),
+            N_("Clique em \"Próxima etapa\"."),
+            N_("Escolha destino \"Enviar link de download por e-mail\", frequência \"Exportar uma vez\", tipo \".zip\" e tamanho \"50 GB\" (para o e-mail vir num arquivo só)."),
+            N_("Clique em \"Criar exportação\" e aguarde o aviso do Google por e-mail."),
+            N_("Baixe o arquivo .zip e arraste-o para cá como veio."),
+        ),
+        "note": N_("Não precisa descompactar o arquivo .zip. Se o seu navegador já descompactou (o Safari faz isso sozinho), abra a pasta Takeout → Mail (ou E-mail) e arraste o arquivo que termina em .mbox. Depois de extrair as mensagens, o Saudade apaga a cópia interna do .zip para economizar espaço (o original continua onde você baixou)."),
+    },
+    {
+        "key": "contacts",
+        "db_key": "agenda",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": False,
+        "name": N_("Agenda de contatos"),
+        "brings": N_("Nomes, telefones e e-mails, que ligam os números das conversas às pessoas."),
+        "wait": N_("Imediato"),
+        "url": "https://contacts.google.com/",
+        "extra_urls": (("iCloud", "https://www.icloud.com/contacts/"),),
+        "expected_file": N_("contacts.vcf (vCard)"),
+        "steps": (
+            N_("No Google Contatos: clique em \"Exportar\" e escolha \"vCard (para Contatos do iOS)\"."),
+            N_("No iCloud (iPhone): abra Contatos no iCloud, selecione todos os contatos e clique em \"Exportar vCard\"."),
+            N_("No aplicativo Contatos do Mac: selecione todos os contatos e vá em Arquivo → Exportar → Exportar vCard."),
+            N_("Arraste o arquivo .vcf exportado para cá."),
+        ),
+        "note": None,
+    },
+    {
+        "key": "linkedin",
+        "db_key": "linkedin",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": True,
+        "name": "LinkedIn",
+        "brings": N_("Conexões, mensagens trocadas e o histórico da sua carreira."),
+        "wait": N_("Até 24 horas"),
+        "url": "https://www.linkedin.com/mypreferences/d/download-my-data",
+        "extra_urls": (),
+        "expected_file": N_("Complete_LinkedInDataExport_…zip"),
+        "steps": (
+            N_("Abra a página de download de dados do LinkedIn."),
+            N_("Escolha a opção de arquivo completo (\"Baixar arquivo de dados maior\" / \"Download larger data archive\")."),
+            N_("Clique em \"Solicitar arquivo\" e aguarde o e-mail com o link (chega em até 24 horas)."),
+            N_("Baixe o arquivo .zip e arraste-o para cá."),
+        ),
+        "note": None,
+    },
+    {
+        "key": "facebook",
+        "db_key": "facebook",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": True,
+        "name": "Facebook",
+        "brings": N_("Amigos, conversas do Messenger, comentários e reações."),
+        "wait": N_("De horas a alguns dias"),
+        "url": "https://accountscenter.facebook.com/info_and_permissions/dyi",
+        "extra_urls": (),
+        "expected_file": N_("facebook-…zip (em HTML; podem vir vários arquivos .zip)"),
+        "steps": (
+            N_("Abra a Central de Contas da Meta em \"Baixar ou transferir informações\"."),
+            N_("Selecione o seu perfil do Facebook e escolha \"Todas as informações disponíveis\"."),
+            N_("Escolha \"Baixar no dispositivo\"."),
+            N_("Defina período \"Desde o início\", formato \"HTML\" e qualidade de mídia \"Baixa\"."),
+            N_("Clique em \"Criar arquivos\" e aguarde o aviso quando estiverem prontos."),
+            N_("Baixe todos os arquivos .zip gerados e arraste cada um para cá."),
+        ),
+        "note": N_("Se o Facebook dividir a exportação em vários arquivos .zip, baixe e arraste todos eles."),
+    },
+    {
+        "key": "twitter",
+        "db_key": "twitter",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": True,
+        "name": "Twitter/X",
+        "brings": N_("Quem você segue e quem segue você, mensagens diretas e menções."),
+        "wait": N_("Cerca de 24 horas"),
+        "url": "https://x.com/settings/download_your_data",
+        "extra_urls": (),
+        "expected_file": N_("twitter-…zip"),
+        "steps": (
+            N_("Abra a página de download de dados do X e confirme sua senha."),
+            N_("Clique em \"Solicitar arquivo\" e aguarde cerca de 24 horas."),
+            N_("Baixe o arquivo .zip quando estiver pronto e arraste-o para cá."),
+        ),
+        "note": None,
+    },
+    {
+        "key": "telegram",
+        "db_key": "telegram",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": False,
+        "name": "Telegram",
+        "brings": N_("Contatos com telefone e conversas do Telegram."),
+        "wait": N_("Alguns minutos"),
+        "url": "https://desktop.telegram.org/",
+        "extra_urls": (),
+        "expected_file": N_("result.json (ou um .zip da pasta exportada)"),
+        "steps": (
+            N_("Instale e abra o Telegram Desktop no computador (o celular não exporta o histórico)."),
+            N_("Vá em Configurações → Avançado → Exportar dados do Telegram."),
+            N_("Marque \"Lista de contatos\" e \"Conversas pessoais\" (e grupos privados, se quiser) e desmarque fotos, vídeos e arquivos."),
+            N_("Em formato, escolha \"JSON legível por máquina\" e clique em \"Exportar\"."),
+            N_("Na pasta criada, pegue o arquivo result.json (ou compacte a pasta em .zip) e arraste para cá."),
+        ),
+        "note": None,
+    },
+    {
+        "key": "signal",
+        "db_key": "signal",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": False,
+        "name": "Signal",
+        "brings": N_("Contatos, conversas individuais, grupos e ligações do Signal."),
+        "wait": N_("Alguns minutos (só Android)"),
+        "url": None,
+        "extra_urls": (),
+        "expected_file": N_("arquivo .zip da pasta de backup do Signal Android + chave de recuperação"),
+        "steps": (
+            N_("No Signal para Android: vá em Configurações → Conversas → Backups de conversas e ative o backup local."),
+            N_("Anote com cuidado a chave de recuperação mostrada pelo Signal."),
+            N_("Copie a pasta do backup do celular para o computador e compacte-a em .zip (contendo os arquivos main e metadata)."),
+            N_("Arraste o arquivo .zip para cá e digite a chave do backup."),
+        ),
+        "note": N_("No iPhone o Signal não oferece exportação das conversas. A chave do backup fica guardada só neste computador."),
+    },
+    {
+        "key": "whatsapp",
+        "db_key": "whatsapp",
+        "group": "main",
+        "coming_soon": True,
+        "can_wait": False,
+        "name": "WhatsApp",
+        "brings": N_("Conversas individuais, grupos, contatos e ligações do WhatsApp."),
+        "wait": N_("Em breve, de um jeito mais simples"),
+        "url": None,
+        "extra_urls": (),
+        "expected_file": N_("ChatStorage.sqlite e ContactsV2.sqlite"),
+        "steps": (
+            N_("Hoje a leitura direta usa os bancos ChatStorage.sqlite e ContactsV2.sqlite extraídos de um backup local do iPhone sem criptografia (feito pelo Finder no Mac ou pelo Dispositivos Apple no Windows)."),
+            N_("Se você já tem esses dois arquivos, arraste ChatStorage.sqlite e ContactsV2.sqlite para cá."),
+        ),
+        "note": N_("Um jeito mais simples para qualquer pessoa importar o WhatsApp está em preparo; você pode montar seu mapa com as outras fontes agora e acrescentar o WhatsApp depois."),
+    },
+    {
+        "key": "icq",
+        "db_key": "icq",
+        "group": "other",
+        "coming_soon": False,
+        "can_wait": False,
+        "name": N_("ICQ antigo"),
+        "brings": N_("Contatos, e-mails antigos e conversas do ICQ clássico (99a a 2003a)."),
+        "wait": N_("Imediato"),
+        "url": None,
+        "extra_urls": (),
+        "expected_file": N_("arquivo .zip com as pastas 99a–2003a (pares .idx e .dat)"),
+        "steps": (
+            N_("Localize as pastas de versão da instalação antiga do ICQ (como 2000a/, 2001a/, 2002a/, 2003a/), onde ficam os arquivos .idx e .dat do seu número."),
+            N_("Compacte essas pastas em um arquivo .zip e arraste-o para cá."),
+        ),
+        "note": None,
+    },
+)
+
+CATALOG_BY_KEY: dict[str, dict] = {item["key"]: item for item in CATALOG}
+DB_TO_INTAKE_KEY: dict[str, str] = {item["db_key"]: item["key"] for item in CATALOG}
+
+
+# ---------------------------------------------------------------- paths & safety
+
+
+def _data_dir() -> Path:
+    return Path(paths.DATA)
+
+
+def _sources_dir() -> Path:
+    return Path(paths.SOURCES)
+
+
+def _takeout_dir() -> Path:
+    return Path(paths.TAKEOUT)
+
+
+def _mbox_path() -> Path:
+    return Path(paths.MBOX)
+
+
+def intake_dir() -> Path:
+    return _data_dir() / "intake"
+
+
+def is_main_base() -> bool:
+    """True when serving the main database (`data/contacts.db`) rather than demo or scratch."""
+    return str(db.DB) != ":memory:" and Path(db.DB).resolve() == (_data_dir() / "contacts.db").resolve()
+
+
+def _can_read_disk() -> bool:
+    """Never inspect the repository's real `data/` or `sources/` from a demo or scratch base."""
+    data_resolved = _data_dir().resolve()
+    if data_resolved != _DEFAULT_DATA:
+        return True
+    return is_main_base()
+
+
+def sanitize_filename(raw_name: str | None, default_stem: str = "arquivo", suffix: str = "") -> str:
+    """Turn any untrusted client filename (`../../x.zip`, `C:\\dir\\a.zip`) into a plain safe basename."""
+    raw = str(raw_name or "").replace("\x00", "")
+    leaf = re.split(r"[/\\]", raw)[-1].strip()
+    if suffix:
+        stem = leaf[: -len(suffix)] if leaf.lower().endswith(suffix.lower()) else Path(leaf).stem
+        ext = suffix
+    else:
+        p = Path(leaf)
+        ext = p.suffix.lower() if re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", p.suffix) else ""
+        stem = p.stem if ext else leaf
+    clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("._-")[:64]
+    if not clean_stem:
+        clean_stem = default_stem
+    return f"{clean_stem}{ext}"
+
+
+def _unique_dest(folder: Path, filename: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    folder_resolved = folder.resolve()
+    p = Path(filename)
+    stem, suffix = p.stem or "arquivo", p.suffix
+    candidate = (folder / f"{stem}{suffix}").resolve()
+    if candidate.parent != folder_resolved:
+        raise IntakeError(t("nome de arquivo inválido"), code="invalid_name")
+    if not candidate.exists():
+        return candidate
+    for idx in range(2, 10_000):
+        candidate = (folder / f"{stem}-{idx}{suffix}").resolve()
+        if not candidate.exists():
+            return candidate
+    return (folder / f"{stem}-{secrets.token_hex(4)}{suffix}").resolve()
+
+
+def _move_private(src: Path, dst: Path) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.parent.resolve() not in dst.resolve().parents:
+        raise IntakeError(t("destino inválido"), code="invalid_path")
+    shutil.move(str(src), str(dst))
+    with contextlib.suppress(OSError):
+        os.chmod(dst, 0o600)
+    return dst
+
+
+def cleanup_staging() -> int:
+    """Delete orphaned `.part` uploads in `data/intake/` on server startup."""
+    if not _can_read_disk():
+        return 0
+    folder = intake_dir()
+    if not folder.is_dir():
+        return 0
+    removed = 0
+    for part in folder.glob("*.part"):
+        with contextlib.suppress(OSError):
+            part.unlink()
+            removed += 1
+    return removed
+
+
+def disk_usage_bytes(target: Path | None = None) -> tuple[int, int]:
+    """`(free_bytes, total_bytes)` on the filesystem that holds `data/`."""
+    probe = Path(target) if target is not None else _data_dir()
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    usage = shutil.disk_usage(probe)
+    return int(usage.free), int(usage.total)
+
+
+def needed_disk_bytes(size: int, *, is_gmail: bool = False, already_written: bool = False) -> int:
+    """Estimated bytes required on disk for an upload of `size` bytes."""
+    factor = GMAIL_DISK_FACTOR if is_gmail else OTHER_DISK_FACTOR
+    if already_written:
+        factor = max(0.25, factor - 1.0)
+    return int(size * factor) + MIN_FREE_PAD
+
+
+def check_disk_space(size: int, *, kind_hint: str | None = None, name: str | None = None,
+                     already_written: bool = False) -> None:
+    """Raise `IntakeError(code='disk_full')` with exact numbers when free space is insufficient."""
+    hint = (kind_hint or "").strip().lower()
+    lower_name = (name or "").lower()
+    is_gmail = hint == "gmail" or "takeout" in lower_name
+    needed = needed_disk_bytes(size, is_gmail=is_gmail, already_written=already_written)
+    free, total = disk_usage_bytes()
+    if free < needed:
+        free_gb = f"{free / 2**30:.1f}"
+        needed_gb = f"{needed / 2**30:.1f}"
+        raise IntakeError(
+            t("Espaço em disco insuficiente: livres {free} GB, necessários cerca de {needed} GB.",
+              free=free_gb, needed=needed_gb),
+            code="disk_full",
+            free_bytes=free,
+            needed_bytes=needed,
+            total_bytes=total,
+        )
+
+
+# ---------------------------------------------------------------- recognition
+
+
+_FB_HTML_RE = re.compile(
+    r"(?:^|/)(?:"
+    r"personal_information/profile_information/profile_information\.html"
+    r"|logged_information/location/timezone\.html"
+    r"|connections/(?:friends|followers)/[^/]+\.html"
+    r"|your_facebook_activity/(?:comments_and_reactions|groups|other_activity|activity_you're_tagged_in)/[^/]+\.html"
+    r"|(?:your_facebook_activity/)?messages/(?:inbox|archived_threads|message_requests|filtered_threads|e2ee_cutover)/[^/]+/message_\d+\.html"
+    r")$"
+)
+_FB_JSON_RE = re.compile(
+    r"(?:^|/)(?:"
+    r"personal_information/profile_information/profile_information\.json"
+    r"|connections/(?:friends|followers)/[^/]+\.json"
+    r"|(?:your_facebook_activity/)?messages/(?:inbox|archived_threads|message_requests|filtered_threads|e2ee_cutover)/[^/]+/message_\d+\.json"
+    r")$"
+)
+_TAKEOUT_MULTI_RE = re.compile(
+    r"(?:-(?:00[2-9]|0[1-9]\d|[1-9]\d{2})|[-_ ]part[-_ ]?[2-9]|-\d+-of-(?:[2-9]|\d{2,})|\([2-9]\))\.zip$",
+    re.I,
+)
+_TAKEOUT_MAIL_DIR_RE = re.compile(r"^Takeout/(?:Mail|E-mail|Gmail|Correio|Correo|Posta|Courrier)/", re.I)
+
+
+def _is_macos_junk(member_name: str) -> bool:
+    norm = member_name.replace("\\", "/")
+    return norm.startswith("__MACOSX/") or Path(norm).name.startswith("._")
+
+
+def _looks_like_telegram_json(raw: bytes) -> dict | None:
+    """Inspect JSON bytes (up to 64 MB whole, else header prefix) for Telegram Desktop's `result.json`."""
+    stripped = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not stripped.startswith(b"{"):
+        return None
+    if len(raw) <= 64 * 1024 * 1024:
+        try:
+            obj = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if not isinstance(obj, dict):
+            return None
+        pi = obj.get("personal_information")
+        chats = obj.get("chats")
+        contacts_block = obj.get("contacts")
+        has_pi = isinstance(pi, dict) and "user_id" in pi
+        has_chats = isinstance(chats, dict) and isinstance(chats.get("list"), list)
+        has_contacts = isinstance(contacts_block, dict) and isinstance(contacts_block.get("list"), list)
+        if has_chats or (has_pi and has_contacts) or has_pi:
+            n_chats = len(chats.get("list", ())) if isinstance(chats, dict) else 0
+            return {"chats": n_chats}
+        return None
+    sample = stripped[:262_144].decode("utf-8", "ignore")
+    if '"chats"' in sample and ('"personal_chat"' in sample or '"date_unixtime"' in sample or '"personal_information"' in sample):
+        return {"chats": None}
+    return None
+
+
+def _looks_like_signal_metadata(meta_bytes: bytes) -> bool:
+    if not meta_bytes or len(meta_bytes) > 4096:
+        return False
+    try:
+        top = signal_backup._fields(meta_bytes)
+        if top.get(1) != 1 or not isinstance(top.get(2), bytes):
+            return False
+        inner = signal_backup._fields(top[2])
+        return (
+            isinstance(inner.get(1), bytes)
+            and len(inner[1]) == 12
+            and isinstance(inner.get(2), bytes)
+            and len(inner[2]) == 16
+        )
+    except Exception:
+        return False
+
+
+def _recognize_sqlite(path: Path, size: int) -> dict:
+    try:
+        con = db.read_only(path)
+        try:
+            tbls = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if {"ZWACHATSESSION", "ZWAMESSAGE"} <= tbls:
+                n_chats = int(con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0] or 0)
+                return {
+                    "ok": True,
+                    "kind": "whatsapp",
+                    "reason": None,
+                    "size": size,
+                    "files": 1,
+                    "detail": {"role": "chats", "target": "ChatStorage.sqlite", "threads": n_chats},
+                }
+            if "ZWAADDRESSBOOKCONTACT" in tbls:
+                n_contacts = int(con.execute("SELECT COUNT(*) FROM ZWAADDRESSBOOKCONTACT").fetchone()[0] or 0)
+                return {
+                    "ok": True,
+                    "kind": "whatsapp",
+                    "reason": None,
+                    "size": size,
+                    "files": 1,
+                    "detail": {"role": "contacts", "target": "ContactsV2.sqlite", "contacts": n_contacts},
+                }
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": 1, "detail": {}}
+
+
+def _count_vcards(path: Path, limit_bytes: int = 64 * 1024 * 1024) -> int | None:
+    if path.stat().st_size > limit_bytes:
+        return None
+    total = 0
+    carry = b""
+    needle = b"BEGIN:VCARD"
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            buf = (carry + chunk).upper()
+            total += buf.count(needle)
+            carry = chunk[-16:]
+    return total
+
+
+def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
+    with zipfile.ZipFile(path) as z:
+        infos = [
+            i for i in z.infolist()
+            if not i.filename.endswith("/") and not _is_macos_junk(i.filename)
+        ]
+        norm_map = {i.filename.replace("\\", "/"): i for i in infos}
+        names = list(norm_map)
+        n_files = len(infos)
+
+        # 1. Gmail Takeout (.mbox inside zip, ignoring __MACOSX and ._*).
+        mboxes = [i for norm, i in norm_map.items() if norm.lower().endswith(".mbox")]
+        if len(mboxes) == 1:
+            info = mboxes[0]
+            return {
+                "ok": True,
+                "kind": "gmail",
+                "reason": None,
+                "size": size,
+                "files": n_files,
+                "detail": {"mbox_size": info.file_size},
+            }
+        if len(mboxes) > 1:
+            return {
+                "ok": False,
+                "kind": None,
+                "reason": "multiple_mboxes",
+                "size": size,
+                "files": n_files,
+                "detail": {"mboxes": len(mboxes)},
+            }
+
+        # 2. LinkedIn (Connections.csv, or messages.csv with LinkedIn columns).
+        by_leaf = {Path(norm).name.lower(): (norm, i) for norm, i in norm_map.items()}
+        if "connections.csv" in by_leaf:
+            return {
+                "ok": True,
+                "kind": "linkedin",
+                "reason": None,
+                "size": size,
+                "files": n_files,
+                "detail": {"has_connections": True, "has_messages": "messages.csv" in by_leaf},
+            }
+        if "messages.csv" in by_leaf:
+            _, msg_info = by_leaf["messages.csv"]
+            with z.open(msg_info) as fp:
+                head_csv = fp.read(2048).decode("utf-8-sig", "ignore")
+            if "CONVERSATION ID" in head_csv and "SENDER PROFILE URL" in head_csv:
+                return {
+                    "ok": True,
+                    "kind": "linkedin",
+                    "reason": None,
+                    "size": size,
+                    "files": n_files,
+                    "detail": {"has_connections": False, "has_messages": True},
+                }
+
+        # 3. Twitter/X (data/<known>.js starting with window.YTD.).
+        tw_infos = [
+            i for norm, i in norm_map.items()
+            if (m := sources_twitter._MEMBER.search(norm)) and m.group(1) in sources_twitter.FILES
+        ]
+        if tw_infos:
+            with z.open(tw_infos[0]) as fp:
+                tw_head = fp.read(256).lstrip(b"\xef\xbb\xbf \t\r\n")
+            if tw_head.startswith(b"window.YTD."):
+                return {
+                    "ok": True,
+                    "kind": "twitter",
+                    "reason": None,
+                    "size": size,
+                    "files": n_files,
+                    "detail": {"parts": len(tw_infos)},
+                }
+
+        # 4. Facebook (HTML export; detect JSON export separately to guide the user).
+        fb_html = [norm for norm in names if _FB_HTML_RE.search(norm)]
+        if fb_html:
+            has_profile = any(norm.endswith("personal_information/profile_information/profile_information.html") for norm in names)
+            return {
+                "ok": True,
+                "kind": "facebook",
+                "reason": None,
+                "size": size,
+                "files": n_files,
+                "detail": {"pages": len(fb_html), "has_profile": has_profile},
+            }
+        if any(_FB_JSON_RE.search(norm) for norm in names):
+            return {
+                "ok": False,
+                "kind": None,
+                "reason": "facebook_json",
+                "size": size,
+                "files": n_files,
+                "detail": {},
+            }
+
+        # 5. Telegram (zip holding result.json).
+        tg_candidates = [i for norm, i in norm_map.items() if norm.endswith("result.json")]
+        for tg_info in tg_candidates:
+            with z.open(tg_info) as fp:
+                sample = fp.read(min(tg_info.file_size, 64 * 1024 * 1024 + 1))
+            tg_detail = _looks_like_telegram_json(sample)
+            if tg_detail is not None:
+                return {
+                    "ok": True,
+                    "kind": "telegram",
+                    "reason": None,
+                    "size": size,
+                    "files": n_files,
+                    "detail": {"format": "zip", **tg_detail},
+                }
+
+        # 6. Signal Android backup (zip holding <prefix>main and <prefix>metadata).
+        for norm, main_info in norm_map.items():
+            if norm == "main" or norm.endswith("/main"):
+                prefix = norm[:-4]
+                meta_info = norm_map.get(prefix + "metadata")
+                if meta_info is not None and main_info.file_size >= 48 and meta_info.file_size <= 4096:
+                    with z.open(meta_info) as fp:
+                        meta_bytes = fp.read(4096)
+                    if _looks_like_signal_metadata(meta_bytes):
+                        return {
+                            "ok": True,
+                            "kind": "signal",
+                            "reason": None,
+                            "size": size,
+                            "files": n_files,
+                            "detail": {"needs_key": True, "at_root": prefix == ""},
+                        }
+
+        # 7. Classic ICQ 99a-2003a (<digits>.idx + <digits>.dat).
+        lower_to_info = {norm.lower(): i for norm, i in norm_map.items()}
+        icq_dbs = 0
+        for norm, idx_info in norm_map.items():
+            stem, dot, ext = norm.rpartition(".")
+            base = stem.rsplit("/", 1)[-1]
+            if dot and ext.lower() == "idx" and base.isdigit():
+                dat_info = lower_to_info.get((stem + ".dat").lower())
+                if dat_info is not None and idx_info.file_size >= 225 and dat_info.file_size >= 213:
+                    with z.open(dat_info) as fp:
+                        dat_head = fp.read(8)
+                    if len(dat_head) == 8 and struct.unpack("<ii", dat_head)[1] == 8:
+                        icq_dbs += 1
+        if icq_dbs > 0:
+            return {
+                "ok": True,
+                "kind": "icq",
+                "reason": None,
+                "size": size,
+                "files": n_files,
+                "detail": {"databases": icq_dbs},
+            }
+
+        # 8. Google Takeout without an .mbox: distinguish missing-mail vs another part of a multi-part Takeout.
+        if any(norm.startswith("Takeout/") for norm in names):
+            has_mail_dir = any(_TAKEOUT_MAIL_DIR_RE.search(norm) for norm in names)
+            browser_info = norm_map.get("Takeout/archive_browser.html")
+            browser_mentions_mail = False
+            if browser_info is not None and browser_info.file_size <= 2 * 1024 * 1024:
+                with z.open(browser_info) as fp:
+                    html_text = fp.read(512_000).decode("utf-8", "ignore")
+                browser_mentions_mail = bool(re.search(r"\b(?:Mail|Gmail|E-mail)\b", html_text))
+            if has_mail_dir or browser_mentions_mail or _TAKEOUT_MULTI_RE.search(display_name):
+                return {
+                    "ok": False,
+                    "kind": None,
+                    "reason": "takeout_part",
+                    "size": size,
+                    "files": n_files,
+                    "detail": {},
+                }
+            return {
+                "ok": False,
+                "kind": None,
+                "reason": "no_mail_in_takeout",
+                "size": size,
+                "files": n_files,
+                "detail": {},
+            }
+
+        return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": n_files, "detail": {}}
+
+
+def recognize(path: Path | str, *, name: str | None = None) -> dict:
+    """Identify which source `path` belongs to by inspecting its contents without full extraction.
+
+    Never trusts the file extension alone. Returns a dict:
+    `{"ok": bool, "kind": str | None, "reason": str | None, "size": int, "files": int | None, "detail": dict}`.
+    """
+    file = Path(path)
+    display_name = name if name is not None else file.name
+    size = file.stat().st_size
+    if size == 0:
+        return {"ok": False, "kind": None, "reason": "empty", "size": 0, "files": 0, "detail": {}}
+
+    with open(file, "rb") as f:
+        head = f.read(8192)
+
+    # 1. SQLite database (WhatsApp ChatStorage.sqlite / ContactsV2.sqlite).
+    if head.startswith(b"SQLite format 3\x00"):
+        return _recognize_sqlite(file, size)
+
+    # 2. vCard address book (.vcf starting with BEGIN:VCARD).
+    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped[:11].upper() == b"BEGIN:VCARD":
+        cards = _count_vcards(file)
+        return {
+            "ok": True,
+            "kind": "contacts",
+            "reason": None,
+            "size": size,
+            "files": 1,
+            "detail": {"cards": cards} if cards is not None else {},
+        }
+
+    # 3. Standalone JSON (Telegram Desktop result.json).
+    if stripped.startswith(b"{"):
+        if size <= 64 * 1024 * 1024:
+            raw = file.read_bytes()
+        else:
+            with open(file, "rb") as f:
+                raw = f.read(262_144)
+        tg_detail = _looks_like_telegram_json(raw)
+        if tg_detail is not None:
+            return {
+                "ok": True,
+                "kind": "telegram",
+                "reason": None,
+                "size": size,
+                "files": 1,
+                "detail": {"format": "json", **tg_detail},
+            }
+
+    # 4. A Gmail mailbox already out of its zip (some browsers, Safari among them, unzip what
+    #    they download): taken as it is, with nothing left to extract.
+    if GMAIL_FROM.match(head):
+        return {"ok": True, "kind": "gmail", "reason": None, "size": size, "files": 1,
+                "detail": {"format": "mbox", "mbox_size": size}}
+
+    # 5. Zip archive (tested by content, regardless of extension such as `.part`).
+    try:
+        return _recognize_zip(file, size, display_name)
+    except (zipfile.BadZipFile, OSError):
+        if display_name.lower().endswith(".zip") or head.startswith(b"PK"):
+            return {
+                "ok": False,
+                "kind": None,
+                "reason": "not_a_zip",
+                "size": size,
+                "files": None,
+                "detail": {"truncated": head.startswith(b"PK\x03\x04")},
+            }
+        return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": None, "detail": {}}
+
+
+# ---------------------------------------------------------------- placement
+
+
+def gmail_accounts() -> list[dict]:
+    """Existing Gmail account slots on disk (`primary` and `gmail-<n>`)."""
+    if not _can_read_disk():
+        return []
+    takeout = _takeout_dir()
+    mbox = _mbox_path()
+    sources = _sources_dir()
+    out: list[dict] = []
+    primary_zips = sorted(takeout.glob("*.zip")) if takeout.is_dir() else []
+    if primary_zips or mbox.is_file():
+        mtimes = [int(p.stat().st_mtime) for p in [*primary_zips, *([mbox] if mbox.is_file() else [])]]
+        out.append({
+            "id": "primary",
+            "has_zip": bool(primary_zips),
+            "has_mbox": mbox.is_file(),
+            "mtime": max(mtimes, default=None),
+        })
+    seen_extra: set[str] = set()
+    if sources.is_dir():
+        for folder in sorted(p for p in sources.glob("gmail-*") if p.is_dir()):
+            seen_extra.add(folder.name)
+            zips = sorted(folder.glob("*.zip"))
+            target_mbox = takeout / f"{folder.name}.mbox"
+            if zips or target_mbox.is_file():
+                mtimes = [int(p.stat().st_mtime) for p in [*zips, *([target_mbox] if target_mbox.is_file() else [])]]
+                out.append({
+                    "id": folder.name,
+                    "has_zip": bool(zips),
+                    "has_mbox": target_mbox.is_file(),
+                    "mtime": max(mtimes, default=None),
+                })
+    if takeout.is_dir():
+        for extra_mbox in sorted(takeout.glob("gmail-*.mbox")):
+            acct = extra_mbox.stem
+            if acct not in seen_extra:
+                out.append({
+                    "id": acct,
+                    "has_zip": False,
+                    "has_mbox": True,
+                    "mtime": int(extra_mbox.stat().st_mtime),
+                })
+    return out
+
+
+def _next_gmail_account_name() -> str:
+    existing = {a["id"] for a in gmail_accounts()}
+    sources = _sources_dir()
+    if sources.is_dir():
+        existing |= {p.name for p in sources.glob("gmail-*")}
+    n = 2
+    while f"gmail-{n}" in existing:
+        n += 1
+    return f"gmail-{n}"
+
+
+def save_signal_key(raw_key: str) -> None:
+    """Save the Signal backup recovery key strictly locally in `sources/signal/key.txt` (0600)."""
+    cleaned = str(raw_key or "").strip()
+    if not cleaned:
+        raise IntakeError(t("informe a chave de recuperação do backup do Signal"), code="empty_key")
+    folder = _sources_dir() / "signal"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "key.txt"
+    tmp = folder / f".key.{secrets.token_hex(4)}.tmp"
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+            out.write(cleaned + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def _signal_key_present() -> bool:
+    folder = _sources_dir() / "signal"
+    for fname in ("key.txt", "chave.txt", "key"):
+        p = folder / fname
+        if p.is_file():
+            try:
+                if p.read_text(encoding="utf-8", errors="ignore").strip():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def place(
+    path: Path | str,
+    kind: str,
+    *,
+    name: str | None = None,
+    account: str | None = None,
+    key: str | None = None,
+) -> dict:
+    """Move a recognized export file to the exact place its importer reads, with safe names."""
+    src = Path(path)
+    if kind == "agenda":
+        kind = "contacts"
+    if kind not in CATALOG_BY_KEY:
+        raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
+
+    info = recognize(src, name=name)
+    if not info["ok"] or info["kind"] != kind:
+        raise IntakeError(
+            t("o arquivo não corresponde ao formato esperado para {kind}", kind=kind),
+            code=info.get("reason") or "kind_mismatch",
+        )
+
+    sources = _sources_dir()
+    takeout = _takeout_dir()
+    mbox = _mbox_path()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+
+    if kind == "contacts":
+        folder = sources / "contacts"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in list(folder.glob("*.vcf")):
+            if old.resolve() != src.resolve():
+                old.unlink(missing_ok=True)
+        dest = _move_private(src, folder / "contacts.vcf")
+        return {"kind": kind, "path": dest.name}
+
+    if kind == "whatsapp":
+        folder = sources / "whatsapp"
+        folder.mkdir(parents=True, exist_ok=True)
+        target_name = "ChatStorage.sqlite" if info["detail"].get("role") == "chats" else "ContactsV2.sqlite"
+        target = folder / target_name
+        for sidecar in (target, folder / f"{target_name}-wal", folder / f"{target_name}-shm"):
+            if sidecar.exists() and sidecar.resolve() != src.resolve():
+                sidecar.unlink(missing_ok=True)
+        dest = _move_private(src, target)
+        return {"kind": kind, "path": dest.name, "role": info["detail"].get("role")}
+
+    if kind == "linkedin":
+        folder = sources / "linkedin"
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in list(folder.glob("*.zip")):
+            if old.resolve() != src.resolve():
+                old.unlink(missing_ok=True)
+        safe = sanitize_filename(name or src.name, default_stem=f"linkedin-{stamp}", suffix=".zip")
+        dest = _move_private(src, folder / safe)
+        return {"kind": kind, "path": dest.name}
+
+    if kind in ("facebook", "twitter", "icq"):
+        folder = sources / kind
+        safe = sanitize_filename(name or src.name, default_stem=f"{kind}-{stamp}", suffix=".zip")
+        dest = _move_private(src, _unique_dest(folder, safe))
+        return {"kind": kind, "path": dest.name}
+
+    if kind == "telegram":
+        folder = sources / "telegram"
+        if info["detail"].get("format") == "json":
+            sub = _unique_dest(folder, f"export-{stamp}")
+            sub.mkdir(parents=True, exist_ok=True)
+            dest = _move_private(src, sub / "result.json")
+            return {"kind": kind, "path": f"{sub.name}/{dest.name}"}
+        safe = sanitize_filename(name or src.name, default_stem=f"telegram-{stamp}", suffix=".zip")
+        dest = _move_private(src, _unique_dest(folder, safe))
+        return {"kind": kind, "path": dest.name}
+
+    if kind == "signal":
+        folder = sources / "signal"
+        folder.mkdir(parents=True, exist_ok=True)
+        if info["detail"].get("at_root"):
+            # `signal_backup.find_backup` expects `<subdir>/main` and `<subdir>/metadata`.
+            sub = _unique_dest(folder, f"signal-backup-{stamp}")
+            sub.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(src) as z:
+                for member_name in ("main", "metadata"):
+                    target = sub / member_name
+                    with z.open(member_name) as zf, os.fdopen(
+                        os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
+                    ) as out:
+                        shutil.copyfileobj(zf, out)
+            with contextlib.suppress(OSError):
+                src.unlink(missing_ok=True)
+            placed_name = sub.name
+        else:
+            safe = sanitize_filename(name or src.name, default_stem=f"signal-{stamp}", suffix=".zip")
+            dest = _move_private(src, _unique_dest(folder, safe))
+            placed_name = dest.name
+        if key and str(key).strip():
+            save_signal_key(str(key))
+        return {"kind": kind, "path": placed_name, "has_key": _signal_key_present()}
+
+    if kind == "gmail":
+        existing = gmail_accounts()
+        chosen = (account or "").strip()
+        if not existing:
+            chosen = "primary"
+        elif not chosen:
+            raise IntakeError(
+                t("já existe uma conta do Gmail: escolha se este arquivo substitui uma conta existente ou é outra conta"),
+                code="gmail_account_choice",
+                accounts=[a["id"] for a in existing],
+            )
+
+        unzipped = info["detail"].get("format") == "mbox"   # the mailbox itself: nothing to extract
+        if chosen == "primary":
+            takeout.mkdir(parents=True, exist_ok=True)
+            for old_zip in list(takeout.glob("*.zip")):
+                if old_zip.resolve() != src.resolve():
+                    old_zip.unlink(missing_ok=True)
+            # Mark primary mailbox for fresh extraction by removing the old extracted .mbox.
+            if mbox.is_file():
+                mbox.unlink(missing_ok=True)
+            if unzipped:
+                dest = _move_private(src, mbox)
+                return {"kind": kind, "account": "primary", "path": dest.name}
+            safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
+            dest = _move_private(src, takeout / safe)
+            return {"kind": kind, "account": "primary", "path": dest.name}
+
+        if chosen == "new":
+            acct_name = _next_gmail_account_name()
+        elif re.fullmatch(r"gmail-[a-z0-9][a-z0-9_-]{0,30}", chosen):
+            acct_name = chosen
+        else:
+            raise IntakeError(t("conta do Gmail inválida"), code="invalid_account")
+
+        folder = sources / acct_name
+        folder.mkdir(parents=True, exist_ok=True)
+        for old_zip in list(folder.glob("*.zip")):
+            if old_zip.resolve() != src.resolve():
+                old_zip.unlink(missing_ok=True)
+        extra_mbox = takeout / f"{acct_name}.mbox"
+        if extra_mbox.is_file():
+            extra_mbox.unlink(missing_ok=True)
+        if unzipped:
+            dest = _move_private(src, extra_mbox)
+            return {"kind": kind, "account": acct_name, "path": dest.name}
+        safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
+        dest = _move_private(src, folder / safe)
+        return {"kind": kind, "account": acct_name, "path": f"{acct_name}/{dest.name}"}
+
+    raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
+
+
+def prune_extracted_zips() -> int:
+    """Delete internal Takeout `.zip` copies in `data/takeout/` and `sources/gmail-*/` once
+    their target `.mbox` has been extracted in full (never touches zips outside those folders)."""
+    if not _can_read_disk():
+        return 0
+    from . import extract as extract_mod
+
+    takeout = _takeout_dir()
+    mbox = _mbox_path()
+    sources = _sources_dir()
+    removed = 0
+
+    if takeout.is_dir() and mbox.is_file():
+        zips = sorted(takeout.glob("*.zip"))
+        if len(zips) == 1:
+            try:
+                with zipfile.ZipFile(zips[0]) as z:
+                    expected = extract_mod._one_mbox(z).file_size
+                if mbox.stat().st_size == expected:
+                    zips[0].unlink(missing_ok=True)
+                    removed += 1
+            except (OSError, zipfile.BadZipFile, SystemExit):
+                pass
+
+    if sources.is_dir():
+        for folder in sorted(p for p in sources.glob("gmail-*") if p.is_dir()):
+            target = takeout / f"{folder.name}.mbox"
+            zips = sorted(folder.glob("*.zip"))
+            if len(zips) == 1 and target.is_file():
+                try:
+                    with zipfile.ZipFile(zips[0]) as z:
+                        expected = extract_mod._one_mbox(z).file_size
+                    if target.stat().st_size == expected:
+                        zips[0].unlink(missing_ok=True)
+                        removed += 1
+                except (OSError, zipfile.BadZipFile, SystemExit):
+                    pass
+    return removed
+
+
+# ---------------------------------------------------------------- disk & DB state
+
+
+def _files_fingerprint(files: list[Path]) -> str:
+    if not files:
+        return ""
+    h = hashlib.sha256()
+    for p in sorted(files, key=lambda x: str(x)):
+        try:
+            st = p.stat()
+            h.update(f"{p.name}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+        except OSError:
+            continue
+    return h.hexdigest()[:24]
+
+
+def _inspect_source_disk(key: str) -> dict:
+    """Return `{"files": list[Path], "problem": str | None, "extra": dict}` for one source."""
+    if not _can_read_disk():
+        return {"files": [], "problem": None, "extra": {}}
+    sources = _sources_dir()
+    takeout = _takeout_dir()
+    mbox = _mbox_path()
+
+    if key == "gmail":
+        p_zips = sorted(takeout.glob("*.zip")) if takeout.is_dir() else []
+        extra_zips: list[Path] = []
+        multi_folder = False
+        if sources.is_dir():
+            for folder in sorted(p for p in sources.glob("gmail-*") if p.is_dir()):
+                fz = sorted(folder.glob("*.zip"))
+                if len(fz) > 1:
+                    multi_folder = True
+                extra_zips.extend(fz)
+        mboxes = []
+        if mbox.is_file():
+            mboxes.append(mbox)
+        if takeout.is_dir():
+            mboxes.extend(sorted(p for p in takeout.glob("*.mbox") if p != mbox))
+        all_files = [*p_zips, *extra_zips, *mboxes]
+        problem = None
+        if len(p_zips) > 1 or multi_folder:
+            problem = "multiple_zips"
+        elif any(not zipfile.is_zipfile(z) for z in [*p_zips, *extra_zips]):
+            problem = "corrupt_file"
+        needs_extract = bool(p_zips and not mbox.is_file())
+        if sources.is_dir():
+            for folder in sorted(p for p in sources.glob("gmail-*") if p.is_dir()):
+                if list(folder.glob("*.zip")) and not (takeout / f"{folder.name}.mbox").is_file():
+                    needs_extract = True
+        return {
+            "files": all_files,
+            "mboxes": mboxes,
+            "zips": [*p_zips, *extra_zips],
+            "needs_extract": needs_extract,
+            "problem": problem,
+            "extra": {"accounts": gmail_accounts()},
+        }
+
+    if key == "contacts":
+        folder = sources / "contacts"
+        files = sorted(folder.glob("*.vcf")) if folder.is_dir() else []
+        problem = None
+        for f in files:
+            try:
+                with open(f, "rb") as fp:
+                    head = fp.read(4096).lstrip(b"\xef\xbb\xbf \t\r\n")
+                if head[:11].upper() != b"BEGIN:VCARD":
+                    problem = "corrupt_file"
+            except OSError:
+                problem = "corrupt_file"
+        return {"files": files, "problem": problem, "extra": {}}
+
+    if key in ("linkedin", "facebook", "twitter"):
+        folder = sources / key
+        files = sorted(folder.glob("*.zip")) if folder.is_dir() else []
+        problem = "corrupt_file" if any(not zipfile.is_zipfile(f) for f in files) else None
+        return {"files": files, "problem": problem, "extra": {}}
+
+    if key == "telegram":
+        folder = sources / "telegram"
+        jsons = sorted(folder.rglob("result.json")) if folder.is_dir() else []
+        zips = sorted(folder.glob("*.zip")) if folder.is_dir() else []
+        files = [*jsons, *zips]
+        problem = None
+        if any(not zipfile.is_zipfile(z) for z in zips):
+            problem = "corrupt_file"
+        elif any(j.stat().st_size == 0 for j in jsons):
+            problem = "corrupt_file"
+        return {"files": files, "problem": problem, "extra": {}}
+
+    if key == "signal":
+        folder = sources / "signal"
+        zips = sorted(folder.glob("*.zip")) if folder.is_dir() else []
+        mains = [m for m in folder.rglob("main") if (m.parent / "metadata").is_file()] if folder.is_dir() else []
+        files = [*zips, *mains]
+        has_key = _signal_key_present()
+        problem = None
+        if any(not zipfile.is_zipfile(z) for z in zips):
+            problem = "corrupt_file"
+        elif files and not has_key:
+            problem = "missing_signal_key"
+        return {"files": files, "problem": problem, "extra": {"has_key": has_key}}
+
+    if key == "whatsapp":
+        folder = sources / "whatsapp"
+        chats = folder / "ChatStorage.sqlite"
+        contacts_db = folder / "ContactsV2.sqlite"
+        has_chats = chats.is_file()
+        has_contacts = contacts_db.is_file()
+        files = [p for p in (chats, contacts_db) if p.is_file()]
+        problem = "whatsapp_needs_chats" if (has_contacts and not has_chats) else None
+        return {
+            "files": files,
+            "problem": problem,
+            "extra": {"whatsapp_files": {"chats": has_chats, "contacts": has_contacts}},
+        }
+
+    if key == "icq":
+        folder = sources / "icq"
+        zips = sorted(folder.rglob("*.zip")) if folder.is_dir() else []
+        idxs = [
+            p for p in (sorted(folder.rglob("*.idx")) if folder.is_dir() else ())
+            if p.stem.isdigit() and p.with_suffix(".dat").is_file()
+        ]
+        files = [*zips, *idxs]
+        problem = "corrupt_file" if any(not zipfile.is_zipfile(z) for z in zips) else None
+        return {"files": files, "problem": problem, "extra": {}}
+
+    return {"files": [], "problem": None, "extra": {}}
+
+
+def mark_imported_fingerprints(con) -> None:
+    """Record disk fingerprints of currently imported sources in `meta` so same-second
+    replacements in tests and quick consecutive uploads register as `received`."""
+    if not _can_read_disk():
+        return
+    for item in CATALOG:
+        key = item["key"]
+        db_key = item["db_key"]
+        disk = _inspect_source_disk(key)
+        if not disk["files"]:
+            continue
+        stamp_key = "ingested_at" if key == "gmail" else f"imported_at:{db_key}"
+        if db.get_meta(con, stamp_key) is not None:
+            db.set_meta(con, f"intake_fp:{key}", _files_fingerprint(disk["files"]))
+    con.commit()
+
+
+def gmail_needs_extract() -> bool:
+    disk = _inspect_source_disk("gmail")
+    return bool(disk.get("needs_extract"))
+
+
+def gmail_needs_ingest(con) -> bool:
+    disk = _inspect_source_disk("gmail")
+    if disk.get("needs_extract"):
+        return True
+    mboxes = disk.get("mboxes") or []
+    if not mboxes:
+        return False
+    raw = db.get_meta(con, "ingested_at")
+    if raw is None:
+        return True
+    try:
+        ingested_ts = int(float(raw))
+    except (TypeError, ValueError):
+        return True
+    recorded_fp = db.get_meta(con, "intake_fp:gmail")
+    current_fp = _files_fingerprint(disk["files"])
+    if recorded_fp is not None:
+        return current_fp != recorded_fp
+    return any(int(p.stat().st_mtime) > ingested_ts for p in mboxes)
+
+
+PROBLEM_TEXT: dict[str, str] = {
+    "missing_signal_key": N_("Falta a chave de recuperação do backup do Signal."),
+    "whatsapp_needs_chats": N_("Falta o arquivo ChatStorage.sqlite (você enviou apenas ContactsV2.sqlite)."),
+    "corrupt_file": N_("Um arquivo desta fonte parece incompleto ou corrompido; envie novamente."),
+    "multiple_zips": N_("Há mais de um arquivo .zip na mesma pasta de conta do Gmail."),
+    "ingest_interrupted": N_("A leitura do e-mail parou no meio."),
+}
+
+
+def _has_any_database_content(con, have: set[str]) -> bool:
+    if "people" in have and con.execute("SELECT 1 FROM people WHERE is_me = 0 LIMIT 1").fetchone():
+        return True
+    for tbl in ("messages", "chat_messages", "cards", "social_events"):
+        if tbl in have and con.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone():
+            return True
+    return False
+
+
+def first_run(con) -> bool:
+    """True when the database has nobody, no files have been received, and setup was not dismissed."""
+    if str(db.DB).endswith("demo.db"):
+        return False
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "meta" in have and db.get_meta(con, "intake_dismissed") == "1":
+        return False
+    if _has_any_database_content(con, have):
+        return False
+    if _can_read_disk():
+        for item in CATALOG:
+            if _inspect_source_disk(item["key"])["files"]:
+                return False
+    return True
+
+
+def _owner_emails(con, have: set[str]) -> list[str]:
+    found: list[str] = []
+    for em in settings.get("me") or ():
+        norm = em.strip().lower()
+        if norm and norm not in found:
+            found.append(norm)
+    if "me" in have:
+        for (em,) in con.execute(f"SELECT email FROM me WHERE {identity.MINE} ORDER BY n_sent DESC, email ASC"):
+            norm = (em or "").strip().lower()
+            if norm and norm not in found:
+                found.append(norm)
+    return found
+
+
+def state(con, *, job_running: bool = False) -> dict:
+    """Complete onboarding snapshot derived solely from disk files and SQLite."""
+    from .web import data as web_data
+
+    have = web_data.tables(con)
+    db_sources = web_data.sources(con)["sources"]
+    by_db_key = {s["key"]: s for s in db_sources}
+
+    ingest_interrupted = (
+        "meta" in have
+        and db.get_meta(con, "ingest_state") == "running"
+        and not job_running
+    )
+
+    out_sources: list[dict] = []
+    any_received = False
+
+    for item in CATALOG:
+        key = item["key"]
+        db_key = item["db_key"]
+        disk = _inspect_source_disk(key)
+        files = disk["files"]
+        imported = by_db_key.get(db_key)
+        imported_ts = imported.get("imported_ts") if imported else None
+        if imported_ts is None and "meta" in have:
+            raw_ts = db.get_meta(con, "ingested_at" if key == "gmail" else f"imported_at:{db_key}")
+            if raw_ts is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    imported_ts = int(float(raw_ts))
+
+        problem = disk["problem"]
+        if key == "gmail" and ingest_interrupted and problem is None:
+            problem = "ingest_interrupted"
+
+        has_new = False
+        if files:
+            if key == "gmail":
+                has_new = gmail_needs_ingest(con)
+            elif imported_ts is None:
+                has_new = True
+            else:
+                recorded_fp = db.get_meta(con, f"intake_fp:{key}") if "meta" in have else None
+                if recorded_fp is not None:
+                    has_new = _files_fingerprint(files) != recorded_fp
+                else:
+                    has_new = any(int(p.stat().st_mtime) > imported_ts for p in files)
+
+        if problem is not None:
+            status = "problem"
+        elif has_new:
+            status = "received"
+            any_received = True
+        elif imported is not None or imported_ts is not None:
+            status = "imported"
+        else:
+            status = "none"
+
+        waiting_since = db.get_meta(con, f"intake_waiting:{key}") if "meta" in have else None
+        if status in ("received", "imported"):
+            waiting_since = None
+
+        total_bytes = 0
+        for p in files:
+            with contextlib.suppress(OSError):
+                total_bytes += p.stat().st_size
+
+        out_sources.append({
+            "key": key,
+            "db_key": db_key,
+            "group": item["group"],
+            "coming_soon": item["coming_soon"],
+            "can_wait": item["can_wait"],
+            "name": t(item["name"]) if key in ("contacts", "icq") else item["name"],
+            "brings": t(item["brings"]),
+            "wait": t(item["wait"]),
+            "url": item["url"],
+            "extra_urls": [{"label": lbl, "url": u} for lbl, u in item["extra_urls"]],
+            "expected_file": t(item["expected_file"]),
+            "steps": [t(step) for step in item["steps"]],
+            "note": t(item["note"]) if item["note"] else None,
+            "status": status,
+            "files_count": len(files),
+            "total_bytes": total_bytes,
+            "has_new_files": has_new,
+            "imported": imported,
+            "problem": problem,
+            "problem_text": t(PROBLEM_TEXT[problem]) if problem in PROBLEM_TEXT else None,
+            "waiting_since": waiting_since,
+            **disk["extra"],
+        })
+
+    from .web import updates_api
+
+    owners = _owner_emails(con, have)
+    gmail_entry = next((s for s in out_sources if s["key"] == "gmail"), None)
+    gmail_active = bool(
+        gmail_entry and (gmail_entry["status"] in ("received", "imported") or ingest_interrupted)
+    )
+    has_seed = bool(settings.get("me"))
+
+    free_b, total_b = disk_usage_bytes()
+    home_counts = web_data.home(con)
+    dismissed = bool("meta" in have and db.get_meta(con, "intake_dismissed") == "1")
+    is_first = (
+        not str(db.DB).endswith("demo.db")
+        and not dismissed
+        and not any_received
+        and not _has_any_database_content(con, have)
+        and not any(s["files_count"] > 0 for s in out_sources)
+    )
+
+    return {
+        "main_base": is_main_base(),
+        "first_run": is_first,
+        "dismissed": dismissed,
+        "ingest_interrupted": ingest_interrupted,
+        "owner_emails": owners,
+        "needs_owner_email": bool(gmail_active and not has_seed),
+        "pending_me": identity.pending_me(con),
+        "me_needs_identify": updates_api._me_needs_identify(con),
+        "disk": {"free_bytes": free_b, "total_bytes": total_b},
+        "summary": {
+            "people": home_counts["people"]["total"],
+            "ranked": home_counts["people"]["ranked"],
+            "orgs": home_counts["orgs"],
+            "lists": home_counts["lists"],
+            "sources_imported": len(db_sources),
+        },
+        "sources": out_sources,
+    }
+
+
+# ---------------------------------------------------------------- local AI info
+
+
+def system_ram_bytes() -> int | None:
+    """Total physical memory in bytes using stdlib only (`os.sysconf` or `ctypes`), else `None`."""
+    try:
+        if hasattr(os, "sysconf"):
+            names = os.sysconf_names
+            if "SC_PAGE_SIZE" in names and "SC_PHYS_PAGES" in names:
+                page = int(os.sysconf("SC_PAGE_SIZE"))
+                pages = int(os.sysconf("SC_PHYS_PAGES"))
+                if page > 0 and pages > 0:
+                    return page * pages
+        if os.name == "nt":
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)) and stat.ullTotalPhys > 0:
+                return int(stat.ullTotalPhys)
+    except Exception:
+        return None
+    return None
+
+
+def ai_status() -> dict:
+    """Read-only check of local Ollama availability, required models, and system RAM."""
+    from . import pipeline
+
+    models_map = pipeline.gpu_models()
+    try:
+        missing = pipeline.missing_models()
+        ollama_running = True
+    except SystemExit:
+        ollama_running = False
+        missing = list(models_map)
+
+    missing_set = set(missing)
+    ram = system_ram_bytes()
+    return {
+        "ollama_running": ollama_running,
+        "ollama_url": "https://ollama.com/download",
+        "ollama_tags_url": pipeline.OLLAMA_TAGS,
+        "models": [
+            {"name": model, "commands": cmds, "installed": ollama_running and model not in missing_set}
+            for model, cmds in models_map.items()
+        ],
+        "missing_models": missing,
+        "ready": ollama_running and not missing,
+        "ram_bytes": ram,
+        "ram_gb": round(ram / 2**30, 1) if ram else None,
+    }

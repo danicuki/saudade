@@ -6,6 +6,7 @@ model, no network (cli.main and the Ollama check are replaced)."""
 import argparse
 import io
 import json
+import os
 import sqlite3
 import sys
 import zipfile
@@ -330,8 +331,9 @@ def test_backup_copies_the_database_and_exports_the_owners_decisions(owner_db, c
     assert sorted(p.name for p in where.iterdir()) == [
         "contacts-2026-11-02.db", "contacts-2026-11-03.db",
         "contacts-decisoes-2026-11-02.json", "contacts-decisoes-2026-11-03.json"]
-    assert where.stat().st_mode & 0o777 == 0o700
-    assert all(p.stat().st_mode & 0o777 == 0o600 for p in where.iterdir())
+    if os.name != "nt":   # permission bits are a Unix notion
+        assert where.stat().st_mode & 0o777 == 0o700
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in where.iterdir())
 
     data = json.loads((where / "contacts-decisoes-2026-11-03.json").read_text())["tables"]
     assert data["link_decisions"]["rows"] == [[["email", "ana@exemplo.com"], ["phone", "+5511900000001"], 1]]
@@ -399,7 +401,7 @@ def test_extract_finds_the_takeout_zip_in_the_project_or_in_data_takeout(tmp_pat
     monkeypatch.setattr(extract, "TAKEOUT", takeout)
     with pytest.raises(SystemExit) as none:
         extract.find_zip()
-    assert "data/takeout" in none.value.code
+    assert str(Path("data") / "takeout") in none.value.code
     zipfile.ZipFile(takeout / "takeout-20261101T000000Z-001.zip", "w").close()
     assert extract.find_zip() == takeout / "takeout-20261101T000000Z-001.zip"
     zipfile.ZipFile(root / "gmail-takeout-1.zip", "w").close()

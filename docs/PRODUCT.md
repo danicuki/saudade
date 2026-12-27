@@ -45,11 +45,17 @@ send every message.
 5. **Fills in public details**, only when you turn it on per provider (Gravatar, GitHub, a
    personal website the person lists in their signature), logging every outbound request first.
 
+It comes in two forms. The **desktop app** (macOS and Windows) is for anyone: an installer, an
+icon, a window of its own, and the data in the user's own account; closing the window closes
+it ([INSTALL.md](INSTALL.md)). The **terminal** form (`contacts …`) is for a home server or a
+developer, and is the only one that receives data from the relay.
+
 ## First-version screens
 
 | Screen | Purpose |
 |---|---|
-| **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. |
+| **Welcome** | First-run onboarding and data-intake assistant (`#/welcome`, `#/sources/add`): privacy guarantee, language choice, step-by-step export guides with direct links for each platform, drag-and-drop upload with content-based file recognition, one-click map building with live progress, confirmation of your own email addresses, and an optional local-AI readiness guide. |
+| **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. On an empty database, invites you directly to bring in your data. |
 | **What's new** | People who appeared since your last visit (or in the last 7, 30, or 90 days) — distinguishing a first-ever conversation from a newly imported contact — and conversations that moved, closest first, with long-silence badges ("after 3 years") and active group chats folded on their own line. |
 | **People** | People only. Search and filters (circle, role, channel, working email, conversation text, in or not in one of your lists), sorted by closeness today or at peak, with page navigation and batch actions. |
 | **Messages** | Browse and read your conversations across personal email and every imported messenger (WhatsApp, Signal, Telegram, ICQ, LinkedIn, Facebook, Twitter/X), filtered by source (with per-source message facets), person (direct chats, shared groups, and email), text search with match navigation, date range, direction, and groups. |

@@ -100,10 +100,12 @@ class Browser:
              "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
              "--disable-background-networking", f"--window-size={width},{height}",
              # Never touch the system keychain: on macOS it can block on a permission prompt.
-             "--use-mock-keychain", "--password-store=basic", "about:blank"],
+             "--use-mock-keychain", "--password-store=basic",
+             # Extra flags for where the tests run (a CI container may need --no-sandbox).
+             *os.environ.get("SAUDADE_TEST_BROWSER_FLAGS", "").split(), "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(self.profile) / "DevToolsActivePort"
-        for _ in range(200):
+        for _ in range(600):   # a cold start on a busy machine can take many seconds
             if port_file.is_file() and port_file.read_text().strip():
                 break
             time.sleep(0.05)

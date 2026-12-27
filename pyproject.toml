@@ -12,10 +12,13 @@ dependencies = [
     "phonenumbers>=9.0.44",
     "protobuf>=7.36.2",
     "scikit-learn>=1.9.1",
+    # Windows has no time zone database of its own (dates of exports are read in their zone).
+    "tzdata>=2025.2; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 contacts = "contacts.cli:main"
+saudade = "contacts.desktop:main"
 
 [build-system]
 requires = ["uv_build>=0.11.13,<0.12"]
@@ -26,6 +29,9 @@ module-name = "contacts"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+# The desktop app (a window around the local web interface) and its installers; see docs/DESKTOP.md.
+# Not needed to run Saudade from a terminal: uv sync --group desktop
+desktop = ["pywebview>=6.2", "pyinstaller>=6.22"]
 # Only evaluate.evaluate_laya uses it (it brings torch and CUDA, ~5 GB); not installed by default:
 # HF_HUB_OFFLINE=1 uv run --group eval ...
 eval = ["laya==0.5.0"]

@@ -1,0 +1,671 @@
+"""Unit tests for `contacts.intake`, `extract`/`ingest` progress callbacks, and `spawn` multiprocessing.
+
+All fixtures are tiny synthetic files with clearly invented names and `.example` domains.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import multiprocessing as mp
+import os
+import sqlite3
+import struct
+import urllib.error
+import zipfile
+from collections import namedtuple
+from pathlib import Path
+
+import pytest
+
+from contacts import (
+    db,
+    extract,
+    identity,
+    ingest,
+    intake,
+    paths,
+    pipeline,
+    settings,
+    signal_backup as sb,
+    sources,
+    sources_facebook as fb,
+    sources_icq as icq,
+    sources_twitter as tw,
+)
+from contacts.proto import signal_backup_pb2 as pb
+
+
+# ---------------------------------------------------------------- synthetic builders
+
+
+def make_gmail_mbox(n: int = 2, owner: str = "dono@mail.example") -> bytes:
+    out = b""
+    for idx in range(n):
+        sender = f"Pessoa {idx} <pessoa{idx}@amigo.example>" if idx % 2 == 0 else f"Dono Inventado <{owner}>"
+        rcpt = owner if idx % 2 == 0 else f"pessoa{idx}@amigo.example"
+        label = "Inbox" if idx % 2 == 0 else "Sent"
+        out += (
+            f"From {1700000000000000100 + idx}@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+            f"X-GM-THRID: {1700000000000000900 + idx}\n"
+            f"X-Gmail-Labels: {label}\n"
+            f"Date: Mon, 05 Mar 2018 10:3{idx}:00 +0000\n"
+            f"Message-ID: <msg-{idx}@mail.example>\n"
+            f"From: {sender}\n"
+            f"To: {rcpt}\n"
+            f"Subject: conversa inventada {idx}\n\n"
+            f"Olá! Mensagem sintética número {idx}.\n\n"
+        ).encode()
+    return out
+
+
+def make_gmail_zip(path: Path, *, macos_junk: bool = False, n_messages: int = 2) -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        if macos_junk:
+            z.writestr("__MACOSX/Takeout/Mail/._All mail Including Spam and Trash.mbox", b"\x00\x05\x16\x07mac")
+            z.writestr("Takeout/Mail/._extra.mbox", b"appledouble")
+        z.writestr("Takeout/Mail/All mail Including Spam and Trash.mbox", make_gmail_mbox(n_messages))
+    return path
+
+
+def make_vcard(path: Path, name: str = "Clara Inventada", email: str = "clara@amigo.example") -> Path:
+    path.write_text(
+        "BEGIN:VCARD\r\n"
+        "VERSION:3.0\r\n"
+        f"FN:{name}\r\n"
+        "TEL;TYPE=CELL:+55 11 90000-1111\r\n"
+        f"EMAIL:{email}\r\n"
+        "END:VCARD\r\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def make_linkedin_zip(path: Path, slug: str = "clara-inventada") -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            "Connections.csv",
+            "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            f"Clara,Inventada,https://www.linkedin.com/in/{slug},clara@amigo.example,Oficina Exemplo,Engenheira,01 Mar 2020\n",
+        )
+    return path
+
+
+def make_facebook_zip(path: Path) -> Path:
+    profile = (
+        '<!DOCTYPE html><html><body><table>'
+        '<tr><th>Nome</th><td>Dono Inventado</td></tr>'
+        '</table></body></html>'
+    )
+    friends = (
+        '<!DOCTYPE html><html><body>'
+        '<section class="_a6-g"><h2 class="_a6-h _a6-i">Clara Inventada</h2>'
+        '<footer><div class="_a72d">mar 05, 2019 3:04:05 da tarde/noite</div></footer></section>'
+        '</body></html>'
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("personal_information/profile_information/profile_information.html", profile)
+        z.writestr("connections/friends/your_friends.html", friends)
+    return path
+
+
+def make_twitter_zip(path: Path) -> Path:
+    dms = [{"dmConversation": {"conversationId": "100-201", "messages": [
+        {"messageCreate": {"id": "1", "createdAt": "2020-01-01T10:00:00.000Z",
+                           "senderId": "201", "recipientId": "100", "text": "Oi!"}},
+        {"messageCreate": {"id": "2", "createdAt": "2020-01-01T10:05:00.000Z",
+                           "senderId": "100", "recipientId": "201", "text": "Tudo bem!"}},
+    ]}}]
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("data/account.js", 'window.YTD.account.part0 = [{"account": {"accountId": "100"}}]')
+        z.writestr("data/direct-messages.js", "window.YTD.direct_messages.part0 = " + json.dumps(dms))
+    return path
+
+
+def make_telegram_json(path: Path) -> Path:
+    payload = {
+        "personal_information": {"user_id": 1},
+        "contacts": {"list": []},
+        "chats": {"list": [{
+            "id": 22,
+            "name": "Clara Inventada",
+            "type": "personal_chat",
+            "messages": [
+                {"id": 1, "type": "message", "date_unixtime": "1700000100", "from_id": 22, "text": "Oi!"},
+                {"id": 2, "type": "message", "date_unixtime": "1700000200", "from_id": 1, "text": "Olá!"},
+            ],
+        }]},
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _delimited(message) -> bytes:
+    data = message.SerializeToString()
+    size, out = len(data), b""
+    while True:
+        out += bytes([(size & 0x7F) | (0x80 if size > 0x7F else 0)])
+        size >>= 7
+        if not size:
+            return out + data
+
+
+def make_signal_zip(path: Path, recovery: str = "a1b2c3d4" * 8, *, at_root: bool = False) -> tuple[Path, str]:
+    key = sb.backup_key(recovery)
+    backup_id = sb.backup_id_for(key, bytes(range(16)))
+    hmac_key, aes_key = sb.message_keys(key, backup_id)
+    stream = _delimited(pb.BackupInfo(version=1))
+    stream += _delimited(pb.Frame(recipient=pb.Recipient(id=1, self=pb.Self())))
+    stream += _delimited(pb.Frame(recipient=pb.Recipient(
+        id=2,
+        contact=pb.Contact(aci=b"\x01" * 16, e164=5511900001111, systemGivenName="Clara", systemFamilyName="Inventada"),
+    )))
+    stream += _delimited(pb.Frame(chat=pb.Chat(id=10, recipientId=2)))
+    item = pb.ChatItem(chatId=10, authorId=2, dateSent=1_700_000_000_000)
+    item.incoming.SetInParent()
+    item.standardMessage.text.body = "oi no signal"
+    stream += _delimited(pb.Frame(chatItem=item))
+    main_bytes = sb.encrypt_main(stream, hmac_key, aes_key, b"\x07" * 16)
+    meta_bytes = sb.encrypt_metadata(key, backup_id, b"\x09" * 12)
+    prefix = "" if at_root else "signal-backup-2026-01-01-00-00-00/"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(prefix + "main", main_bytes)
+        z.writestr(prefix + "metadata", meta_bytes)
+    return path, recovery
+
+
+def make_whatsapp_chats(path: Path) -> Path:
+    con = sqlite3.connect(path)
+    try:
+        con.executescript(
+            """
+            CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+            CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+            CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+            CREATE TABLE ZWAMESSAGE (
+                Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+                ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER, ZSTANZAID TEXT
+            );
+            INSERT INTO ZWAPROFILEPUSHNAME VALUES ('5511900001111@s.whatsapp.net', 'Clara');
+            INSERT INTO ZWACHATSESSION VALUES (1, '5511900001111@s.whatsapp.net', 'Clara Inventada');
+            INSERT INTO ZWAMESSAGE VALUES (1, 1, 700000000, 0, 0, 'Oi pelo WhatsApp', NULL, 'st1');
+            """
+        )
+        con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def make_whatsapp_contacts(path: Path) -> Path:
+    con = sqlite3.connect(path)
+    try:
+        con.executescript(
+            """
+            CREATE TABLE ZWAADDRESSBOOKCONTACT (ZWHATSAPPID TEXT, ZLID TEXT, ZFULLNAME TEXT, ZBUSINESSNAME TEXT);
+            INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('5511900001111@s.whatsapp.net', NULL, 'Clara Inventada', NULL);
+            """
+        )
+        con.commit()
+    finally:
+        con.close()
+    return path
+
+
+def _icq_str(raw: bytes) -> bytes:
+    return struct.pack("<H", len(raw) + 1) + raw + b"\0"
+
+
+def make_icq_zip(path: Path) -> Path:
+    # Minimal valid ICQ 2002a .idx + .dat pair with one message entry.
+    ansi = b"oi no icq"
+    msg_body = (
+        struct.pack("<ii", 0, 7)
+        + bytes([0xE0])
+        + icq._TAIL
+        + struct.pack("<HIHI", 545, 1, 1, 200002)
+        + _icq_str(ansi)
+        + struct.pack("<iiHI", 0, 1, 545, 1_020_000_100)
+        + bytes(27)
+    )
+    entry = struct.pack("<I", len(msg_body)) + msg_body
+    stream = entry + bytes(-len(entry) % 64)
+    page_head = struct.pack("<5ii", 201, 0, 0, 0, 0, -1) + bytes(205 - 24)
+    dat = struct.pack("<ii", 4, 8) + page_head + stream.ljust(64000, b"\0")
+    idx = (
+        struct.pack("<5i", 4, 20, 8, 20, 19)
+        + page_head
+        + struct.pack("<5i", -2, 2000, -1, -1, 8 + 205)
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("2002a/100001.idx", idx)
+        z.writestr("2002a/100001.dat", dat)
+    return path
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    yield tmp_path
+    settings.reset_cache()
+    db.invalidate_init_cache()
+
+
+# ---------------------------------------------------------------- recognition
+
+
+def test_recognize_every_source_and_never_trust_extension_alone(tmp_path):
+    # Gmail with Mac __MACOSX metadata entries, even under a non-zip temporary extension (.part)
+    gm = make_gmail_zip(tmp_path / "upload1.part", macos_junk=True, n_messages=3)
+    res = intake.recognize(gm, name="takeout-2026.zip")
+    assert res["ok"] and res["kind"] == "gmail" and res["detail"]["mbox_size"] > 0
+
+    # Contacts vCard even with .txt/.part extension; a non-vcard named .vcf is rejected
+    vcf = make_vcard(tmp_path / "upload2.part")
+    res = intake.recognize(vcf, name="contacts.vcf")
+    assert res["ok"] and res["kind"] == "contacts" and res["detail"]["cards"] == 1
+    fake_vcf = tmp_path / "not_really.vcf"
+    fake_vcf.write_text("0000 sem cartao aqui 0000", encoding="utf-8")
+    assert intake.recognize(fake_vcf)["kind"] is None
+
+    # LinkedIn
+    li = make_linkedin_zip(tmp_path / "li.part")
+    assert intake.recognize(li, name="Complete_LinkedInDataExport.zip")["kind"] == "linkedin"
+
+    # Facebook HTML vs Facebook JSON
+    fb_zip = make_facebook_zip(tmp_path / "fb.zip")
+    assert intake.recognize(fb_zip)["kind"] == "facebook"
+    fb_json = tmp_path / "fb_json.zip"
+    with zipfile.ZipFile(fb_json, "w") as z:
+        z.writestr("personal_information/profile_information/profile_information.json", '{"profile_v2": {}}')
+    res_fb_json = intake.recognize(fb_json)
+    assert not res_fb_json["ok"] and res_fb_json["reason"] == "facebook_json"
+
+    # Twitter/X
+    tw_zip = make_twitter_zip(tmp_path / "tw.zip")
+    assert intake.recognize(tw_zip)["kind"] == "twitter"
+
+    # Telegram standalone result.json and zipped result.json
+    tg_json = make_telegram_json(tmp_path / "result.json")
+    assert intake.recognize(tg_json)["kind"] == "telegram"
+    tg_zip = tmp_path / "tg.zip"
+    with zipfile.ZipFile(tg_zip, "w") as z:
+        z.writestr("Telegram Export/result.json", tg_json.read_text(encoding="utf-8"))
+    assert intake.recognize(tg_zip)["kind"] == "telegram"
+
+    # Signal backup zip
+    sig_zip, _ = make_signal_zip(tmp_path / "sig.zip")
+    assert intake.recognize(sig_zip)["kind"] == "signal"
+
+    # WhatsApp ChatStorage.sqlite and ContactsV2.sqlite (even when uploaded as .part)
+    wa_chats = make_whatsapp_chats(tmp_path / "wa1.part")
+    r_chats = intake.recognize(wa_chats, name="ChatStorage (1).sqlite")
+    assert r_chats["kind"] == "whatsapp" and r_chats["detail"]["role"] == "chats"
+    wa_contacts = make_whatsapp_contacts(tmp_path / "wa2.part")
+    r_contacts = intake.recognize(wa_contacts, name="ContactsV2.sqlite")
+    assert r_contacts["kind"] == "whatsapp" and r_contacts["detail"]["role"] == "contacts"
+
+    # Classic ICQ zip
+    icq_zip = make_icq_zip(tmp_path / "icq.zip")
+    r_icq = intake.recognize(icq_zip)
+    assert r_icq["kind"] == "icq" and r_icq["detail"]["databases"] == 1
+
+
+def test_recognize_rejections_and_reason_codes(tmp_path):
+    # Empty file
+    empty = tmp_path / "empty.zip"
+    empty.write_bytes(b"")
+    assert intake.recognize(empty)["reason"] == "empty"
+
+    # Non-zip file carrying .zip extension
+    not_zip = tmp_path / "fake.zip"
+    not_zip.write_text("<html>login page instead of zip</html>", encoding="utf-8")
+    res = intake.recognize(not_zip)
+    assert not res["ok"] and res["kind"] is None and res["reason"] == "not_a_zip"
+
+    # Truncated zip download
+    cut_zip = tmp_path / "partial.part"
+    cut_zip.write_bytes(b"PK\x03\x04incomplete-download")
+    assert intake.recognize(cut_zip, name="takeout.zip")["reason"] == "not_a_zip"
+
+    # Takeout without mail (e.g. only Drive or Contacts exported)
+    no_mail = tmp_path / "takeout-20260101T000000Z-001.zip"
+    with zipfile.ZipFile(no_mail, "w") as z:
+        z.writestr("Takeout/Drive/nota.txt", "sem email")
+        z.writestr("Takeout/archive_browser.html", "<html><body>Drive</body></html>")
+    assert intake.recognize(no_mail)["reason"] == "no_mail_in_takeout"
+
+    # Split multi-part Takeout where .mbox landed in another part
+    part2 = tmp_path / "takeout-20260101T000000Z-002.zip"
+    with zipfile.ZipFile(part2, "w") as z:
+        z.writestr("Takeout/Mail/User Settings/Labs.json", "{}")
+    assert intake.recognize(part2)["reason"] == "takeout_part"
+
+    # A Gmail mailbox already out of its zip (Safari unzips downloads) is taken as it is
+    raw_mbox = tmp_path / "All mail.mbox"
+    raw_mbox.write_bytes(make_gmail_mbox(1))
+    unzipped = intake.recognize(raw_mbox)
+    assert unzipped["ok"] and unzipped["kind"] == "gmail" and unzipped["detail"]["format"] == "mbox"
+
+    # Unknown plain file
+    other = tmp_path / "notes.txt"
+    other.write_text("apenas um texto comum", encoding="utf-8")
+    assert intake.recognize(other)["reason"] == "unknown"
+
+
+# ---------------------------------------------------------------- placement & hostile filenames
+
+
+def test_place_rules_replacement_versus_alongside_and_hostile_names(workspace, tmp_path):
+    staging = tmp_path / "incoming"
+    staging.mkdir()
+
+    # Contacts: replaces previous .vcf and ignores hostile traversal names
+    v1 = make_vcard(staging / "v1.part", name="Pessoa Um")
+    intake.place(v1, "contacts", name="../../etc/passwd.vcf")
+    placed_vcfs = list((workspace / "sources" / "contacts").glob("*.vcf"))
+    assert [p.name for p in placed_vcfs] == ["contacts.vcf"]
+    assert "Pessoa Um" in placed_vcfs[0].read_text(encoding="utf-8")
+
+    v2 = make_vcard(staging / "v2.part", name="Pessoa Dois")
+    intake.place(v2, "contacts", name="..\\..\\x.vcf")
+    placed_vcfs = list((workspace / "sources" / "contacts").glob("*.vcf"))
+    assert len(placed_vcfs) == 1 and "Pessoa Dois" in placed_vcfs[0].read_text(encoding="utf-8")
+
+    # LinkedIn: new zip replaces old zip, hostile path sanitized strictly inside sources/linkedin/
+    l1 = make_linkedin_zip(staging / "l1.part", slug="antigo")
+    intake.place(l1, "linkedin", name="../../antigo.zip")
+    assert [p.name for p in (workspace / "sources" / "linkedin").glob("*.zip")] == ["antigo.zip"]
+    assert not (workspace / "antigo.zip").exists()
+
+    l2 = make_linkedin_zip(staging / "l2.part", slug="novo")
+    intake.place(l2, "linkedin", name="../../../novo.zip")
+    assert [p.name for p in (workspace / "sources" / "linkedin").glob("*.zip")] == ["novo.zip"]
+
+    # WhatsApp: fixed canonical names ChatStorage.sqlite and ContactsV2.sqlite, replacing same role only
+    w_chat = make_whatsapp_chats(staging / "wc.part")
+    w_cont = make_whatsapp_contacts(staging / "wco.part")
+    intake.place(w_chat, "whatsapp", name="../../qualquer-nome.sqlite")
+    intake.place(w_cont, "whatsapp", name="../../outro.sqlite")
+    assert sorted(p.name for p in (workspace / "sources" / "whatsapp").iterdir()) == [
+        "ChatStorage.sqlite", "ContactsV2.sqlite"
+    ]
+
+    # Facebook, Twitter, Telegram, ICQ: older exports stay alongside newer ones
+    fb1 = make_facebook_zip(staging / "fb1.part")
+    fb2 = make_facebook_zip(staging / "fb2.part")
+    intake.place(fb1, "facebook", name="../../x.zip")
+    intake.place(fb2, "facebook", name="../../x.zip")
+    fb_files = sorted(p.name for p in (workspace / "sources" / "facebook").glob("*.zip"))
+    assert fb_files == ["x-2.zip", "x.zip"]
+
+    tw1 = make_twitter_zip(staging / "tw1.part")
+    tw2 = make_twitter_zip(staging / "tw2.part")
+    intake.place(tw1, "twitter", name="tw.zip")
+    intake.place(tw2, "twitter", name="tw.zip")
+    assert len(list((workspace / "sources" / "twitter").glob("*.zip"))) == 2
+
+    tg1 = make_telegram_json(staging / "tg1.json")
+    tg2 = make_telegram_json(staging / "tg2.json")
+    intake.place(tg1, "telegram", name="result.json")
+    intake.place(tg2, "telegram", name="result.json")
+    assert len(list((workspace / "sources" / "telegram").rglob("result.json"))) == 2
+
+    icq1 = make_icq_zip(staging / "i1.zip")
+    intake.place(icq1, "icq", name="../../icq.zip")
+    assert [p.name for p in (workspace / "sources" / "icq").glob("*.zip")] == ["icq.zip"]
+
+    # Signal: backup placed + key written 0600 to sources/signal/key.txt, never returned
+    sig1, rec_key = make_signal_zip(staging / "sig.zip", at_root=True)
+    res_sig = intake.place(sig1, "signal", name="signal.zip", key=rec_key)
+    assert res_sig["has_key"] is True and rec_key not in json.dumps(res_sig)
+    key_file = workspace / "sources" / "signal" / "key.txt"
+    assert key_file.is_file() and (os.name == "nt" or (key_file.stat().st_mode & 0o077) == 0)
+    assert len(list(sb.open_backup(workspace / "sources" / "signal", rec_key))) >= 4
+
+
+def test_place_gmail_accounts_reextraction_and_zip_pruning(workspace, tmp_path):
+    staging = tmp_path / "g"
+    staging.mkdir()
+
+    # 1st Gmail account goes to data/takeout/
+    g1 = make_gmail_zip(staging / "g1.zip", n_messages=2)
+    r1 = intake.place(g1, "gmail", name="takeout-conta1.zip")
+    assert r1["account"] == "primary"
+    assert list((workspace / "data" / "takeout").glob("*.zip"))
+
+    progress_seen: list[tuple[int, int]] = []
+    extract.extract(on_progress=lambda done, tot: progress_seen.append((done, tot)))
+    assert (workspace / "data" / "takeout" / "all-mail.mbox").is_file()
+    assert progress_seen and progress_seen[0][0] == 0 and progress_seen[-1][0] == progress_seen[-1][1] > 0
+
+    # Without `account` choice, a second Gmail zip asks whether to replace or add new
+    g_ambig = make_gmail_zip(staging / "ambig.zip", n_messages=2)
+    with pytest.raises(intake.IntakeError) as exc:
+        intake.place(g_ambig, "gmail", name="takeout.zip")
+    assert exc.value.code == "gmail_account_choice"
+
+    # Adding a second account puts it in sources/gmail-2/
+    r2 = intake.place(g_ambig, "gmail", name="takeout-conta2.zip", account="new")
+    assert r2["account"] == "gmail-2"
+    assert list((workspace / "sources" / "gmail-2").glob("*.zip"))
+
+    # Replacing primary removes stale all-mail.mbox so `extract()` extracts the updated zip
+    old_size = (workspace / "data" / "takeout" / "all-mail.mbox").stat().st_size
+    g1_newer = make_gmail_zip(staging / "g1_new.zip", n_messages=4)
+    intake.place(g1_newer, "gmail", name="takeout-nova.zip", account="primary")
+    assert not (workspace / "data" / "takeout" / "all-mail.mbox").exists()
+
+    extract.extract()
+    assert (workspace / "data" / "takeout" / "all-mail.mbox").stat().st_size > old_size
+    assert (workspace / "data" / "takeout" / "gmail-2.mbox").is_file()
+
+    # Pruning removes the internal zip copies once their .mbox files match
+    pruned = intake.prune_extracted_zips()
+    assert pruned == 2
+    assert not list((workspace / "data" / "takeout").glob("*.zip"))
+    assert not list((workspace / "sources" / "gmail-2").glob("*.zip"))
+
+
+def test_place_a_gmail_mailbox_already_unzipped(workspace, tmp_path):
+    """Safari unzips what it downloads: the user has the .mbox, not the zip. It goes straight
+    to where the mail index reads it, with nothing to extract, for the first account and for
+    another one."""
+    staging = tmp_path / "g"
+    staging.mkdir()
+    takeout = workspace / "data" / "takeout"
+
+    first = staging / "All mail Including Spam and Trash.mbox"
+    first.write_bytes(make_gmail_mbox(3))
+    placed = intake.place(first, "gmail", name=first.name)
+    assert placed["account"] == "primary" and not first.exists()
+    assert (takeout / "all-mail.mbox").read_bytes() == make_gmail_mbox(3)
+    assert not intake.gmail_needs_extract()
+    assert [a["id"] for a in intake.gmail_accounts()] == ["primary"]
+
+    # a zip sent later for the same account replaces the mailbox, and is extracted again
+    newer = make_gmail_zip(staging / "newer.zip", n_messages=5)
+    intake.place(newer, "gmail", name="takeout-newer.zip", account="primary")
+    assert not (takeout / "all-mail.mbox").exists() and intake.gmail_needs_extract()
+
+    # and an unzipped mailbox over a zip removes the zip: one source of truth per account
+    again = staging / "again.mbox"
+    again.write_bytes(make_gmail_mbox(2))
+    intake.place(again, "gmail", name="again.mbox", account="primary")
+    assert not list(takeout.glob("*.zip")) and (takeout / "all-mail.mbox").is_file()
+    assert not intake.gmail_needs_extract()
+
+    second = staging / "other.mbox"
+    second.write_bytes(make_gmail_mbox(1))
+    placed = intake.place(second, "gmail", name="other.mbox", account="new")
+    assert placed["account"] == "gmail-2" and (takeout / "gmail-2.mbox").is_file()
+    assert [a["id"] for a in intake.gmail_accounts()] == ["primary", "gmail-2"]
+    assert not intake.gmail_needs_extract()
+
+
+# ---------------------------------------------------------------- state & interrupted ingest
+
+
+def test_state_lifecycle_empty_received_imported_and_interrupted_ingest(workspace, tmp_path, monkeypatch):
+    from test_ingest import InlinePool
+
+    con = db.connect()
+    try:
+        # 1. Empty fresh base -> first_run True, all sources "none"
+        st0 = intake.state(con)
+        assert st0["first_run"] is True
+        assert all(s["status"] == "none" for s in st0["sources"])
+
+        # 2. After receiving Gmail + Contacts (and Signal without key -> "problem")
+        staging = tmp_path / "st"
+        staging.mkdir()
+        intake.place(make_gmail_zip(staging / "g.zip", n_messages=2), "gmail", name="takeout.zip")
+        intake.place(make_vcard(staging / "c.vcf"), "contacts", name="contacts.vcf")
+        sig_zip, sig_key = make_signal_zip(staging / "s.zip")
+        intake.place(sig_zip, "signal", name="signal.zip")
+
+        st1 = intake.state(con)
+        assert st1["first_run"] is False
+        assert st1["needs_owner_email"] is True
+        by_key = {s["key"]: s for s in st1["sources"]}
+        assert by_key["gmail"]["status"] == "received"
+        assert by_key["contacts"]["status"] == "received"
+        assert by_key["signal"]["status"] == "problem" and by_key["signal"]["problem"] == "missing_signal_key"
+
+        intake.save_signal_key(sig_key)
+        assert {s["key"]: s for s in intake.state(con)["sources"]}["signal"]["status"] == "received"
+
+        # 3. Import & build -> statuses become "imported"
+        settings.save({"me": ["dono@mail.example"]})
+        extract.extract()
+        intake.prune_extracted_zips()
+        monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+        ingest_prog: list[tuple[int, int, int]] = []
+        ingest.ingest(workers=1, on_progress=lambda d_b, t_b, n_m: ingest_prog.append((d_b, t_b, n_m)))
+        assert ingest_prog and ingest_prog[-1][2] == 2
+        identity.identify()
+        sources.import_all()
+        from contacts.people import build_people
+
+        build_people()
+        intake.mark_imported_fingerprints(con)
+
+        st2 = intake.state(con)
+        assert st2["needs_owner_email"] is False
+        assert st2["summary"]["people"] >= 1
+        by_key2 = {s["key"]: s for s in st2["sources"]}
+        assert by_key2["gmail"]["status"] == "imported" and by_key2["gmail"]["imported"]["messages"] == 2
+        assert by_key2["contacts"]["status"] == "imported"
+        assert by_key2["signal"]["status"] == "imported"
+
+        # 4. Interrupted re-ingest leaves previous mailbox whole and surfaces ingest_interrupted
+        (workspace / "data" / "takeout" / "all-mail.mbox").write_bytes(make_gmail_mbox(6))
+        monkeypatch.setattr(ingest, "TASK_BYTES", 1)
+        monkeypatch.setattr(InlinePool, "stop_after", 2)
+        with pytest.raises(KeyboardInterrupt):
+            ingest.ingest(workers=1)
+
+        st_int = intake.state(con, job_running=False)
+        assert st_int["ingest_interrupted"] is True
+        assert {s["key"]: s for s in st_int["sources"]}["gmail"]["status"] == "problem"
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2  # previous mailbox whole
+
+        # Resuming finishes cleanly
+        monkeypatch.setattr(InlinePool, "stop_after", None)
+        ingest.ingest(workers=1)
+        identity.identify()
+        intake.mark_imported_fingerprints(con)
+        st_resumed = intake.state(con)
+        assert st_resumed["ingest_interrupted"] is False
+        assert {s["key"]: s for s in st_resumed["sources"]}["gmail"]["status"] == "imported"
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 6
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------- spawn multiprocessing & helpers
+
+
+def test_ingest_works_with_spawn_start_method(workspace):
+    """Windows and macOS use `spawn` rather than `fork`: worker processes must not rely on inherited globals."""
+    mbox_path = workspace / "data" / "takeout" / "all-mail.mbox"
+    mbox_path.parent.mkdir(parents=True, exist_ok=True)
+    mbox_path.write_bytes(make_gmail_mbox(5))
+
+    ctx = mp.get_context("spawn")
+    progress_events: list[tuple[int, int, int]] = []
+    ingest.ingest(workers=2, mp_context=ctx, on_progress=lambda d_b, t_b, n_m: progress_events.append((d_b, t_b, n_m)))
+
+    con = db.connect()
+    try:
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 5
+        assert db.get_meta(con, "ingest_state") == "done"
+        assert progress_events[-1][2] == 5
+    finally:
+        con.close()
+
+
+def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    monkeypatch.setattr(intake.shutil, "disk_usage", lambda _p: Usage(100 * 2**30, 98 * 2**30, 2 * 2**30))
+
+    # A 1 GB Gmail zip needs ~2.5 GB -> refused early with numbers
+    with pytest.raises(intake.IntakeError) as exc:
+        intake.check_disk_space(1 * 2**30, kind_hint="gmail", name="takeout.zip")
+    assert exc.value.code == "disk_full"
+    assert exc.value.extra["free_bytes"] == 2 * 2**30
+    assert exc.value.extra["needed_bytes"] > 2 * 2**30
+
+    # Simulated Ollama offline: no SystemExit escapes
+    def fake_offline(*_a, **_kw):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_offline)
+    ai_off = intake.ai_status()
+    assert ai_off["ollama_running"] is False and ai_off["ready"] is False and ai_off["missing_models"]
+    assert ai_off["ram_bytes"] is None or ai_off["ram_bytes"] > 0
+
+    # Simulated Ollama online with one model installed
+    first_model = next(iter(pipeline.gpu_models()))
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(
+        pipeline.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: FakeResp(json.dumps({"models": [{"name": first_model}]}).encode()),
+    )
+    ai_on = intake.ai_status()
+    assert ai_on["ollama_running"] is True
+    assert any(m["name"] == first_model and m["installed"] is True for m in ai_on["models"])

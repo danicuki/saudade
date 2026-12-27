@@ -452,6 +452,51 @@ export function toast(message, kind = "", action = null) {
   toastTimer = setTimeout(() => { el.className = ""; }, action ? 9000 : 2600);
 }
 
+// How the pages are being shown: null in a browser, {mode} inside the desktop app (from /api/meta).
+let desktop = null;
+
+export function setDesktop(state) {
+  desktop = state && typeof state === "object" ? state : null;
+}
+
+export const inDesktop = () => Boolean(desktop);
+
+/** Save a text file the page built (a list as CSV). In a browser it is a download; in the
+ *  desktop app's window, which has no downloads of its own, the local server writes it to
+ *  the Downloads folder. */
+export async function saveFile(name, text, type = "text/csv;charset=utf-8") {
+  if (desktop) {
+    try {
+      const r = await api.post("/api/desktop/save", { name, text });
+      toast(t("Salvo na pasta {folder}: {name}", { folder: r.folder, name: r.name }));
+      return;
+    } catch {
+      // too large for one request, or the folder refused: the plain download below may still work
+    }
+  }
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+/** In the desktop app's window a link to another site, to a mail address or to a messenger
+ *  must open in the user's own programs, not replace the app; a page of the app asked for in
+ *  a new tab opens in the same window, the only one there is. */
+export function openOutside(href) {
+  let url;
+  try {
+    url = new URL(href, location.href);
+  } catch {
+    return false;
+  }
+  if (url.origin === location.origin) return false;
+  api.post("/api/desktop/open", { url: url.href }).catch((err) => toast(err.message, "bad"));
+  return true;
+}
+
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);

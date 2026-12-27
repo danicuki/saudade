@@ -81,7 +81,8 @@ def test_save_keeps_the_rest_of_the_file_and_is_private():
     assert data["me"] == ["eu@exemplo.example"] and data["outra_coisa"] == 1
     assert data["online"] == {"github": True, "github_token": "t", "dns": True}
     assert data["exclude_past_romance"] is False and data["org_name_words"] == ["cooperativa"]
-    assert stat.S_IMODE(os.stat(paths.CONFIG).st_mode) == 0o600
+    if os.name != "nt":   # permission bits are a Unix notion
+        assert stat.S_IMODE(os.stat(paths.CONFIG).st_mode) == 0o600
     assert not [p for p in paths.CONFIG.parent.iterdir() if p.name.endswith(".tmp")]
     assert settings.get("exclude_past_romance") is False and settings.get("online.github") is True
 

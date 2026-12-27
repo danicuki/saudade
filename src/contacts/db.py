@@ -315,6 +315,20 @@ def _owner_only(*folders) -> None:
             pass
 
 
+def read_only(path) -> sqlite3.Connection:
+    """Open another program's database (a messenger's, an export's) without ever writing to
+    it. The address is built so that any name works: a folder with a space, an accent, `#`
+    or `%` in it (a person's name in a Windows profile), on every system."""
+    file = Path(path).resolve()
+    try:
+        address = file.as_uri()
+    except ValueError:
+        address = f"file:{file}"
+    if address.startswith("file://") and not address.startswith("file:///"):   # a network share
+        address = f"file:{file}"
+    return sqlite3.connect(address + "?mode=ro", uri=True)
+
+
 def connect(web: bool = False) -> sqlite3.Connection:
     db_path = Path(DB)
     DATA.mkdir(parents=True, exist_ok=True)

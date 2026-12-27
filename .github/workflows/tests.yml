@@ -1,0 +1,40 @@
+# The test suite on the three systems Saudade runs on. Tests use invented data only.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: "1"
+      # The browser tests drive a headless Chrome against a local test server only; the CI
+      # container does not let Chrome build its own sandbox.
+      SAUDADE_TEST_BROWSER_FLAGS: ${{ matrix.os == 'ubuntu-latest' && '--no-sandbox' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Tests
+        run: uv run --no-sync pytest -q -p no:cacheprovider --continue-on-collection-errors tests/

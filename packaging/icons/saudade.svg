@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The app icon: the mark of the web interface on a paper tile, inside the margins a macOS icon keeps. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#faf6ef"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="none" stroke="#d9cfbf" stroke-width="6"/>
+  <g transform="translate(176 176) scale(21)">
+    <path d="M26.9 10.6A12.2 12.2 0 1 1 21.4 5.1" fill="none" stroke="#35727c" stroke-width="1.9" stroke-linecap="round" opacity=".72"/>
+    <circle cx="15.5" cy="16.5" r="7.4" fill="none" stroke="#bf7813" stroke-width="1.9" opacity=".78"/>
+    <circle cx="15.5" cy="16.5" r="3.4" fill="#c44725"/>
+    <circle cx="24.6" cy="7.4" r="2.3" fill="#35727c"/>
+  </g>
+</svg>

@@ -2,6 +2,7 @@
 Synthetic files only, in a temporary folder."""
 
 import json
+import os
 import sqlite3
 import zipfile
 
@@ -158,6 +159,7 @@ def test_several_vcf_files_are_merged_with_a_warning(root, capsys):
     con.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="permission bits are a Unix notion; Windows keeps a profile private by its own rules")
 def test_private_folders_and_files_are_owner_only(root, tmp_path):
     """Another login on the machine must not read the data: folders 0700, new files 0600."""
     import os

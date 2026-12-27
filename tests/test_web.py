@@ -1191,11 +1191,13 @@ def test_the_key_survives_a_restart(tmp_path):
 
     path = tmp_path / "web.key"
     first = server.stored_key(path)
-    assert len(first) >= 40 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert len(first) >= 40
     assert server.stored_key(path) == first                  # the next start: the same key
-    os.chmod(path, 0o644)
-    second = server.stored_key(path)                         # readable by others: replaced
-    assert second != first and stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":   # permission bits: Windows keeps the user's profile private by its own rules
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        os.chmod(path, 0o644)
+        second = server.stored_key(path)                     # readable by others: replaced
+        assert second != first and stat.S_IMODE(path.stat().st_mode) == 0o600
     # One key per database: a key shown while serving a demo copy never opens the real base.
     real, demo = server.key_file(tmp_path / "contacts.db"), server.key_file(tmp_path / "demo.db")
     assert real.name == "contacts.db.web.key" and real != demo
@@ -2288,3 +2290,234 @@ def test_sources_steps_status_reports_outdated_stories_without_calling_model(bas
     finally:
         con.close()
     assert any(s["key"] == "historias" for s in steps_en)
+
+
+# ---------------------------------------------------------------- first-run intake API
+
+
+def test_intake_demo_refuses_uploads_and_meta_reports_not_first_run(base):
+    import http.client
+    from urllib.parse import urlsplit
+
+    meta = get(base, "/api/meta")
+    assert meta["setup"] == {"first_run": False}
+
+    # Demo base refuses PUT /api/intake/upload with a clear message
+    u = urlsplit(base)
+    port = u.port
+    conn = http.client.HTTPConnection(u.hostname, port, timeout=10)
+    try:
+        body = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Teste Demo\r\nEND:VCARD\r\n"
+        conn.request(
+            "PUT",
+            "/api/intake/upload?name=contacts.vcf",
+            body=body,
+            headers={
+                "Host": f"127.0.0.1:{port}",
+                "Origin": base,
+                "Cookie": f"contatos_{port}={KEYS[base]}",
+                "Content-Length": str(len(body)),
+            },
+        )
+        resp = conn.getresponse()
+        payload = json.loads(resp.read())
+        assert resp.status == 400 and payload["code"] == "not_main_base"
+    finally:
+        conn.close()
+
+
+def test_intake_chunked_upload_over_1mb_security_and_end_to_end_build(tmp_path, monkeypatch):
+    import http.client
+    import io
+    import zipfile
+    from urllib.parse import urlsplit
+
+    from contacts import (
+        db,
+        ingest,
+        paths,
+        pipeline,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from test_ingest import InlinePool
+    from test_intake import make_gmail_mbox, make_vcard
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+
+    # Orphan .part left by a previous crashed run must be cleaned up on server startup.
+    intake_staging = data_dir / "intake"
+    intake_staging.mkdir(parents=True)
+    orphan = intake_staging / "orphan123.part"
+    orphan.write_bytes(b"stale partial upload")
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv, url = start_server()
+    try:
+        assert not orphan.exists()
+        u = urlsplit(url)
+        port = u.port
+        cookie = f"contatos_{port}={KEYS[url]}"
+
+        # Fresh main base reports first_run = True
+        assert get(url, "/api/meta")["setup"] == {"first_run": True}
+        assert get(url, "/api/intake")["first_run"] is True
+
+        # Security gates on PUT /api/intake/upload: wrong key, Host, and Origin are refused
+        def raw_put(path, chunks, *, headers=None, declared_len=None, half_close=False):
+            import socket
+
+            total = sum(len(c) for c in chunks) if declared_len is None else declared_len
+            conn = http.client.HTTPConnection(u.hostname, port, timeout=15)
+            try:
+                conn.putrequest("PUT", path, skip_host=True)
+                hdrs = {
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": url,
+                    "Cookie": cookie,
+                    "Content-Length": str(total),
+                    **(headers or {}),
+                }
+                for hk, hv in hdrs.items():
+                    if hv is not None:
+                        conn.putheader(hk, hv)
+                conn.endheaders()
+                for chunk in chunks:
+                    conn.send(chunk)
+                if half_close and conn.sock is not None:
+                    conn.sock.shutdown(socket.SHUT_WR)
+                resp = conn.getresponse()
+                raw = resp.read()
+                return resp.status, json.loads(raw or b"{}")
+            finally:
+                conn.close()
+
+        assert raw_put("/api/intake/upload?name=a.vcf", [b"x"], headers={"Cookie": None})[0] == 401
+        assert raw_put("/api/intake/upload?name=a.vcf", [b"x"], headers={"Host": f"evil.example:{port}"})[0] == 403
+        assert raw_put("/api/intake/upload?name=a.vcf", [b"x"], headers={"Origin": "http://evil.example"})[0] == 403
+
+        # Mismatched Content-Length (fewer bytes than declared / dropped upload) deletes the .part file
+        st_short, err_short = raw_put(
+            "/api/intake/upload?name=cut.zip", [b"PK\x03\x04half"], declared_len=50_000, half_close=True
+        )
+        assert st_short == 400 and err_short["code"] == "size_mismatch"
+        assert list(intake_staging.glob("*.part")) == []
+
+        # Sending more bytes than Content-Length also refuses and deletes the .part file
+        st_long, err_long = raw_put(
+            "/api/intake/upload?name=extra.zip", [b"PK\x03\x04too-many-bytes"], declared_len=4, half_close=True
+        )
+        assert st_long == 400 and err_long["code"] == "size_mismatch"
+        assert list(intake_staging.glob("*.part")) == []
+
+        # Build a > 1.2 MB synthetic Takeout zip (exceeding the 1 MB JSON POST limit) and stream it in chunks
+        big_zip_buf = io.BytesIO()
+        # Use ZIP_STORED so the zip archive itself is well above 1 MB on the wire.
+        base_msgs = make_gmail_mbox(4, owner="dono@mail.example")
+        pad_msg = (
+            b"From 1700000000000000999@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+            b"X-GM-THRID: 1700000000000000999\n"
+            b"X-Gmail-Labels: Inbox\n"
+            b"Date: Tue, 06 Mar 2018 11:00:00 +0000\n"
+            b"Message-ID: <big-pad@mail.example>\n"
+            b"From: Clara Inventada <clara@amigo.example>\n"
+            b"To: dono@mail.example\n"
+            b"Subject: arquivo grande\n\n"
+            + (b"Linha inventada para testar envio maior que um megabyte.\n" * 24_000)
+            + b"\n"
+        )
+        with zipfile.ZipFile(big_zip_buf, "w", compression=zipfile.ZIP_STORED) as z:
+            z.writestr("Takeout/Mail/All mail.mbox", base_msgs + pad_msg)
+        big_bytes = big_zip_buf.getvalue()
+        assert len(big_bytes) > 1_200_000
+
+        piece = 256 * 1024
+        pieces = [big_bytes[i : i + piece] for i in range(0, len(big_bytes), piece)]
+        st_up, up_gmail = raw_put("/api/intake/upload?name=takeout-2026.zip&hint=gmail", pieces)
+        assert st_up == 200 and up_gmail["ok"] is True and up_gmail["kind"] == "gmail"
+        assert up_gmail["size"] == len(big_bytes)
+        assert list(intake_staging.glob("*.part")) == []
+
+        # Accept the Gmail upload -> placed in data/takeout/
+        st_acc, _, acc_gmail = call(url, "/api/intake/accept", {"id": up_gmail["id"], "kind": "gmail"})
+        assert st_acc == 200 and acc_gmail["ok"] is True
+        assert list(takeout_dir.glob("*.zip"))
+
+        # Upload & accept a synthetic .vcf address book too
+        vcf_path = make_vcard(tmp_path / "c.vcf", name="Clara Inventada", email="clara@amigo.example")
+        vcf_bytes = vcf_path.read_bytes()
+        st_vcf, up_vcf = raw_put("/api/intake/upload?name=contacts.vcf", [vcf_bytes])
+        assert st_vcf == 200 and up_vcf["kind"] == "contacts"
+        assert call(url, "/api/intake/accept", {"id": up_vcf["id"], "kind": "contacts"})[0] == 200
+
+        # Without owner email seed, build asks for the owner's email address first
+        st_no_me, _, err_no_me = call(url, "/api/intake/build", {})
+        assert st_no_me == 400 and err_no_me["code"] == "needs_owner_email"
+
+        # End-to-end build with owner email -> extracts, prunes internal zip copy, indexes, identifies, imports, builds people
+        st_build, _, started = call(url, "/api/intake/build", {"email": "dono@mail.example"})
+        assert st_build == 200 and started["job"]
+        assert started["steps"][:3] == ["extrair", "indexar", "identificar"]
+        finished = wait(url, started["job"])
+        assert finished["status"] == "done", finished
+
+        # Internal Takeout zip copy was pruned after extraction while all-mail.mbox remains
+        assert mbox_file.is_file() and list(takeout_dir.glob("*.zip")) == []
+
+        # People exist in the database and appear in /api/people and /api/intake summary
+        final_intake = get(url, "/api/intake")
+        assert final_intake["summary"]["people"] >= 2
+        assert get(url, "/api/people")["total"] == final_intake["summary"]["people"]
+
+        # Simulated local AI info endpoint (intercept only Ollama's tags URL, not our test HTTP server)
+        class FakeOllama(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        real_urlopen = pipeline.urllib.request.urlopen
+
+        def fake_urlopen(req, *a, **kw):
+            target = req if isinstance(req, str) else req.full_url
+            if target == pipeline.OLLAMA_TAGS:
+                return FakeOllama(b'{"models": []}')
+            return real_urlopen(req, *a, **kw)
+
+        monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_urlopen)
+        ai = get(url, "/api/intake/ai")
+        assert ai["ollama_running"] is True and ai["ready"] is False and len(ai["missing_models"]) >= 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()

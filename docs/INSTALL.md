@@ -1,0 +1,161 @@
+# Installing Saudade
+
+Saudade is an app you install on your own computer. It opens in a window of its own, keeps
+everything on that computer, and never needs a terminal.
+
+- [macOS](#macos)
+- [Windows](#windows)
+- [The first time you open it](#the-first-time-you-open-it)
+- [Where your data is kept](#where-your-data-is-kept)
+- [Updating and removing](#updating-and-removing)
+- [Local AI (optional)](#local-ai-optional)
+- [If something goes wrong](#if-something-goes-wrong)
+- [Linux, and running from the source code](#linux-and-running-from-the-source-code)
+
+Download the installer for your computer from the project's **Releases** page:
+
+| Your computer | File |
+|---|---|
+| Mac with Apple silicon (M1 or later; most Macs since late 2020) | `Saudade-<version>-macos-arm64.dmg` |
+| Mac with an Intel processor | `Saudade-<version>-macos-x64.dmg` |
+| Windows 10 or 11 | `Saudade-<version>-windows-x64-setup.exe` |
+
+Not sure which Mac you have? Apple menu → **About This Mac**: "Chip: Apple M…" is Apple
+silicon; "Processor: Intel…" is Intel.
+
+> **These installers are a preview and are not signed with a paid developer certificate yet.**
+> Because of that, macOS and Windows each ask once before opening the app. The steps below say
+> exactly what to click. Nothing is wrong with your download; the systems show the same notice
+> for any program whose author has not bought a certificate.
+
+## macOS
+
+1. Open the `.dmg` file you downloaded. A small window shows **Saudade** beside the
+   **Applications** folder.
+2. Drag **Saudade** onto **Applications**. Close the window and eject the "Saudade" disk in
+   the Finder sidebar.
+3. Open **Applications** and double-click **Saudade**. macOS says *"Saudade" Not Opened* (it
+   cannot verify the app). Click **Done**.
+4. Open **System Settings → Privacy & Security** and scroll down to the **Security** section.
+   Beside *"Saudade" was blocked to protect your Mac*, click **Open Anyway**, then
+   **Open Anyway** again, and confirm with your password or Touch ID.
+5. Saudade opens. From now on it opens like any other app, from Applications, Launchpad or
+   Spotlight.
+
+On older versions of macOS (before 15), step 3 and 4 are shorter: right-click **Saudade** in
+Applications, choose **Open**, and click **Open** in the notice.
+
+If you are at ease with the Terminal, this one line does the same as steps 3 and 4:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Saudade.app
+```
+
+Saudade needs macOS 12 or later.
+
+## Windows
+
+1. Double-click `Saudade-<version>-windows-x64-setup.exe`.
+2. If a blue window says **Windows protected your PC**, click **More info** and then
+   **Run anyway**.
+3. Follow the setup: it installs for your user only and does not ask for an administrator
+   password. You can tick **Create a desktop shortcut**.
+4. Saudade opens at the end of the setup. Later, find it in the **Start** menu.
+
+Saudade's window uses a Microsoft component, **Edge WebView2**, that Windows 11 already has.
+On a Windows 10 computer without it, the setup installs it from Microsoft: that is the one
+moment the setup uses the internet.
+
+## The first time you open it
+
+Saudade opens in your computer's language when it is English or Portuguese (English
+otherwise; the switch is at the bottom of the side bar), and takes the country for phone
+numbers without a country code from the computer's region. Both can be changed in
+**Preferences**. It starts empty and walks you through bringing your own archives in:
+
+1. **Ask each service for a copy of your data.** The app shows, for each one (Gmail, your
+   address book, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and which
+   options to pick. Some services send the file in minutes, others take a day or two.
+2. **Drag each file into the app** when it arrives. There is no need to unzip anything:
+   Saudade reads the file as it comes and tells you what it recognized. (Safari unzips what it
+   downloads; if you find a folder where you expected a `.zip`, the guide says what to drag.)
+3. **Build your map.** One button reads everything, finds the people and works out who you
+   were close to. A large mailbox takes from twenty minutes to more than an hour; keep the
+   window open (you can minimize it).
+
+You can start with whatever you already have and add the rest later, from the **Sources**
+screen.
+
+Closing the window closes Saudade. If it is in the middle of a long job, it asks before
+closing. While a job runs, Saudade keeps the computer from going to sleep on its own; on a
+laptop, leave the lid open and the charger connected until it finishes.
+
+## Where your data is kept
+
+Everything Saudade knows lives in one folder of your user account. The app listens on
+`127.0.0.1` only (this computer), and sends nothing anywhere unless you turn an online lookup
+on in **Preferences**.
+
+| System | The folder |
+|---|---|
+| macOS | `~/Library/Application Support/Saudade` |
+| Windows | `%LOCALAPPDATA%\Saudade` (usually `C:\Users\<you>\AppData\Local\Saudade`) |
+| Linux | `~/.local/share/saudade` |
+
+Inside it: `data/` (the database, your decisions, daily safety copies), `sources/` (the export
+files you dragged in) and `logs/` (a small log of the app).
+
+- **Safety copy:** quit Saudade and copy the whole folder somewhere safe.
+- **Another disk:** a mailbox of many years needs tens of gigabytes. To keep the folder on
+  another disk, set the environment variable `SAUDADE_HOME` to the folder you want before
+  starting the app.
+- **Start over:** quit Saudade and delete the folder.
+
+## Updating and removing
+
+- **Update:** download the newer installer and install it over the old one. Your data folder
+  is not touched.
+- **Remove on macOS:** drag **Saudade** from Applications to the Trash.
+- **Remove on Windows:** **Settings → Apps → Installed apps → Saudade → Uninstall**.
+
+Removing the app never deletes your data. To delete that too, remove the folder above.
+
+## Local AI (optional)
+
+Finding people, closeness, the map, circles, Rewind, messages and review all work without any
+AI. Some extras (the written story of each relationship, roles, topics, **Ask**) use language
+models that run on your own computer through [Ollama](https://ollama.com/download).
+
+Be aware that the models Saudade uses today are large: they need a computer with a lot of
+memory (tens of gigabytes), such as a recent Mac with 32 GB or more, or a PC with a strong
+graphics card. On an ordinary laptop, leave this part off; everything else works. The
+welcome guide tells you what your computer has and which models are missing.
+
+## If something goes wrong
+
+- **The app does not open, or the window stays blank.** Look at the log, `logs/saudade.log`
+  inside the folder above. It holds counts and error names only, never names of people or
+  message text, so it is safe to attach to a bug report.
+- **macOS says the app "is damaged and can't be opened".** That is the same protection as in
+  step 3 above, worded differently. Use the Terminal line in the macOS section.
+- **Windows: nothing happens after the setup.** Open the Start menu and type "Saudade". If the
+  window never appears, install
+  [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) and try
+  again.
+- **You use the command line.** The same `contacts` commands of the README are in the app as
+  `saudade-cli`: `/Applications/Saudade.app/Contents/MacOS/saudade-cli` on macOS,
+  `%LOCALAPPDATA%\Programs\Saudade\saudade-cli.exe` on Windows. They work on the app's folder.
+
+## Linux, and running from the source code
+
+There is no Linux installer yet. From a checkout of the repository:
+
+```bash
+uv sync --group desktop
+uv run saudade              # a window, if the system has WebKitGTK or Qt; otherwise your browser
+uv run saudade --browser    # always in your browser
+```
+
+`uv run saudade` keeps its data in the folder of the table above, apart from a developer's
+`data/` in the checkout. The README describes the terminal way (`uv run contacts …`), which
+still works on every system.

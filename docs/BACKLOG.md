@@ -109,6 +109,21 @@ wave 3.
   addresses with a strong candidate.
 - Remove one imported address from a list (a typo in the file), without re-importing the list.
 
+### Data intake & onboarding stream (`intake.py`, `web/intake_api.py`, `views/welcome.js`)
+
+- Import per-conversation WhatsApp chat exports (`.txt` / `.zip` exported one chat at a time from
+  the phone).
+- One-click local import from WhatsApp Desktop on the same Mac.
+- Read large archives in place without copying them into `data/` or `sources/` (via the desktop
+  app's native file picker).
+- Download local Ollama models from the UI, plus smaller model profiles for everyday computers with
+  less RAM.
+- "Explore with sample data" mode on first run before bringing in personal archives.
+- Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
+- Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Twitter/X): a
+  browser that unzips downloads leaves a folder, and today the guide asks for the `.zip` again
+  (only Gmail's unzipped `.mbox` is taken as it is).
+
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
 - **A time zone of your own.** Days and years are cut at UTC when the stream is built; only
@@ -153,6 +168,23 @@ wave 3.
   existing results for people whose underlying evidence did not change (stories now reuse
   content-addressed `story_notes` blocks across merges/rebuilds and skip routine daily messages).
 
+### Desktop stream (`desktop.py`, `web/desktop_api.py`, `packaging/`, `.github/workflows/`)
+
+- **Keep working with the window closed.** Today closing the window ends the app (it asks
+  first while a job runs). A menu-bar / tray icon, "open at login", and scheduled updates would
+  let a long import or the local-model steps go on in the background. On macOS the icon and the
+  window both want the main thread: the window would move to a second process of the same
+  program.
+- **Choose the data folder on the first run** (another disk for a large mailbox), show how much
+  space the folder uses, and move it later from **Preferences**. Today only `SAUDADE_HOME`.
+- **A notice when a newer version exists.** It needs a request to the releases page: opt-in,
+  logged in `outbound_log`, off by default.
+- **Linux package** (AppImage or Flatpak). Today Linux runs from the source (`uv run saudade`).
+- **Windows on ARM and one universal macOS app** instead of two disk images.
+- **Words for people without a terminal.** Some notices still say "run `contacts …`"; inside
+  the app they should point at the button that does the same.
+- **`contacts stats` on an empty folder** ends in a traceback (`no such table: messages`).
+
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)
 
 WhatsApp Desktop, Signal Desktop, and incremental Gmail already arrive via the macOS relay.
@@ -178,6 +210,12 @@ Remaining ideas:
   once enough user decisions exist.
 
 ## Waiting on product decision (do not start)
+
+- **Signed installers.** macOS needs a paid Developer ID certificate from Apple (sign with the hardened runtime
+  and notarize); Windows needs a code-signing certificate or a signing service. Without them
+  each system asks the user once before opening the app ([INSTALL.md](INSTALL.md) says what to
+  click). Where the steps go in the build is described in [DESKTOP.md](DESKTOP.md). The
+  maintainer decides whether and when to buy the certificates.
 
 - **False friends in the address book.** When Italian or Spanish is enabled in archive
   languages, an address-book entry like `"Padre Marcos"` can be read as father of another

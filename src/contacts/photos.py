@@ -441,7 +441,7 @@ def _collect_whatsapp(con: sqlite3.Connection, src_root: Path,
         if not cv2.is_file():
             continue
         try:
-            csrc = sqlite3.connect(f"file:{cv2}?mode=ro", uri=True)
+            csrc = db.read_only(cv2)
         except sqlite3.Error:
             continue
         try:
@@ -488,7 +488,7 @@ def _collect_whatsapp(con: sqlite3.Connection, src_root: Path,
         chat_db = folder / "ChatStorage.sqlite"
         if chat_db.is_file():
             try:
-                src = sqlite3.connect(f"file:{chat_db}?mode=ro", uri=True)
+                src = db.read_only(chat_db)
             except sqlite3.Error:
                 src = None
             if src is not None:
