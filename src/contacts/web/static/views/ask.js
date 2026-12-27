@@ -7,7 +7,7 @@
 // #/ask?uid=<uid> fixes the person; &q=<text>&go=1 asks at once (the dossier's box).
 import {
   $, api, CHANNEL_LABEL, CIRCLE_LABEL, copyText, currentLang, date, empty, hashQuery, html, icon, mount, N_, num,
-  renderMsg, setHashQuery, statusBadge, t, tHtml, tn, toast, waitJob,
+  renderMsg, saveFile, setHashQuery, statusBadge, t, tHtml, tn, toast, waitJob,
 } from "../lib.js";
 
 const EXAMPLES = [
@@ -84,15 +84,7 @@ export function copyEmails(rows, mode = "lines") {
 }
 
 export function downloadCsv(rows, filename) {
-  const url = URL.createObjectURL(new Blob([peopleCsv(rows)], { type: "text/csv;charset=utf-8" }));
-  const a = Object.assign(document.createElement("a"), {
-    href: url,
-    download: filename || t("perguntar-{date}.csv", { date: new Date().toISOString().slice(0, 10) }),
-  });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveFile(filename || t("perguntar-{date}.csv", { date: new Date().toISOString().slice(0, 10) }), peopleCsv(rows));
 }
 
 // A list of people (people_query): who, the e-mail to write to, the counts, the last contact.

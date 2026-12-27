@@ -1,0 +1,144 @@
+"""What the pages ask of the desktop app (`contacts.desktop`): open a link in the user's own
+browser or mail program, save a file where downloads go, bring the window forward, leave.
+
+These routes exist only while the app runs (`SHELL` set). The terminal's `contacts web` leaves
+it unset: a page opened from another computer through a tunnel must never make this machine
+open a program or write a file outside the database.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..i18n import t
+from . import actions
+from .server import route
+
+SHELL = None   # contacts.desktop.Shell while the app runs
+
+# Links the pages show: sites and profiles, and the programs a person is reached through.
+SCHEMES = frozenset({"http", "https", "mailto", "tel", "sms", "whatsapp", "sgnl", "tg"})
+MAX_URL = 8000
+MAX_NAME = 120
+_UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
+# Names Windows keeps for devices: a file cannot be called that, with or without extension.
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+
+
+def state() -> dict | None:
+    """For /api/meta: how the pages are being shown, or None outside the app."""
+    return {"mode": SHELL.mode} if SHELL is not None else None
+
+
+def _shell():
+    if SHELL is None:
+        raise actions.NotFound()
+    SHELL.touch()
+    return SHELL
+
+
+def _launch(target: str) -> None:
+    """Hand a link or a file to the system, as one argument (never through a shell)."""
+    if sys.platform == "win32":
+        os.startfile(target)  # noqa: S606  (the scheme was checked; no command line is built)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", target], check=False, timeout=30)
+    else:
+        subprocess.run(["xdg-open", target], check=False, timeout=30)
+
+
+def downloads_dir() -> Path:
+    folder = Path.home() / "Downloads"
+    return folder if folder.is_dir() else Path.home()
+
+
+def safe_name(name: str) -> str:
+    """A file name that is only a name: no folders, no control characters, nothing a system
+    reserves."""
+    name = _UNSAFE.sub("_", str(name or "")).strip(" .")[:MAX_NAME] or "saudade.txt"
+    return f"_{name}" if _RESERVED.match(name) else name
+
+
+def free_path(folder: Path, name: str) -> Path:
+    """`name` in `folder`, numbered when one is already there: nothing is ever overwritten."""
+    stem, suffix = Path(name).stem, Path(name).suffix
+    path, n = folder / name, 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem} ({n}){suffix}"
+    return path
+
+
+@route("GET", "/api/desktop/ping")
+def get_ping(con, query, body):
+    shell = _shell()
+    return {"app": "saudade", "mode": shell.mode}
+
+
+@route("POST", "/api/desktop/show")
+def post_show(con, query, body):
+    shell = _shell()
+    shell.show()
+    return {"app": "saudade", "ok": True}
+
+
+@route("POST", "/api/desktop/quit")
+def post_quit(con, query, body):
+    shell = _shell()
+    shell.quit()
+    return {"app": "saudade", "ok": True}
+
+
+@route("POST", "/api/desktop/open")
+def post_open(con, query, body):
+    """Open a link outside the app's window: the browser for a site, the mail program for an
+    address, the messenger for its own links."""
+    _shell()
+    url = body.get("url")
+    if not isinstance(url, str) or not url or len(url) > MAX_URL or re.search(r"[\x00-\x20\x7f]", url):
+        raise actions.BadRequest(t("endereço inválido"), code="invalid_param")
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in SCHEMES:
+        raise actions.BadRequest(t("este tipo de endereço não abre fora do Saudade"), code="scheme")
+    if parts.scheme.lower() in ("http", "https") and not parts.netloc:
+        raise actions.BadRequest(t("endereço inválido"), code="invalid_param")
+    try:
+        _launch(url)
+    except (OSError, subprocess.SubprocessError):
+        raise actions.BadRequest(t("não consegui abrir este endereço neste computador"), code="open_failed") from None
+    return {"ok": True}
+
+
+@route("POST", "/api/desktop/save")
+def post_save(con, query, body):
+    """Write a text file the page built (a list as CSV) into the user's Downloads folder."""
+    _shell()
+    text = body.get("text")
+    if not isinstance(text, str):
+        raise actions.BadRequest(t("nada para salvar"), code="invalid_param")
+    folder = downloads_dir()
+    path = free_path(folder, safe_name(body.get("name")))
+    try:
+        path.write_text(text, encoding="utf-8", newline="")
+    except OSError:
+        raise actions.BadRequest(t("não consegui salvar o arquivo na pasta de downloads"), code="save_failed") from None
+    return {"ok": True, "name": path.name, "folder": folder.name}
+
+
+@route("POST", "/api/desktop/reveal")
+def post_reveal(con, query, body):
+    """Show the app's own folder (the database, the exports received, the log) in the file
+    manager. No path comes from the page."""
+    _shell()
+    from .. import paths
+
+    try:
+        _launch(str(paths.ROOT))
+    except (OSError, subprocess.SubprocessError):
+        raise actions.BadRequest(t("não consegui abrir a pasta"), code="open_failed") from None
+    return {"ok": True}

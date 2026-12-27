@@ -40,6 +40,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -57,6 +58,7 @@ from . import actions, data
 
 STATIC = Path(__file__).parent / "static"
 HOST = "127.0.0.1"
+WINDOWS = os.name == "nt"
 MAX_BODY = 1 << 20
 KEY_HEADER = "X-Contatos-Key"
 LANG_HEADER = "X-Contatos-Lang"
@@ -213,6 +215,7 @@ def get_meta(con, query, body):
             "circles": {"close": close_band, "present": present_band, "past_peak": past_peak},
             "layers": [{"key": k, "label": label, "hint": hint} for k, label, hint in data.kinds.LAYERS],
             "demo": str(db.DB).endswith("demo.db"), "lang": i18n.current(), "langs": _langs(),
+            "desktop": desktop_api.state(),
             "person_langs": data.person_langs(con)}
 
 
@@ -1105,8 +1108,16 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Unix: the port can be taken again at once after a restart. On Windows the same option
+    # means something else (a second program may take a port already in use), so there the
+    # port is asked for exclusively instead.
+    allow_reuse_address = not WINDOWS
     key: str = ""
+
+    def server_bind(self) -> None:
+        if WINDOWS:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def address(self) -> str:
         """The address to open, with the key (shown once, in the terminal)."""
@@ -1127,7 +1138,9 @@ def stored_key(path: Path) -> str:
     key lasts this run only."""
     try:
         info = path.stat()
-        if info.st_uid == os.getuid() and not info.st_mode & 0o077:
+        # Windows has no owner id or permission bits to check: the file sits in the user's own
+        # profile, which other accounts cannot read.
+        if WINDOWS or (info.st_uid == os.getuid() and not info.st_mode & 0o077):
             key = path.read_text().strip()
             if len(key) >= 40:
                 return key
@@ -1170,6 +1183,7 @@ def serve(port: int = 8765) -> None:
 
 
 from . import campaigns_api  # noqa: E402,F401  (registers the campaign routes)
+from . import desktop_api  # noqa: E402,F401  (registers what the pages ask of the desktop app)
 from . import memoria_api  # noqa: E402,F401  (registers the Ask routes)
 from . import lists_api  # noqa: E402,F401  (registers the Lists routes)
 from . import news_api  # noqa: E402,F401  (registers the What's new routes)

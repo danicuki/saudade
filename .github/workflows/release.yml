@@ -1,0 +1,170 @@
+# Builds the desktop app's installers (macOS disk images, Windows setup), checks each built app
+# by starting it for real on the build machine, and attaches the installers to a GitHub release.
+# See docs/DESKTOP.md.
+#
+#   git tag v0.1.0 && git push origin v0.1.0     builds and publishes the release of that tag
+#   "Run workflow" on the Actions page           builds and checks only (installers kept as artifacts)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [desktop]   # while the app is being built on this branch; removed at the merge
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest }
+          - { name: macos-x64, os: macos-15-intel }
+          - { name: windows-x64, os: windows-latest }
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked --group desktop
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          version=$(uv run --no-sync python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::the tag $GITHUB_REF_NAME does not match the version in pyproject.toml ($version)"
+            exit 1
+          fi
+
+      - name: Icon (macOS)
+        if: runner.os == 'macOS'
+        run: sh packaging/macos/icns.sh
+
+      - name: Build the app
+        run: uv run --no-sync pyinstaller packaging/saudade.spec --noconfirm --log-level WARN
+
+      - name: Check the built app (macOS)
+        if: runner.os == 'macOS'
+        run: uv run --no-sync python packaging/check_app.py dist/Saudade.app/Contents/MacOS/Saudade results
+
+      - name: Check the built app (Windows)
+        if: runner.os == 'Windows'
+        run: uv run --no-sync python packaging/check_app.py dist\Saudade\Saudade.exe results
+
+      - name: Disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          arch=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo x64)
+          sh packaging/macos/dmg.sh "${{ steps.version.outputs.version }}" "$arch"
+
+      - name: Check the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          image=$(ls dist/Saudade-*.dmg)
+          hdiutil attach "$image" -nobrowse -readonly -mountpoint /Volumes/SaudadeCheck
+          mkdir -p installed
+          ditto /Volumes/SaudadeCheck/Saudade.app installed/Saudade.app
+          hdiutil detach /Volumes/SaudadeCheck
+          codesign --verify --deep --strict installed/Saudade.app
+          installed/Saudade.app/Contents/MacOS/Saudade --smoke --report results/installed.json
+          cat results/installed.json
+
+      - name: Setup program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe"
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DAppUrl=${{ github.server_url }}/${{ github.repository }}" "/DWebView2Setup=$env:RUNNER_TEMP\MicrosoftEdgeWebview2Setup.exe" packaging\windows\saudade.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check the setup program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\Saudade-*-setup.exe).FullName
+          $install = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { Write-Error "setup left with $($install.ExitCode)"; exit 1 }
+          $app = "$env:LOCALAPPDATA\Programs\Saudade\Saudade.exe"
+          $report = (Join-Path (Resolve-Path results) "installed.json")
+          $run = Start-Process -FilePath $app -ArgumentList "--smoke", "--report", $report -Wait -PassThru
+          Get-Content $report
+          if ($run.ExitCode -ne 0) { Write-Error "the installed app's self-test failed"; exit 1 }
+          & "$env:LOCALAPPDATA\Programs\Saudade\saudade-cli.exe" --help | Select-Object -First 3
+          $remove = Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Saudade\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $app)) { Write-Error "the uninstaller left the program behind"; exit 1 }
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          for file in Saudade-*.dmg Saudade-*-setup.exe; do
+            [ -f "$file" ] || continue
+            if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi
+          done | tee "../results/SHA256-${{ matrix.name }}.txt"
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.name }}
+          path: |
+            dist/Saudade-*.dmg
+            dist/Saudade-*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Keep the results of the checks
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ matrix.name }}
+          path: results/
+          retention-days: 14
+
+  publish:
+    name: publish the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat results/SHA256-*.txt > installers/SHA256SUMS.txt
+          sed "s#{REPO}#$GITHUB_SERVER_URL/$GITHUB_REPOSITORY#g" packaging/RELEASE_NOTES.md > notes.md
+          gh release create "$GITHUB_REF_NAME" installers/* \
+            --title "Saudade ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            --prerelease

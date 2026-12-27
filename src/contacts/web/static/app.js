@@ -2,7 +2,8 @@
 // language switch, and an in-page error reporter (errors go to the local server's terminal,
 // nowhere else).
 import {
-  $, api, BRAND, currentLang, html, icon, mount, N_, pageTitle, ROLE_LABEL, setCircleThresholds, setLocale, storedLang, t, tHtml, toast,
+  $, api, BRAND, currentLang, html, icon, inDesktop, mount, N_, openOutside, pageTitle, ROLE_LABEL, setCircleThresholds,
+  setDesktop, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import { adoptOldLink } from "./links.js";
@@ -32,6 +33,29 @@ function report(message, where) {
 }
 window.addEventListener("error", (e) => report(e.message, `${(e.filename || "").split("/").pop()}:${e.lineno}`));
 window.addEventListener("unhandledrejection", (e) => report(e.reason?.message || e.reason, "promise"));
+
+// Inside the desktop app's window (lib.js setDesktop): a link that leaves the app opens in the
+// user's own browser, mail program or messenger; "open in a new tab" stays in this window.
+document.addEventListener("click", (e) => {
+  if (!inDesktop() || e.defaultPrevented) return;
+  const a = e.target.closest?.("a[href]");
+  if (!a || a.hasAttribute("download")) return;
+  if (openOutside(a.href)) e.preventDefault();
+  else if (a.target === "_blank") {
+    e.preventDefault();
+    location.href = a.href;
+  }
+}, true);
+const browserOpen = window.open.bind(window);
+window.open = (url, ...rest) => {
+  if (!inDesktop()) return browserOpen(url, ...rest);
+  if (!openOutside(url)) location.href = new URL(url, location.href).href;
+  return null;
+};
+// In a browser (no window of its own) the app leaves when the page stops giving signs of life.
+setInterval(() => {
+  if (inDesktop()) api.get("/api/desktop/ping", null, { lang: false }).catch(() => {});
+}, 60000);
 
 const ROUTES = [
   [/^\/?$/, home, "home"],
@@ -387,6 +411,7 @@ async function start() {
   await setLocale(wanted || "pt", { remember: Boolean(meta?.lang) });
   ctx.meta = meta || { roles: [], channels: [], topics: [], modules: {}, demo: false };
   setCircleThresholds(ctx.meta.circles);
+  setDesktop(ctx.meta.desktop);
   drawStatic();
   drawNav(ctx.active || "home");
   drawFoot();

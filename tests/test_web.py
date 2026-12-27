@@ -1191,11 +1191,13 @@ def test_the_key_survives_a_restart(tmp_path):
 
     path = tmp_path / "web.key"
     first = server.stored_key(path)
-    assert len(first) >= 40 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert len(first) >= 40
     assert server.stored_key(path) == first                  # the next start: the same key
-    os.chmod(path, 0o644)
-    second = server.stored_key(path)                         # readable by others: replaced
-    assert second != first and stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":   # permission bits: Windows keeps the user's profile private by its own rules
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        os.chmod(path, 0o644)
+        second = server.stored_key(path)                     # readable by others: replaced
+        assert second != first and stat.S_IMODE(path.stat().st_mode) == 0o600
     # One key per database: a key shown while serving a demo copy never opens the real base.
     real, demo = server.key_file(tmp_path / "contacts.db"), server.key_file(tmp_path / "demo.db")
     assert real.name == "contacts.db.web.key" and real != demo

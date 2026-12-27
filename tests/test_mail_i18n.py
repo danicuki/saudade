@@ -471,6 +471,9 @@ class _InlinePool:
         return self
 
     def __exit__(self, *exc):
+        if ingest._mm is not None:   # the worker processes end and let go of the mailbox
+            ingest._mm.close()
+            ingest._mm = None
         return False
 
     def imap(self, func, tasks):

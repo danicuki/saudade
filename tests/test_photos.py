@@ -78,7 +78,8 @@ def test_vcard_21_30_40_and_uri_ignored(env):
         "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Remoto\r\nEMAIL:remoto@exemplo.example\r\n"
         "PHOTO;VALUE=URI:https://cdn.exemplo.example/foto.jpg\r\nEND:VCARD\r\n"
     )
-    (src_dir / "contacts" / "agenda.vcf").write_text(vc21 + vc30 + vc40 + vc_http)
+    # newline="": the cards already end their lines as the files do (CRLF)
+    (src_dir / "contacts" / "agenda.vcf").write_text(vc21 + vc30 + vc40 + vc_http, newline="")
 
     con = db.connect()
     counts = photos.build(con, quiet=True)

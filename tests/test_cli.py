@@ -268,7 +268,8 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     out_pt = _capture_help(["--help"], capsys)
     assert "Mapa privado e local das pessoas no seu arquivo de e-mail." in out_pt
     assert "COMANDO" in out_pt
-    assert "--lingua {pt,en}, --lang {pt,en}" in out_pt
+    # argparse writes an option with two names in one of two ways, by Python version
+    assert "--lingua {pt,en}, --lang {pt,en}" in out_pt or "--lingua, --lang {pt,en}" in out_pt
     assert "atualizar (update)" in out_pt
     assert "roda a cadeia inteira na ordem certa" in out_pt
 
@@ -277,7 +278,7 @@ def test_root_and_subcommand_help_in_pt_and_en(capsys, monkeypatch):
     out_en = _capture_help(["--help"], capsys)
     assert "Private, local map of the people in your email archive." in out_en
     assert "COMMAND" in out_en
-    assert "--lang {pt,en}, --lingua {pt,en}" in out_en
+    assert "--lang {pt,en}, --lingua {pt,en}" in out_en or "--lang, --lingua {pt,en}" in out_en
     assert "update (atualizar)" in out_en
     assert "outreach (share, divulgar)" in out_en
     assert "memory (memoria)" in out_en

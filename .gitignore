@@ -21,3 +21,7 @@ node_modules/
 
 # Google OAuth client files downloaded for the Gmail relay
 client_secret*.json
+
+# Desktop app builds (packaging/saudade.spec)
+/build/
+/dist/

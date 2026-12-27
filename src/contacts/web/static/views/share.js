@@ -2,7 +2,7 @@
 // note; the owner edits, opens it in their own mail or messenger, and marks it. Nothing is sent from here.
 import {
   $, api, ApiError, CHANNEL_LABEL, copyText, debounce, empty, hashQuery, html, icon, mount, N_, num, NX_, renderMsg,
-  statusBadge, t, tHtml, timestamp, tn, toast, tx, unavailable, vocab, waitJob, webUrl,
+  saveFile, statusBadge, t, tHtml, timestamp, tn, toast, tx, unavailable, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
 
@@ -58,12 +58,7 @@ function pace(p) {
  *  could not be exported, so the owner can ask them for an address. */
 function exported(r, show) {
   if (r.n) {
-    const url = URL.createObjectURL(new Blob([r.csv], { type: "text/csv;charset=utf-8" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: r.filename || "substack.csv" });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    saveFile(r.filename || "substack.csv", r.csv);
     toast(tn(r.n, "{n} e-mail exportado: só de quem aceitou", "{n} e-mails exportados: só de quem aceitou"));
   }
   if (r.skipped?.length) {

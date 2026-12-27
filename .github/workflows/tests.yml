@@ -25,6 +25,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     env:
       PYTHONUTF8: "1"
+      # The browser tests drive a headless Chrome against a local test server only; the CI
+      # container does not let Chrome build its own sandbox.
+      SAUDADE_TEST_BROWSER_FLAGS: ${{ matrix.os == 'ubuntu-latest' && '--no-sandbox' || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
