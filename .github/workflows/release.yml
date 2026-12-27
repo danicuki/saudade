@@ -68,14 +68,26 @@ jobs:
         if: runner.os == 'Windows'
         run: uv run --no-sync python packaging/check_app.py dist\Saudade\Saudade.exe results
 
-      - name: What the system logged about the app's network use (macOS)
+      - name: The app asked nothing of the local network (macOS)
         if: runner.os == 'macOS' && always()
         run: |
-          # Only lines about the local-network permission: who asked for what. No user data
-          # exists on a build machine.
-          log show --last 8m --style compact --info --predicate '(eventMessage CONTAINS[c] "local network" OR eventMessage CONTAINS[c] "localnetwork" OR eventMessage CONTAINS[c] "org.saudade.app") AND NOT (process == "log")' 2>/dev/null | cut -c1-500 | tail -400 > results/network-log.txt || true
-          log show --last 8m --style compact --info --predicate 'process == "mDNSResponder" AND (eventMessage CONTAINS "Saudade" OR eventMessage CONTAINS[c] "saudade")' 2>/dev/null | cut -c1-500 | tail -200 > results/network-names.txt || true
+          # macOS asks the user for the "local network" permission when a program looks a
+          # name up on the network. Saudade talks to itself only (127.0.0.1): the system's log
+          # of the checks above must show no such question. Only lines about that permission
+          # are kept; no user data exists on a build machine.
+          log show --last 10m --style compact --info --predicate '(eventMessage CONTAINS[c] "local network" OR eventMessage CONTAINS[c] "localnetwork") AND NOT (process == "log")' 2>/dev/null | cut -c1-500 | tail -400 > results/network-log.txt || true
+          log show --last 10m --style compact --info --predicate 'process == "mDNSResponder" AND eventMessage CONTAINS[c] "saudade"' 2>/dev/null | cut -c1-500 | tail -200 > results/network-names.txt || true
           wc -l results/network-log.txt results/network-names.txt
+          if grep -i "local network alert" results/network-log.txt | grep -qi "saudade"; then
+            echo "::error::The app made macOS ask for the local-network permission"
+            grep -i "saudade" results/network-log.txt | head -5
+            exit 1
+          fi
+          if grep -q "DNSServiceQueryRecord START" results/network-names.txt; then
+            echo "::error::The app asked the system's name service a question"
+            head -5 results/network-names.txt
+            exit 1
+          fi
 
       - name: Disk image (macOS)
         if: runner.os == 'macOS'

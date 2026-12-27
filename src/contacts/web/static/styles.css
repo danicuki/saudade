@@ -409,9 +409,9 @@ details.card.how-it-works .how-body { margin-top: 0; padding: 0 16px 14px; max-w
 .side-foot .lang-switch .lang-name { display: inline; }
 .side-foot .lang-switch .lang-code { display: none; }
 @media (max-width: 1100px) {
-  .lang-switch { flex-direction: column; }
-  .lang-switch button { padding: 3px 6px; }
-  .lang-switch button + button { border-left: 0; border-top: 1px solid var(--border); }
+  .side-foot .lang-switch { flex-direction: column; }
+  .side-foot .lang-switch button { padding: 3px 6px; }
+  .side-foot .lang-switch button + button { border-left: 0; border-top: 1px solid var(--border); }
   .side-foot .lang-switch .lang-name { display: none; }
   .side-foot .lang-switch .lang-code { display: inline; }
 }

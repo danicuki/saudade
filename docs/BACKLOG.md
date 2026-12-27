@@ -120,6 +120,9 @@ wave 3.
   less RAM.
 - "Explore with sample data" mode on first run before bringing in personal archives.
 - Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
+- Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Twitter/X): a
+  browser that unzips downloads leaves a folder, and today the guide asks for the `.zip` again
+  (only Gmail's unzipped `.mbox` is taken as it is).
 
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
