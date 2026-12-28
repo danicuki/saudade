@@ -44,6 +44,8 @@
   "Seus endereços de e-mail": "Your email addresses",
   "Os endereços que são seus. O sistema parte deles para achar os outros (Enviados, mesmo nome).": "Addresses that belong to you. The system starts from these to find your others (Sent mail, same name).",
   "voce@exemplo.com": "you@example.com",
+  "este endereço não está na sua lista": "this address is not on your list",
+  "este é o seu único endereço: adicione outro antes de tirar este": "this is your only address: add another one before removing this one",
   "País dos seus telefones": "Country for your phone numbers",
   "Código de duas letras (BR, PT, US, IT...). Números sem código de país são lidos como deste país.": "Two-letter code (US, GB, BR, PT, IT...). Numbers without a country code are read as from this country.",
   "Sua língua": "Your language",

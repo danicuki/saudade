@@ -581,7 +581,9 @@ def post_this_is_me(con, query, body, uid):
 
 
 def _me_needs_identify(con) -> bool:
-    """True when `me` has confirmed addresses not yet reflected in `message_flags`/`address_stats`."""
+    """True when what `me` says is not yet reflected in `message_flags`/`address_stats`: an
+    address of the owner whose messages do not count as his yet, or an address he said is
+    not his whose messages still do."""
     tables = data.tables(con)
     if not {"messages", "addresses", "message_addresses", "me"} <= tables:
         return False
@@ -589,13 +591,26 @@ def _me_needs_identify(con) -> bool:
         return True
     from .. import identity
 
-    return bool(con.execute(
+    if con.execute(
         "SELECT 1 FROM addresses ad JOIN me ON me.email = ad.email"
         f" WHERE {identity.MINE} AND ("
         "   EXISTS (SELECT 1 FROM address_stats s WHERE s.address_id = ad.id)"
         "   OR EXISTS (SELECT 1 FROM message_addresses ma JOIN message_flags f ON f.message_id = ma.message_id"
         "              WHERE ma.address_id = ad.id AND ma.role = 'from' AND f.from_me = 0)"
         " ) LIMIT 1"
+    ).fetchone():
+        return True
+    # A message with two senders stays his while the other sender is one of his addresses.
+    other_is_mine = identity.MINE.replace("me.", "om.")
+    return bool(con.execute(
+        "SELECT 1 FROM me JOIN addresses ad ON ad.email = me.email"
+        " JOIN message_addresses ma ON ma.address_id = ad.id AND ma.role = 'from'"
+        " JOIN message_flags f ON f.message_id = ma.message_id AND f.from_me = 1"
+        " WHERE (me.confirmed = 0 OR (me.confirmed IS NULL AND me.source = 'name'))"
+        " AND NOT EXISTS (SELECT 1 FROM message_addresses o JOIN addresses oa ON oa.id = o.address_id"
+        "                 JOIN me om ON om.email = oa.email"
+        f"                 WHERE o.message_id = ma.message_id AND o.role = 'from' AND {other_is_mine})"
+        " LIMIT 1"
     ).fetchone())
 
 

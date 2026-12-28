@@ -270,7 +270,7 @@ uv run contacts backup       # back up beforehand
 uv run contacts extract      # extract the mbox from the Takeout zip
 uv run contacts ingest       # index the mbox into local SQLite
 uv run contacts identify     # detect your own addresses and per-contact counts
-uv run contacts me --review  # only if identify asks: confirm which addresses are yours
+uv run contacts me --review  # only if identify asks: confirm which addresses are yours (or use Preferences → You)
 uv run contacts update       # run the rest of the pipeline in order
 ```
 
