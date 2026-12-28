@@ -5439,6 +5439,24 @@ def test_browser_ollama_host_alert_manual_private_host_and_model_pull(tmp_path, 
         # 1. Alert shows OLLAMA_HOST; clicking "Usar só o deste computador" dismisses and remembers refusal.
         alert_text = wb.run("document.querySelector('#intake-ai-env-alert').textContent")
         assert "http://primeiro-remoto.ts.net:11434" in alert_text
+        # On a narrow screen the long address wraps inside the button instead of spilling out of the alert.
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        wb.wait("window.innerWidth === 390")
+        fits = wb.run("""(() => {
+            const box = document.querySelector('#intake-ai-env-alert').getBoundingClientRect();
+            const el = document.querySelector('#intake-ai-accept-env');
+            const btn = el.getBoundingClientRect();
+            const inside = [...el.children].every((c) => {
+                const r = c.getBoundingClientRect();
+                return r.left >= btn.left - 0.5 && r.right <= btn.right + 0.5;
+            });
+            return btn.left >= box.left && btn.right <= box.right + 0.5 && inside
+                && el.scrollWidth <= el.clientWidth + 1
+                && document.documentElement.scrollWidth <= window.innerWidth;
+        })()""")
+        assert fits is True
+        wb.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        wb.wait("window.innerWidth === 1280")
         click(wb, "#intake-ai-reject-env")
         wb.wait("!document.querySelector('#intake-ai-env-alert')")
         assert wb.run("document.querySelector('#intake-ai-card').textContent").count("Pronta neste computador") >= 1

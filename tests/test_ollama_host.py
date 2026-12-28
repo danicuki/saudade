@@ -458,6 +458,80 @@ def test_outbound_log_records_one_row_per_step_when_remote_and_none_when_local(m
 # ---------------------------------------------------------------- 5. Model download (4b)
 
 
+def test_content_sent_outside_any_step_is_still_logged_before_it_leaves(monkeypatch):
+    """A caller nobody wrapped in `logged_step` must not be a way out without a record."""
+    monkeypatch.setattr(socket, "getaddrinfo", lambda _h, _p: _addrinfo("100.64.8.9"))
+    seen: list[tuple[str, int]] = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def rows() -> list[tuple]:
+        con = db.connect()
+        try:
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbound_log'").fetchone():
+                return []
+            return con.execute("SELECT provider, what FROM outbound_log ORDER BY id").fetchall()
+        finally:
+            con.close()
+
+    def fake_open(req, timeout=0):
+        seen.append((req if isinstance(req, str) else req.full_url, len(rows())))
+        return Answer()
+
+    monkeypatch.setattr(ollama, "_open", fake_open)
+    chat = lambda: urllib.request.Request(ollama.CHAT_URL, data=b'{"model": "m"}', method="POST")  # noqa: E731
+
+    # This computer: nothing leaves, nothing is logged.
+    ollama.urlopen(chat(), timeout=5)
+    assert seen == [("http://127.0.0.1:11434/api/chat", 0)] and rows() == []
+
+    settings.save({"ollama_host": "http://meu-servidor:11434"})
+    ollama.reset_cache()
+    seen.clear()
+    ollama.urlopen("http://127.0.0.1:11434/api/tags", timeout=5)      # which models it has: not content
+    assert seen == [("http://meu-servidor:11434/api/tags", 0)] and rows() == []
+    ollama.urlopen(chat(), timeout=5)
+    ollama.urlopen(chat(), timeout=5)
+    # The line was there before the first request left, and the second request added none.
+    assert seen[1:] == [("http://meu-servidor:11434/api/chat", 1), ("http://meu-servidor:11434/api/chat", 1)]
+    logged = rows()
+    assert len(logged) == 1 and logged[0][0] == "ollama" and "meu-servidor:11434" in logged[0][1]
+    assert "{" not in logged[0][1]                                    # the machine and the kind, never content
+
+    # Inside a step the step's own line is the record: no second one.
+    with ollama.logged_step("temas"):
+        ollama.urlopen(chat(), timeout=5)
+    assert [what.split(" (")[0] for _provider, what in rows()] == ["chamada avulsa", "temas"]
+
+    # A step's worker thread does not see the step's context: it still adds no line of its own,
+    # and a step that waits for real use ("lazy") gets its line before the request leaves.
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen.clear()
+    with ollama.logged_step("historias", lazy=True):
+        assert len(rows()) == 2                                       # nothing used yet, nothing logged
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(ollama.urlopen, chat(), 5).result()
+    assert seen == [("http://meu-servidor:11434/api/chat", 3)]
+    assert [what.split(" (")[0] for _provider, what in rows()] == ["chamada avulsa", "temas", "historias"]
+
+
+def test_the_mac_app_says_why_it_reaches_the_local_network():
+    """macOS asks the person before an app talks to the local network; the build gives it the reason."""
+    from pathlib import Path
+
+    spec = (Path(__file__).resolve().parents[1] / "packaging" / "saudade.spec").read_text(encoding="utf-8")
+    assert '"NSLocalNetworkUsageDescription"' in spec and "only when you" in spec
+
+
 def test_pull_ollama_model_progress_errors_and_dropped_connections(monkeypatch):
     target_model = embed.MODEL
     events: list[tuple] = []

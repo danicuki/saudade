@@ -94,4 +94,10 @@ if MAC:
                "NSHumanReadableCopyright": "Free software, AGPL-3.0-or-later",
                # The window shows pages served by this same program on 127.0.0.1, over plain http.
                "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+               # Shown by macOS the first time the app reaches a machine on the local network,
+               # which happens only after the person accepts using their own Ollama elsewhere.
+               "NSLocalNetworkUsageDescription": (
+                   "Saudade reaches an Ollama server on your own private network only when you "
+                   "choose that option."
+               ),
            })

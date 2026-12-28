@@ -171,6 +171,10 @@ wave 3.
   for a job started from a screen, naming the screen and the button that does the same. Also
   build the search index at the end of the first build of the welcome guide, so Ask works
   right after it.
+- **Ollama on another machine: connect to the address that was checked.** `ollama.check_private`
+  resolves the name once per run and remembers the answer; the request then resolves the name
+  again by itself. A name that later answers with a public address would be followed. Connect
+  to the checked address (or check again on every connection) and cover it with a test.
 - **Open web UI locking `contacts update`.** While `contacts web` was running after finishing
   a background profile job (and logging `"dossier falhou (OperationalError)"`),
   `contacts update --from 2` hit `"database is locked"` in `contacts people` (`kinds.apply`

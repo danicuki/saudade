@@ -149,6 +149,9 @@ models running on your own [Ollama](https://ollama.com/download):
   machine, Saudade shows an alert inside the card and waits for your choice before making any
   remote connection; once accepted, each AI step logs its destination beforehand in
   `outbound_log`.
+  On a Mac, macOS may ask once whether Saudade may find devices on your local network; that
+  question appears only after you accept the other machine, and the answer can be changed
+  later in *System Settings → Privacy & Security → Local Network*.
 - **Never in the cloud:** `:cloud` models and public internet addresses are always refused.
 
 On a Mac with Apple silicon, local models use the computer's own unified memory; on Windows and

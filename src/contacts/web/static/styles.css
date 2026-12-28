@@ -2071,6 +2071,8 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   margin-bottom: 10px; padding: 11px 13px; border-radius: var(--radius-md);
   background: var(--warn-bg); border: 1px solid var(--warn);
 }
+/* The address in the button can be long: on a narrow screen the button wraps instead of overflowing. */
+.intake-ai-env-alert .btn { max-width: 100%; height: auto; min-height: 26px; padding: 3px 9px; white-space: normal; text-align: left; justify-content: flex-start; overflow-wrap: anywhere; }
 .intake-ai-remote-active {
   margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-md);
   background: var(--surface-2); border: 1px solid var(--border-strong);

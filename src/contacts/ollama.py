@@ -359,7 +359,9 @@ class _StepLog:
         finally:
             own.close()
 
-    def ensure_logged(self) -> None:
+    def ensure_logged(self, own_connection: bool = False) -> None:
+        """Write the step's line once. `own_connection`: the caller is another thread, which
+        must not write through the connection the step was given."""
         with self._lock:
             if self.row is not None:
                 return
@@ -371,7 +373,16 @@ class _StepLog:
                 enrich.ensure_schema(c)
                 return enrich.log_outbound(c, "ollama", what)
 
-            self.row = self._with_con(_insert)
+            if own_connection and self.ext_con is not None:
+                from . import db
+
+                own = db.connect()
+                try:
+                    self.row = _insert(own)
+                finally:
+                    own.close()
+            else:
+                self.row = self._with_con(_insert)
 
     def finish(self, status: str) -> None:
         with self._lock:
@@ -385,6 +396,9 @@ class _StepLog:
 
 
 _step_ctx: contextvars.ContextVar[_StepLog | None] = contextvars.ContextVar("ollama_step_log", default=None)
+# Steps open right now, in any thread. A step's worker threads (a thread pool) do not see
+# `_step_ctx`; they find their step here.
+_open_steps: list[_StepLog] = []
 
 
 @contextlib.contextmanager
@@ -399,6 +413,8 @@ def logged_step(step: str, con=None, *, lazy: bool = False):
     if not lazy:
         state.ensure_logged()
     token = _step_ctx.set(state)
+    with _lock:
+        _open_steps.append(state)
     status = "ok"
     try:
         yield
@@ -411,6 +427,8 @@ def logged_step(step: str, con=None, *, lazy: bool = False):
         raise
     finally:
         _step_ctx.reset(token)
+        with _lock:
+            _open_steps.remove(state)
         state.finish(status)
 
 
@@ -418,6 +436,34 @@ def mark_step_used() -> None:
     """Ensure the active `logged_step(..., lazy=True)` records its `outbound_log` entry now."""
     if (step_state := _step_ctx.get()) is not None:
         step_state.ensure_logged()
+
+
+# Requests that carry what the person wrote or received (a prompt, a text to embed). Asking
+# which models a machine has carries nothing of the person's.
+_CONTENT_PATHS = ("/api/chat", "/api/generate", "/api/embed", "/api/embeddings")
+_logged_outside: set[str] = set()
+
+
+def _log_outside_a_step(url: str) -> None:
+    """The safety net under `logged_step`: content never leaves for another machine without a
+    line in `outbound_log`, written before the request. A worker thread of an open step makes
+    sure that step's line exists. A caller nobody wrapped in a step gets one line of its own
+    per run of the program and per machine."""
+    target_base = base()
+    if target_base == LOCAL or not url.startswith(target_base + "/"):
+        return
+    if urllib.parse.urlsplit(url).path not in _CONTENT_PATHS:
+        return
+    with _lock:
+        open_step = next((s for s in reversed(_open_steps) if s.target_base == target_base), None)
+        if open_step is None:
+            if target_base in _logged_outside:
+                return
+            _logged_outside.add(target_base)
+    if open_step is not None:
+        open_step.ensure_logged(own_connection=True)
+        return
+    _StepLog(step="chamada avulsa", target_base=target_base).ensure_logged()
 
 
 def urlopen(req_or_url: urllib.request.Request | str, timeout: float = 10, *, rewrite: bool = True):
@@ -443,6 +489,8 @@ def urlopen(req_or_url: urllib.request.Request | str, timeout: float = 10, *, re
 
     if rewrite and (step_state := _step_ctx.get()) is not None:
         step_state.ensure_logged()
+    elif rewrite:
+        _log_outside_a_step(target if isinstance(target, str) else target.full_url)
 
     if _open is not _DEFAULT_OPEN:
         open_fn = _open
@@ -505,6 +553,7 @@ def reset_cache() -> None:
     with _lock:
         _think_cache.clear()
         _private_cache.clear()
+        _logged_outside.clear()
         _env_cached = False
         _env_value = None
 
