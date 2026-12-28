@@ -254,9 +254,21 @@ def test_cookie_and_key_isolation_and_demo_never_opens_real_db_or_key(tmp_path, 
         st, _, m_demo = _req(dbase, "/api/meta", cookie=demo_cookie)
         assert st == 200 and m_demo["demo"]["active"] is True and m_demo["demo"]["kind"] == "sample"
 
+        # A server that cannot restart itself (the one started in a terminal on Windows) says so,
+        # changes nothing and hands out nothing
+        with monkeypatch.context() as cannot:
+            cannot.setattr(demo_mode, "can_switch_automatically", lambda in_desktop=False: False)
+            st_no, no_hdrs, no_body = _req(dbase, "/api/demo/switch", method="POST", body={"target": "real"},
+                                           cookie=demo_cookie)
+        assert st_no == 400 and no_body["code"] == "manual_switch_required" and demo_srv.switch_to is None
+        assert "set-cookie" not in no_hdrs and real_key not in json.dumps(no_body)
+
         # Switching back to real from demo mode NEVER touches real DB and NEVER emits real cookie/key
         st_sw, sw_hdrs, sw_body = _req(dbase, "/api/demo/switch", method="POST", body={"target": "real"}, cookie=demo_cookie)
-        assert st_sw == 200 and sw_body["ok"] is True and demo_srv.switch_to == "real"
+        if os.name == "nt":   # no restart in place there: the same plain answer as above
+            assert st_sw == 400 and sw_body["code"] == "manual_switch_required" and demo_srv.switch_to is None
+        else:
+            assert st_sw == 200 and sw_body["ok"] is True and demo_srv.switch_to == "real"
         assert "set-cookie" not in sw_hdrs
         assert real_key not in json.dumps(sw_body)
     finally:
