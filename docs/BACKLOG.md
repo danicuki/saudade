@@ -67,6 +67,7 @@ wave 3.
   bands clicked one after the other always show the last one). Check the other lists that fetch
   on a click or a keystroke (Messages search, People filters, Companies, Review tabs) and give
   them the same guard, each with a test that delays the first answer.
+
 1. **Single summary strip** replacing the 7 layer cards and 5 closeness cards: one stacked bar
    for layers (clicking opens **People** pre-filtered) plus 4 closeness counts, with details
    in tooltips.
