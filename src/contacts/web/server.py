@@ -1302,11 +1302,16 @@ def _exec_switched_server(target: str, port: int) -> None:
     from .. import paths
 
     real_root = Path(paths.REAL_ROOT).resolve()
-    env = {
-        k: v for k, v in os.environ.items()
-        if k not in ("CONTACTS_DEMO", "CONTACTS_REAL_ROOT", "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB")
-    }
+    own = [f"CONTACTS_{name}" for name in paths.OWN_BASE_NAMES]
+    kept = [f"CONTACTS_REAL_{name}" for name in paths.OWN_BASE_NAMES]
+    env = {k: v for k, v in os.environ.items() if k not in ("CONTACTS_DEMO", "CONTACTS_REAL_ROOT", *own, *kept)}
     env["CONTACTS_ROOT"] = str(real_root)
+    # The person's own base may live somewhere they chose (CONTACTS_DB and the like): the way to
+    # the examples carries that place along, and the way back returns to it.
+    for mine, remembered in zip(own, kept):
+        place = os.environ.get(remembered) if paths.DEMO_MODE else os.environ.get(mine)
+        if place:
+            env[remembered if target == "demo" else mine] = place
     cmd = [sys.executable, "-m", "contacts.cli", "web", "--port", str(port)]
     if target == "demo":
         cmd.append("--demo")

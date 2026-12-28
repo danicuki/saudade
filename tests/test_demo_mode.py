@@ -377,7 +377,11 @@ def test_desktop_erase_includes_demo_and_switch_note_roundtrips(tmp_path, monkey
 
 
 @pytest.mark.skipif(os.name == "nt", reason="terminal server automatic execv switch is Unix/macOS only")
-def test_terminal_server_switches_to_demo_and_back_on_same_port(tmp_path, isolated_paths):
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_terminal_server_switches_to_demo_and_back_on_same_port(tmp_path, isolated_paths, elsewhere):
+    """`elsewhere`: the person keeps their base in a place of their choice (CONTACTS_DB); the way
+    back from the examples returns there, not to the default place (each base has its own key,
+    so the old cookie only opens the base it came from)."""
     real_root = tmp_path / "term-home"
     (real_root / "data").mkdir(parents=True)
     (real_root / "sources").mkdir(parents=True)
@@ -391,13 +395,19 @@ def test_terminal_server_switches_to_demo_and_back_on_same_port(tmp_path, isolat
         port = s.getsockname()[1]
     assert port != 8765
 
-    real_key = server.stored_key(server.key_file(real_root / "data" / "contacts.db"))
+    own_db = (tmp_path / "outro-lugar" / "minha.db") if elsewhere else (real_root / "data" / "contacts.db")
+    own_db.parent.mkdir(parents=True, exist_ok=True)
+    real_key = server.stored_key(server.key_file(own_db))
     env = {
         k: v for k, v in os.environ.items()
         if not k.startswith("CONTACTS_")
     }
     env["CONTACTS_ROOT"] = str(real_root)
     env["PYTHONUTF8"] = "1"
+    if elsewhere:
+        env["CONTACTS_DB"] = str(own_db)
+        env["CONTACTS_CONFIG"] = str(own_db.parent / "minha.config.json")
+        env["CONTACTS_MEMORIA_DB"] = str(own_db.parent / "minha.memoria.db")
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "contacts.cli", "web", "--port", str(port)],

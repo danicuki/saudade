@@ -31,6 +31,10 @@ def config_for(db_path: Path | str) -> Path:
 CONFIG = Path(os.environ.get("CONTACTS_CONFIG") or config_for(DB))
 
 
+# Places a person may point somewhere else by an environment variable (CONTACTS_<name>).
+OWN_BASE_NAMES = ("DB", "CONFIG", "MEMORIA_DB")
+
+
 def activate_root(new_root: Path | str, *, demo: bool = False, real_root: Path | str | None = None) -> Path:
     """Point `paths` (and any already-imported modules that copied path constants) at `new_root`."""
     global ROOT, REAL_ROOT, DEMO_MODE, DEMO_DIR, DATA, SOURCES, TAKEOUT, MBOX, DB, DEMO_DB, CONFIG
@@ -52,9 +56,14 @@ def activate_root(new_root: Path | str, *, demo: bool = False, real_root: Path |
     CONFIG = DATA / "config.json"
 
     os.environ["CONTACTS_ROOT"] = str(ROOT)
-    os.environ.pop("CONTACTS_DB", None)
-    os.environ.pop("CONTACTS_CONFIG", None)
-    os.environ.pop("CONTACTS_MEMORIA_DB", None)
+    for name in OWN_BASE_NAMES:
+        # A base the person keeps somewhere of their choice is remembered while the examples are
+        # open, so that going back returns there and not to the default place.
+        chosen = os.environ.pop(f"CONTACTS_{name}", None)
+        if demo and chosen and not os.environ.get(f"CONTACTS_REAL_{name}"):
+            os.environ[f"CONTACTS_REAL_{name}"] = chosen
+        if not demo:
+            os.environ.pop(f"CONTACTS_REAL_{name}", None)
     if DEMO_MODE:
         os.environ["CONTACTS_DEMO"] = "1"
         os.environ["CONTACTS_REAL_ROOT"] = str(REAL_ROOT)
@@ -70,6 +79,7 @@ def activate_root(new_root: Path | str, *, demo: bool = False, real_root: Path |
         ("contacts.sources", {"SOURCES": SOURCES}),
         ("contacts.sources_facebook", {"SOURCES": SOURCES}),
         ("contacts.sources_icq", {"SOURCES": SOURCES}),
+        ("contacts.sources_instagram", {"SOURCES": SOURCES}),
         ("contacts.sources_twitter", {"SOURCES": SOURCES}),
     ):
         mod = sys.modules.get(mod_name)
