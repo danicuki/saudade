@@ -169,6 +169,7 @@
   "revisar: esta história afirma {claims} sem prova nos dados; não tome como fato.": "review: this story claims {claims} without evidence in the data; do not take it as fact.",
   "ver o texto mesmo assim": "view the text anyway",
   "escrita por {model}": "written by {model}",
+  "texto de exemplo, inventado": "sample text, made up",
   "atualizada em {date}": "updated on {date}",
   "{n} min": "{n} min",
   "{n} h": "{n} h",

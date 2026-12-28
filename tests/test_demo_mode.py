@@ -527,6 +527,19 @@ def test_browser_demo_branding_title_390px_and_entry_cards(tmp_path, isolated_pa
         assert "dados de exemplo" in foot_info["text"] and "Voltar aos meus dados" in foot_info["text"]
         assert foot_info["visible"] is True and foot_info["overflow"] is False
 
+        # An example story is invented text: the screen says so, and names no model as its writer.
+        con = db.connect()
+        (story_uid,) = con.execute("SELECT uid FROM person_story ORDER BY uid LIMIT 1").fetchone()
+        con.close()
+        browser.run(f"location.hash = '#/p/{story_uid}'")
+        browser.wait("document.querySelector('#story-card .card-head .hint')")
+        story_head = browser.run("document.querySelector('#story-card .card-head').textContent")
+        assert "texto de exemplo, inventado" in story_head
+        assert "escrita por" not in story_head and "gemma" not in story_head
+        # A page that names itself in the window title keeps the mark there too.
+        browser.wait("document.title.includes('dados de exemplo')")
+        assert browser.run("document.title").endswith("· Saudade — dados de exemplo")
+
         # Switch to English -> mark, button, and title all translate immediately
         browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').click()")
         browser.wait("document.documentElement.lang === 'en'")

@@ -126,7 +126,7 @@ function storyParagraphs(raw) {
   return html`<div class="story">${paras.map((p, i) => html`${i ? "\n\n" : ""}<p>${p}</p>`)}</div>`;
 }
 
-function story(d) {
+function story(d, demo = false) {
   const s = d.story;
   const kind = d.kind || d.web.kind || "pessoa";
   const isOrg = Boolean(d.is_org || kind !== "pessoa");
@@ -154,7 +154,8 @@ function story(d) {
         <details class="story-held"><summary>${t("ver o texto mesmo assim")}</summary>${body}</details>`
     : html`${lowNote}${body}`;
   return html`<section class="card" id="story-card">
-    <div class="card-head"><h2>${t("Nossa história")}</h2><span class="row">${s.model ? html`<span class="hint">${t("escrita por {model}", { model: s.model })}</span>` : ""}
+    <div class="card-head"><h2>${t("Nossa história")}</h2><span class="row">${demo ? html`<span class="hint">${t("texto de exemplo, inventado")}</span>`
+      : s.model ? html`<span class="hint">${t("escrita por {model}", { model: s.model })}</span>` : ""}
       ${verdict("story", s.ref, s.verdict)}</span></div>
     ${s.other_language ? html`<div class="lang-rewrite-bar" data-lang-rewrite="story">
       <span class="flag warn">${icon("alert")}${renderMsg(s.notice) || t("Em outra língua")}</span>
@@ -895,7 +896,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       ${reachCard}
       <div class="stack reach-conv"><div id="recent-wrap"></div>${askCard}</div>
     </div>
-    ${story(d)}
+    ${story(d, Boolean(ctx?.meta?.demo))}
     ${timeline(d, chart)}
     ${topicsAndFacts(d)}
     <div class="person-who-grid">
