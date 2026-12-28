@@ -1984,7 +1984,17 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
 }
 .intake-choice legend { font-size: 12.5px; font-weight: 600; color: var(--text); padding: 0 4px; }
 .intake-radio { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-.intake-key-inline input, .intake-signal-box input, .intake-owner-box input { width: 100%; max-width: 420px; }
+.intake-key-inline input, .intake-signal-box input, .intake-owner-box input, .intake-owner-box textarea {
+  width: 100%; max-width: 480px; font-family: var(--font-mono); font-size: 13px;
+}
+.intake-owner-existing { gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.intake-email-err {
+  margin: 2px 0 0; padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--bad-bg); color: var(--bad); font-size: 12.5px; display: flex; align-items: center; gap: 6px;
+  overflow-wrap: anywhere;
+}
+.intake-me-add-row { gap: 8px; flex-wrap: wrap; }
+.intake-me-add-row input { flex: 1 1 220px; max-width: 380px; min-width: 0; font-family: var(--font-mono); font-size: 13px; }
 
 .intake-cards-list { gap: 10px; }
 .intake-card { padding: 0; overflow: hidden; }

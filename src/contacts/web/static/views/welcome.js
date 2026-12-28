@@ -125,7 +125,15 @@ export async function render(el, _params, ctx) {
   let recognizedItems = []; // [{ id, name, size, kind, detail, mismatchFrom, accountChoice, signalKey }]
   let uploadAlerts = []; // [{ name, text }]
   let typedOwnerEmail = "";
+  let ownerEmailInvalid = [];
+  let showMoreOwnerEmails = false;
+  let typedExtraMeEmail = "";
+  let extraMeInvalid = [];
   let dragDepth = 0;
+
+  function splitOwnerEmails(raw) {
+    return String(raw || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  }
 
   const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
   const sourceTitle = (key) => sourceByKey(key)?.name || key;
@@ -578,10 +586,30 @@ export async function render(el, _params, ctx) {
         </div>`}
 
         ${d.needs_owner_email ? html`<div class="intake-owner-box" style="margin-top:16px">
-          <label class="field" for="intake-owner-email">${t("Qual é o seu endereço de e-mail principal nesta conta do Gmail?")}
-            <input type="email" id="intake-owner-email" value="${typedOwnerEmail}" placeholder="${t("voce@exemplo.com")}" autocomplete="email">
+          <label class="field" for="intake-owner-email">${t("Quais são os seus endereços de e-mail?")}
+            <textarea id="intake-owner-email" rows="3" placeholder="${t("voce@exemplo.com\nantigo@outro-dominio.com")}">${typedOwnerEmail}</textarea>
           </label>
-          <p class="tag-note">${t("O Saudade parte deste endereço para separar o que você escreveu do que recebeu e descobrir seus outros endereços.")}</p>
+          ${ownerEmailInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            ownerEmailInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: ownerEmailInvalid.join(", ") },
+          )}</span></p>` : ""}
+          <p class="tag-note">${t("Escreva um por linha, começando pelo principal. Inclua endereços antigos e os de outros domínios que caem na mesma caixa. Depois de montar, o Saudade ainda sugere outros que encontrar, para você confirmar.")}</p>
+        </div>` : (d.owner_emails || []).length ? html`<div class="intake-owner-box" style="margin-top:16px">
+          <div class="spread intake-owner-existing">
+            <span class="small">${t("Seus endereços: {emails}", { emails: (d.owner_emails || []).join(", ") })}</span>
+            ${!showMoreOwnerEmails && d.main_base ? html`<button class="btn sm ghost" type="button" id="intake-toggle-more-emails" ${busy ? "disabled" : ""}>${icon("plus")}${t("Acrescentar mais")}</button>` : ""}
+          </div>
+          ${showMoreOwnerEmails ? html`<label class="field" for="intake-owner-email">${t("Quais são os seus outros endereços de e-mail?")}
+            <textarea id="intake-owner-email" rows="2" placeholder="${t("antigo@outro-dominio.com")}">${typedOwnerEmail}</textarea>
+          </label>
+          ${ownerEmailInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            ownerEmailInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: ownerEmailInvalid.join(", ") },
+          )}</span></p>` : ""}` : ""}
         </div>` : ""}
 
         <div class="intake-honest-notes" style="margin-top:16px">
@@ -673,11 +701,12 @@ export async function render(el, _params, ctx) {
         })}</p>
       </section>
 
-      ${pending.length > 0 || d.me_needs_identify ? html`<section class="card" id="intake-pending-me">
+      <section class="card" id="intake-pending-me">
         <div class="card-head">
           <h2>${t("Estes endereços também são seus?")}</h2>
-          <span class="hint">${t("só contam como seus depois que você confirmar")}</span>
+          ${pending.length ? html`<span class="hint">${t("só contam como seus depois que você confirmar")}</span>` : ""}
         </div>
+        ${!pending.length && (d.owner_emails || []).length ? html`<p class="small muted">${t("Seus endereços: {emails}", { emails: d.owner_emails.join(", ") })}</p>` : ""}
         ${pending.length ? html`<ul class="intake-me-list">
           ${pending.map((row) => html`<li class="intake-me-row" data-me-row="${row.email}">
             <div class="intake-me-info">
@@ -690,11 +719,25 @@ export async function render(el, _params, ctx) {
             </div>
           </li>`)}
         </ul>` : ""}
+        <div class="intake-me-add-box" style="margin-top:${pending.length ? "12px" : "8px"}">
+          <label class="field" for="intake-me-add-input">${t("Outro endereço seu que não apareceu")}
+            <div class="row intake-me-add-row">
+              <input type="email" id="intake-me-add-input" value="${typedExtraMeEmail}" placeholder="${t("voce@outro-dominio.com")}" autocomplete="email" ${!d.main_base || busy ? "disabled" : ""}>
+              <button class="btn sm" type="button" id="intake-me-add-btn" ${!d.main_base || busy ? "disabled" : ""}>${icon("plus")}${t("Acrescentar")}</button>
+            </div>
+          </label>
+          ${extraMeInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            extraMeInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: extraMeInvalid.join(", ") },
+          )}</span></p>` : ""}
+        </div>
         ${d.me_needs_identify ? html`<div class="row" style="margin-top:10px">
           <button class="btn sm" type="button" id="intake-reidentify" ${busy ? "disabled" : ""}>${icon("refresh")}${t("Recalcular pessoas com os endereços confirmados")}</button>
         </div>` : ""}
         <div id="intake-me-job" style="margin-top:8px">${busy ? jobMarkup(activeJob, null) : ""}</div>
-      </section>` : ""}
+      </section>
 
       ${renderAiCard()}
 
@@ -801,11 +844,23 @@ export async function render(el, _params, ctx) {
   el.addEventListener("input", (e) => {
     if (e.target.id === "intake-owner-email") {
       typedOwnerEmail = e.target.value;
+      if (ownerEmailInvalid.length) ownerEmailInvalid = [];
+    }
+    if (e.target.id === "intake-me-add-input") {
+      typedExtraMeEmail = e.target.value;
+      if (extraMeInvalid.length) extraMeInvalid = [];
     }
     const sigKeyInput = e.target.closest("[data-rec-signal-key]");
     if (sigKeyInput) {
       const item = recognizedItems.find((r) => r.id === sigKeyInput.dataset.recSignalKey);
       if (item) item.signalKey = sigKeyInput.value;
+    }
+  });
+
+  el.addEventListener("keydown", (e) => {
+    if (e.target.id === "intake-me-add-input" && e.key === "Enter") {
+      e.preventDefault();
+      $("#intake-me-add-btn", el)?.click();
     }
   });
 
@@ -1046,25 +1101,69 @@ export async function render(el, _params, ctx) {
       return;
     }
 
+    if (e.target.closest("#intake-toggle-more-emails")) {
+      showMoreOwnerEmails = true;
+      draw();
+      $("#intake-owner-email", el)?.focus();
+      return;
+    }
+
     if (e.target.closest("#intake-build-btn")) {
       const btn = e.target.closest("#intake-build-btn");
-      const emailVal = ($("#intake-owner-email", el)?.value || typedOwnerEmail || "").trim();
-      if (d.needs_owner_email && !emailVal) {
+      const rawEmails = $("#intake-owner-email", el)?.value ?? typedOwnerEmail ?? "";
+      const parsedEmails = splitOwnerEmails(rawEmails);
+      if (d.needs_owner_email && !parsedEmails.length) {
         toast(t("Informe o seu endereço de e-mail principal antes de montar o mapa."), "bad");
         $("#intake-owner-email", el)?.focus();
         return;
       }
       btn.disabled = true;
       buildNotice = null;
+      ownerEmailInvalid = [];
       try {
-        const payload = emailVal ? { email: emailVal } : {};
+        const payload = parsedEmails.length ? { emails: parsedEmails } : {};
         const started = await api.post("/api/intake/build", payload);
+        typedOwnerEmail = "";
+        showMoreOwnerEmails = false;
         const labelText = t("Iniciando montagem…");
         activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: started.steps?.length || null, meta: { kind: "intake_build" } };
         draw();
         followJob(started.job, true);
       } catch (err) {
         btn.disabled = false;
+        if (err.code === "invalid_email" && Array.isArray(err.data?.invalid) && err.data.invalid.length) {
+          ownerEmailInvalid = err.data.invalid;
+          draw();
+          $("#intake-owner-email", el)?.focus();
+        }
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-me-add-btn")) {
+      const btn = e.target.closest("#intake-me-add-btn");
+      const rawVal = ($("#intake-me-add-input", el)?.value ?? typedExtraMeEmail ?? "").trim();
+      if (!rawVal) {
+        toast(t("Informe um endereço de e-mail válido."), "bad");
+        $("#intake-me-add-input", el)?.focus();
+        return;
+      }
+      btn.disabled = true;
+      extraMeInvalid = [];
+      try {
+        const resp = await api.post("/api/intake/me", { email: rawVal, action: "add" });
+        d = resp.state;
+        typedExtraMeEmail = "";
+        toast(t("Endereço acrescentado como seu."));
+        draw();
+      } catch (err) {
+        btn.disabled = false;
+        if (err.code === "invalid_email" && Array.isArray(err.data?.invalid) && err.data.invalid.length) {
+          extraMeInvalid = err.data.invalid;
+          draw();
+          $("#intake-me-add-input", el)?.focus();
+        }
         toast(err.message, "bad");
       }
       return;

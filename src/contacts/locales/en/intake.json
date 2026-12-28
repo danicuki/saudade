@@ -180,8 +180,26 @@
   "Nenhum arquivo foi recebido ainda.": "No files have been received yet.",
   "Volte ao passo anterior para escolher e arrastar pelo menos uma exportação.": "Go back to the previous step to choose and drag at least one export.",
   "{n} MB": "{n} MB",
-  "Qual é o seu endereço de e-mail principal nesta conta do Gmail?": "What is your primary email address for this Gmail account?",
-  "O Saudade parte deste endereço para separar o que você escreveu do que recebeu e descobrir seus outros endereços.": "Saudade starts from this address to separate messages you sent from messages you received and find your other addresses.",
+  "Quais são os seus endereços de e-mail?": "What are your email addresses?",
+  "voce@exemplo.com\nantigo@outro-dominio.com": "you@example.com\nold@other-domain.com",
+  "Escreva um por linha, começando pelo principal. Inclua endereços antigos e os de outros domínios que caem na mesma caixa. Depois de montar, o Saudade ainda sugere outros que encontrar, para você confirmar.": "Write one per line, starting with your primary address. Include older addresses and addresses on other domains that forward into the same inbox. After building, Saudade will still suggest any others it finds for you to confirm.",
+  "Seus endereços: {emails}": "Your addresses: {emails}",
+  "Acrescentar mais": "Add more",
+  "Quais são os seus outros endereços de e-mail?": "What are your other email addresses?",
+  "antigo@outro-dominio.com": "old@other-domain.com",
+  "Endereço de e-mail inválido: {emails}|Endereços de e-mail inválidos: {emails}": {
+    "one": "Invalid email address: {emails}",
+    "other": "Invalid email addresses: {emails}"
+  },
+  "Endereço inválido: {emails}|Endereços inválidos: {emails}": {
+    "one": "Invalid address: {emails}",
+    "other": "Invalid addresses: {emails}"
+  },
+  "Outro endereço seu que não apareceu": "Another address of yours that did not appear",
+  "voce@outro-dominio.com": "you@other-domain.com",
+  "Acrescentar": "Add",
+  "Informe um endereço de e-mail válido.": "Enter a valid email address.",
+  "Endereço acrescentado como seu.": "Address added as yours.",
   "Quanto tempo leva: agenda e mensageiros costumam terminar em menos de um minuto; um arquivo grande de e-mail leva de 20 minutos a mais de uma hora.": "How long it takes: address books and messengers usually finish in under a minute; a large email archive takes from 20 minutes to over an hour.",
   "Depois de extrair o e-mail, a cópia interna do arquivo .zip é apagada para economizar espaço em disco (o original continua onde você baixou).": "After extracting your mail, the internal copy of the .zip file is deleted to save disk space (your original file stays where you downloaded it).",
   "Mantenha esta janela aberta enquanto o mapa estiver sendo montado.": "Keep this window open while your map is being built.",
