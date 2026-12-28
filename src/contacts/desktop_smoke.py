@@ -11,6 +11,9 @@ build and never reaches a user. It works in a throwaway folder with invented dat
             and address book are sent, recognized and put in place, and one job builds the
             map (extraction, the parallel mail index with worker processes, identification,
             the fast update chain)
+  examples  the example data a newcomer opens from the first screen: a child process of the
+            program builds it in a folder of its own, and the program opens on it, with a key
+            of its own, and comes back
   awake     the system agrees to keep the computer awake while a job runs (macOS, Windows)
   locale    the system says its language and country (the first start follows them)
   window    (--window) the native window opens and the page draws its navigation
@@ -159,13 +162,7 @@ def _check_pipeline(home: Path, base: str, key: str) -> str:
     status, started = _call("POST", base + "/api/intake/build", key, {"email": OWNER})
     assert status == 200 and started.get("job"), f"the map did not start: {status} {started.get('code')}"
     assert started["steps"][:3] == ["extrair", "indexar", "identificar"], f"steps: {started.get('steps')}"
-    deadline = time.monotonic() + 900
-    while True:
-        status, job = _call("GET", f"{base}/api/jobs/{started['job']}", key)
-        if status != 200 or job.get("status") != "running":
-            break
-        assert time.monotonic() < deadline, f"the map was still being built after 15 minutes ({job.get('detail')})"
-        time.sleep(0.5)
+    job = _wait_job(base, key, started["job"], 15, "building the map")
     assert job.get("status") == "done", f"building the map failed: {job.get('error')}"
     con = db.connect()
     try:
@@ -179,6 +176,86 @@ def _check_pipeline(home: Path, base: str, key: str) -> str:
     status, meta = _call("GET", base + "/api/meta", key)
     assert status == 200 and not meta["setup"]["first_run"], "still a first run after the map was built"
     return f"{messages} messages, {total} people"
+
+
+def _wait_job(base: str, key: str, job_id: str, minutes: int, what: str) -> dict:
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        status, job = _call("GET", f"{base}/api/jobs/{job_id}", key)
+        if status != 200 or job.get("status") != "running":
+            return job
+        assert time.monotonic() < deadline, f"{what} was still running after {minutes} minutes ({job.get('detail')})"
+        time.sleep(0.5)
+
+
+def _check_examples_built(home: Path, base: str, key: str) -> str:
+    """The button "open with example data", by the pages' own requests: a child process of
+    the program builds the invented base in `<home>/demo`, and the person's base is as it was."""
+    from . import db
+
+    con = db.connect()
+    try:
+        mine = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    finally:
+        con.close()
+    status, started = _call("POST", base + "/api/demo/build", key, {"kind": "sample"})
+    assert status == 200 and started.get("job"), f"the example data did not start: {status} {started.get('code')}"
+    job = _wait_job(base, key, started["job"], 15, "building the example data")
+    assert job.get("status") == "done", f"building the example data failed: {job.get('error')}"
+    status, state = _call("GET", base + "/api/demo", key)
+    assert status == 200 and (state.get("built") or {}).get("kind") == "sample" and not state.get("active"), \
+        f"/api/demo after the build: {status} {state.get('built')} active={state.get('active')}"
+    demo_db = home / "demo" / "data" / "contacts.db"
+    assert demo_db.is_file(), "the example base is not in its folder"
+    con = sqlite3.connect(f"file:{demo_db.as_posix()}?mode=ro", uri=True)
+    try:
+        people = con.execute("SELECT COUNT(*) FROM people").fetchone()[0]
+        stories = con.execute("SELECT COUNT(*) FROM person_story").fetchone()[0]
+    finally:
+        con.close()
+    assert people > 100 and stories > 10, f"{people} people and {stories} stories in the example base"
+    con = db.connect()
+    try:
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == mine, "the person's base changed"
+    finally:
+        con.close()
+    return f"{people} invented people, {stories} stories"
+
+
+def _check_examples_open(home: Path, real_key: str) -> str:
+    """The way to the examples and back, as the app does it when it reopens: the note is read,
+    the program points at `<home>/demo`, the pages say so, and the two keys open one base each."""
+    from . import desktop, paths
+    from .web import server
+
+    desktop.ask_switch(home, "demo")
+    assert desktop.consume_switch(home) == "demo" and desktop.consume_switch(home) is None, "the note was not read once"
+    # The app reopens in a new process, pointed at the examples before anything is loaded; this
+    # test stays in its own, so it moves the loaded program there, and back.
+    paths.activate_root(home / "demo", demo=True, real_root=home)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        assert Path(paths.ROOT).resolve() == (home / "demo").resolve(), "the program is not pointed at the examples"
+        assert srv.key != real_key, "the examples share the key of the person's base"
+        status, _ = _call("GET", base + "/api/meta", real_key)
+        assert status == 401, f"the key of the person's base opened the examples: {status}"
+        status, meta = _call("GET", base + "/api/meta", srv.key)
+        demo = meta.get("demo") or {}
+        assert status == 200 and demo.get("active") and demo.get("kind") == "sample", f"/api/meta: {status} {meta.get('demo')}"
+        status, listed = _call("GET", base + "/api/people", srv.key)
+        total = listed.get("total", len(listed.get("people", ())))
+        assert status == 200 and total > 100, f"/api/people in the examples: {status}, {total} people"
+        status, refused = _call("POST", base + "/api/intake/build", srv.key, {"email": OWNER})
+        assert status == 400 and refused.get("code") == "demo_mode", \
+            f"the examples accepted an import: {status} {refused.get('code')}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        paths.activate_root(home, demo=False)
+    assert Path(paths.ROOT).resolve() == home.resolve(), "the program did not come back to the person's folder"
+    return f"{total} people behind a key of their own; back on the person's folder"
 
 
 def _check_window(url: str, hold: float, drawn_note: Path | None = None) -> str:
@@ -282,14 +359,18 @@ def run(window: bool = False, hold: float = 0.0, report: str | None = None) -> i
             base = f"http://127.0.0.1:{srv.server_address[1]}"
             check("server", _check_server, base, srv.key)
             check("sqlite", _check_sqlite)
-            check("pipeline", _check_pipeline, home, base, srv.key)
+            built = check("pipeline", _check_pipeline, home, base, srv.key)
+            examples = built and check("examples", _check_examples_built, home, base, srv.key)
             check("awake", _check_awake)
             check("locale", _check_locale)
             if window:
                 check("window", _check_window, srv.address(), hold, Path(f"{report}.drawn") if report else None)
+            real_key = srv.key
             srv.shutdown()
             srv.server_close()
             srv = None
+            if examples:
+                check("examples open", _check_examples_open, home, real_key)
             check("start over", _check_start_over, home)
     finally:
         if srv is not None:

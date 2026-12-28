@@ -1639,7 +1639,7 @@ def channel_name(channel: str | None, lang: str | None = None) -> str:
 # Questions the database answers exactly: the router sends them to SQL, never to the model.
 INTENTS = (
     ("owed", r"devendo resposta|sem (minha )?resposta|nao respondi|esperando (a )?(minha )?resposta|preciso responder"
-             r"|\bowe\b.*\b(repl|answer|response)|haven'?t (replied|answered|responded)"
+             r"|\bow(?:e|ed|es|ing)\b.*\b(repl|answer|response)|haven'?t (replied|answered|responded)"
              r"|waiting (for|on) (my )?(reply|answer|response)|need to (reply|answer|respond)"
              r"|(?:left|leave) .{0,25}(waiting|unanswered|without (a |my )?reply)|unanswered"
              r"|in attesa di (una )?(mia )?risposta|non ho risposto"

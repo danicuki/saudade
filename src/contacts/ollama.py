@@ -56,6 +56,11 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CTRL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
 _SHELL_MARKERS = re.compile(r"__S__(.*?)__E__", re.S)
 
+# Set by the test suite (and inherited by every process it starts): a request that would
+# really leave for an Ollama on its standard port is refused before the network. A test's
+# stand-in (`_open`, a patched `urlopen`, a pretend server on another port) is not touched.
+# So no test depends on, wakes up or loads the models of whoever runs the suite.
+NO_REAL_ENV = "CONTACTS_NO_REAL_OLLAMA"
 _STDLIB_URLOPEN = urllib.request.urlopen
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _DEFAULT_OPEN = _NO_PROXY_OPENER.open
@@ -498,7 +503,16 @@ def urlopen(req_or_url: urllib.request.Request | str, timeout: float = 10, *, re
         open_fn = urllib.request.urlopen
     else:
         open_fn = _DEFAULT_OPEN
+        if os.environ.get(NO_REAL_ENV) and _standard_port(target if isinstance(target, str) else target.full_url):
+            raise urllib.error.URLError(f"{NO_REAL_ENV} is set: no real Ollama is contacted in this run")
     return open_fn(target, timeout=timeout)
+
+
+def _standard_port(url: str) -> bool:
+    try:
+        return (urllib.parse.urlsplit(url).port or 80) == DEFAULT_PORT
+    except ValueError:
+        return False
 
 
 def check_local(model: str) -> None:

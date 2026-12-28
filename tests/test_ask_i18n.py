@@ -257,6 +257,7 @@ EN_RULES = [
     ("who did I talk to the most in the last quarter", "top_people", {}),
     ("who did I talk to the most on whatsapp in 2026", "top_people", {}),
     ("Who do I owe a reply to for more than 30 days?", "owed", {}),
+    ("Who have I owed a reply to for over 30 days?", "owed", {}),
     ("who did I leave without a reply last week", "owed", {}),
     ("how many messages did Ana Souza send me", "count", {}),
     ("how many times did Beto Lima call me", "count", {}),

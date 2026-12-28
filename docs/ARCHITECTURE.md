@@ -1048,6 +1048,12 @@ pipeline.
 - CLI plugins expose `register(sub)` and `run(args)` and are listed in `cli.py` (`PLUGINS`).
 - Console output prints aggregate numbers only, except commands explicitly intended for the
   user (`--show`, `top`, `profile`, `tags`, `memory ask`).
+- Tests never talk to a real Ollama: `tests/conftest.py` sets `CONTACTS_NO_REAL_OLLAMA`
+  (`ollama.NO_REAL_ENV`), which every process the suite starts inherits, and `ollama.urlopen`
+  then refuses, before the network, any request to an Ollama on its standard port that no
+  test stood in for. A test that needs an answer brings its own (`ollama._open`, a patched
+  `urlopen`, a pretend server on another port). So the suite gives the same result on a
+  machine with models and on one without, and never loads the models of whoever runs it.
 - Tests use synthetic data only (`tests/`). The generator of the synthetic archive lives in
   the program (`src/contacts/demo.py`; `tests/demo.py` is a thin wrapper kept for the tests
   and for `uv run python tests/demo.py`, and `--lang en` builds an English-language archive):

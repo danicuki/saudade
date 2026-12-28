@@ -603,3 +603,37 @@ def test_pull_ollama_model_progress_errors_and_dropped_connections(monkeypatch):
     with pytest.raises(intake.IntakeError) as exc_unk:
         intake.validate_pull_model("modelo-desconhecido:7b")
     assert exc_unk.value.code == "unknown_model"
+
+
+# ---------------------------------------------------------------- no real Ollama in a test run
+
+
+def test_a_run_marked_so_never_leaves_for_a_real_ollama(monkeypatch):
+    """The suite sets CONTACTS_NO_REAL_OLLAMA: a request nobody stood in for, to an Ollama on
+    its standard port, is refused before the network; a stand-in and another port are let be."""
+    import os
+
+    left = []
+
+    def real_network(target, timeout=0):
+        left.append(target if isinstance(target, str) else target.full_url)
+        return "answered"
+
+    # The program's own way out, untouched by any test (the same object in both places).
+    monkeypatch.setattr(ollama, "_DEFAULT_OPEN", real_network)
+    monkeypatch.setattr(ollama, "_open", real_network)
+    assert os.environ.get(ollama.NO_REAL_ENV) == "1"      # tests/conftest.py turns it on for every test
+
+    for url in (f"{ollama.LOCAL}/api/tags", ollama.CHAT_URL, "http://localhost:11434/api/ps"):
+        with pytest.raises(urllib.error.URLError):
+            ollama.urlopen(url, rewrite=False)
+    assert left == []
+
+    assert ollama.urlopen("http://127.0.0.1:45678/api/tags", rewrite=False) == "answered"   # a pretend server
+    monkeypatch.setattr(ollama, "_open", lambda target, timeout=0: "stand-in")              # a test's stand-in
+    assert ollama.urlopen(ollama.CHAT_URL, rewrite=False) == "stand-in"
+    assert left == ["http://127.0.0.1:45678/api/tags"]
+
+    monkeypatch.setattr(ollama, "_open", real_network)
+    monkeypatch.delenv(ollama.NO_REAL_ENV)                # a person's own run: nothing is refused
+    assert ollama.urlopen(f"{ollama.LOCAL}/api/tags", rewrite=False) == "answered"
