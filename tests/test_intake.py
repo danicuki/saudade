@@ -1181,3 +1181,27 @@ def test_an_instagram_download_with_media_only_is_refused_with_its_own_reason_an
     whole = write_zip(tmp_path / "inteiro.zip", {**layout_a_files(), **MEDIA_ONLY})
     assert intake.recognize(whole)["kind"] == "instagram"
 
+
+def test_a_media_only_instagram_file_copied_into_the_folder_shows_as_a_problem_not_as_ready(workspace, tmp_path):
+    from contacts import i18n
+    from test_instagram import MEDIA_ONLY, layout_a_files, write_zip
+
+    folder = workspace / "sources" / "instagram"
+    folder.mkdir(parents=True)
+    write_zip(folder / "copiado-a-mao.zip", MEDIA_ONLY)
+    con = db.connect()
+    try:
+        card = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert (card["status"], card["problem"]) == ("problem", "instagram_media_only")
+        assert "só traz fotos e vídeos" in card["problem_text"]
+        with i18n.using("en"):
+            english = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert "holds photos and videos only" in english["problem_text"]
+
+        # With the data part of the same download beside it, the card is ready to import.
+        write_zip(folder / "copiado-a-mao-dados.zip", layout_a_files())
+        ready = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert (ready["status"], ready["problem"]) == ("received", None)
+    finally:
+        con.close()
+
