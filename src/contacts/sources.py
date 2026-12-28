@@ -564,196 +564,367 @@ def _wa_take(index: dict, key: tuple, fits, near: int | None = None):
 
 
 def import_whatsapp(con) -> bool | None:
+    from . import whatsapp_export
+
+    region = _region()
     folders = whatsapp_folders()
-    if not folders:
+    exports_dir = SOURCES / "whatsapp" / "exports"
+    parsed_exports, any_corrupt_exports = whatsapp_export.read_exports_dir(exports_dir, default_region=region)
+    if not folders and not parsed_exports:
+        if any_corrupt_exports:
+            print(t("WhatsApp: um arquivo exportado não pôde ser lido; mantendo o que já foi importado."))
+            return None
         print(t("WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)"))
         return None
-    srcs = [(f, db.read_only(f / 'ChatStorage.sqlite')) for f in folders]
-    db.clear_chats(con, "whatsapp")
-    db.clear_cards(con, "whatsapp")
 
-    # Address book as WhatsApp saw it: names, and which hidden id ("lid") is which phone.
-    book: dict[str, str] = {}  # phone JID -> full name
-    lid_phone: dict[str, str] = {}  # lid JID -> phone JID
-    push: dict[str, str] = {}
-    for folder, src in srcs:
-        if (folder / "ContactsV2.sqlite").is_file():
-            contacts = db.read_only(folder / 'ContactsV2.sqlite')
-            for jid, lid, name, business in contacts.execute(
-                "SELECT ZWHATSAPPID, ZLID, ZFULLNAME, ZBUSINESSNAME FROM ZWAADDRESSBOOKCONTACT"
-            ):
-                if jid and jid.endswith("@s.whatsapp.net"):
-                    book[jid] = (name or business or "").strip() or book.get(jid, "")
-                    if lid:
-                        lid_phone[lid] = jid
-            contacts.close()
-        for jid, name in src.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME"):
-            push[jid] = (name or "").strip() or push.get(jid, "")
+    export_owner_keys: set[str] | None = None
+    if parsed_exports:
+        export_owner_keys, _ = whatsapp_export.resolve_owner(
+            [chat for _, chat in parsed_exports], default_region=region
+        )
+        if export_owner_keys is None:
+            print(t(
+                "WhatsApp: não foi possível identificar qual remetente é você nas conversas exportadas; "
+                "confirme na tela ou em whatsapp_my_names."
+            ))
+            if not folders:
+                return None
 
-    identity_of: dict[str, int | None] = {}
-    n_cards = 0
+    srcs = [(f, db.read_only(f / "ChatStorage.sqlite")) for f in folders]
+    try:
+        db.clear_chats(con, "whatsapp")
+        db.clear_cards(con, "whatsapp")
 
-    phone_lid = {phone: lid for lid, phone in lid_phone.items()}
+        # Address book as WhatsApp saw it: names, and which hidden id ("lid") is which phone.
+        book: dict[str, str] = {}  # phone JID -> full name
+        lid_phone: dict[str, str] = {}  # lid JID -> phone JID
+        push: dict[str, str] = {}
+        contact_folders = list(dict.fromkeys([*folders, SOURCES / "whatsapp", SOURCES / "relay" / "whatsapp"]))
+        for folder in contact_folders:
+            if (folder / "ContactsV2.sqlite").is_file():
+                contacts = db.read_only(folder / "ContactsV2.sqlite")
+                try:
+                    for jid, lid, name, business in contacts.execute(
+                        "SELECT ZWHATSAPPID, ZLID, ZFULLNAME, ZBUSINESSNAME FROM ZWAADDRESSBOOKCONTACT"
+                    ):
+                        if jid and jid.endswith("@s.whatsapp.net"):
+                            book[jid] = (name or business or "").strip() or book.get(jid, "")
+                            if lid:
+                                lid_phone[lid] = jid
+                finally:
+                    contacts.close()
+        for _folder, src in srcs:
+            for jid, name in src.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME"):
+                push[jid] = (name or "").strip() or push.get(jid, "")
 
-    def identity(jid: str | None) -> int | None:
-        """JID -> identity id, creating the person's card on first sight."""
-        nonlocal n_cards
-        if not jid:
-            return None
-        jid = lid_phone.get(jid, jid)  # prefer the phone number when the hidden id is known
-        if jid in identity_of:
-            return identity_of[jid]
-        user, _, server = jid.partition("@")
-        user = user.split(":")[0]
-        identities = []
-        if server == "s.whatsapp.net":
-            phone = normalize_phone("+" + user)
-            identities.append(("phone", phone, "whatsapp", "+" + user) if phone else ("whatsapp", user, "", ""))
-            if jid in phone_lid:
-                identities.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0], "", ""))
-        elif server == "lid":
-            identities.append(("whatsapp", "lid:" + user, "", ""))
-        if not identities:
-            identity_of[jid] = None
-            return None
-        nickname = push.get(jid) or push.get(phone_lid.get(jid, ""), "")
-        db.add_card(con, "whatsapp", "ChatStorage.sqlite", identities, name=book.get(jid, ""), nickname=nickname)
-        n_cards += 1
-        identity_of[jid] = db.identity_id(con, *identities[0][:2])
-        return identity_of[jid]
+        identity_of: dict[str, int | None] = {}
+        n_cards = 0
 
-    for jid in book:  # everyone in the address book, even without a conversation
-        identity(jid)
+        phone_lid = {phone: lid for lid, phone in lid_phone.items()}
 
-    # One thread per conversation across the copies: a group by its JID, a chat by the person.
-    thread_of: dict[tuple, tuple[int, int | None]] = {}
-    members: set[tuple[int, int]] = set()
-    rows = []
-    # Messages the copies read so far hold, with how many times: by WhatsApp's own id (or, without
-    # one, by what the message is), and by its text, because one message can carry one id in the
-    # phone's copy and another in the Mac's, a second or two apart.
-    earlier: Counter[tuple] = Counter()
-    earlier_text: dict[tuple, list[tuple]] = defaultdict(list)  # (chat, side, kind, sender, text) -> [(ts, mark)]
-    counts: Counter[str] = Counter()
-    for _folder, src in srcs:
-        this_copy: Counter[tuple] = Counter()
-        this_copy_text: dict[tuple, list[tuple]] = defaultdict(list)
-        threads: dict[int, tuple[int, int | None]] = {}  # session pk -> (thread id, partner identity)
-        for pk, jid, title in src.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM ZWACHATSESSION"):
+        def identity(jid: str | None) -> int | None:
+            """JID -> identity id, creating the person's card on first sight."""
+            nonlocal n_cards
             if not jid:
-                continue
-            is_group = jid.endswith("@g.us")
-            partner = None if is_group else identity(jid)
-            if not is_group and partner is None:
-                continue  # status updates, broadcasts
-            key = ("group", jid) if is_group else ("chat", partner)
-            if key in thread_of:
-                if is_group and title:  # the newer copy has the group's current name
-                    con.execute("UPDATE chat_threads SET title = ? WHERE id = ?", (title, thread_of[key][0]))
-            else:
-                cur = con.execute(
-                    "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', ?, ?, ?)",
-                    (jid if is_group else None, title if is_group else None, int(is_group)),
-                )
-                thread_of[key] = (cur.lastrowid, partner)
-                if partner is not None:
-                    members.add((cur.lastrowid, partner))
-            threads[pk] = thread_of[key]
-        for session, jid in src.execute("SELECT ZCHATSESSION, ZMEMBERJID FROM ZWAGROUPMEMBER"):
-            if session in threads and (iid := identity(jid)) is not None:
-                members.add((threads[session][0], iid))
-
-        src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        columns = {r[1] for r in src.execute("PRAGMA table_info(ZWAMESSAGE)")}
-        has_media = "ZWAMEDIAITEM" in src_tables and "ZMEDIAITEM" in columns
-        for session, date, from_me, mtype, text, author, metadata, stanza in src.execute(
-            f"""
-            SELECT m.ZCHATSESSION, m.ZMESSAGEDATE, m.ZISFROMME, m.ZMESSAGETYPE, m.ZTEXT, gm.ZMEMBERJID,
-                   {f"CASE WHEN m.ZMESSAGETYPE = {_WA_CALL} THEN mi.ZMETADATA END" if has_media else "NULL"},
-                   {"m.ZSTANZAID" if "ZSTANZAID" in columns else "NULL"}
-            FROM ZWAMESSAGE m LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
-            {"LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM" if has_media else ""}
-            ORDER BY m.ZMESSAGEDATE
-            """
-        ):
-            if session not in threads or mtype in _WA_SYSTEM:
-                continue
-            thread, partner = threads[session]
-            ts = int(date) + APPLE_EPOCH if date else None
-            # The same message in an earlier copy: by WhatsApp's own id, or by what it is. Only
-            # across copies, and as many times as it was there: two alike in one copy are two.
-            mark = (thread, "id", stanza) if stanza else (thread, ts, bool(from_me), mtype, text)
-            said = (thread, bool(from_me), mtype, author, text) if text and ts is not None else None
-            if earlier[mark] > 0:
-                earlier[mark] -= 1
-                if said:
-                    _wa_take(earlier_text, said, lambda e: e[1] == mark)
-                counts["repetidas"] += 1
-                continue
-            if said and (twin := _wa_take(earlier_text, said, lambda e: abs(e[0] - ts) <= 2, near=ts)) is not None:
-                earlier[twin[1]] -= 1   # the same message under another id: same chat, side, sender and text
-                counts["repetidas"] += 1
-                continue
-            this_copy[mark] += 1
-            if said:
-                this_copy_text[said].append((ts, mark))
-            kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
-            counts["ligações"] += kind == "call"
-            sender = None if from_me else (partner if partner is not None else identity(author))
-            rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None, int(kind == "media"), 0))
-            counts["suas" if from_me else "recebidas"] += 1
-        earlier += this_copy
-        for said, entries in this_copy_text.items():
-            earlier_text[said].extend(entries)
-    con.executemany("INSERT INTO chat_members VALUES (?, ?)", sorted(members))
-    rows.sort(key=lambda r: (r[1] is None, r[1] or 0))
-    con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
-
-    # Numbers the owner blocked, as the newest copy that keeps the list says. Only someone already
-    # known (an identity from any source) is linked; a blocked stranger's hidden id would make
-    # nobody, so no identity is created for it.
-    blocks = None
-    with_list = [(f, s) for f, s in srcs if "ZWABLACKLISTITEM" in
-                 {r[0] for r in s.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}]
-    if with_list:
-        src = max(with_list, key=lambda fs: (fs[0] / "ChatStorage.sqlite").stat().st_mtime)[1]
-        db.clear_social(con, "whatsapp")
-        blocks = Counter()
-        found = set()
-        for (jid,) in src.execute("SELECT ZJID FROM ZWABLACKLISTITEM"):
-            jid = lid_phone.get(jid or "", jid or "")
+                return None
+            jid = lid_phone.get(jid, jid)  # prefer the phone number when the hidden id is known
+            if jid in identity_of:
+                return identity_of[jid]
             user, _, server = jid.partition("@")
             user = user.split(":")[0]
-            keys = []
+            identities = []
             if server == "s.whatsapp.net":
                 phone = normalize_phone("+" + user)
-                keys += [("phone", phone)] if phone else [("whatsapp", user)]
+                identities.append(("phone", phone, "whatsapp", "+" + user) if phone else ("whatsapp", user, "", ""))
                 if jid in phone_lid:
-                    keys.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0]))
+                    identities.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0], "", ""))
             elif server == "lid":
-                keys.append(("whatsapp", "lid:" + user))
-            iid = next((row[0] for key in keys if (row := con.execute(
-                "SELECT id FROM identities WHERE kind = ? AND value = ?", key).fetchone())), None)
-            blocks["ligados" if iid is not None else "sem ligação"] += 1
-            if iid is not None:
-                found.add(iid)
-        con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
-                        [("whatsapp", "block", None, iid, "out") for iid in sorted(found)])
-    _done(con, "whatsapp")
-    for _folder, src in srcs:
-        src.close()
-    n_groups = con.execute("SELECT COUNT(*) FROM chat_threads WHERE source = 'whatsapp' AND is_group = 1").fetchone()[0]
+                identities.append(("whatsapp", "lid:" + user, "", ""))
+            if not identities:
+                identity_of[jid] = None
+                return None
+            nickname = push.get(jid) or push.get(phone_lid.get(jid, ""), "")
+            db.add_card(con, "whatsapp", "ChatStorage.sqlite", identities, name=book.get(jid, ""), nickname=nickname)
+            n_cards += 1
+            identity_of[jid] = db.identity_id(con, *identities[0][:2])
+            return identity_of[jid]
+
+        for jid in book:  # everyone in the address book, even without a conversation
+            identity(jid)
+
+        # Unique normalized full name in ContactsV2.sqlite -> phone JID (Rule 2 for text exports).
+        book_by_key: defaultdict[str, list[str]] = defaultdict(list)
+        for jid, full_name in book.items():
+            if bkey := whatsapp_export.wa_key(full_name):
+                book_by_key[bkey].append(jid)
+
+        # One thread per conversation across the copies: a group by its JID, a chat by the person.
+        thread_of: dict[tuple, tuple[int, int | None]] = {}
+        group_title_of: dict[int, str] = {}
+        members: set[tuple[int, int]] = set()
+        rows = []
+        # Messages the copies read so far hold, with how many times: by WhatsApp's own id (or, without
+        # one, by what the message is), and by its text, because one message can carry one id in the
+        # phone's copy and another in the Mac's, a second or two apart.
+        earlier: Counter[tuple] = Counter()
+        earlier_text: dict[tuple, list[tuple]] = defaultdict(list)  # (chat, side, kind, sender, text) -> [(ts, mark)]
+        # Messages available to deduplicate exported chats (90 s window: Android exports drop seconds).
+        earlier_export: dict[tuple, list[tuple[int]]] = defaultdict(list)
+        counts: Counter[str] = Counter()
+        for _folder, src in srcs:
+            this_copy: Counter[tuple] = Counter()
+            this_copy_text: dict[tuple, list[tuple]] = defaultdict(list)
+            threads: dict[int, tuple[int, int | None]] = {}  # session pk -> (thread id, partner identity)
+            for pk, jid, title in src.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM ZWACHATSESSION"):
+                if not jid:
+                    continue
+                is_group = jid.endswith("@g.us")
+                partner = None if is_group else identity(jid)
+                if not is_group and partner is None:
+                    continue  # status updates, broadcasts
+                key = ("group", jid) if is_group else ("chat", partner)
+                if key in thread_of:
+                    if is_group and title:  # the newer copy has the group's current name
+                        con.execute("UPDATE chat_threads SET title = ? WHERE id = ?", (title, thread_of[key][0]))
+                        group_title_of[thread_of[key][0]] = title
+                else:
+                    cur = con.execute(
+                        "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', ?, ?, ?)",
+                        (jid if is_group else None, title if is_group else None, int(is_group)),
+                    )
+                    thread_of[key] = (cur.lastrowid, partner)
+                    if is_group and title:
+                        group_title_of[cur.lastrowid] = title
+                    if partner is not None:
+                        members.add((cur.lastrowid, partner))
+                threads[pk] = thread_of[key]
+            for session, jid in src.execute("SELECT ZCHATSESSION, ZMEMBERJID FROM ZWAGROUPMEMBER"):
+                if session in threads and (iid := identity(jid)) is not None:
+                    members.add((threads[session][0], iid))
+
+            src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            columns = {r[1] for r in src.execute("PRAGMA table_info(ZWAMESSAGE)")}
+            has_media = "ZWAMEDIAITEM" in src_tables and "ZMEDIAITEM" in columns
+            for session, date, from_me, mtype, text, author, metadata, stanza in src.execute(
+                f"""
+                SELECT m.ZCHATSESSION, m.ZMESSAGEDATE, m.ZISFROMME, m.ZMESSAGETYPE, m.ZTEXT, gm.ZMEMBERJID,
+                       {f"CASE WHEN m.ZMESSAGETYPE = {_WA_CALL} THEN mi.ZMETADATA END" if has_media else "NULL"},
+                       {"m.ZSTANZAID" if "ZSTANZAID" in columns else "NULL"}
+                FROM ZWAMESSAGE m LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
+                {"LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM" if has_media else ""}
+                ORDER BY m.ZMESSAGEDATE
+                """
+            ):
+                if session not in threads or mtype in _WA_SYSTEM:
+                    continue
+                thread, partner = threads[session]
+                ts = int(date) + APPLE_EPOCH if date else None
+                # The same message in an earlier copy: by WhatsApp's own id, or by what it is. Only
+                # across copies, and as many times as it was there: two alike in one copy are two.
+                mark = (thread, "id", stanza) if stanza else (thread, ts, bool(from_me), mtype, text)
+                said = (thread, bool(from_me), mtype, author, text) if text and ts is not None else None
+                if earlier[mark] > 0:
+                    earlier[mark] -= 1
+                    if said:
+                        _wa_take(earlier_text, said, lambda e: e[1] == mark)
+                    counts["repetidas"] += 1
+                    continue
+                if said and (twin := _wa_take(earlier_text, said, lambda e: abs(e[0] - ts) <= 2, near=ts)) is not None:
+                    earlier[twin[1]] -= 1   # the same message under another id: same chat, side, sender and text
+                    counts["repetidas"] += 1
+                    continue
+                this_copy[mark] += 1
+                if said:
+                    this_copy_text[said].append((ts, mark))
+                kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
+                counts["ligações"] += kind == "call"
+                sender = None if from_me else (partner if partner is not None else identity(author))
+                rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None, int(kind == "media"), 0))
+                if ts is not None:
+                    earlier_export[(thread, bool(from_me), kind, text or "")].append((ts,))
+                counts["suas" if from_me else "recebidas"] += 1
+            earlier += this_copy
+            for said, entries in this_copy_text.items():
+                earlier_text[said].extend(entries)
+
+        # --- Per-conversation phone exports (sources/whatsapp/exports/) ----------------------
+        n_exports_read = 0
+        if parsed_exports and export_owner_keys is not None:
+            groups_by_title: defaultdict[str, list[int]] = defaultdict(list)
+            for tid, gtitle in group_title_of.items():
+                if gtkey := whatsapp_export.wa_key(gtitle):
+                    groups_by_title[gtkey].append(tid)
+
+            export_phone_iid: dict[str, int] = {}
+            export_name_iid: dict[str, int] = {}
+
+            def export_sender_identity(raw_sender: str, source_file: str) -> int | None:
+                """Sender in a WhatsApp chat export -> identity id, in strict order:
+                1. Phone number written as the sender name (`+55 11 90000-0001`) -> `phone` identity.
+                2. Normalized name matching a single contact in `ContactsV2.sqlite` (`book`) -> their phone identity.
+                3. Otherwise -> `("whatsapp", "name:" + key)` with `name=` on the card (`~ Nickname` puts the
+                   nickname in `nickname=` and leaves `name=` empty so self-chosen pushnames do not auto-merge).
+                """
+                nonlocal n_cards
+                # 1. Phone number
+                if (phone := whatsapp_export.is_phone_sender(raw_sender, region)) is not None:
+                    jid_guess = phone.lstrip("+") + "@s.whatsapp.net"
+                    if jid_guess in identity_of and identity_of[jid_guess] is not None:
+                        return identity_of[jid_guess]
+                    if phone in export_phone_iid:
+                        return export_phone_iid[phone]
+                    db.add_card(con, "whatsapp", source_file, [("phone", phone, "whatsapp", raw_sender)], name="")
+                    n_cards += 1
+                    iid = db.identity_id(con, "phone", phone)
+                    export_phone_iid[phone] = iid
+                    return iid
+
+                cleaned, is_tilde = whatsapp_export.split_tilde(raw_sender)
+                skey = whatsapp_export.wa_key(cleaned)
+                if not skey:
+                    return None
+
+                # 2. Unique full-name match in ContactsV2.sqlite
+                if not is_tilde and len(book_by_key.get(skey, ())) == 1:
+                    return identity(book_by_key[skey][0])
+
+                # 3. Name-only WhatsApp identity
+                ident_val = "name:" + skey
+                if ident_val in export_name_iid:
+                    return export_name_iid[ident_val]
+                db.add_card(
+                    con,
+                    "whatsapp",
+                    source_file,
+                    [("whatsapp", ident_val, "", "")],
+                    name="" if is_tilde else cleaned,
+                    nickname=cleaned if is_tilde else "",
+                )
+                n_cards += 1
+                iid = db.identity_id(con, "whatsapp", ident_val)
+                export_name_iid[ident_val] = iid
+                return iid
+
+            def _title_matches_sender(title_text: str, sender_text: str) -> bool:
+                if whatsapp_export.wa_key(title_text) == whatsapp_export.wa_key(sender_text):
+                    return True
+                tp = whatsapp_export.is_phone_sender(title_text, region)
+                sp = whatsapp_export.is_phone_sender(sender_text, region)
+                return bool(tp and sp and tp == sp)
+
+            for exp_path, chat in parsed_exports:
+                n_exports_read += 1
+                chat_title = chat.get("title")
+                non_owners = [
+                    s for s in chat["senders"]
+                    if whatsapp_export.wa_key(s) not in export_owner_keys
+                ]
+                is_direct = (
+                    len(non_owners) == 1
+                    and (not chat_title or _title_matches_sender(chat_title, non_owners[0]))
+                )
+                if is_direct:
+                    partner = export_sender_identity(non_owners[0], exp_path.name)
+                    if partner is None:
+                        continue
+                    key = ("chat", partner)
+                    if key in thread_of:
+                        thread = thread_of[key][0]
+                    else:
+                        cur = con.execute(
+                            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', NULL, NULL, 0)"
+                        )
+                        thread = cur.lastrowid
+                        thread_of[key] = (thread, partner)
+                        members.add((thread, partner))
+                else:
+                    partner = None
+                    gtkey = whatsapp_export.wa_key(chat_title) if chat_title else ""
+                    if gtkey and len(groups_by_title.get(gtkey, ())) == 1:
+                        thread = groups_by_title[gtkey][0]
+                    else:
+                        cur = con.execute(
+                            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', ?, ?, 1)",
+                            (None, chat_title or None),
+                        )
+                        thread = cur.lastrowid
+                        if gtkey:
+                            groups_by_title[gtkey].append(thread)
+                    for s in non_owners:
+                        if (iid := export_sender_identity(s, exp_path.name)) is not None:
+                            members.add((thread, iid))
+
+                this_export_seen: list[tuple[tuple, int]] = []
+                for ts, raw_sender, kind, text in chat["messages"]:
+                    from_me = whatsapp_export.wa_key(raw_sender) in export_owner_keys
+                    ekey = (thread, bool(from_me), kind, text or "")
+                    if _wa_take(earlier_export, ekey, lambda e: abs(e[0] - ts) <= 90, near=ts) is not None:
+                        counts["repetidas_exports"] += 1
+                        continue
+                    sender_iid = (
+                        None
+                        if from_me
+                        else (partner if partner is not None else export_sender_identity(raw_sender, exp_path.name))
+                    )
+                    rows.append((thread, ts, sender_iid, int(from_me), kind, text, int(kind == "media"), 0))
+                    this_export_seen.append((ekey, ts))
+                    counts["suas" if from_me else "recebidas"] += 1
+                for ekey, ts in this_export_seen:
+                    earlier_export[ekey].append((ts,))
+
+        con.executemany("INSERT INTO chat_members VALUES (?, ?)", sorted(members))
+        rows.sort(key=lambda r: (r[1] is None, r[1] or 0))
+        con.executemany(
+            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+        # Numbers the owner blocked, as the newest copy that keeps the list says. Only someone already
+        # known (an identity from any source) is linked; a blocked stranger's hidden id would make
+        # nobody, so no identity is created for it.
+        blocks = None
+        with_list = [(f, s) for f, s in srcs if "ZWABLACKLISTITEM" in
+                     {r[0] for r in s.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}]
+        if with_list:
+            src = max(with_list, key=lambda fs: (fs[0] / "ChatStorage.sqlite").stat().st_mtime)[1]
+            db.clear_social(con, "whatsapp")
+            blocks = Counter()
+            found = set()
+            for (jid,) in src.execute("SELECT ZJID FROM ZWABLACKLISTITEM"):
+                jid = lid_phone.get(jid or "", jid or "")
+                user, _, server = jid.partition("@")
+                user = user.split(":")[0]
+                keys = []
+                if server == "s.whatsapp.net":
+                    phone = normalize_phone("+" + user)
+                    keys += [("phone", phone)] if phone else [("whatsapp", user)]
+                    if jid in phone_lid:
+                        keys.append(("whatsapp", "lid:" + phone_lid[jid].split("@")[0]))
+                elif server == "lid":
+                    keys.append(("whatsapp", "lid:" + user))
+                iid = next((row[0] for key in keys if (row := con.execute(
+                    "SELECT id FROM identities WHERE kind = ? AND value = ?", key).fetchone())), None)
+                blocks["ligados" if iid is not None else "sem ligação"] += 1
+                if iid is not None:
+                    found.add(iid)
+            con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
+                            [("whatsapp", "block", None, iid, "out") for iid in sorted(found)])
+        _done(con, "whatsapp")
+    finally:
+        for _folder, src in srcs:
+            src.close()
+
+    n_total_threads, n_groups = con.execute(
+        "SELECT COUNT(*), COALESCE(SUM(is_group), 0) FROM chat_threads WHERE source = 'whatsapp'"
+    ).fetchone()
     wa_msg = t(
         "WhatsApp: {cards} contatos ({in_book} com nome na agenda), "
         "{direct} conversas individuais, {groups} grupos, "
         "{mine} mensagens suas e {received} recebidas, {calls} ligações.",
         cards=i18n.fmt_num(n_cards),
         in_book=i18n.fmt_num(len(book)),
-        direct=i18n.fmt_num(len(thread_of) - n_groups),
+        direct=i18n.fmt_num(n_total_threads - n_groups),
         groups=i18n.fmt_num(n_groups),
         mine=i18n.fmt_num(counts["suas"]),
         received=i18n.fmt_num(counts["recebidas"]),
@@ -764,6 +935,12 @@ def import_whatsapp(con) -> bool | None:
             "{copies} cópias lidas; {repeated} mensagens estavam nas duas.",
             copies=len(folders),
             repeated=i18n.fmt_num(counts["repetidas"]),
+        )
+    if n_exports_read:
+        wa_msg += " " + t(
+            "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).",
+            exports=i18n.fmt_num(n_exports_read),
+            repeated=i18n.fmt_num(counts["repetidas_exports"]),
         )
     print(wa_msg)
     if blocks is not None:

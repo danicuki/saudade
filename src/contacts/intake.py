@@ -21,7 +21,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from . import db, identity, paths, settings, signal_backup, sources_twitter
+from . import db, identity, paths, settings, signal_backup, sources_twitter, whatsapp_export
 from .i18n import N_, t
 from .mbox import GMAIL_FROM
 
@@ -668,6 +668,52 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
                 "detail": {},
             }
 
+        # 9. Per-conversation WhatsApp chat export (.zip holding one chat .txt, with or without media).
+        wa_txts: list[tuple[str, bytes, str]] = []
+        for norm, txt_info in norm_map.items():
+            if not norm.lower().endswith(".txt") or txt_info.file_size > 64 * 1024 * 1024:
+                continue
+            with z.open(txt_info) as fp:
+                raw_txt = fp.read(64 * 1024 * 1024 + 1)
+            if len(raw_txt) <= 64 * 1024 * 1024:
+                fmt = whatsapp_export.looks_like_export(raw_txt)
+                if fmt is not None:
+                    wa_txts.append((Path(norm).name, raw_txt, fmt))
+        if len(wa_txts) == 1:
+            inner_leaf, raw_txt, fmt = wa_txts[0]
+            parsed = whatsapp_export.parse(raw_txt, name=display_name)
+            title = parsed["title"] or whatsapp_export.title_from_filename(inner_leaf)
+            if parsed["messages"]:
+                return {
+                    "ok": True,
+                    "kind": "whatsapp",
+                    "reason": None,
+                    "size": size,
+                    "files": n_files,
+                    "detail": {
+                        "role": "export",
+                        "format": parsed["format"] or fmt,
+                        "messages": len(parsed["messages"]),
+                        "senders": len(parsed["senders"]),
+                        "title": title,
+                    },
+                }
+        if not wa_txts:
+            has_wa_media = any(whatsapp_export.is_whatsapp_media_member(norm) for norm in names)
+            titled_wa_zip = (
+                whatsapp_export.title_from_filename(display_name) is not None
+                and any(whatsapp_export.has_media_extension(norm) for norm in names)
+            )
+            if has_wa_media or titled_wa_zip:
+                return {
+                    "ok": False,
+                    "kind": None,
+                    "reason": "whatsapp_no_chat_text",
+                    "size": size,
+                    "files": n_files,
+                    "detail": {},
+                }
+
         return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": n_files, "detail": {}}
 
 
@@ -740,6 +786,30 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
                 "files": None,
                 "detail": {"truncated": head.startswith(b"PK\x03\x04")},
             }
+        # 6. Standalone WhatsApp chat export (.txt).
+        if b"\x00" not in head and size <= 64 * 1024 * 1024:
+            probe = head if head.count(b"\n") >= 5 or size <= len(head) else None
+            if probe is None:
+                with open(file, "rb") as f:
+                    probe = f.read(262_144)
+            fmt = whatsapp_export.looks_like_export(probe)
+            if fmt is not None:
+                parsed = whatsapp_export.parse(file.read_bytes(), name=display_name)
+                if parsed["messages"]:
+                    return {
+                        "ok": True,
+                        "kind": "whatsapp",
+                        "reason": None,
+                        "size": size,
+                        "files": 1,
+                        "detail": {
+                            "role": "export",
+                            "format": parsed["format"] or fmt,
+                            "messages": len(parsed["messages"]),
+                            "senders": len(parsed["senders"]),
+                            "title": parsed["title"],
+                        },
+                    }
         return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": None, "detail": {}}
 
 
@@ -820,6 +890,73 @@ def save_signal_key(raw_key: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def save_whatsapp_me(raw_name: str) -> str:
+    """Append the user's own WhatsApp display name to `whatsapp_my_names` in `config.json`."""
+    cleaned = whatsapp_export.strip_bidi(str(raw_name or "")).strip()
+    if not cleaned:
+        raise IntakeError(t("informe qual nome é o seu"), code="invalid_name")
+    try:
+        validated = settings.validate("whatsapp_my_names", [cleaned])
+    except ValueError as exc:
+        raise IntakeError(str(exc), code="invalid_name") from None
+    if not validated:
+        raise IntakeError(t("informe qual nome é o seu"), code="invalid_name")
+    chosen = validated[0]
+    current = list(settings.get("whatsapp_my_names") or [])
+    existing_keys = {whatsapp_export.wa_key(x) for x in current}
+    if whatsapp_export.wa_key(chosen) not in existing_keys:
+        current.append(chosen)
+        settings.save({"whatsapp_my_names": current})
+    return chosen
+
+
+def discard_source(kind: str, *, con=None) -> None:
+    """Remove placed export files for `kind` from `sources/` (and `data/takeout/` for Gmail),
+    including `sources/whatsapp/exports/`."""
+    if kind == "agenda":
+        kind = "contacts"
+    if kind not in CATALOG_BY_KEY:
+        raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
+    if not _can_read_disk():
+        return
+    sources = _sources_dir()
+    if kind == "whatsapp":
+        folder = sources / "whatsapp"
+        if folder.is_dir():
+            for name in (
+                "ChatStorage.sqlite", "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
+                "ContactsV2.sqlite", "ContactsV2.sqlite-wal", "ContactsV2.sqlite-shm",
+            ):
+                (folder / name).unlink(missing_ok=True)
+            for sub in ("exports", "Profile", "Media"):
+                if (folder / sub).is_dir():
+                    shutil.rmtree(folder / sub, ignore_errors=True)
+    elif kind == "contacts":
+        folder = sources / "contacts"
+        if folder.is_dir():
+            for f in list(folder.glob("*.vcf")):
+                f.unlink(missing_ok=True)
+    elif kind == "gmail":
+        takeout = _takeout_dir()
+        if takeout.is_dir():
+            for f in [*takeout.glob("*.zip"), *takeout.glob("*.mbox")]:
+                f.unlink(missing_ok=True)
+        if sources.is_dir():
+            for extra in list(sources.glob("gmail-*")):
+                if extra.is_dir():
+                    shutil.rmtree(extra, ignore_errors=True)
+    else:
+        folder = sources / kind
+        if folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+
+    if con is not None:
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "meta" in have:
+            con.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"intake_fp:{kind}", f"intake_waiting:{kind}"))
+            con.commit()
+
+
 def _signal_key_present() -> bool:
     folder = _sources_dir() / "signal"
     for fname in ("key.txt", "chave.txt", "key"):
@@ -872,13 +1009,42 @@ def place(
     if kind == "whatsapp":
         folder = sources / "whatsapp"
         folder.mkdir(parents=True, exist_ok=True)
-        target_name = "ChatStorage.sqlite" if info["detail"].get("role") == "chats" else "ContactsV2.sqlite"
+        role = info["detail"].get("role")
+        if role == "export":
+            exports_dir = folder / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            title = info["detail"].get("title")
+            index = whatsapp_export.load_exports_index(exports_dir)
+            live_names = {p.name for p in whatsapp_export.export_files(exports_dir)}
+            index = {k: v for k, v in index.items() if k in live_names}
+            tkey = whatsapp_export.wa_key(title) if title else ""
+            if tkey:
+                for old_file in whatsapp_export.export_files(exports_dir):
+                    if old_file.resolve() == src.resolve():
+                        continue
+                    old_meta = index.get(old_file.name) or {}
+                    old_title = old_meta.get("title") or whatsapp_export.title_from_filename(old_file.name)
+                    if not old_title and old_file.suffix.lower() == ".zip":
+                        with contextlib.suppress(OSError, zipfile.BadZipFile, ValueError):
+                            old_title = whatsapp_export.parse(old_file)["title"]
+                    if old_title and whatsapp_export.wa_key(old_title) == tkey:
+                        old_file.unlink(missing_ok=True)
+                        index.pop(old_file.name, None)
+            is_zip = zipfile.is_zipfile(src)
+            ext = ".zip" if is_zip else ".txt"
+            safe = sanitize_filename(name or src.name, default_stem=f"whatsapp-chat-{stamp}", suffix=ext)
+            dest = _move_private(src, _unique_dest(exports_dir, safe))
+            index[dest.name] = {"title": title}
+            whatsapp_export.save_exports_index(exports_dir, index)
+            return {"kind": kind, "path": f"exports/{dest.name}", "role": "export", "title": title}
+
+        target_name = "ChatStorage.sqlite" if role == "chats" else "ContactsV2.sqlite"
         target = folder / target_name
         for sidecar in (target, folder / f"{target_name}-wal", folder / f"{target_name}-shm"):
             if sidecar.exists() and sidecar.resolve() != src.resolve():
                 sidecar.unlink(missing_ok=True)
         dest = _move_private(src, target)
-        return {"kind": kind, "path": dest.name, "role": info["detail"].get("role")}
+        return {"kind": kind, "path": dest.name, "role": role}
 
     if kind == "linkedin":
         folder = sources / "linkedin"
@@ -1135,12 +1301,31 @@ def _inspect_source_disk(key: str) -> dict:
         contacts_db = folder / "ContactsV2.sqlite"
         has_chats = chats.is_file()
         has_contacts = contacts_db.is_file()
-        files = [p for p in (chats, contacts_db) if p.is_file()]
-        problem = "whatsapp_needs_chats" if (has_contacts and not has_chats) else None
+        exports_dir = folder / "exports"
+        exp_files = whatsapp_export.export_files(exports_dir)
+        parsed_exports, any_corrupt_exports = whatsapp_export.read_exports_dir(exports_dir) if exp_files else ([], False)
+        files = [p for p in (chats, contacts_db) if p.is_file()] + exp_files
+        candidates: list[str] = []
+        problem = None
+        if any_corrupt_exports:
+            problem = "corrupt_file"
+        elif has_contacts and not has_chats and not parsed_exports:
+            problem = "whatsapp_needs_chats"
+        elif parsed_exports:
+            owner_keys, candidates = whatsapp_export.resolve_owner([c for _, c in parsed_exports])
+            if owner_keys is None:
+                problem = "whatsapp_who_is_me"
         return {
             "files": files,
             "problem": problem,
-            "extra": {"whatsapp_files": {"chats": has_chats, "contacts": has_contacts}},
+            "extra": {
+                "whatsapp_files": {
+                    "chats": has_chats,
+                    "contacts": has_contacts,
+                    "exports": len(parsed_exports),
+                },
+                "whatsapp_candidates": candidates,
+            },
         }
 
     if key == "icq":
@@ -1166,7 +1351,7 @@ def mark_imported_fingerprints(con) -> None:
         key = item["key"]
         db_key = item["db_key"]
         disk = _inspect_source_disk(key)
-        if not disk["files"]:
+        if not disk["files"] or disk["problem"] is not None:
             continue
         stamp_key = "ingested_at" if key == "gmail" else f"imported_at:{db_key}"
         if db.get_meta(con, stamp_key) is not None:
@@ -1203,6 +1388,7 @@ def gmail_needs_ingest(con) -> bool:
 PROBLEM_TEXT: dict[str, str] = {
     "missing_signal_key": N_("Falta a chave de recuperação do backup do Signal."),
     "whatsapp_needs_chats": N_("Falta o arquivo ChatStorage.sqlite (você enviou apenas ContactsV2.sqlite)."),
+    "whatsapp_who_is_me": N_("Falta indicar qual dos nomes nas conversas exportadas é o seu."),
     "corrupt_file": N_("Um arquivo desta fonte parece incompleto ou corrompido; envie novamente."),
     "multiple_zips": N_("Há mais de um arquivo .zip na mesma pasta de conta do Gmail."),
     "ingest_interrupted": N_("A leitura do e-mail parou no meio."),

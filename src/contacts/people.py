@@ -1257,7 +1257,16 @@ def decisions_waiting(con) -> int:
 
 
 def build_people() -> None:
+    from . import identity as identity_mod
+
     con = db.connect()
+    existing_tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "messages" not in existing_tables and "addresses" not in existing_tables:
+        db.ddl(
+            con,
+            re.sub(r"CREATE TABLE (\w+)", r"CREATE TABLE IF NOT EXISTS \1", db.RAW_SCHEMA)
+            + identity_mod._DERIVED_SCHEMA,
+        )
     if mail_is_stale(con):
         con.close()
         raise SystemExit(i18n.t(STALE_MAIL))
@@ -1723,6 +1732,39 @@ def build_people() -> None:
     # someone else writing under it (an impersonator, a reseller) is not the company, and a
     # contact saved under a company's name is not its mailbox.
     from .orgs import org_like_name
+    from .whatsapp_export import wa_key
+
+    # A WhatsApp phone chat export without ContactsV2.sqlite writes the sender's name straight
+    # from the phone's address book (`agenda`). Join a name-only WhatsApp card to `agenda` when
+    # `agenda` has a single entry (or component) carrying that normalized name; when `agenda` has
+    # two or more distinct entries under that name, leave them apart.
+    me_root = groups.find(ME) if ME in groups.parent else None
+    n_name_joined = 0
+    ambiguous_wa_cids: set[int] = set()
+    if agenda:
+        agenda_by_wa_key: defaultdict[str, list[int]] = defaultdict(list)
+        for cid in agenda:
+            if cid not in owner_cards and cards.get(cid) and not org_like_name(cards[cid]):
+                if wk := wa_key(cards[cid]):
+                    agenda_by_wa_key[wk].append(cid)
+        for cid, name in cards.items():
+            if cid in agenda or cid in owner_cards or not name or org_like_name(name):
+                continue
+            c_iids = node_idents(("c", cid))
+            if not any(ident.get(i, ("", ""))[0] == "whatsapp" and ident[i][1].startswith("name:") for i in c_iids):
+                continue
+            wk = wa_key(name)
+            ag_cids = agenda_by_wa_key.get(wk) or ()
+            if not ag_cids:
+                continue
+            ag_roots = list(dict.fromkeys(groups.find(("c", c)) for c in ag_cids))
+            if len(ag_roots) == 1:
+                if ag_roots[0] != me_root and groups.find(("c", cid)) != ag_roots[0]:
+                    if groups.union(("c", ag_cids[0]), ("c", cid), "name",
+                                    (anchor(("c", ag_cids[0])), anchor(("c", cid)))):
+                        n_name_joined += 1
+            else:
+                ambiguous_wa_cids.add(cid)
 
     by_name: defaultdict[str, list] = defaultdict(list)
     for aid, (name, *_rest) in best_name.items():
@@ -1731,9 +1773,8 @@ def build_people() -> None:
                 key += "\0" + email_of[aid].rsplit("@", 1)[-1]
             by_name[key].append(("a", aid))
     for cid, name in cards.items():
-        if (key := name_key(name)) and not org_like_name(name):
+        if cid not in ambiguous_wa_cids and (key := name_key(name)) and not org_like_name(name):
             by_name[key].append(("c", cid))
-    me_root = groups.find(ME) if ME in groups.parent else None
     named: defaultdict = defaultdict(set)  # root -> its full names, as resolve tokenises them
     name_tokens = {key: resolve.tokens(key.split("\0")[0])[0] for key in by_name}
     for key, members in by_name.items():
@@ -1748,7 +1789,6 @@ def build_people() -> None:
             later_n.update({w for t in names for w in t[1:]})
     n_named = len(named) or 1
     skipped_names = 0
-    n_name_joined = 0
     left: Counter = Counter()  # name groups left to resolve, by reason
     for key, members in by_name.items():
         if sum(1 for kind, _ in members if kind == "a") > MAX_ADDRESSES_PER_NAME:

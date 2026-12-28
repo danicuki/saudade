@@ -193,7 +193,7 @@ def post_intake_accept(con, query, body):
         placed = intake.place(
             ready_path,
             kind,
-            name=meta.get("name"),
+            name=meta.get("raw_name") or meta.get("name"),
             account=body.get("account"),
             key=body.get("key"),
         )
@@ -217,6 +217,15 @@ def post_intake_accept(con, query, body):
 @route("POST", "/api/intake/discard")
 def post_intake_discard(con, query, body):
     _require_main_base()
+    kind = body.get("kind") or body.get("source")
+    if isinstance(kind, str) and kind.strip():
+        try:
+            intake.discard_source(kind.strip(), con=con)
+        except intake.IntakeError as exc:
+            raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+        running = JOBS.running()
+        return {"ok": True, "state": intake.state(con, job_running=running is not None)}
+
     token = body.get("id")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise actions.BadRequest(t("identificador de envio inválido"), code="invalid_id")
@@ -225,6 +234,20 @@ def post_intake_discard(con, query, body):
         with contextlib.suppress(OSError):
             (staging / f"{token}{suffix}").unlink(missing_ok=True)
     return {"ok": True}
+
+
+@route("POST", "/api/intake/whatsapp-me")
+def post_intake_whatsapp_me(con, query, body):
+    _require_main_base()
+    raw_name = body.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise actions.BadRequest(t("informe qual nome é o seu"), code="invalid_name")
+    try:
+        intake.save_whatsapp_me(raw_name)
+    except intake.IntakeError as exc:
+        raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+    running = JOBS.running()
+    return {"ok": True, "state": intake.state(con, job_running=running is not None)}
 
 
 @route("POST", "/api/intake/waiting")

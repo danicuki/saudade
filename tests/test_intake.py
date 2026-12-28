@@ -669,3 +669,293 @@ def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
     ai_on = intake.ai_status()
     assert ai_on["ollama_running"] is True
     assert any(m["name"] == first_model and m["installed"] is True for m in ai_on["models"])
+
+
+# ---------------------------------------------------------------- WhatsApp chat exports (Part 1a)
+
+
+def make_whatsapp_export_zip(path: Path, chat_text: str, *, inner_name: str = "_chat.txt", with_media: bool = False) -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("__MACOSX/._chat.txt", b"mac-junk")
+        z.writestr(inner_name, chat_text)
+        if with_media:
+            z.writestr("00000001-PHOTO-2024-03-10-10-00-00.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+    return path
+
+
+def test_whatsapp_export_recognize_place_reexport_who_is_me_and_discard(workspace, tmp_path):
+    staging = tmp_path / "wa_exp"
+    staging.mkdir()
+
+    # 1. Standalone Android .txt export
+    txt_file = staging / "up1.part"
+    txt_file.write_text(
+        "10/03/2024, 10:00 - Dono Exemplo: Oi Ana!\n"
+        "10/03/2024, 10:01 - Ana Exemplo: Tudo bem?\n",
+        encoding="utf-8",
+    )
+    r_txt = intake.recognize(txt_file, name="Conversa do WhatsApp com Ana Exemplo.txt")
+    assert r_txt["ok"] and r_txt["kind"] == "whatsapp"
+    assert r_txt["detail"] == {
+        "role": "export",
+        "format": "android",
+        "messages": 2,
+        "senders": 2,
+        "title": "Ana Exemplo",
+    }
+
+    # 2. iOS .zip export (with __MACOSX junk and media)
+    ios_zip = make_whatsapp_export_zip(
+        staging / "up2.part",
+        "[10/03/2024, 11:00:00] Dono Exemplo: Olá Beto\n[10/03/2024, 11:02:00] Beto Modelo: Fala!\n",
+        with_media=True,
+    )
+    r_zip = intake.recognize(ios_zip, name="WhatsApp Chat - Beto Modelo.zip")
+    assert r_zip["ok"] and r_zip["kind"] == "whatsapp"
+    assert r_zip["detail"] == {
+        "role": "export",
+        "format": "ios",
+        "messages": 2,
+        "senders": 2,
+        "title": "Beto Modelo",
+    }
+
+    # 3. WhatsApp zip containing ONLY media and no chat .txt -> whatsapp_no_chat_text
+    media_only = staging / "media_only.zip"
+    with zipfile.ZipFile(media_only, "w") as z:
+        z.writestr("00000001-PHOTO-2024-03-10-10-00-00.jpg", b"\xff\xd8\xff")
+        z.writestr("IMG-20240310-WA0002.jpg", b"\xff\xd8\xff")
+    r_media = intake.recognize(media_only, name="WhatsApp Chat - Ana Exemplo.zip")
+    assert not r_media["ok"] and r_media["reason"] == "whatsapp_no_chat_text"
+
+    # 4. Hostile filename + untitled single export triggers whatsapp_who_is_me
+    untitled = make_whatsapp_export_zip(
+        staging / "hostile.part",
+        "[10/03/2024, 12:00:00] Dono Exemplo: Alguém aí?\n[10/03/2024, 12:01:00] Clara Inventada: Estou aqui!\n",
+    )
+    placed_hostile = intake.place(untitled, "whatsapp", name="../../x.zip")
+    assert placed_hostile["role"] == "export" and placed_hostile["path"] == "exports/x.zip"
+    assert not (workspace / "x.zip").exists()
+
+    con = db.connect()
+    try:
+        st_ambig = {s["key"]: s for s in intake.state(con)["sources"]}["whatsapp"]
+        assert st_ambig["status"] == "problem" and st_ambig["problem"] == "whatsapp_who_is_me"
+        assert set(st_ambig["whatsapp_candidates"]) == {"Dono Exemplo", "Clara Inventada"}
+
+        # Answering whatsapp_who_is_me records whatsapp_my_names and clears the problem
+        intake.save_whatsapp_me("Dono Exemplo")
+        assert settings.get("whatsapp_my_names") == ["Dono Exemplo"]
+        st_ready = {s["key"]: s for s in intake.state(con)["sources"]}["whatsapp"]
+        assert st_ready["status"] == "received" and st_ready["whatsapp_files"]["exports"] == 1
+
+        # 5. Multiple conversations coexist; re-exporting the same title replaces the previous file
+        intake.place(txt_file, "whatsapp", name="Conversa do WhatsApp com Ana Exemplo.txt")
+        intake.place(ios_zip, "whatsapp", name="WhatsApp Chat - Beto Modelo.zip")
+        exports_dir = workspace / "sources" / "whatsapp" / "exports"
+        assert len(intake.whatsapp_export.export_files(exports_dir)) == 3
+
+        newer_ana = make_whatsapp_export_zip(
+            staging / "ana_v2.part",
+            "[11/03/2024, 09:00:00] Dono Exemplo: Nova exportação\n"
+            "[11/03/2024, 09:01:00] Ana Exemplo: Substituiu a anterior!\n"
+            "[11/03/2024, 09:02:00] Ana Exemplo: Terceira mensagem\n",
+        )
+        intake.place(newer_ana, "whatsapp", name="WhatsApp Chat - Ana Exemplo.zip")
+        files_after = intake.whatsapp_export.export_files(exports_dir)
+        assert len(files_after) == 3  # x.zip, Beto Modelo, and the newer Ana Exemplo (old .txt replaced)
+        parsed_after, corrupt = intake.whatsapp_export.read_exports_dir(exports_dir)
+        assert not corrupt
+        ana_chats = [c for _, c in parsed_after if c["title"] == "Ana Exemplo"]
+        assert len(ana_chats) == 1 and len(ana_chats[0]["messages"]) == 3
+
+        # 6. Discarding the WhatsApp source deletes exports too
+        intake.discard_source("whatsapp", con=con)
+        assert not (exports_dir).exists()
+        st_after_discard = {s["key"]: s for s in intake.state(con)["sources"]}["whatsapp"]
+        assert st_after_discard["status"] == "none" and st_after_discard["files_count"] == 0
+    finally:
+        con.close()
+
+
+def test_whatsapp_importer_exports_dedup_90s_and_agenda_name_linking(workspace, tmp_path):
+    from datetime import datetime, timezone
+
+    from contacts import people, resolve
+
+    staging = tmp_path / "imp"
+    staging.mkdir()
+
+    # 1. Exports only (no ChatStorage.sqlite): direct chat, group chat with ~ Nickname and phone sender,
+    #    plus agenda vCard with ONE "Ana Exemplo" and TWO different "Homônimo Teste" cards.
+    vcf = staging / "contacts.vcf"
+    vcf.write_text(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Exemplo\r\n"
+        "TEL;TYPE=CELL:+55 11 90000-0001\r\nEMAIL:ana@amigo.example\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Homônimo Teste\r\n"
+        "TEL;TYPE=CELL:+55 11 90000-0011\r\nEND:VCARD\r\n"
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Homônimo Teste\r\n"
+        "TEL;TYPE=CELL:+55 11 90000-0012\r\nEND:VCARD\r\n",
+        encoding="utf-8",
+    )
+    intake.place(vcf, "contacts", name="contacts.vcf")
+
+    ana_zip = make_whatsapp_export_zip(
+        staging / "ana.zip",
+        "[10/05/2024, 14:00:00] Dono Exemplo: Oi Ana!\n"
+        "[10/05/2024, 14:01:25] Ana Exemplo: Oi! Tudo ótimo.\n"
+        "[10/05/2024, 14:05:00] Ana Exemplo: Mensagem antiga só no export\n",
+    )
+    intake.place(ana_zip, "whatsapp", name="WhatsApp Chat - Ana Exemplo.zip")
+
+    hom_zip = make_whatsapp_export_zip(
+        staging / "hom.zip",
+        "[10/05/2024, 15:00:00] Dono Exemplo: Olá\n"
+        "[10/05/2024, 15:01:00] Homônimo Teste: Qual dos dois serei?\n",
+    )
+    intake.place(hom_zip, "whatsapp", name="WhatsApp Chat - Homônimo Teste.zip")
+
+    grp_zip = make_whatsapp_export_zip(
+        staging / "grp.zip",
+        "[11/05/2024, 09:00:00] Dono Exemplo: Bom dia grupo\n"
+        "[11/05/2024, 09:01:00] Ana Exemplo: Bom dia!\n"
+        "[11/05/2024, 09:02:00] ~\u202fMembro Fora Agenda: Olá pessoal\n"
+        "[11/05/2024, 09:03:00] +55 11 90000-0099: Oi pelo número\n",
+    )
+    intake.place(grp_zip, "whatsapp", name="WhatsApp Chat - Grupo Projeto.zip")
+
+    sources.import_all()
+    people.build_people()
+
+    con = db.connect()
+    try:
+        # Ana Exemplo (unique in agenda) merged with the exported WhatsApp chat after import + people!
+        ana_phone_iid = db.identity_id(con, "phone", "+5511900000001")
+        ana_wa_iid = db.identity_id(con, "whatsapp", "name:ana exemplo")
+        ana_pids = {
+            r[0] for r in con.execute(
+                "SELECT person_id FROM person_identities WHERE identity_id IN (?, ?)",
+                (ana_phone_iid, ana_wa_iid),
+            )
+        }
+        assert len(ana_pids) == 1
+
+        # Homônimo Teste (two different cards in agenda) did NOT merge automatically!
+        h1_iid = db.identity_id(con, "phone", "+5511900000011")
+        h2_iid = db.identity_id(con, "phone", "+5511900000012")
+        hwa_iid = db.identity_id(con, "whatsapp", "name:homonimo teste")
+        hom_pids = {
+            r[0] for r in con.execute(
+                "SELECT person_id FROM person_identities WHERE identity_id IN (?, ?, ?)",
+                (h1_iid, h2_iid, hwa_iid),
+            )
+        }
+        assert len(hom_pids) == 3
+
+        # ~ Membro Fora Agenda stored nickname without name, and +55 11 90000-0099 became a phone identity
+        tilde_card = con.execute(
+            "SELECT c.name, c.nickname FROM cards c JOIN card_identities ci ON ci.card_id = c.id"
+            " JOIN identities i ON i.id = ci.identity_id"
+            " WHERE i.kind = 'whatsapp' AND i.value = 'name:membro fora agenda'"
+        ).fetchone()
+        assert tilde_card == ("", "Membro Fora Agenda")
+        assert con.execute("SELECT 1 FROM identities WHERE kind = 'phone' AND value = '+5511900000099'").fetchone()
+
+        # User decision to separate Ana's phone and WhatsApp export wins over the rule
+        ana_uid = con.execute("SELECT uid FROM people WHERE id = ?", (next(iter(ana_pids)),)).fetchone()[0]
+        resolve.split(con, ana_uid, [ana_wa_iid])
+    finally:
+        con.close()
+
+    people.build_people()
+    con = db.connect()
+    try:
+        ana_pids_after_split = {
+            r[0] for r in con.execute(
+                "SELECT person_id FROM person_identities WHERE identity_id IN (?, ?)",
+                (ana_phone_iid, ana_wa_iid),
+            )
+        }
+        assert len(ana_pids_after_split) == 2
+
+        # 2. Now add full ChatStorage.sqlite + ContactsV2.sqlite containing overlapping messages (within 90 s,
+        #    simulating Android dropping seconds or slight clock drift): repeated message counts once!
+        ts_out = int(datetime(2024, 5, 10, 14, 0, 0).timestamp())
+        ts_in_db = int(datetime(2024, 5, 10, 14, 1, 0).timestamp())  # 25 s away from 14:01:25 in export (<= 90 s)
+        ts_grp_1 = int(datetime(2024, 5, 11, 9, 0, 30).timestamp())  # 30 s away from 09:00:00 in export
+
+        wa_dir = workspace / "sources" / "whatsapp"
+        cs = sqlite3.connect(wa_dir / "ChatStorage.sqlite")
+        try:
+            cs.executescript(
+                f"""
+                CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+                CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+                CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+                CREATE TABLE ZWAMESSAGE (
+                    Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+                    ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER, ZSTANZAID TEXT
+                );
+                INSERT INTO ZWACHATSESSION VALUES
+                    (1, '5511900000001@s.whatsapp.net', 'Ana Exemplo'),
+                    (2, '120363000001@g.us', 'Grupo Projeto');
+                INSERT INTO ZWAGROUPMEMBER VALUES (1, 2, '5511900000001@s.whatsapp.net');
+                INSERT INTO ZWAMESSAGE VALUES
+                    (1, 1, {ts_out - sources.APPLE_EPOCH}, 1, 0, 'Oi Ana!', NULL, 's1'),
+                    (2, 1, {ts_in_db - sources.APPLE_EPOCH}, 0, 0, 'Oi! Tudo ótimo.', NULL, 's2'),
+                    (3, 2, {ts_grp_1 - sources.APPLE_EPOCH}, 1, 0, 'Bom dia grupo', NULL, 's3');
+                """
+            )
+            cs.commit()
+        finally:
+            cs.close()
+
+        cv2 = sqlite3.connect(wa_dir / "ContactsV2.sqlite")
+        try:
+            cv2.executescript(
+                """
+                CREATE TABLE ZWAADDRESSBOOKCONTACT (ZWHATSAPPID TEXT, ZLID TEXT, ZFULLNAME TEXT, ZBUSINESSNAME TEXT);
+                INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('5511900000001@s.whatsapp.net', NULL, 'Ana Exemplo', NULL);
+                """
+            )
+            cv2.commit()
+        finally:
+            cv2.close()
+
+        sources.import_whatsapp(con)
+
+        # Ana's direct chat in SQLite + export merged into ONE single direct thread with 3 messages (not 5!)
+        ana_threads = con.execute(
+            "SELECT t.id FROM chat_threads t JOIN chat_members m ON m.thread_id = t.id"
+            " WHERE t.source = 'whatsapp' AND t.is_group = 0 AND m.identity_id = ?",
+            (ana_phone_iid,),
+        ).fetchall()
+        assert len(ana_threads) == 1
+        ana_msgs = con.execute(
+            "SELECT from_me, text FROM chat_messages WHERE thread_id = ? ORDER BY ts",
+            (ana_threads[0][0],),
+        ).fetchall()
+        assert ana_msgs == [
+            (1, "Oi Ana!"),
+            (0, "Oi! Tudo ótimo."),
+            (0, "Mensagem antiga só no export"),
+        ]
+
+        # Group "Grupo Projeto" also merged into ONE group thread with 4 messages (the duplicate "Bom dia grupo" counted once)
+        grp_threads = con.execute(
+            "SELECT id FROM chat_threads WHERE source = 'whatsapp' AND is_group = 1 AND title = 'Grupo Projeto'"
+        ).fetchall()
+        assert len(grp_threads) == 1
+        grp_msgs = con.execute(
+            "SELECT text FROM chat_messages WHERE thread_id = ? ORDER BY ts",
+            (grp_threads[0][0],),
+        ).fetchall()
+        assert [m[0] for m in grp_msgs] == [
+            "Bom dia grupo",
+            "Bom dia!",
+            "Olá pessoal",
+            "Oi pelo número",
+        ]
+    finally:
+        con.close()
+
