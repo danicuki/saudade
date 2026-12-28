@@ -294,14 +294,14 @@ def layout_a_files(*, prefix: str = "", include_profile: bool = True, include_ch
 
         # 3. Group chat mixing known @username (`joao_modelo` as display name) and display-name-only member
         #    (`Carla Fictícia`, with mojibake) + group system line + deleted account thread.
-        files[f"{p}your_instagram_activity/messages/inbox/turmadoviolao_2001/message_1.json"] = json.dumps({
+        files[f"{p}your_instagram_activity/messages/inbox/turmadopandeiro_2001/message_1.json"] = json.dumps({
             "participants": [
                 {"name": "joao_modelo"},
                 {"name": _mojibake("Carla Fictícia")},
                 {"name": _mojibake(OWNER_NAME)},
             ],
-            "title": _mojibake("Turma do Violão"),
-            "thread_path": "inbox/turmadoviolao_2001",
+            "title": _mojibake("Turma do Pandeiro"),
+            "thread_path": "inbox/turmadopandeiro_2001",
             "messages": [
                 {
                     "sender_name": _mojibake("Carla Fictícia"),
@@ -316,7 +316,7 @@ def layout_a_files(*, prefix: str = "", include_profile: bool = True, include_ch
                 {
                     "sender_name": "joao_modelo",
                     "timestamp_ms": 1_700_010_100_000,
-                    "content": _mojibake("Levo o violão novo"),
+                    "content": _mojibake("Levo o pandeiro novo"),
                 },
             ],
         })
@@ -508,7 +508,7 @@ def test_layout_a_import_accents_calls_system_lines_social_and_unknown_contact_k
     assert r is not None
     assert r["layouts"] == ["json_folders"]
     assert r["direct"] == 2  # Ana Exemplo + conta.bloqueada (Instagram User thread skipped)
-    assert r["groups"] == 1  # Turma do Violão
+    assert r["groups"] == 1  # Turma do Pandeiro
     assert r["skipped_threads"] == 1
     assert r["calls"] == 1
     assert r["system_notices"] == 5  # 3 reaction/like lines + 1 call start + 1 group leave
@@ -529,11 +529,11 @@ def test_layout_a_import_accents_calls_system_lines_social_and_unknown_contact_k
     ]
     assert "Que ótimo falar com você! 😀" in texts
     assert "Nos vemos no sábado!" in texts
-    assert "Levo o violão novo" in texts
+    assert "Levo o pandeiro novo" in texts
     assert not any("curtiu uma mensagem" in t.lower() or "liked a message" in t.lower() or "reagiu" in t.lower() for t in texts)
 
     group_title = con.execute("SELECT title FROM chat_threads WHERE source = 'instagram' AND is_group = 1").fetchone()[0]
-    assert group_title == "Turma do Violão"
+    assert group_title == "Turma do Pandeiro"
 
     # Ana linked to @ana.exemplo via 1-to-1 folder `ana.exemplo_1001` AND given her display name "Ana Exemplo"
     ana_card = con.execute(
@@ -794,7 +794,7 @@ def test_blocked_setting_and_channel_visibility_across_dossier_messages_rewind_a
 
         # 4. Messages API (`fonte="instagram"`, default excludes groups unless `grupos="incluir"`)
         thr_resp = messages_api.list_threads(con, fonte="instagram", grupos="incluir")
-        assert thr_resp["total"] == 3  # Ana, conta.bloqueada, and group "Turma do Violão"
+        assert thr_resp["total"] == 3  # Ana, conta.bloqueada, and group "Turma do Pandeiro"
         assert thr_resp["facets"]["instagram"] == 6
         ana_thr = next(t for t in thr_resp["threads"] if not t["is_group"] and "Ana Exemplo" in (t["title"] or (t["person"] or {}).get("name", "")))
         detail = messages_api.get_thread(con, ana_thr["id"])
@@ -860,7 +860,7 @@ def test_measure_script_prints_only_counts_and_meta_keys_never_personal_values(t
         OWNER_USER, OWNER_NAME, OWNER_EMAIL,
         "ana.exemplo", "Ana Exemplo", "joao_modelo", "João", "Carla Fictícia",
         "beto.ficticio", "conta.bloqueada", "Eva Inventada", "eva@inventada.example",
-        "90000", "Turma do Violão", "violão novo", "segredo.pessoal.unico",
+        "90000", "Turma do Pandeiro", "pandeiro novo", "segredo.pessoal.unico",
     )
     for secret in forbidden:
         assert secret.lower() not in out.lower(), f"leaked {secret!r} in measurement output"
@@ -876,8 +876,8 @@ MEDIA_ONLY = {
     "media/stories/202303/story_1.jpg": b"x",
     "your_instagram_activity/messages/inbox/anaexemplo_111/photos/1.jpg": b"x",
     "your_instagram_activity/messages/inbox/anaexemplo_111/audio/audioclip-1.mp4": b"x",
-    "your_instagram_activity/messages/inbox/turmadoviolao_222/audio/audioclip-2.mp4": b"x",
-    "your_instagram_activity/messages/inbox/turmadoviolao_222/videos/1.mp4": b"x",
+    "your_instagram_activity/messages/inbox/turmadopandeiro_222/audio/audioclip-2.mp4": b"x",
+    "your_instagram_activity/messages/inbox/turmadopandeiro_222/videos/1.mp4": b"x",
     "your_instagram_activity/events/no-data.txt": "No data",
     "connections/contacts/no-data.txt": "No data",
 }
@@ -919,7 +919,7 @@ def test_a_media_only_part_changes_nothing_alone_and_adds_nothing_beside_the_dat
         assert ig.import_instagram(con, media) is None
         out = capsys.readouterr().out
         assert "só traz mídia (8 fotos, vídeos e áudios)" in out
-        assert "anaexemplo" not in out and "turmadoviolao" not in out
+        assert "anaexemplo" not in out and "turmadopandeiro" not in out
         assert _counts(con) == snap
 
         # Beside the data part of the same download: read together, same result as the data alone.
@@ -945,7 +945,7 @@ def test_measuring_a_media_only_download_says_so_with_counts_and_no_folder_names
                          capture_output=True, text=True, check=True).stdout
     assert "arquivo do Instagram só com mídia" in out and "nenhum reconhecido" not in out
     assert "8 arquivos de mídia" in out and "2 pastas de conversa com mídia" in out and "2 áudios de conversa" in out
-    assert "anaexemplo" not in out and "turmadoviolao" not in out and "audioclip" not in out
+    assert "anaexemplo" not in out and "turmadopandeiro" not in out and "audioclip" not in out
 
 
 def test_unknown_key_names_that_look_like_values_are_counted_never_shown(tmp_path):
