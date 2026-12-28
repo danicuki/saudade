@@ -112,7 +112,10 @@ incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`
 per recent thread: `conversation` matching the export's conversation ID, `members`, `from` slug
 or null for the user, `from_me`, `at` in ms, `text`). Data already present in the export keeps
 the export's version; messages appearing in both (same thread, direction, and timestamp ±1 s)
-are counted once. Any external collector producing those files lives outside this repository.
+are counted once. A third file, `contact_info.jsonl` (`slug`, `emails`), holds the addresses a
+profile shows in its own contact window: they join that connection like the export's "Email
+Address" column, except desk and machine addresses, and only for a profile already known.
+Any external collector producing those files lives outside this repository.
 
 The Twitter/X archive names only the accounts mentioned in the owner's tweets: someone met in
 direct messages alone is a bare account number. What their public profiles say can be placed in
@@ -272,7 +275,9 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   people of the pair itself are never listed, so a pair reads the same before and after a merge.
 - `resolve_calib.py` learns from the user's verdicts (shallow boosted trees over the stored
   features, the judge's answer, and what each side does: who writes to whom, when, in which
-  e-mails and groups). Its cutoffs are measured out of fold on decided pairs weighted to look
+  e-mails and groups). An address a LinkedIn profile only lists in its contact window is not
+  counted as part of a side, so such a profile still reads as "a profile", not as a second
+  correspondent. Its cutoffs are measured out of fold on decided pairs weighted to look
   like the pairs still waiting. Pairs below the low cutoff leave the queue as "probably
   different"; pairs above the high cutoff merge by themselves when the user turns on
   `review_calib_auto_merge`, and are listed in **The system merged** with undo. The cutoff moves

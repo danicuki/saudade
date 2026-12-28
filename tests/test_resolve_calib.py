@@ -389,3 +389,32 @@ def test_side_context_counts_who_else_has_the_name_and_reads_the_company_in_the_
     assert round(2.718281828 ** caio["log_rivals_min"]) == 1 + 3   # the three, not the pair itself
     assert caio["org_named"] == 0                                  # "freelancer" is no company
     con.close()
+
+
+def test_side_context_leaves_out_an_address_a_profile_only_lists(tmp_path):
+    """A LinkedIn profile that shows an address in its contact window is still "a profile":
+    the pair with someone's mailbox address reads the same as before, while an address the
+    export itself gives for the connection counts as it always did."""
+    from contacts import identity, sources
+
+    con = _make_db(tmp_path)
+    con.executescript(identity._DERIVED_SCHEMA)
+    db.add_card(con, "linkedin", "export.zip", [("linkedin", "dora-valim", "", "")], name="Dora Valim")
+    mail = db.identity_id(con, "email", "dora@trabalho.example")
+    con.execute("INSERT INTO addresses(email, domain) VALUES ('dora@trabalho.example', 'trabalho.example')")
+    con.commit()
+    record = [{"id": 1, "ident_a": db.identity_id(con, "linkedin", "dora-valim"), "ident_b": mail}]
+    plain = resolve_calib._side_context(con, record)[1]
+
+    listed = db.add_card(con, "linkedin", sources.CONTACT_INFO_SOURCE,
+                         [("linkedin", "dora-valim", "", ""), ("email", "dora.valim.inventada@gmail.com", "linkedin", "")])
+    con.commit()
+    assert resolve_calib._side_context(con, record)[1] == plain
+
+    con.execute("UPDATE cards SET source = 'export.zip' WHERE id = ?", (listed,))   # the export's own column
+    con.commit()
+    counted = dict(zip(resolve_calib._SIDE_NAMES, resolve_calib._side_context(con, record)[1]))
+    assert counted["both_email"] == 1 and counted["free_mail"] == 1
+    assert dict(zip(resolve_calib._SIDE_NAMES, plain))["both_email"] == 0
+    con.close()
+
