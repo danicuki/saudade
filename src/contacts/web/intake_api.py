@@ -217,15 +217,6 @@ def post_intake_accept(con, query, body):
 @route("POST", "/api/intake/discard")
 def post_intake_discard(con, query, body):
     _require_main_base()
-    kind = body.get("kind") or body.get("source")
-    if isinstance(kind, str) and kind.strip():
-        try:
-            intake.discard_source(kind.strip(), con=con)
-        except intake.IntakeError as exc:
-            raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
-        running = JOBS.running()
-        return {"ok": True, "state": intake.state(con, job_running=running is not None)}
-
     token = body.get("id")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise actions.BadRequest(t("identificador de envio inválido"), code="invalid_id")

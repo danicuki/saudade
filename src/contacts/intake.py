@@ -1052,53 +1052,6 @@ def save_whatsapp_me(raw_name: str) -> str:
     return chosen
 
 
-def discard_source(kind: str, *, con=None) -> None:
-    """Remove placed export files for `kind` from `sources/` (and `data/takeout/` for Gmail),
-    including `sources/whatsapp/exports/`."""
-    if kind == "agenda":
-        kind = "contacts"
-    if kind not in CATALOG_BY_KEY:
-        raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
-    if not _can_read_disk():
-        return
-    sources = _sources_dir()
-    if kind == "whatsapp":
-        folder = sources / "whatsapp"
-        if folder.is_dir():
-            for name in (
-                "ChatStorage.sqlite", "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
-                "ContactsV2.sqlite", "ContactsV2.sqlite-wal", "ContactsV2.sqlite-shm",
-            ):
-                (folder / name).unlink(missing_ok=True)
-            for sub in ("exports", "Profile", "Media"):
-                if (folder / sub).is_dir():
-                    shutil.rmtree(folder / sub, ignore_errors=True)
-    elif kind == "contacts":
-        folder = sources / "contacts"
-        if folder.is_dir():
-            for f in list(folder.glob("*.vcf")):
-                f.unlink(missing_ok=True)
-    elif kind == "gmail":
-        takeout = _takeout_dir()
-        if takeout.is_dir():
-            for f in [*takeout.glob("*.zip"), *takeout.glob("*.mbox")]:
-                f.unlink(missing_ok=True)
-        if sources.is_dir():
-            for extra in list(sources.glob("gmail-*")):
-                if extra.is_dir():
-                    shutil.rmtree(extra, ignore_errors=True)
-    else:
-        folder = sources / kind
-        if folder.is_dir():
-            shutil.rmtree(folder, ignore_errors=True)
-
-    if con is not None:
-        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        if "meta" in have:
-            con.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"intake_fp:{kind}", f"intake_waiting:{kind}"))
-            con.commit()
-
-
 def _signal_key_present() -> bool:
     folder = _sources_dir() / "signal"
     for fname in ("key.txt", "chave.txt", "key"):
