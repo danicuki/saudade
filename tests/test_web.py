@@ -2627,12 +2627,14 @@ def test_intake_whatsapp_routes_multiple_owner_emails_and_ai_states(tmp_path, mo
         wa_card2 = next(s for s in resp_wme["state"]["sources"] if s["key"] == "whatsapp")
         assert wa_card2["status"] == "received" and wa_card2["problem"] is None
 
-        # Discard source via /api/intake/discard {"kind": "whatsapp"} deletes exports too
-        st_disc, _, resp_disc = call(url, "/api/intake/discard", {"kind": "whatsapp"})
-        assert st_disc == 200
-        assert next(s for s in resp_disc["state"]["sources"] if s["key"] == "whatsapp")["status"] == "none"
+        # The screen can only give up an upload that is still waiting: nothing it sends makes the
+        # server delete a source that was already placed.
+        st_disc, _, _resp = call(url, "/api/intake/discard", {"kind": "whatsapp"})
+        assert st_disc == 400
+        placed = sources_dir / "whatsapp" / "exports"
+        assert any(placed.iterdir())
 
-        # Re-upload named WhatsApp export + vCard + Gmail Takeout
+        # A named WhatsApp export + vCard + Gmail Takeout
         named_exp = make_whatsapp_export_zip(
             incoming / "WhatsApp Chat - Ana Exemplo.zip",
             "[12/04/2024, 10:00:00] Dono Exemplo: Oi Ana!\n[12/04/2024, 10:01:00] Ana Exemplo: Tudo ótimo!\n",

@@ -798,12 +798,6 @@ def test_whatsapp_export_recognize_place_reexport_who_is_me_and_discard(workspac
         assert not corrupt
         ana_chats = [c for _, c in parsed_after if c["title"] == "Ana Exemplo"]
         assert len(ana_chats) == 1 and len(ana_chats[0]["messages"]) == 3
-
-        # 6. Discarding the WhatsApp source deletes exports too
-        intake.discard_source("whatsapp", con=con)
-        assert not (exports_dir).exists()
-        st_after_discard = {s["key"]: s for s in intake.state(con)["sources"]}["whatsapp"]
-        assert st_after_discard["status"] == "none" and st_after_discard["files_count"] == 0
     finally:
         con.close()
 
