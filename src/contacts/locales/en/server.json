@@ -303,5 +303,8 @@
   "{n} história atrasada|{n} histórias atrasadas": {
     "one": "{n} outdated story",
     "other": "{n} outdated stories"
-  }
+  },
+  "Seus nomes no WhatsApp": "Your WhatsApp names",
+  "Como o seu próprio nome aparece nas conversas do WhatsApp exportadas do celular, quando o sistema não consegue descobrir sozinho.": "How your own name appears in WhatsApp chats exported from your phone, when the system cannot figure it out automatically.",
+  "Ana Exemplo": "Ana Example"
 }

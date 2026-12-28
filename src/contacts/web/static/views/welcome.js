@@ -25,8 +25,14 @@ const REASON_HELP = {
   takeout_part: N_("Este arquivo é uma parte de um Google Takeout dividido e o arquivo .mbox não está nesta parte. Envie a parte que contém o .mbox (dica: escolha pacotes de 50 GB para vir num arquivo só)."),
   multiple_mboxes: N_("Este arquivo .zip contém mais de uma caixa de e-mail (.mbox). Envie um arquivo .zip por conta."),
   facebook_json: N_("Esta exportação do Facebook está em formato JSON. Peça novamente escolhendo o formato HTML, que é o formato lido pelo Saudade."),
+  whatsapp_no_chat_text: N_("Este arquivo .zip do WhatsApp traz apenas arquivos de mídia e não contém o arquivo .txt da conversa. No WhatsApp, toque em \"Exportar conversa\" e escolha \"Sem mídia\"."),
   empty: N_("Este arquivo está vazio (0 bytes)."),
   unknown: N_("Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar."),
+};
+
+const WA_LOCAL_ERRORS = {
+  whatsapp_no_permission: N_("O macOS não deixou o Saudade ler o WhatsApp deste Mac. Quando o macOS perguntar se o Saudade pode acessar dados de outros apps, clique em Permitir. Se você recusou, feche o Saudade, abra de novo e tente outra vez."),
+  whatsapp_not_installed: N_("O WhatsApp para Mac não foi encontrado neste computador. Use o passo a passo acima para exportar as conversas pelo celular."),
 };
 
 const FOLDER_HELP = N_("Isto é uma pasta: o navegador descompactou o arquivo que você baixou. Arraste o arquivo .zip original (procure também no Lixo) ou compacte a pasta de novo. No caso do Gmail, abra a pasta e arraste o arquivo que termina em .mbox.");
@@ -98,38 +104,51 @@ export async function render(el, _params, ctx) {
   let aiLoading = false;
   let activeJob = d.running_job || null;
   let buildNotice = null;
+  let waLocalNotice = null;
   let followingId = null;
 
   const qStep = Number(hashQuery().get("step") || 0);
   let step = [1, 2, 3, 4].includes(qStep) ? qStep : (
-    (activeJob && activeJob.status === "running") || d.ingest_interrupted ? 3
+    (activeJob && activeJob.status === "running" && activeJob.meta?.kind !== "whatsapp_local") || d.ingest_interrupted ? 3
       : basePath === "/sources/add" ? 2
         : d.first_run ? 1 : 2
   );
 
   const openCards = new Set();
-  const problemSource = (d.sources || []).find((s) => s.status === "problem");
-  if (problemSource) openCards.add(problemSource.key);
+  for (const s of d.sources || []) {
+    if (s.status === "problem") openCards.add(s.key);
+  }
+  if (activeJob?.meta?.kind === "whatsapp_local") openCards.add("whatsapp");
 
   const uploadQueue = [];
   let activeUpload = null; // { name, loaded, total, xhr, queued }
   let recognizedItems = []; // [{ id, name, size, kind, detail, mismatchFrom, accountChoice, signalKey }]
   let uploadAlerts = []; // [{ name, text }]
   let typedOwnerEmail = "";
+  let ownerEmailInvalid = [];
+  let showMoreOwnerEmails = false;
+  let typedExtraMeEmail = "";
+  let extraMeInvalid = [];
   let dragDepth = 0;
+
+  function splitOwnerEmails(raw) {
+    return String(raw || "").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  }
 
   const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
   const sourceTitle = (key) => sourceByKey(key)?.name || key;
 
-  function ensureAiLoaded() {
-    if (aiInfo || aiLoading || ac.signal.aborted) return;
+  function ensureAiLoaded(force = false) {
+    if ((!force && aiInfo) || aiLoading || ac.signal.aborted) return;
     aiLoading = true;
+    if (force && el.isConnected && step === 4) draw();
     api.get("/api/intake/ai", null, { signal: ac.signal }).then((info) => {
       aiInfo = info;
       aiLoading = false;
       if (el.isConnected && !ac.signal.aborted && step === 4) draw();
     }).catch(() => {
       aiLoading = false;
+      if (el.isConnected && !ac.signal.aborted && step === 4) draw();
     });
   }
 
@@ -344,6 +363,12 @@ export async function render(el, _params, ctx) {
   function renderSourceCard(s) {
     const isOpen = openCards.has(s.key);
     const wa = s.whatsapp_files;
+    const busy = Boolean(activeJob && activeJob.status === "running");
+    const waParts = [];
+    if (wa?.exports > 0) waParts.push(tn(wa.exports, "{n} conversa exportada recebida", "{n} conversas exportadas recebidas"));
+    if (wa && (wa.chats || wa.contacts)) {
+      waParts.push(`${wa.chats ? "✓ ChatStorage.sqlite" : "○ ChatStorage.sqlite"} · ${wa.contacts ? "✓ ContactsV2.sqlite" : "○ ContactsV2.sqlite"}`);
+    }
     return html`<article class="card intake-card ${isOpen ? "is-open" : ""} st-${s.status}" data-source-card="${s.key}">
       <button class="intake-card-head" type="button" data-toggle-card="${s.key}" aria-expanded="${isOpen ? "true" : "false"}">
         <span class="ch ch-${s.key}">${icon(SOURCE_ICON[s.key] || "sources")}</span>
@@ -359,13 +384,22 @@ export async function render(el, _params, ctx) {
       </button>
 
       ${s.problem_text ? html`<p class="intake-problem" role="status">${icon("alert")}<span>${s.problem_text}</span></p>` : ""}
+      ${s.key === "whatsapp" && s.problem === "whatsapp_who_is_me" ? html`<div class="intake-wa-who-box">
+        <strong>${t("Qual destes nomes é você?")}</strong>
+        ${(s.whatsapp_candidates || []).length ? html`<div class="row intake-wa-candidates">
+          ${(s.whatsapp_candidates || []).map((cand) => html`<button class="btn sm" type="button" data-wa-me-pick="${cand}">${cand}</button>`)}
+        </div>` : ""}
+        <div class="row intake-wa-custom-row">
+          <input type="text" id="intake-wa-me-custom" autocomplete="name" placeholder="${t("Ou digite seu nome no WhatsApp")}">
+          <button class="btn sm ghost" type="button" id="intake-wa-me-save">${t("Confirmar")}</button>
+        </div>
+      </div>` : ""}
       ${sourceImportedLine(s)}
-      ${wa && (wa.chats || wa.contacts) ? html`<p class="small muted intake-wa-files">
-        ${wa.chats ? "✓ ChatStorage.sqlite" : "○ ChatStorage.sqlite"} · ${wa.contacts ? "✓ ContactsV2.sqlite" : "○ ContactsV2.sqlite"}
-      </p>` : ""}
+      ${waParts.length ? html`<p class="small muted intake-wa-files">${waParts.join(" · ")}</p>` : ""}
       ${s.waiting_since && !isOpen ? html`<p class="small muted intake-wait-note">${t("Pedido marcado em {day}.", { day: date(s.waiting_since) })}</p>` : ""}
 
       ${isOpen ? html`<div class="intake-card-body">
+        ${s.key === "whatsapp" ? html`<span class="section-title">${t("Do celular (iPhone e Android)")}</span>` : ""}
         <ol class="intake-steps">
           ${(s.steps || []).map((line) => html`<li>${line}</li>`)}
         </ol>
@@ -377,12 +411,35 @@ export async function render(el, _params, ctx) {
 
         <p class="intake-expected">${tHtml("<b>O que você vai receber:</b> {file}", { file: s.expected_file })}</p>
         ${s.note ? html`<p class="tag-note">${s.note}</p>` : ""}
+        ${s.extra_note ? html`<p class="tag-note">${s.extra_note}</p>` : ""}
 
         <label class="intake-drop" data-drop-zone="${s.key}">
           <input type="file" multiple data-intake-input="${s.key}" aria-label="${t("Escolher arquivo de {source}", { source: s.name })}">
           ${icon("upload")}
           <span><strong>${t("Arraste o arquivo para cá ou escolha no computador")}</strong></span>
         </label>
+
+        ${s.key === "whatsapp" && d.whatsapp_local?.available ? html`<div class="intake-wa-mac-box">
+          <span class="section-title">${t("Deste Mac")}</span>
+          <p class="small">${t("O macOS vai perguntar se o Saudade pode acessar dados de outros apps: clique em Permitir.")}</p>
+          <p class="tag-note">${t("Vem o que o WhatsApp deste Mac guarda: as conversas desde que ele foi instalado e parte do histórico anterior. Para conversas antigas importantes, exporte-as também do celular; mensagens repetidas contam uma vez só.")}</p>
+          <div class="row">
+            <button class="btn sm" type="button" id="intake-wa-local-btn" ${busy ? "disabled" : ""}>
+              ${icon("whatsapp")}${t("Trazer do WhatsApp deste Mac")}
+            </button>
+          </div>
+          <div id="intake-wa-local-job">${jobMarkup(activeJob?.meta?.kind === "whatsapp_local" ? activeJob : null, waLocalNotice)}</div>
+        </div>` : ""}
+
+        ${s.key === "whatsapp" ? html`<details class="how-it-works intake-wa-advanced">
+          <summary>${t("Outro jeito (avançado)")}</summary>
+          <div class="how-body">
+            <ol class="intake-steps">
+              <li>${t("Hoje a leitura direta usa os bancos ChatStorage.sqlite e ContactsV2.sqlite extraídos de um backup local do iPhone sem criptografia (feito pelo Finder no Mac ou pelo Dispositivos Apple no Windows).")}</li>
+              <li>${t("Se você já tem esses dois arquivos, arraste ChatStorage.sqlite e ContactsV2.sqlite para cá.")}</li>
+            </ol>
+          </div>
+        </details>` : ""}
 
         ${s.key === "signal" && (s.files_count > 0 || s.problem === "missing_signal_key") ? html`<div class="intake-signal-box">
           <label class="field" for="intake-signal-saved-key">${s.has_key
@@ -531,10 +588,30 @@ export async function render(el, _params, ctx) {
         </div>`}
 
         ${d.needs_owner_email ? html`<div class="intake-owner-box" style="margin-top:16px">
-          <label class="field" for="intake-owner-email">${t("Qual é o seu endereço de e-mail principal nesta conta do Gmail?")}
-            <input type="email" id="intake-owner-email" value="${typedOwnerEmail}" placeholder="${t("voce@exemplo.com")}" autocomplete="email">
+          <label class="field" for="intake-owner-email">${t("Quais são os seus endereços de e-mail?")}
+            <textarea id="intake-owner-email" rows="3" placeholder="${t("voce@exemplo.com\nantigo@outro-dominio.com")}">${typedOwnerEmail}</textarea>
           </label>
-          <p class="tag-note">${t("O Saudade parte deste endereço para separar o que você escreveu do que recebeu e descobrir seus outros endereços.")}</p>
+          ${ownerEmailInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            ownerEmailInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: ownerEmailInvalid.join(", ") },
+          )}</span></p>` : ""}
+          <p class="tag-note">${t("Escreva um por linha, começando pelo principal. Inclua endereços antigos e os de outros domínios que caem na mesma caixa. Depois de montar, o Saudade ainda sugere outros que encontrar, para você confirmar.")}</p>
+        </div>` : (d.owner_emails || []).length ? html`<div class="intake-owner-box" style="margin-top:16px">
+          <div class="spread intake-owner-existing">
+            <span class="small">${t("Seus endereços: {emails}", { emails: (d.owner_emails || []).join(", ") })}</span>
+            ${!showMoreOwnerEmails && d.main_base ? html`<button class="btn sm ghost" type="button" id="intake-toggle-more-emails" ${busy ? "disabled" : ""}>${icon("plus")}${t("Acrescentar mais")}</button>` : ""}
+          </div>
+          ${showMoreOwnerEmails ? html`<label class="field" for="intake-owner-email">${t("Quais são os seus outros endereços de e-mail?")}
+            <textarea id="intake-owner-email" rows="2" placeholder="${t("antigo@outro-dominio.com")}">${typedOwnerEmail}</textarea>
+          </label>
+          ${ownerEmailInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            ownerEmailInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: ownerEmailInvalid.join(", ") },
+          )}</span></p>` : ""}` : ""}
         </div>` : ""}
 
         <div class="intake-honest-notes" style="margin-top:16px">
@@ -566,20 +643,67 @@ export async function render(el, _params, ctx) {
     const pill = aiInfo.ready
       ? html`<span class="pill src-st st-ok">${t("Pronta neste computador")}</span>`
       : aiInfo.ollama_running
-        ? html`<span class="pill src-st st-warn">${t("Faltam modelos")}</span>`
-        : html`<span class="pill src-st st-muted">${t("Opcional · desligada")}</span>`;
+        ? html`<span class="pill src-st st-warn">${t("Ollama ligado · faltam modelos")}</span>`
+        : html`<span class="pill src-st st-muted">${t("Ollama não respondeu")}</span>`;
+
+    const installed = aiInfo.installed || [];
+    const required = aiInfo.models || [];
+    const anyUsedInstalled = required.some((m) => m.installed) || installed.some((m) => m.used);
+    const plat = aiInfo.platform || "linux";
+    const osGuide = plat === "darwin"
+      ? t("Baixe o Ollama para Mac, arraste para Aplicativos e abra; o ícone fica na barra de menus. Para baixar um modelo, abra o Terminal (Cmd+Espaço, digite Terminal) e cole o comando.")
+      : plat === "win32"
+        ? t("Baixe e instale o Ollama para Windows; o ícone fica ao lado do relógio. Para baixar um modelo, abra o PowerShell (menu Iniciar, digite PowerShell) e cole o comando.")
+        : t("Instale o Ollama para Linux pela página oficial e cole os comandos abaixo no terminal.");
+
+    const memParts = [];
+    if (aiInfo.apple_silicon && aiInfo.ram_gb != null) {
+      memParts.push(t("Neste Mac os modelos usam a memória do próprio computador ({gb} GB).", { gb: num(aiInfo.ram_gb) }));
+    } else {
+      if (plat === "win32" || plat === "linux") {
+        memParts.push(t("Sem placa de vídeo dedicada os modelos rodam bem devagar."));
+      }
+      if (aiInfo.ram_gb != null) {
+        memParts.push(t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }));
+      }
+    }
 
     return html`<section class="card" id="intake-ai-card">
       <div class="card-head">
         <h2>${t("Inteligência local (opcional)")}</h2>
-        ${pill}
+        <div class="row">
+          ${pill}
+          ${aiInfo.ollama_running ? html`<button class="btn sm ghost" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+            ${icon("refresh")}${t("Verificar de novo")}
+          </button>` : ""}
+        </div>
       </div>
+
+      ${!aiInfo.ollama_running ? html`<div class="intake-ai-offline" role="status">
+        <p class="small">${t("O Saudade procurou o Ollama neste computador (127.0.0.1:11434) e ele não respondeu ({error}).", {
+          error: aiInfo.error || "Error",
+        })}</p>
+        <button class="btn sm" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+          ${icon("refresh")}${t("Verificar de novo")}
+        </button>
+      </div>` : ""}
+
       <p>${t("Todo o resto do Saudade já funciona sem ela: lista de pessoas, proximidade e temperatura, mapa, conversas, retrospectiva, círculos, laços, empresas, listas e revisão de duplicatas.")}</p>
       <p class="muted" style="margin-top:6px">${t("Com modelos locais no seu computador, você ganha histórias escritas de cada relação, classificação mais fina de papéis e empresas, agrupamento por temas, rascunhos pessoais e respostas abertas em Perguntar — tudo sem enviar nada para fora.")}</p>
-      <p class="tag-note" style="margin-top:8px">
-        ${t("Os modelos usados hoje são grandes (dezenas de GB) e pedem um computador com bastante memória RAM ou placa de vídeo dedicada.")}
-        ${aiInfo.ram_gb != null ? " " + t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }) : ""}
-      </p>
+      <p class="tag-note" style="margin-top:8px">${t("O Saudade só usa o Ollama deste computador. Um Ollama em outra máquina (variável OLLAMA_HOST) não é usado: as mensagens não saem daqui.")}</p>
+      ${memParts.length ? html`<p class="tag-note" style="margin-top:4px">${memParts.join(" ")}</p>` : ""}
+
+      ${aiInfo.ollama_running ? html`<div class="intake-ai-section" style="margin-top:12px">
+        <span class="section-title">${t("Modelos que este computador já tem")}</span>
+        ${installed.length ? html`<ul class="intake-model-list">
+          ${installed.map((im) => html`<li class="intake-model-row">
+            <code>${im.name}</code>
+            ${im.size > 0 ? html`<span class="small muted num">${t("{n} GB", { n: fmtGb(im.size, 1) })}</span>` : ""}
+            ${im.used ? html`<span class="pill src-st st-ok">${t("usado pelo Saudade")}</span>` : ""}
+          </li>`)}
+        </ul>` : html`<p class="small muted" style="margin-top:4px">${t("Nenhum modelo instalado ainda neste Ollama.")}</p>`}
+        ${installed.length > 0 && !anyUsedInstalled ? html`<p class="tag-note" style="margin-top:6px">${t("Os modelos que você já tem ainda não podem ser escolhidos pela tela; o Saudade usa os da lista abaixo, que foram os testados.")}</p>` : ""}
+      </div>` : ""}
 
       <details class="how-it-works" style="margin-top:12px" ${aiInfo.ollama_running ? "open" : ""}>
         <summary>${t("Como ativar neste computador")}</summary>
@@ -588,13 +712,14 @@ export async function render(el, _params, ctx) {
             <li>
               <span>${aiInfo.ollama_running
                 ? t("O Ollama já está respondendo localmente em 127.0.0.1:11434.")
-                : t("Instale e abra o Ollama neste computador (ele roda localmente em 127.0.0.1:11434).")}</span>
+                : osGuide}</span>
               ${!aiInfo.ollama_running && aiInfo.ollama_url ? html` <a class="btn sm" href="${aiInfo.ollama_url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Baixar o Ollama")}</a>` : ""}
+              ${aiInfo.ollama_running ? html`<p class="tag-note" style="margin-top:4px">${osGuide}</p>` : ""}
             </li>
             <li>
-              <span>${t("Baixe os modelos locais necessários:")}</span>
+              <span><strong>${t("Modelos que o Saudade usa hoje")}</strong></span>
               <ul class="intake-model-list">
-                ${(aiInfo.models || []).map((m) => html`<li class="intake-model-row">
+                ${required.map((m) => html`<li class="intake-model-row">
                   <code>${m.name}</code>
                   ${m.installed
                     ? html`<span class="pill src-st st-ok">${t("instalado")}</span>`
@@ -626,11 +751,12 @@ export async function render(el, _params, ctx) {
         })}</p>
       </section>
 
-      ${pending.length > 0 || d.me_needs_identify ? html`<section class="card" id="intake-pending-me">
+      <section class="card" id="intake-pending-me">
         <div class="card-head">
           <h2>${t("Estes endereços também são seus?")}</h2>
-          <span class="hint">${t("só contam como seus depois que você confirmar")}</span>
+          ${pending.length ? html`<span class="hint">${t("só contam como seus depois que você confirmar")}</span>` : ""}
         </div>
+        ${!pending.length && (d.owner_emails || []).length ? html`<p class="small muted">${t("Seus endereços: {emails}", { emails: d.owner_emails.join(", ") })}</p>` : ""}
         ${pending.length ? html`<ul class="intake-me-list">
           ${pending.map((row) => html`<li class="intake-me-row" data-me-row="${row.email}">
             <div class="intake-me-info">
@@ -643,11 +769,25 @@ export async function render(el, _params, ctx) {
             </div>
           </li>`)}
         </ul>` : ""}
+        <div class="intake-me-add-box" style="margin-top:${pending.length ? "12px" : "8px"}">
+          <label class="field" for="intake-me-add-input">${t("Outro endereço seu que não apareceu")}
+            <div class="row intake-me-add-row">
+              <input type="email" id="intake-me-add-input" value="${typedExtraMeEmail}" placeholder="${t("voce@outro-dominio.com")}" autocomplete="email" ${!d.main_base || busy ? "disabled" : ""}>
+              <button class="btn sm" type="button" id="intake-me-add-btn" ${!d.main_base || busy ? "disabled" : ""}>${icon("plus")}${t("Acrescentar")}</button>
+            </div>
+          </label>
+          ${extraMeInvalid.length ? html`<p class="intake-email-err" role="alert">${icon("alert")}<span>${tn(
+            extraMeInvalid.length,
+            "Endereço inválido: {emails}",
+            "Endereços inválidos: {emails}",
+            { emails: extraMeInvalid.join(", ") },
+          )}</span></p>` : ""}
+        </div>
         ${d.me_needs_identify ? html`<div class="row" style="margin-top:10px">
           <button class="btn sm" type="button" id="intake-reidentify" ${busy ? "disabled" : ""}>${icon("refresh")}${t("Recalcular pessoas com os endereços confirmados")}</button>
         </div>` : ""}
         <div id="intake-me-job" style="margin-top:8px">${busy ? jobMarkup(activeJob, null) : ""}</div>
-      </section>` : ""}
+      </section>
 
       ${renderAiCard()}
 
@@ -688,14 +828,40 @@ export async function render(el, _params, ctx) {
       const finished = await waitJob(jobId, (j) => {
         if (ac.signal.aborted) return;
         activeJob = j;
-        const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
-        if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
+        if (j.meta?.kind === "whatsapp_local") {
+          const waBar = $("#intake-wa-local-job", el);
+          if (waBar) mount(waBar, jobMarkup(activeJob, waLocalNotice));
+        } else {
+          const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
+          if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
+        }
       }, { every: 500, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
+      const wasWaLocal = finished.meta?.kind === "whatsapp_local";
       activeJob = null;
       d = await api.get("/api/intake", null, { signal: ac.signal });
       if (ac.signal.aborted) return;
       if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+      if (wasWaLocal) {
+        if (finished.status === "done") {
+          const r = finished.result || {};
+          const msg = t("Conversas copiadas do WhatsApp deste Mac: {threads} e {messages}.", {
+            threads: tn(r.threads || 0, "{n} conversa", "{n} conversas"),
+            messages: tn(r.messages || 0, "{n} mensagem", "{n} mensagens"),
+          });
+          waLocalNotice = { bad: false, text: msg };
+          toast(msg);
+        } else {
+          const code = finished.meta?.error_code || finished.error || "";
+          const msg = WA_LOCAL_ERRORS[code]
+            ? t(WA_LOCAL_ERRORS[code])
+            : t("Não concluiu: {error}", { error: code || t("erro") });
+          waLocalNotice = { bad: true, text: msg };
+          toast(msg, "bad");
+        }
+        draw();
+        return;
+      }
       if (finished.status === "done") {
         buildNotice = { bad: false, text: renderMsg(finished.result?.message) || t("Mapa montado com sucesso.") };
         toast(t("Mapa montado com sucesso."));
@@ -728,11 +894,23 @@ export async function render(el, _params, ctx) {
   el.addEventListener("input", (e) => {
     if (e.target.id === "intake-owner-email") {
       typedOwnerEmail = e.target.value;
+      if (ownerEmailInvalid.length) ownerEmailInvalid = [];
+    }
+    if (e.target.id === "intake-me-add-input") {
+      typedExtraMeEmail = e.target.value;
+      if (extraMeInvalid.length) extraMeInvalid = [];
     }
     const sigKeyInput = e.target.closest("[data-rec-signal-key]");
     if (sigKeyInput) {
       const item = recognizedItems.find((r) => r.id === sigKeyInput.dataset.recSignalKey);
       if (item) item.signalKey = sigKeyInput.value;
+    }
+  });
+
+  el.addEventListener("keydown", (e) => {
+    if (e.target.id === "intake-me-add-input" && e.key === "Enter") {
+      e.preventDefault();
+      $("#intake-me-add-btn", el)?.click();
     }
   });
 
@@ -855,6 +1033,9 @@ export async function render(el, _params, ctx) {
         const resp = await api.post("/api/intake/accept", body);
         d = resp.state;
         if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+        for (const s of d.sources || []) {
+          if (s.status === "problem") openCards.add(s.key);
+        }
         recognizedItems = recognizedItems.filter((r) => r.id !== id);
         toast(t("Arquivo guardado em {source}.", { source: sourceTitle(item.kind) }));
         draw();
@@ -898,6 +1079,59 @@ export async function render(el, _params, ctx) {
       return;
     }
 
+    const waMePick = e.target.closest("[data-wa-me-pick]");
+    if (waMePick) {
+      const chosen = waMePick.dataset.waMePick;
+      waMePick.disabled = true;
+      try {
+        const resp = await api.post("/api/intake/whatsapp-me", { name: chosen });
+        d = resp.state;
+        toast(t("Nome registrado nas preferências do WhatsApp."));
+        draw();
+      } catch (err) {
+        waMePick.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-wa-me-save")) {
+      const input = $("#intake-wa-me-custom", el);
+      const val = input?.value?.trim() || "";
+      if (!val) {
+        toast(t("Digite ou escolha qual nome é o seu."), "bad");
+        input?.focus();
+        return;
+      }
+      try {
+        const resp = await api.post("/api/intake/whatsapp-me", { name: val });
+        d = resp.state;
+        toast(t("Nome registrado nas preferências do WhatsApp."));
+        draw();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-wa-local-btn")) {
+      const btn = e.target.closest("#intake-wa-local-btn");
+      btn.disabled = true;
+      waLocalNotice = null;
+      try {
+        const started = await api.post("/api/intake/whatsapp-local", {});
+        const labelText = t("Copiando conversas do WhatsApp deste Mac…");
+        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: 2, meta: { kind: "whatsapp_local" } };
+        draw();
+        followJob(started.job, false);
+      } catch (err) {
+        btn.disabled = false;
+        waLocalNotice = { bad: true, text: err.message };
+        draw();
+      }
+      return;
+    }
+
     if (e.target.closest("#intake-save-signal-key")) {
       const input = $("#intake-signal-saved-key", el);
       const val = input?.value?.trim() || "";
@@ -917,25 +1151,69 @@ export async function render(el, _params, ctx) {
       return;
     }
 
+    if (e.target.closest("#intake-toggle-more-emails")) {
+      showMoreOwnerEmails = true;
+      draw();
+      $("#intake-owner-email", el)?.focus();
+      return;
+    }
+
     if (e.target.closest("#intake-build-btn")) {
       const btn = e.target.closest("#intake-build-btn");
-      const emailVal = ($("#intake-owner-email", el)?.value || typedOwnerEmail || "").trim();
-      if (d.needs_owner_email && !emailVal) {
+      const rawEmails = $("#intake-owner-email", el)?.value ?? typedOwnerEmail ?? "";
+      const parsedEmails = splitOwnerEmails(rawEmails);
+      if (d.needs_owner_email && !parsedEmails.length) {
         toast(t("Informe o seu endereço de e-mail principal antes de montar o mapa."), "bad");
         $("#intake-owner-email", el)?.focus();
         return;
       }
       btn.disabled = true;
       buildNotice = null;
+      ownerEmailInvalid = [];
       try {
-        const payload = emailVal ? { email: emailVal } : {};
+        const payload = parsedEmails.length ? { emails: parsedEmails } : {};
         const started = await api.post("/api/intake/build", payload);
+        typedOwnerEmail = "";
+        showMoreOwnerEmails = false;
         const labelText = t("Iniciando montagem…");
         activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: started.steps?.length || null, meta: { kind: "intake_build" } };
         draw();
         followJob(started.job, true);
       } catch (err) {
         btn.disabled = false;
+        if (err.code === "invalid_email" && Array.isArray(err.data?.invalid) && err.data.invalid.length) {
+          ownerEmailInvalid = err.data.invalid;
+          draw();
+          $("#intake-owner-email", el)?.focus();
+        }
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-me-add-btn")) {
+      const btn = e.target.closest("#intake-me-add-btn");
+      const rawVal = ($("#intake-me-add-input", el)?.value ?? typedExtraMeEmail ?? "").trim();
+      if (!rawVal) {
+        toast(t("Informe um endereço de e-mail válido."), "bad");
+        $("#intake-me-add-input", el)?.focus();
+        return;
+      }
+      btn.disabled = true;
+      extraMeInvalid = [];
+      try {
+        const resp = await api.post("/api/intake/me", { email: rawVal, action: "add" });
+        d = resp.state;
+        typedExtraMeEmail = "";
+        toast(t("Endereço acrescentado como seu."));
+        draw();
+      } catch (err) {
+        btn.disabled = false;
+        if (err.code === "invalid_email" && Array.isArray(err.data?.invalid) && err.data.invalid.length) {
+          extraMeInvalid = err.data.invalid;
+          draw();
+          $("#intake-me-add-input", el)?.focus();
+        }
         toast(err.message, "bad");
       }
       return;
@@ -985,6 +1263,11 @@ export async function render(el, _params, ctx) {
         btn.disabled = false;
         toast(err.message, "bad");
       }
+      return;
+    }
+
+    if (e.target.closest("#intake-ai-recheck")) {
+      ensureAiLoaded(true);
       return;
     }
 

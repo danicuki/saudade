@@ -190,7 +190,8 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
         gmail_disk = intake._inspect_source_disk("gmail")
         ingested_at = _meta_int(con, "ingested_at")
         ingest_running = db.get_meta(con, "ingest_state") == "running"
-        if gmail_disk["files"] or "messages" in have or ingest_running:
+        has_mail = "messages" in have and (ingested_at is not None or _one(con, "SELECT COUNT(*) FROM messages") > 0)
+        if gmail_disk["files"] or has_mail or ingest_running:
             if gmail_disk.get("needs_extract"):
                 out.append(_step("extrair", status="desatualizado", detail=t("zip aguardando extração"), now=now))
             elif gmail_disk.get("mboxes"):
@@ -218,7 +219,7 @@ def steps_status(con, sources_list: list[dict] | None = None, now: int | None = 
                                  available=bool(gmail_disk.get("mboxes"))))
 
             identified_at = _meta_int(con, "identified_at")
-            if "messages" not in have:
+            if not has_mail:
                 out.append(_step("identificar", status="nunca", detail=t("depende da indexação do e-mail"),
                                  now=now, available=False))
             elif needs_id or (ingested_at is not None and identified_at != ingested_at):

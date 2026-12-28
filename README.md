@@ -212,11 +212,16 @@ On a fresh database, opening Saudade in your browser launches the **Welcome** as
 
 1. Pick a platform to see step-by-step instructions and a direct link to its export page (you can
    mark long exports as *requested* and start right away with whatever you already have).
-2. Drag the downloaded `.zip`, `.vcf`, `.json`, or `.sqlite` file straight onto the page. Saudade
+2. Drag the downloaded `.zip`, `.txt`, `.vcf`, `.json`, or `.sqlite` file straight onto the page
+   (including per-conversation WhatsApp `.zip` or `.txt` exports from iPhone or Android, or copy
+   directly from WhatsApp on the same Mac with one click inside the macOS desktop app). Saudade
    streams multi-gigabyte archives directly to local disk, verifies what is inside without
    trusting the file extension, and places it in the right folder automatically.
-3. Click **Build my map** to run backup, Gmail extraction and indexing, owner address detection,
-   source imports, people linking, and closeness circles in one local job with live progress.
+3. Enter your own email addresses (one per line, including older addresses and other domains that
+   land in the same inbox) and click **Build my map** to run backup, Gmail extraction and
+   indexing, owner address detection, source imports, people linking, and closeness circles in one
+   local job with live progress. Afterwards, review any extra owner addresses found and check the
+   optional local-AI card to see which Ollama models are already installed on your computer.
 
 ## Adding new exports
 
@@ -227,8 +232,9 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | Gmail (Google Takeout) | Takeout `.zip` in the project root or `data/takeout/` → see Gmail steps below |
 | Additional Gmail accounts | each account's Takeout `.zip` in `sources/gmail-<account>/` → see Gmail steps below |
 | Address book (vCard) | `sources/contacts/*.vcf` |
-| Signal (Android backup) | `sources/signal/`, with the 30-digit passphrase in `sources/signal/key.txt` |
-| WhatsApp (iPhone) | `sources/whatsapp/ChatStorage.sqlite` and `ContactsV2.sqlite` |
+| Signal (Android backup) | `sources/signal/`, with the recovery key in `sources/signal/key.txt` |
+| WhatsApp (phone chat exports) | `sources/whatsapp/exports/` (`.zip` or `.txt` exported per conversation from iPhone or Android, without media) |
+| WhatsApp (full SQLite database) | `sources/whatsapp/ChatStorage.sqlite` and `ContactsV2.sqlite` (from an unencrypted iPhone backup, or copied with one click from WhatsApp on the same Mac in the macOS desktop app) |
 | WhatsApp Desktop, Signal Desktop & Gmail (incremental) | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
 | Telegram (JSON export) | `sources/telegram/*.zip` |
 | LinkedIn | `sources/linkedin/*.zip` |
@@ -239,9 +245,12 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | ICQ 99a–2003a | `sources/icq/`: the version folders from the old ICQ install (`2001a/`, `2002a/`, `2003a/`…, each with `<number>.idx` and `<number>.dat`), as folders or in a `.zip`. Every copy is read and each message counts once; a copy that is someone else's database adds only their conversation with you. |
 | Photos by identity | `sources/fotos/<kind>/<name>.jpg` (`.jpg`, `.jpeg`, `.png`, or `.webp`; `<kind>` is `linkedin`, `twitter`, `email`, `phone`, … and `<name>` is the identity value with characters outside letters, digits, `_`, `.`, `-` replaced by `_`). Address-book photos are read directly from `.vcf` files, and WhatsApp profile photos arrive in `Profile/` from the relay (or alongside `ChatStorage.sqlite` in `sources/whatsapp/`). |
 
-For address book, WhatsApp, and LinkedIn, replace the old export file with the new one (for
-WhatsApp SQLite files, copy any `-wal` and `-shm` files at the exact same moment). For other
-platforms, older export zips can stay alongside newer ones.
+For address book, WhatsApp SQLite databases, and LinkedIn, replace the old export file with the
+new one (for WhatsApp SQLite files, copy any `-wal` and `-shm` files at the exact same moment).
+Per-conversation WhatsApp chat exports live alongside each other in `sources/whatsapp/exports/`
+(re-exporting a chat with the same title via the assistant replaces its previous file, and
+messages present in both a SQLite copy and an export are counted once). For other platforms,
+older export zips can stay alongside newer ones.
 
 Gmail uses its own rebuild sequence because email tables are re-indexed atomically from scratch
 (additional Gmail accounts in `sources/gmail-<account>/`, one zip per folder, are ingested in

@@ -5136,3 +5136,212 @@ def test_welcome_wizard_end_to_end_with_file_inputs_empty_home_and_mobile(tmp_pa
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_welcome_whatsapp_card_multiple_emails_extra_address_and_three_ai_states(tmp_path, monkeypatch):
+    """Browser E2E covering Frente 20:
+    WhatsApp card from start to finish with an invented chat export (including who-is-me prompt) + vCard,
+    multiple owner email addresses on Step 3 (with structured invalid-address feedback),
+    the 'Outro endereço seu que não apareceu' field on Step 4 (even with zero pending suggestions),
+    and all three states of the Local AI card via fake Ollama responses + 'Verificar de novo'."""
+    import zipfile
+
+    from contacts import (
+        db,
+        ingest,
+        intake,
+        paths,
+        pipeline,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from contacts.web import server
+    from test_ingest import InlinePool
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+
+    # Controllable fake Ollama state: 1) offline -> 2) online missing models -> 3) ready
+    ai_mode = {"state": "offline"}
+    monkeypatch.setattr(intake.sys, "platform", "darwin")
+    monkeypatch.setattr(intake.platform_mod, "machine", lambda: "arm64")
+
+    def fake_ollama_tags(*_a, **_kw):
+        if ai_mode["state"] == "offline":
+            raise ConnectionRefusedError("offline")
+        if ai_mode["state"] == "partial":
+            return [{"name": "modelo-ja-instalado:7b", "size": 4_500_000_000}]
+        return [{"name": m, "size": 3_200_000_000} for m in pipeline.gpu_models()]
+
+    monkeypatch.setattr(intake, "_fetch_ollama_tags", fake_ollama_tags)
+
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+
+    # Untitled WhatsApp export (triggers "Qual destes nomes é você?") + vCard + Takeout zip (0 pending namesakes)
+    wa_zip = incoming / "_chat.zip"
+    with zipfile.ZipFile(wa_zip, "w") as z:
+        z.writestr(
+            "_chat.txt",
+            "[15/04/2024, 10:00:00] Dono Exemplo: Oi Ana!\n"
+            "[15/04/2024, 10:01:00] Ana Exemplo: Oi! Tudo ótimo por aqui.\n",
+        )
+
+    vcard_file = incoming / "contacts.vcf"
+    vcard_file.write_text(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Exemplo\r\n"
+        "EMAIL:ana@amigo.example\r\nTEL;TYPE=CELL:+55 11 90000-0001\r\nEND:VCARD\r\n",
+        encoding="utf-8",
+    )
+
+    takeout_zip = incoming / "takeout.zip"
+    with zipfile.ZipFile(takeout_zip, "w") as z:
+        z.writestr(
+            "Takeout/Mail/All mail.mbox",
+            b"From 1700000000000003001@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+            b"X-GM-THRID: 1700000000000003001\nX-Gmail-Labels: Sent\n"
+            b"Date: Mon, 05 Mar 2024 10:00:00 +0000\nMessage-ID: <m1@mail.example>\n"
+            b"From: Dono Exemplo <dono@mail.example>\nTo: Ana Exemplo <ana@amigo.example>\n"
+            b"Subject: oi Ana\n\nMensagem pelo e-mail.\n\n"
+            b"From 1700000000000003002@xxx Thu Dec 02 15:01:35 +0000 2021\n"
+            b"X-GM-THRID: 1700000000000003001\nX-Gmail-Labels: Inbox\n"
+            b"Date: Mon, 05 Mar 2024 10:05:00 +0000\nMessage-ID: <m2@mail.example>\n"
+            b"From: Ana Exemplo <ana@amigo.example>\nTo: Dono Exemplo <dono.alias@outro.example>\n"
+            b"Subject: Re: oi Ana\n\nResposta para outro dominio!\n\n",
+        )
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    try:
+        wb.go(f"{base}/?t={srv.key}#/welcome?step=2")
+        wb.wait("document.querySelector('[data-toggle-card=\"whatsapp\"]')")
+
+        # 1. Open WhatsApp card: no longer "coming soon", shows phone guide + collapsed advanced guide
+        click(wb, '[data-toggle-card="whatsapp"]')
+        wb.wait('document.querySelector(\'[data-source-card="whatsapp"].is-open\')')
+        wa_text = wb.run('document.querySelector(\'[data-source-card="whatsapp"]\').textContent')
+        assert "Exportar conversa" in wa_text and "Sem mídia" in wa_text and "Em breve" not in wa_text
+
+        wb.call("DOM.enable")
+
+        def set_files(selector, paths_list):
+            root_id = wb.call("DOM.getDocument")["root"]["nodeId"]
+            node_id = wb.call("DOM.querySelector", nodeId=root_id, selector=selector)["nodeId"]
+            wb.call("DOM.setFileInputFiles", nodeId=node_id, files=[str(p) for p in paths_list])
+
+        # Upload WhatsApp export, vCard, and Gmail zip
+        set_files('input[data-intake-input="whatsapp"]', [wa_zip])
+        wb.wait("document.querySelector('.intake-recognized')")
+        click(wb, ".intake-recognized [data-accept-upload]")
+
+        # Ambiguous untitled export prompts "Qual destes nomes é você?" right inside the WhatsApp card
+        wb.wait('document.querySelector(\'[data-wa-me-pick="Dono Exemplo"]\')')
+        click(wb, '[data-wa-me-pick="Dono Exemplo"]')
+        wb.wait('document.querySelector(\'[data-source-card="whatsapp"].st-received\')')
+        assert "1 conversa exportada recebida" in wb.run('document.querySelector(\'[data-source-card="whatsapp"]\').textContent')
+
+        set_files("#intake-global-input", [vcard_file, takeout_zip])
+        wb.wait("document.querySelectorAll('.intake-recognized').length === 2")
+        click(wb, ".intake-recognized [data-accept-upload]")
+        wb.wait("document.querySelectorAll('.intake-recognized').length === 1")
+        click(wb, ".intake-recognized [data-accept-upload]")
+        wb.wait('document.querySelector(\'[data-source-card="gmail"].st-received\')')
+
+        # 2. Step 3 — Montar: enter multiple addresses (first with an invalid one -> structured error preserves text)
+        click(wb, "#welcome-go-build")
+        wb.wait("document.querySelector('#intake-owner-email')")
+        wb.run("""(() => {
+            const ta = document.querySelector('#intake-owner-email');
+            ta.value = 'dono@mail.example\\ninvalido-sem-arroba';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-build-btn")
+        wb.wait("document.querySelector('.intake-email-err')")
+        assert "invalido-sem-arroba" in wb.run("document.querySelector('.intake-email-err').textContent")
+        assert "dono@mail.example" in wb.run("document.querySelector('#intake-owner-email').value")
+
+        # Fix to two valid owner addresses across domains and run full build
+        wb.run("""(() => {
+            const ta = document.querySelector('#intake-owner-email');
+            ta.value = 'dono@mail.example\\ndono.alias@outro.example';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-build-btn")
+        wb.wait("document.querySelector('#welcome-open-app') && document.querySelector('#intake-ai-card #intake-ai-recheck')", timeout=30.0)
+
+        # 3. Step 4 — "Estes endereços também são seus?" is shown even with 0 pending addresses, with "Outro endereço"
+        assert wb.run("!!document.querySelector('#intake-pending-me #intake-me-add-input')")
+        wb.run("""(() => {
+            const inp = document.querySelector('#intake-me-add-input');
+            inp.value = 'extra.dono@terceiro.example';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-me-add-btn")
+        wb.wait("document.querySelector('#intake-pending-me').textContent.includes('extra.dono@terceiro.example')")
+
+        # 4. Three states of Local AI card via "Verificar de novo":
+        # State 1: Ollama offline (ConnectionRefusedError) + Apple Silicon memory note + macOS Terminal instructions
+        ai_text_1 = wb.run("document.querySelector('#intake-ai-card').textContent")
+        assert "Ollama não respondeu" in ai_text_1 and "ConnectionRefusedError" in ai_text_1
+        assert "OLLAMA_HOST" in ai_text_1 and "Cmd+Espaço" in ai_text_1
+
+        # State 2: Ollama running, non-Saudade model installed -> "Ollama ligado · faltam modelos"
+        ai_mode["state"] = "partial"
+        click(wb, "#intake-ai-recheck")
+        wb.wait("document.querySelector('#intake-ai-card').textContent.includes('Ollama ligado · faltam modelos')")
+        ai_text_2 = wb.run("document.querySelector('#intake-ai-card').textContent")
+        assert "modelo-ja-instalado:7b" in ai_text_2
+        assert "ainda não podem ser escolhidos pela tela" in ai_text_2
+
+        # State 3: Ollama running with all required models -> "Pronta neste computador"
+        ai_mode["state"] = "ready"
+        click(wb, "#intake-ai-recheck")
+        wb.wait("document.querySelector('#intake-ai-card').textContent.includes('Pronta neste computador')")
+        ai_text_3 = wb.run("document.querySelector('#intake-ai-card').textContent")
+        assert "usado pelo Saudade" in ai_text_3
+
+        # Ana Exemplo (vCard + Gmail + WhatsApp export) merged into ONE single person!
+        people_rows = wb.run("fetch('/api/people').then(r => r.json()).then(j => j.rows)")
+        assert len(people_rows) == 1 and people_rows[0]["name"] == "Ana Exemplo"
+
+        # Responsive check at 390 px
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        assert [e for e in wb.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()

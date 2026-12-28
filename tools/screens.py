@@ -53,11 +53,12 @@ def main() -> None:
     if not cdp.chromium():
         raise SystemExit("sem Chromium nesta máquina")
     demo.generate(out / "demo.db", n_people=160, quiet=True)
-    from contacts import circles, db, identity, lists, pipeline, settings
+    from contacts import circles, db, identity, intake, lists, pipeline, settings
     from contacts.web import server
 
     # Never contact a running local Ollama while taking deterministic demo screenshots.
     pipeline.missing_models = lambda: (_ for _ in ()).throw(SystemExit("offline"))
+    intake._fetch_ollama_tags = lambda *_a, **_kw: (_ for _ in ()).throw(ConnectionRefusedError("offline"))
 
     # The demo's own preferences say the language (a run before may have left another one).
     settings.save({"interface_language": args.lang or "auto"})
@@ -123,8 +124,8 @@ def main() -> None:
                 want_step = {"boas-vindas": "1", "boas-vindas-dados": "2", "boas-vindas-montar": "3", "boas-vindas-pronto": "4"}[name]
                 browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")
             if name == "boas-vindas-dados":
-                browser.run("document.querySelector('[data-toggle-card=\"gmail\"]')?.click()")
-                browser.wait("document.querySelector('[data-source-card=\"gmail\"].is-open')")
+                browser.run("document.querySelector('[data-toggle-card=\"whatsapp\"]')?.click()")
+                browser.wait("document.querySelector('[data-source-card=\"whatsapp\"].is-open')")
             if name == "boas-vindas-pronto":
                 browser.wait("document.querySelector('#intake-ai-card details.how-it-works')")
                 browser.run("document.querySelector('#intake-ai-card details.how-it-works').open = true")

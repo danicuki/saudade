@@ -610,5 +610,8 @@
   "ETAPAS": "STEPS",
   "Histórias atrasadas mantidas para depois: o Ollama não respondeu.": "Outdated stories left for later: Ollama did not respond.",
   "Histórias atrasadas mantidas para depois: faltam modelos no Ollama ({models}).": "Outdated stories left for later: missing models in Ollama ({models}).",
-  "histórias atrasadas ou que faltam (story_auto)": "outdated or missing stories (story_auto)"
+  "histórias atrasadas ou que faltam (story_auto)": "outdated or missing stories (story_auto)",
+  "WhatsApp: um arquivo exportado não pôde ser lido; mantendo o que já foi importado.": "WhatsApp: an exported chat file could not be read; keeping previously imported data.",
+  "WhatsApp: não foi possível identificar qual remetente é você nas conversas exportadas; confirme na tela ou em whatsapp_my_names.": "WhatsApp: could not determine which sender is you in the exported chats; confirm on screen or in whatsapp_my_names.",
+  "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).": "{exports} exported chats read ({repeated} duplicate messages skipped)."
 }

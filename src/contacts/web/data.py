@@ -674,20 +674,21 @@ def sources(con, now: int | None = None) -> dict:
     now = int(time.time()) if now is None else now
     out = []
     if "messages" in have:
-        n, first, last = con.execute(
-            "SELECT COUNT(*), MIN(CASE WHEN ts >= 631152000 THEN ts END), MAX(ts) FROM messages").fetchone()
-        threads = con.execute("SELECT COUNT(DISTINCT gm_thrid) FROM messages").fetchone()[0]
-        people = 0
-        if "address_stats" in have:
-            people = con.execute("SELECT COUNT(*) FROM address_stats WHERE is_machine = 0 AND n_in_personal >= 1"
-                                 " AND n_out >= 1").fetchone()[0]
         from .. import db
 
+        n, first, last = con.execute(
+            "SELECT COUNT(*), MIN(CASE WHEN ts >= 631152000 THEN ts END), MAX(ts) FROM messages").fetchone()
         imported_raw = db.get_meta(con, "ingested_at")
         imported_ts = _parse_ts(imported_raw)
-        out.append({"key": "gmail", "kind": "email", "messages": n, "threads": threads, "groups": 0,
-                    "people": people, "first": day(first), "last": day(last),
-                    "imported_ts": imported_ts, "imported_at": day(imported_ts)})
+        if n or imported_ts is not None:
+            threads = con.execute("SELECT COUNT(DISTINCT gm_thrid) FROM messages").fetchone()[0]
+            people = 0
+            if "address_stats" in have:
+                people = con.execute("SELECT COUNT(*) FROM address_stats WHERE is_machine = 0 AND n_in_personal >= 1"
+                                     " AND n_out >= 1").fetchone()[0]
+            out.append({"key": "gmail", "kind": "email", "messages": n, "threads": threads, "groups": 0,
+                        "people": people, "first": day(first), "last": day(last),
+                        "imported_ts": imported_ts, "imported_at": day(imported_ts)})
     for source, n, first, last in con.execute(
         "SELECT t.source, COUNT(*), MIN(m.ts), MAX(m.ts) FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
         " GROUP BY t.source ORDER BY COUNT(*) DESC"

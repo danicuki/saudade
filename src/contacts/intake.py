@@ -12,18 +12,25 @@ import ctypes
 import hashlib
 import json
 import os
+import platform as platform_mod
 import re
 import secrets
 import shutil
 import sqlite3
 import struct
+import sys
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import db, identity, paths, settings, signal_backup, sources_twitter
+from . import db, identity, paths, settings, signal_backup, sources_twitter, whatsapp_export
 from .i18n import N_, t
 from .mbox import GMAIL_FROM
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DATA = (_REPO_ROOT / "data").resolve()
@@ -193,19 +200,23 @@ CATALOG: tuple[dict, ...] = (
         "key": "whatsapp",
         "db_key": "whatsapp",
         "group": "main",
-        "coming_soon": True,
+        "coming_soon": False,
         "can_wait": False,
         "name": "WhatsApp",
         "brings": N_("Conversas individuais, grupos, contatos e ligações do WhatsApp."),
-        "wait": N_("Em breve, de um jeito mais simples"),
+        "wait": N_("Imediato"),
         "url": None,
         "extra_urls": (),
-        "expected_file": N_("ChatStorage.sqlite e ContactsV2.sqlite"),
+        "expected_file": N_("WhatsApp Chat - …zip ou Conversa do WhatsApp com …txt"),
         "steps": (
-            N_("Hoje a leitura direta usa os bancos ChatStorage.sqlite e ContactsV2.sqlite extraídos de um backup local do iPhone sem criptografia (feito pelo Finder no Mac ou pelo Dispositivos Apple no Windows)."),
-            N_("Se você já tem esses dois arquivos, arraste ChatStorage.sqlite e ContactsV2.sqlite para cá."),
+            N_("No celular, abra o WhatsApp e entre na conversa que você quer trazer."),
+            N_("No iPhone, toque no nome da pessoa ou do grupo, no alto da tela, e role até o fim. No Android, toque em ⋮ e depois em \"Mais\"."),
+            N_("Toque em \"Exportar conversa\" e escolha \"Sem mídia\"."),
+            N_("Envie o arquivo para este computador: por AirDrop, por e-mail para você mesmo, ou salvando no Google Drive ou no iCloud."),
+            N_("Arraste o arquivo para cá como veio (.zip ou .txt). Pode arrastar vários de uma vez."),
         ),
-        "note": N_("Um jeito mais simples para qualquer pessoa importar o WhatsApp está em preparo; você pode montar seu mapa com as outras fontes agora e acrescentar o WhatsApp depois."),
+        "note": N_("O WhatsApp exporta uma conversa por vez. Comece pelas pessoas mais próximas; dá para acrescentar outras quando quiser."),
+        "extra_note": N_("Traga também a agenda de contatos do mesmo celular: é ela que liga os nomes das conversas às pessoas."),
     },
     {
         "key": "icq",
@@ -668,6 +679,52 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
                 "detail": {},
             }
 
+        # 9. Per-conversation WhatsApp chat export (.zip holding one chat .txt, with or without media).
+        wa_txts: list[tuple[str, bytes, str]] = []
+        for norm, txt_info in norm_map.items():
+            if not norm.lower().endswith(".txt") or txt_info.file_size > 64 * 1024 * 1024:
+                continue
+            with z.open(txt_info) as fp:
+                raw_txt = fp.read(64 * 1024 * 1024 + 1)
+            if len(raw_txt) <= 64 * 1024 * 1024:
+                fmt = whatsapp_export.looks_like_export(raw_txt)
+                if fmt is not None:
+                    wa_txts.append((Path(norm).name, raw_txt, fmt))
+        if len(wa_txts) == 1:
+            inner_leaf, raw_txt, fmt = wa_txts[0]
+            parsed = whatsapp_export.parse(raw_txt, name=display_name)
+            title = parsed["title"] or whatsapp_export.title_from_filename(inner_leaf)
+            if parsed["messages"]:
+                return {
+                    "ok": True,
+                    "kind": "whatsapp",
+                    "reason": None,
+                    "size": size,
+                    "files": n_files,
+                    "detail": {
+                        "role": "export",
+                        "format": parsed["format"] or fmt,
+                        "messages": len(parsed["messages"]),
+                        "senders": len(parsed["senders"]),
+                        "title": title,
+                    },
+                }
+        if not wa_txts:
+            has_wa_media = any(whatsapp_export.is_whatsapp_media_member(norm) for norm in names)
+            titled_wa_zip = (
+                whatsapp_export.title_from_filename(display_name) is not None
+                and any(whatsapp_export.has_media_extension(norm) for norm in names)
+            )
+            if has_wa_media or titled_wa_zip:
+                return {
+                    "ok": False,
+                    "kind": None,
+                    "reason": "whatsapp_no_chat_text",
+                    "size": size,
+                    "files": n_files,
+                    "detail": {},
+                }
+
         return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": n_files, "detail": {}}
 
 
@@ -740,6 +797,30 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
                 "files": None,
                 "detail": {"truncated": head.startswith(b"PK\x03\x04")},
             }
+        # 6. Standalone WhatsApp chat export (.txt).
+        if b"\x00" not in head and size <= 64 * 1024 * 1024:
+            probe = head if head.count(b"\n") >= 5 or size <= len(head) else None
+            if probe is None:
+                with open(file, "rb") as f:
+                    probe = f.read(262_144)
+            fmt = whatsapp_export.looks_like_export(probe)
+            if fmt is not None:
+                parsed = whatsapp_export.parse(file.read_bytes(), name=display_name)
+                if parsed["messages"]:
+                    return {
+                        "ok": True,
+                        "kind": "whatsapp",
+                        "reason": None,
+                        "size": size,
+                        "files": 1,
+                        "detail": {
+                            "role": "export",
+                            "format": parsed["format"] or fmt,
+                            "messages": len(parsed["messages"]),
+                            "senders": len(parsed["senders"]),
+                            "title": parsed["title"],
+                        },
+                    }
         return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": None, "detail": {}}
 
 
@@ -820,6 +901,204 @@ def save_signal_key(raw_key: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def whatsapp_desktop_dir() -> Path:
+    """Shared container of WhatsApp for Mac (never touch in `state()`: reading triggers macOS TCC)."""
+    return Path.home() / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
+
+
+def whatsapp_local_available() -> bool:
+    """True only inside the desktop window app on macOS, without probing the filesystem."""
+    from .web import desktop_api
+
+    return desktop_api.SHELL is not None and sys.platform == "darwin"
+
+
+def _copy_sqlite_backup(source: Path, target: Path) -> None:
+    """Consistent copy of a live SQLite database using the online backup API."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        src_con = db.read_only(source)
+        try:
+            dst_con = sqlite3.connect(tmp)
+            try:
+                src_con.backup(dst_con)
+            finally:
+                dst_con.close()
+        finally:
+            src_con.close()
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _copy_whatsapp_profile_photos(src_dir: Path, target_dir: Path) -> int:
+    """Copy profile pictures from `Media/Profile` into `sources/whatsapp/Profile/` for `photos.py`."""
+    from . import photos
+
+    media_profile = src_dir / "Media" / "Profile"
+    try:
+        if not media_profile.is_dir():
+            return 0
+        entries = list(media_profile.iterdir())
+    except OSError:
+        return 0
+    target_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            st = entry.stat()
+            if not entry.is_file() or not (0 < st.st_size <= photos.MAX_BYTES):
+                continue
+            dst = target_dir / entry.name
+            if not dst.exists() or dst.stat().st_size != st.st_size or int(dst.stat().st_mtime) != int(st.st_mtime):
+                shutil.copy2(entry, dst)
+                with contextlib.suppress(OSError):
+                    os.chmod(dst, 0o600)
+            copied += 1
+        except OSError:
+            continue
+    return copied
+
+
+def copy_whatsapp_desktop(on_progress=None) -> dict:
+    """Copy `ChatStorage.sqlite`, `ContactsV2.sqlite`, and `Media/Profile` from WhatsApp for Mac
+    into `sources/whatsapp/` using SQLite's backup API. Returns aggregate counts only."""
+    src_dir = Path(whatsapp_desktop_dir())
+    chat_src = src_dir / "ChatStorage.sqlite"
+    try:
+        with open(chat_src, "rb") as probe:
+            probe.read(16)
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise IntakeError("whatsapp_not_installed", code="whatsapp_not_installed") from None
+    except OSError as exc:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from exc
+
+    dst_dir = _sources_dir() / "whatsapp"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if on_progress:
+        on_progress(0, 2, t("Copiando conversas do WhatsApp deste Mac…"))
+
+    for stale in (
+        "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
+        "ContactsV2.sqlite-wal", "ContactsV2.sqlite-shm",
+    ):
+        with contextlib.suppress(OSError):
+            (dst_dir / stale).unlink(missing_ok=True)
+
+    try:
+        _copy_sqlite_backup(chat_src, dst_dir / "ChatStorage.sqlite")
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except FileNotFoundError:
+        raise IntakeError("whatsapp_not_installed", code="whatsapp_not_installed") from None
+    except sqlite3.OperationalError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+
+    if on_progress:
+        on_progress(1, 2, t("Copiando contatos e fotos de perfil…"))
+
+    contacts_src = src_dir / "ContactsV2.sqlite"
+    has_contacts = False
+    try:
+        has_contacts = contacts_src.is_file()
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    if has_contacts:
+        try:
+            _copy_sqlite_backup(contacts_src, dst_dir / "ContactsV2.sqlite")
+        except (PermissionError, sqlite3.OperationalError):
+            raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+
+    n_photos = _copy_whatsapp_profile_photos(src_dir, dst_dir / "Profile")
+
+    copied_con = db.read_only(dst_dir / "ChatStorage.sqlite")
+    try:
+        threads = int(copied_con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0] or 0)
+        messages = int(copied_con.execute("SELECT COUNT(*) FROM ZWAMESSAGE").fetchone()[0] or 0)
+    finally:
+        copied_con.close()
+
+    if on_progress:
+        on_progress(2, 2, t("Pronto."))
+    return {"threads": threads, "messages": messages, "photos": n_photos}
+
+
+def save_whatsapp_me(raw_name: str) -> str:
+    """Append the user's own WhatsApp display name to `whatsapp_my_names` in `config.json`."""
+    cleaned = whatsapp_export.strip_bidi(str(raw_name or "")).strip()
+    if not cleaned:
+        raise IntakeError(t("informe qual nome é o seu"), code="invalid_name")
+    try:
+        validated = settings.validate("whatsapp_my_names", [cleaned])
+    except ValueError as exc:
+        raise IntakeError(str(exc), code="invalid_name") from None
+    if not validated:
+        raise IntakeError(t("informe qual nome é o seu"), code="invalid_name")
+    chosen = validated[0]
+    current = list(settings.get("whatsapp_my_names") or [])
+    existing_keys = {whatsapp_export.wa_key(x) for x in current}
+    if whatsapp_export.wa_key(chosen) not in existing_keys:
+        current.append(chosen)
+        settings.save({"whatsapp_my_names": current})
+    return chosen
+
+
+def discard_source(kind: str, *, con=None) -> None:
+    """Remove placed export files for `kind` from `sources/` (and `data/takeout/` for Gmail),
+    including `sources/whatsapp/exports/`."""
+    if kind == "agenda":
+        kind = "contacts"
+    if kind not in CATALOG_BY_KEY:
+        raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
+    if not _can_read_disk():
+        return
+    sources = _sources_dir()
+    if kind == "whatsapp":
+        folder = sources / "whatsapp"
+        if folder.is_dir():
+            for name in (
+                "ChatStorage.sqlite", "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
+                "ContactsV2.sqlite", "ContactsV2.sqlite-wal", "ContactsV2.sqlite-shm",
+            ):
+                (folder / name).unlink(missing_ok=True)
+            for sub in ("exports", "Profile", "Media"):
+                if (folder / sub).is_dir():
+                    shutil.rmtree(folder / sub, ignore_errors=True)
+    elif kind == "contacts":
+        folder = sources / "contacts"
+        if folder.is_dir():
+            for f in list(folder.glob("*.vcf")):
+                f.unlink(missing_ok=True)
+    elif kind == "gmail":
+        takeout = _takeout_dir()
+        if takeout.is_dir():
+            for f in [*takeout.glob("*.zip"), *takeout.glob("*.mbox")]:
+                f.unlink(missing_ok=True)
+        if sources.is_dir():
+            for extra in list(sources.glob("gmail-*")):
+                if extra.is_dir():
+                    shutil.rmtree(extra, ignore_errors=True)
+    else:
+        folder = sources / kind
+        if folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+
+    if con is not None:
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "meta" in have:
+            con.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"intake_fp:{kind}", f"intake_waiting:{kind}"))
+            con.commit()
+
+
 def _signal_key_present() -> bool:
     folder = _sources_dir() / "signal"
     for fname in ("key.txt", "chave.txt", "key"):
@@ -872,13 +1151,42 @@ def place(
     if kind == "whatsapp":
         folder = sources / "whatsapp"
         folder.mkdir(parents=True, exist_ok=True)
-        target_name = "ChatStorage.sqlite" if info["detail"].get("role") == "chats" else "ContactsV2.sqlite"
+        role = info["detail"].get("role")
+        if role == "export":
+            exports_dir = folder / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            title = info["detail"].get("title")
+            index = whatsapp_export.load_exports_index(exports_dir)
+            live_names = {p.name for p in whatsapp_export.export_files(exports_dir)}
+            index = {k: v for k, v in index.items() if k in live_names}
+            tkey = whatsapp_export.wa_key(title) if title else ""
+            if tkey:
+                for old_file in whatsapp_export.export_files(exports_dir):
+                    if old_file.resolve() == src.resolve():
+                        continue
+                    old_meta = index.get(old_file.name) or {}
+                    old_title = old_meta.get("title") or whatsapp_export.title_from_filename(old_file.name)
+                    if not old_title and old_file.suffix.lower() == ".zip":
+                        with contextlib.suppress(OSError, zipfile.BadZipFile, ValueError):
+                            old_title = whatsapp_export.parse(old_file)["title"]
+                    if old_title and whatsapp_export.wa_key(old_title) == tkey:
+                        old_file.unlink(missing_ok=True)
+                        index.pop(old_file.name, None)
+            is_zip = zipfile.is_zipfile(src)
+            ext = ".zip" if is_zip else ".txt"
+            safe = sanitize_filename(name or src.name, default_stem=f"whatsapp-chat-{stamp}", suffix=ext)
+            dest = _move_private(src, _unique_dest(exports_dir, safe))
+            index[dest.name] = {"title": title}
+            whatsapp_export.save_exports_index(exports_dir, index)
+            return {"kind": kind, "path": f"exports/{dest.name}", "role": "export", "title": title}
+
+        target_name = "ChatStorage.sqlite" if role == "chats" else "ContactsV2.sqlite"
         target = folder / target_name
         for sidecar in (target, folder / f"{target_name}-wal", folder / f"{target_name}-shm"):
             if sidecar.exists() and sidecar.resolve() != src.resolve():
                 sidecar.unlink(missing_ok=True)
         dest = _move_private(src, target)
-        return {"kind": kind, "path": dest.name, "role": info["detail"].get("role")}
+        return {"kind": kind, "path": dest.name, "role": role}
 
     if kind == "linkedin":
         folder = sources / "linkedin"
@@ -1135,12 +1443,31 @@ def _inspect_source_disk(key: str) -> dict:
         contacts_db = folder / "ContactsV2.sqlite"
         has_chats = chats.is_file()
         has_contacts = contacts_db.is_file()
-        files = [p for p in (chats, contacts_db) if p.is_file()]
-        problem = "whatsapp_needs_chats" if (has_contacts and not has_chats) else None
+        exports_dir = folder / "exports"
+        exp_files = whatsapp_export.export_files(exports_dir)
+        parsed_exports, any_corrupt_exports = whatsapp_export.read_exports_dir(exports_dir) if exp_files else ([], False)
+        files = [p for p in (chats, contacts_db) if p.is_file()] + exp_files
+        candidates: list[str] = []
+        problem = None
+        if any_corrupt_exports:
+            problem = "corrupt_file"
+        elif has_contacts and not has_chats and not parsed_exports:
+            problem = "whatsapp_needs_chats"
+        elif parsed_exports:
+            owner_keys, candidates = whatsapp_export.resolve_owner([c for _, c in parsed_exports])
+            if owner_keys is None:
+                problem = "whatsapp_who_is_me"
         return {
             "files": files,
             "problem": problem,
-            "extra": {"whatsapp_files": {"chats": has_chats, "contacts": has_contacts}},
+            "extra": {
+                "whatsapp_files": {
+                    "chats": has_chats,
+                    "contacts": has_contacts,
+                    "exports": len(parsed_exports),
+                },
+                "whatsapp_candidates": candidates,
+            },
         }
 
     if key == "icq":
@@ -1166,7 +1493,7 @@ def mark_imported_fingerprints(con) -> None:
         key = item["key"]
         db_key = item["db_key"]
         disk = _inspect_source_disk(key)
-        if not disk["files"]:
+        if not disk["files"] or disk["problem"] is not None:
             continue
         stamp_key = "ingested_at" if key == "gmail" else f"imported_at:{db_key}"
         if db.get_meta(con, stamp_key) is not None:
@@ -1203,6 +1530,7 @@ def gmail_needs_ingest(con) -> bool:
 PROBLEM_TEXT: dict[str, str] = {
     "missing_signal_key": N_("Falta a chave de recuperação do backup do Signal."),
     "whatsapp_needs_chats": N_("Falta o arquivo ChatStorage.sqlite (você enviou apenas ContactsV2.sqlite)."),
+    "whatsapp_who_is_me": N_("Falta indicar qual dos nomes nas conversas exportadas é o seu."),
     "corrupt_file": N_("Um arquivo desta fonte parece incompleto ou corrompido; envie novamente."),
     "multiple_zips": N_("Há mais de um arquivo .zip na mesma pasta de conta do Gmail."),
     "ingest_interrupted": N_("A leitura do e-mail parou no meio."),
@@ -1328,6 +1656,7 @@ def state(con, *, job_running: bool = False) -> dict:
             "expected_file": t(item["expected_file"]),
             "steps": [t(step) for step in item["steps"]],
             "note": t(item["note"]) if item["note"] else None,
+            "extra_note": t(item["extra_note"]) if item.get("extra_note") else None,
             "status": status,
             "files_count": len(files),
             "total_bytes": total_bytes,
@@ -1368,6 +1697,7 @@ def state(con, *, job_running: bool = False) -> dict:
         "needs_owner_email": bool(gmail_active and not has_seed),
         "pending_me": identity.pending_me(con),
         "me_needs_identify": updates_api._me_needs_identify(con),
+        "whatsapp_local": {"available": whatsapp_local_available()},
         "disk": {"free_bytes": free_b, "total_bytes": total_b},
         "summary": {
             "people": home_counts["people"]["total"],
@@ -1416,24 +1746,93 @@ def system_ram_bytes() -> int | None:
     return None
 
 
+def _platform_code() -> str:
+    p = sys.platform
+    if p == "darwin":
+        return "darwin"
+    if p.startswith("win"):
+        return "win32"
+    return "linux"
+
+
+def _is_apple_silicon(plat: str | None = None) -> bool:
+    code = _platform_code() if plat is None else plat
+    return code == "darwin" and platform_mod.machine().lower() in ("arm64", "aarch64")
+
+
+def _fetch_ollama_tags(url: str, timeout: float = 5.0) -> list[dict]:
+    """Query local Ollama's `/api/tags` strictly bypassing system HTTP proxies.
+    Delegates to `urllib.request.urlopen` only when a test monkeypatched it."""
+    open_fn = urllib.request.urlopen if urllib.request.urlopen is not _STDLIB_URLOPEN else _NO_PROXY_OPENER.open
+    with open_fn(url, timeout=timeout) as resp:
+        payload = json.load(resp)
+    models = payload.get("models", []) if isinstance(payload, dict) else []
+    return models if isinstance(models, list) else []
+
+
 def ai_status() -> dict:
-    """Read-only check of local Ollama availability, required models, and system RAM."""
+    """Read-only check of local Ollama availability, installed models, required models, and system RAM."""
     from . import pipeline
 
     models_map = pipeline.gpu_models()
+    required_tags = {pipeline._tag(m) for m in models_map}
+    plat = _platform_code()
+    apple_silicon = _is_apple_silicon(plat)
+
+    error: str | None = None
+    listed: list[dict] = []
     try:
-        missing = pipeline.missing_models()
+        listed = _fetch_ollama_tags(pipeline.OLLAMA_TAGS)
         ollama_running = True
-    except SystemExit:
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
+            raise
         ollama_running = False
+        error = type(exc).__name__
+
+    have_tags: set[str] = set()
+    installed: list[dict] = []
+    seen_installed: set[str] = set()
+    if ollama_running:
+        for entry in listed:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("name", "model"):
+                if entry.get(key):
+                    have_tags.add(pipeline._tag(str(entry[key])))
+            raw_name = str(entry.get("name") or entry.get("model") or "").strip()
+            if not raw_name:
+                continue
+            norm_tag = pipeline._tag(raw_name)
+            if norm_tag in seen_installed:
+                continue
+            seen_installed.add(norm_tag)
+            raw_size = entry.get("size")
+            size_bytes = (
+                int(raw_size)
+                if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size >= 0
+                else 0
+            )
+            entry_tags = {pipeline._tag(str(entry[k])) for k in ("name", "model") if entry.get(k)}
+            installed.append({
+                "name": raw_name,
+                "size": size_bytes,
+                "used": bool(entry_tags & required_tags),
+            })
+        missing = [model for model in models_map if pipeline._tag(model) not in have_tags]
+    else:
         missing = list(models_map)
 
     missing_set = set(missing)
     ram = system_ram_bytes()
     return {
         "ollama_running": ollama_running,
+        "error": error,
+        "platform": plat,
+        "apple_silicon": apple_silicon,
         "ollama_url": "https://ollama.com/download",
         "ollama_tags_url": pipeline.OLLAMA_TAGS,
+        "installed": installed,
         "models": [
             {"name": model, "commands": cmds, "installed": ollama_running and model not in missing_set}
             for model, cmds in models_map.items()

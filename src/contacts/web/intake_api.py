@@ -18,7 +18,7 @@ import time
 from datetime import date
 
 from .. import db, identity, intake, settings
-from ..i18n import t
+from ..i18n import t, tn
 from . import actions, updates_api
 from .server import JOBS, Handler, _public_job, route
 
@@ -193,7 +193,7 @@ def post_intake_accept(con, query, body):
         placed = intake.place(
             ready_path,
             kind,
-            name=meta.get("name"),
+            name=meta.get("raw_name") or meta.get("name"),
             account=body.get("account"),
             key=body.get("key"),
         )
@@ -217,6 +217,15 @@ def post_intake_accept(con, query, body):
 @route("POST", "/api/intake/discard")
 def post_intake_discard(con, query, body):
     _require_main_base()
+    kind = body.get("kind") or body.get("source")
+    if isinstance(kind, str) and kind.strip():
+        try:
+            intake.discard_source(kind.strip(), con=con)
+        except intake.IntakeError as exc:
+            raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+        running = JOBS.running()
+        return {"ok": True, "state": intake.state(con, job_running=running is not None)}
+
     token = body.get("id")
     if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
         raise actions.BadRequest(t("identificador de envio inválido"), code="invalid_id")
@@ -225,6 +234,45 @@ def post_intake_discard(con, query, body):
         with contextlib.suppress(OSError):
             (staging / f"{token}{suffix}").unlink(missing_ok=True)
     return {"ok": True}
+
+
+@route("POST", "/api/intake/whatsapp-me")
+def post_intake_whatsapp_me(con, query, body):
+    _require_main_base()
+    raw_name = body.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise actions.BadRequest(t("informe qual nome é o seu"), code="invalid_name")
+    try:
+        intake.save_whatsapp_me(raw_name)
+    except intake.IntakeError as exc:
+        raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+    running = JOBS.running()
+    return {"ok": True, "state": intake.state(con, job_running=running is not None)}
+
+
+@route("POST", "/api/intake/whatsapp-local")
+def post_intake_whatsapp_local(con, query, body):
+    _require_main_base()
+    if not intake.whatsapp_local_available():
+        raise actions.BadRequest(
+            t("a leitura direta do WhatsApp local só está disponível no aplicativo para Mac"),
+            code="not_available",
+        )
+    busy = JOBS.running()
+    if busy:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+
+    job_meta: dict = {"kind": "whatsapp_local"}
+
+    def work(_job_con, progress):
+        try:
+            return intake.copy_whatsapp_desktop(on_progress=progress)
+        except intake.IntakeError as exc:
+            job_meta["error_code"] = exc.code
+            raise SystemExit(exc.code) from None
+
+    job = JOBS.start(t("trazer do WhatsApp deste Mac"), work, meta=job_meta)
+    return {"job": job["id"]}
 
 
 @route("POST", "/api/intake/waiting")
@@ -268,20 +316,64 @@ def post_intake_signal_key(con, query, body):
     return {"ok": True, "state": intake.state(con, job_running=running is not None)}
 
 
-def _save_owner_seed_email(con, raw_email: str) -> str:
-    try:
-        validated = settings.validate("me", [raw_email])
-    except ValueError as exc:
-        raise actions.BadRequest(str(exc), code="invalid_email") from None
-    if not validated:
-        raise actions.BadRequest(t("informe um endereço de e-mail válido"), code="invalid_email")
-    email = validated[0]
+def _split_email_tokens(raw) -> list[str]:
+    if isinstance(raw, str):
+        return [tok for tok in re.split(r"[\s,;]+", raw) if tok]
+    if isinstance(raw, list):
+        tokens: list[str] = []
+        for entry in raw:
+            if not isinstance(entry, str):
+                raise actions.BadRequest(t("informe um endereço de e-mail válido"), code="invalid_email", invalid=[str(entry)])
+            tokens.extend(tok for tok in re.split(r"[\s,;]+", entry) if tok)
+        return tokens
+    raise actions.BadRequest(t("informe um endereço de e-mail válido"), code="invalid_email", invalid=[])
+
+
+def _save_owner_seed_emails(con, raw_inputs) -> list[str]:
+    tokens = _split_email_tokens(raw_inputs)
+    if not tokens:
+        raise actions.BadRequest(t("informe um endereço de e-mail válido"), code="invalid_email", invalid=[])
+    valid: list[str] = []
+    invalid: list[str] = []
+    for tok in tokens:
+        try:
+            checked = settings.validate("me", [tok])
+        except ValueError:
+            if tok not in invalid:
+                invalid.append(tok)
+            continue
+        if not checked:
+            if tok not in invalid:
+                invalid.append(tok)
+            continue
+        norm = checked[0]
+        if norm not in valid:
+            valid.append(norm)
+    if invalid:
+        raise actions.BadRequest(
+            tn(
+                len(invalid),
+                "Endereço de e-mail inválido: {emails}",
+                "Endereços de e-mail inválidos: {emails}",
+                emails=", ".join(invalid),
+            ),
+            code="invalid_email",
+            invalid=invalid,
+        )
     current = list(settings.get("me") or [])
-    if email not in current:
-        current.append(email)
+    changed = False
+    for email in valid:
+        if email not in current:
+            current.append(email)
+            changed = True
+    if changed:
         settings.save({"me": current})
-    identity.curate_me(con, add=[email])
-    return email
+    identity.curate_me(con, add=valid)
+    return valid
+
+
+def _save_owner_seed_email(con, raw_email: str) -> str:
+    return _save_owner_seed_emails(con, raw_email)[0]
 
 
 @route("POST", "/api/intake/me")
@@ -314,9 +406,17 @@ def post_intake_build(con, query, body):
     if busy:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
 
+    raw_emails = body.get("emails")
     raw_email = body.get("email")
-    if isinstance(raw_email, str) and raw_email.strip():
-        _save_owner_seed_email(con, raw_email)
+    collected: list[str] = []
+    if raw_emails is not None:
+        collected.extend(_split_email_tokens(raw_emails))
+    if raw_email is not None:
+        if not isinstance(raw_email, str):
+            raise actions.BadRequest(t("informe um endereço de e-mail válido"), code="invalid_email", invalid=[])
+        collected.extend(_split_email_tokens(raw_email))
+    if collected:
+        _save_owner_seed_emails(con, collected)
 
     st = intake.state(con, job_running=False)
     need_extract = intake.gmail_needs_extract()

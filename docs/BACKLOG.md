@@ -111,18 +111,26 @@ wave 3.
 
 ### Data intake & onboarding stream (`intake.py`, `web/intake_api.py`, `views/welcome.js`)
 
-- Import per-conversation WhatsApp chat exports (`.txt` / `.zip` exported one chat at a time from
-  the phone).
-- One-click local import from WhatsApp Desktop on the same Mac.
+- Read `ChatStorage.sqlite` directly from a local unencrypted iPhone backup (Finder / Apple
+  Devices) by locating the file through `Manifest.db`, for people who use Windows with an iPhone.
+- Choose from the UI which installed local models each step uses, with smaller profiles per
+  computer (Apple Silicon Mac, Windows with and without a dedicated GPU) and optional downloading
+  from the UI; awaits owner decision.
 - Read large archives in place without copying them into `data/` or `sources/` (via the desktop
   app's native file picker).
-- Download local Ollama models from the UI, plus smaller model profiles for everyday computers with
-  less RAM.
 - "Explore with sample data" mode on first run before bringing in personal archives.
 - Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
 - Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Twitter/X): a
   browser that unzips downloads leaves a folder, and today the guide asks for the `.zip` again
   (only Gmail's unzipped `.mbox` is taken as it is).
+
+### Live sync (second step)
+
+- Keep the map up to date automatically after the first import: repeat the local Mac WhatsApp copy
+  and Gmail reading on a configurable interval (off by default), showing "updated … ago" per
+  source and running the fast steps incrementally. Known dependency: without a paid code-signing
+  certificate for the app, macOS asks again for the WhatsApp permission on every launch (see
+  "Signed installers").
 
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
@@ -156,6 +164,11 @@ wave 3.
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
+- **Bypass system HTTP proxies on every local Ollama call.** `intake.ai_status()` uses a dedicated
+  `urllib.request.ProxyHandler({})` opener so macOS and Windows system proxies never intercept
+  `127.0.0.1:11434`; apply the same no-proxy opener to all other local Ollama requests
+  (`pipeline.py`, `embed.py`, `topics.py`, `resolve.py`, `orgs.py`, `circles.py`, `tags.py`,
+  `story.py`, `relations.py`, `memoria.py`).
 - **Open web UI locking `contacts update`.** While `contacts web` was running after finishing
   a background profile job (and logging `"dossier falhou (OperationalError)"`),
   `contacts update --from 2` hit `"database is locked"` in `contacts people` (`kinds.apply`
