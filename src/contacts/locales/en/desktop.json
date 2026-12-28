@@ -23,7 +23,7 @@
   "Autoteste FALHOU: {passed} de {total} verificações": "Self-test FAILED: {passed} of {total} checks",
 
   "Seus dados neste computador": "Your data on this computer",
-  "Tudo o que o Saudade sabe fica numa pasta só, neste computador: a base, as suas decisões, as cópias de segurança e os arquivos que você trouxe.": "Everything Saudade knows lives in one folder on this computer: the database, your decisions, the safety copies and the files you brought in.",
+  "Tudo o que o Saudade sabe fica numa pasta só, neste computador.": "Everything Saudade knows lives in one folder, on this computer.",
   "{size} em disco": "{size} on disk",
   "Abrir a pasta": "Open the folder",
   "Apagar o aplicativo não apaga esta pasta: ao instalar de novo, o Saudade continua de onde parou. Para guardar uma cópia, feche o Saudade e copie a pasta inteira.": "Removing the app does not erase this folder: when you install it again, Saudade carries on where it stopped. To keep a copy, quit Saudade and copy the whole folder.",

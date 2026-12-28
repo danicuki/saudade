@@ -39,7 +39,7 @@ export async function mountOwnData(host, signal) {
     }
     mount(host, html`<section class="card own-data" id="own-data">
       <div class="card-head"><h2>${t("Seus dados neste computador")}</h2></div>
-      <p>${t("Tudo o que o Saudade sabe fica numa pasta só, neste computador: a base, as suas decisões, as cópias de segurança e os arquivos que você trouxe.")}</p>
+      <p>${t("Tudo o que o Saudade sabe fica numa pasta só, neste computador.")}</p>
       <div class="own-data-where">
         <code class="own-data-path" id="own-data-path">${info.folder}</code>
         <span class="tag-note num" id="own-data-size">${t("{size} em disco", { size: fmtSize(info.bytes) })}</span>
