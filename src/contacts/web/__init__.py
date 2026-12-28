@@ -17,7 +17,7 @@ from pathlib import Path
 def register(sub) -> list[str]:
     p = sub.add_parser("web", help="abre a interface local no navegador (só em 127.0.0.1, com a chave mostrada ao iniciar)")
     p.add_argument("--port", type=int, default=8765, help="porta em 127.0.0.1 (padrão: 8765)")
-    p.add_argument("--demo", action="store_true", help="usa a base de demonstração inventada (data/demo.db)")
+    p.add_argument("--demo", action="store_true", help="abre os dados de exemplo, numa pasta à parte (montados na primeira vez)")
     return ["web"]
 
 

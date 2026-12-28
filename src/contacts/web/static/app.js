@@ -107,6 +107,16 @@ function titleWithDemo(base) {
   return mark ? `${base} — ${mark}` : base;
 }
 
+// A screen that names its own page (a person, a circle, a list, a company) writes the title
+// itself: while the examples are open the mark goes back on, whichever screen wrote it.
+const titleEl = document.querySelector("title");
+if (titleEl) {
+  new MutationObserver(() => {
+    const mark = demoMarkText(ctx.meta?.demo);
+    if (mark && !document.title.endsWith(` — ${mark}`)) document.title = titleWithDemo(document.title);
+  }).observe(titleEl, { childList: true, characterData: true, subtree: true });
+}
+
 /** The page's fixed text (index.html holds it in Portuguese until the script runs). */
 function drawStatic() {
   if (!started || locked) document.title = titleWithDemo(BRAND);
