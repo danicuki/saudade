@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from contacts import db, identity, interactions, languages, people_query, text
+from contacts import db, identity, interactions, languages, people_query, settings, text
 from contacts.languages import EN, IT, PT
 
 
@@ -37,11 +37,12 @@ NOTICE = ("This message and any attachments are confidential and intended only f
 INVITATION = ("You have been invited to the following event. Join with the link or by phone, and let the organizer "
               "know if you can come. You are receiving this because you are an attendee of the event.")
 
-ME, ANA, BIA, BEN, CAIO, DORA, ELI_PHONE, FIA_PHONE, GUS, LOJA = range(1, 11)
+ME, ANA, BIA, BEN, CAIO, DORA, ELI_PHONE, FIA_PHONE, GUS, LOJA, HUGO = range(1, 12)
 IDS = {ME: ("email", "eu@exemplo.example"), ANA: ("email", "ana@acme.example"), BIA: ("email", "bia@banco.example"),
        BEN: ("email", "ben@mail.example"), CAIO: ("email", "caio@mail.example"), DORA: ("email", "dora@mail.example"),
        ELI_PHONE: ("phone", "+5511900000007"), FIA_PHONE: ("phone", "+390200000008"),
-       GUS: ("email", "gus@mail.example"), LOJA: ("email", "contato@loja.example")}
+       GUS: ("email", "gus@mail.example"), LOJA: ("email", "contato@loja.example"),
+       HUGO: ("email", "hugo@mail.example")}
 # person id -> uid, name, is_me, kind, identities
 PEOPLE = {1: ("pme0000000", "Eu Mesmo", 1, "pessoa", [ME]),
           2: ("pana000001", "Ana Souza", 0, "pessoa", [ANA]),
@@ -52,7 +53,8 @@ PEOPLE = {1: ("pme0000000", "Eu Mesmo", 1, "pessoa", [ME]),
           7: ("peli000001", "Eli Nunes", 0, "pessoa", [ELI_PHONE]),
           8: ("pfia000001", "Fia Rossi", 0, "pessoa", [FIA_PHONE]),
           9: ("pgus000001", "Gus Prado", 0, "pessoa", [GUS]),
-          10: ("ploja00001", "Loja Exemplo", 0, "organizacao", [LOJA])}
+          10: ("ploja00001", "Loja Exemplo", 0, "organizacao", [LOJA]),
+          11: ("phugo00001", "Hugo Telles", 0, "pessoa", [HUGO])}
 PID = {uid: pid for pid, (uid, *_) in PEOPLE.items()}
 
 
@@ -106,6 +108,8 @@ def build(path):
         mail(GUS, T(2012 + n // 2, 2 + n, 9), note, mine=n % 2 == 0)
     for n, note in enumerate(EN_NOTES[:2]):
         mail(GUS, T(2026, 5 + n, 9), note)
+    # Hugo: one long conversation, all on one day.
+    mail(HUGO, T(2025, 6, 6), " ".join(PT_NOTES))
     # Dora: two short messages.
     mail(DORA, T(2025, 5, 5), "Oi, tudo bem?")
     mail(DORA, T(2025, 5, 6), "Tudo ótimo, obrigado!", mine=True)
@@ -310,13 +314,47 @@ def test_the_recent_years_decide_when_they_have_enough(con):
     assert gus["share"] == pytest.approx(0.75) and gus["second"] == "en"
 
 
-def test_one_or_two_days_give_a_likely_language_that_only_serves_to_find_people(con):
-    # Dora: two short Portuguese messages on two days. Not enough to say it of her...
+def test_little_text_gives_a_likely_language_and_real_text_a_sure_one(con):
+    # Dora: two short Portuguese messages on two days. Not enough to write to her in it...
     assert row(con, PID["pdora00001"]) is None
-    # ... but enough to find her among the people the owner talks to in Portuguese.
+    # ... but enough to find her among the people the owner talks to in Portuguese, and to say it as likely.
     likely = languages.of_person(con, PID["pdora00001"], likely=True)
     assert likely["lang"] == "pt" and likely["sure"] is False and 1 <= likely["n_votes"] < languages.MIN_VOTES
     assert languages.of_person(con, PID["pana000001"], likely=True)["sure"] is True
+    # Hugo: one long conversation, all on one day. That says its language as well as three short days do.
+    hugo = row(con, PID["phugo00001"])
+    assert hugo["lang"] == "pt" and hugo["sure"] is True and hugo["n_votes"] == 1
+    assert hugo["n_words"] >= languages.SURE_WORDS
+
+
+def test_people_whose_days_are_all_too_short_vote_with_all_their_days_together():
+    def day(pid, d, words=3, **found):
+        return (pid, 1, d), (T(2020, 1, d), words, *[found.get(lang, 0) for lang in languages.LANGS])
+
+    units = dict([
+        day(1, 1, pt=1), day(1, 2, pt=1),            # one Portuguese word a day: the two days together vote
+        day(2, 1, pt=1),                             # a lone word says nothing ("no", "ok", a name)
+        day(3, 1, pt=1, en=1),                       # one of each: mixed
+        day(4, 1, en=1), day(4, 2, en=3),            # a day that voted stands alone: the short day adds nothing
+        day(5, 1),                                   # no typical word at all
+        day(6, 1, 30, pt=1), day(6, 2, 30, pt=1),    # much text, but no day voted alone: likely, never sure
+    ])
+    votes, together = languages._votes(units)
+    assert {pid: [(lang, words) for lang, _, words in own] for pid, own in votes.items()} == {
+        1: [(PT, 6)], 4: [(EN, 3)], 6: [(PT, 60)]}
+    assert together == {1, 6}
+    answers = languages._answers(units, T(2024, 1, 1))
+    assert {pid: (row[0], row[2], row[3]) for pid, row in answers.items()} == {
+        1: ("pt", 6, 0), 4: ("en", 3, 1), 6: ("pt", 60, 0)}
+    assert not any(languages.is_sure(row[3], row[2]) for row in answers.values())
+
+
+def test_one_or_two_days_with_real_text_are_sure():
+    sure = languages.is_sure
+    assert sure(languages.MIN_VOTES, 5)                                  # three days, however short
+    assert sure(1, languages.SURE_WORDS) and sure(2, languages.SURE_WORDS + 100)   # a long talk on one day
+    assert not sure(1, languages.SURE_WORDS - 1) and not sure(2, 6)      # a greeting: likely
+    assert not sure(0, 500) and not sure(None, None)                     # all the days together: likely
 
 
 def test_how_many_days_make_a_language():
@@ -351,7 +389,7 @@ def test_perguntar_finds_people_by_the_language_of_the_exchange(con):
     found = people_query.find(con, {"language": "pt", "limit": 50})
     assert found["missing"] == []
     # Dora's two short days are enough to find her, though not to say her language on her page.
-    assert uids(found) == {"pana000001", "pbia000001", "pdora00001", "peli000001", "pgus000001"}
+    assert uids(found) == {"pana000001", "pbia000001", "pdora00001", "peli000001", "pgus000001", "phugo00001"}
     english = people_query.find(con, {"language": "en", "limit": 50})
     assert uids(english) == {"pben000001", "pcaio00001"}         # never the shop, an organisation
     assert people_query.find(con, {"language": "it", "limit": 50})["total"] == 0
@@ -365,7 +403,8 @@ def test_the_dossier_says_the_same_language(con):
 
     assert said(PID["pana000001"]) == [("pt", 0.83), ("en", 0.17)]
     assert said(PID["pbia000001"]) == [("pt", 1.0)]            # her English notice is not her language
-    assert said(PID["pdora00001"]) == []                       # too little to say, here as in "Perguntar"
+    assert said(PID["pdora00001"]) == [("pt", languages.LIKELY_CONFIDENCE)]    # two short days: likely, and said so
+    assert said(PID["pfia000001"]) == []                       # no text one to one: nothing is said
 
 
 def test_the_table_is_redone_when_the_sources_change(con, capsys):
@@ -377,7 +416,7 @@ def test_the_table_is_redone_when_the_sources_change(con, capsys):
     assert languages.ensure(con) is True and languages.is_fresh(con)
     out = languages.build(con, now=NOW)
     printed = capsys.readouterr().out
-    assert out == {"pt": 5, "en": 3} and "Línguas: 8 pessoas" in printed and ", 1 delas só provável" in printed
+    assert out == {"pt": 6, "en": 3} and "Línguas: 9 pessoas" in printed and ", 1 delas só provável" in printed
     assert not any(name.split()[0] in printed for _, name, *_ in PEOPLE.values())    # numbers, never names
 
 

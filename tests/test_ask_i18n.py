@@ -393,6 +393,21 @@ def test_english_answers_and_notes_have_zero_portuguese(archive):
             assert expect in ans, (q, ans)
 
 
+def test_a_likely_language_is_said_as_likely_in_both_languages(archive):
+    """One or two days of text: the answer names the language without a share it cannot have."""
+    def boom(*_a, **_k):
+        raise AssertionError("no model call for a structural answer")
+
+    archive.con.execute("UPDATE person_language SET n_votes = 1, n_words = 6, share = 1.0 WHERE person_id ="
+                        " (SELECT id FROM people WHERE uid = 'pbeto00001')")
+    archive.con.commit()
+    r = memoria.ask("em que língua converso com o Beto Lima", memoria=archive, chat=boom)
+    assert r["answer"].startswith("Com Beto Lima você parece conversar em português") and "%" not in r["answer"]
+    with i18n.using("en"):
+        r = memoria.ask("what language do I speak with Beto Lima", memoria=archive, chat=boom)
+    assert r["answer"].startswith("You seem to talk with Beto Lima in Portuguese") and r["found"] is True
+
+
 # --- Frente P: all 8 items, in Portuguese and English ----------------------------------------------
 
 

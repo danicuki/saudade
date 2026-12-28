@@ -330,7 +330,7 @@ separately. `contacts people` and `contacts stats` print the same layers.
 |---|---|---|
 | Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls; derived with it: `interaction_channels` (per person and channel), `interaction_years` (per person and UTC year: days, messages, calls, first and last contact) and an index by month-day (`substr(day, 6)`) |
 | Closeness today / at peak | `closeness.py` | `closeness` |
-| Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, likely with one or two that agree, and a likely answer only serves to find people) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
+| Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, or with one or two agreeing days of real text; likely with one or two agreeing days of little text, or when only all the short days together say it; the profile, the People filter and Ask say a likely answer as likely, drafts and groups use a sure one) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
 | Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
 | Estimated roles for everyone (rules + fast classifier, no LLM) | `roles_estimate.py` | `role_estimates` |
 | Company vs. person verdicts | `orgs.py` | `person_org` |
