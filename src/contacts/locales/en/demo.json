@@ -3,6 +3,7 @@
   "nenhuma": "none",
   "esta versão ainda não disfarça os seus dados": "this version does not disguise your data yet",
   "Base de demonstração em {out}: {people} pessoas ({ranked} no ranking), {emails} e-mails, {chat} mensagens de chat; tabelas opcionais: {optional}; {seconds} s.": "Demo database at {out}: {people} people ({ranked} ranked), {emails} emails, {chat} chat messages; optional tables: {optional}; {seconds} s.",
+  "Formato extraído e conferido em {seconds} s: {people} pessoas ({detailed} detalhadas, {with_contact} com conversa), {orgs} empresas, {lists} listas, {groups} grupos, {circles} círculos, {messages} mensagens ({years}), {kb} KB.": "Shape extracted and verified in {seconds} s: {people} people ({detailed} detailed, {with_contact} with conversations), {orgs} companies, {lists} lists, {groups} groups, {circles} circles, {messages} messages ({years}), {kb} KB.",
   "Montando dados de exemplo em {path}…": "Building sample data in {path}…",
 
   "Gerando pessoas e círculos inventados…": "Generating invented people and circles…",
