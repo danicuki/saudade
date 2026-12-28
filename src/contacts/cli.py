@@ -173,7 +173,7 @@ _PLUGIN_HELP: tuple[str, ...] = (
     # web/__init__.py
     N_("abre a interface local no navegador (só em 127.0.0.1, com a chave mostrada ao iniciar)"),
     N_("porta em 127.0.0.1 (padrão: 8765)"),
-    N_("usa a base de demonstração inventada (data/demo.db)"),
+    N_("abre os dados de exemplo, numa pasta à parte (montados na primeira vez)"),
     # backup.py
     N_("cópia de segurança do banco e das suas decisões em data/backups/ (só você lê; nada sai da máquina)"),
     # feedback.py

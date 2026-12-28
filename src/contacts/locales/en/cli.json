@@ -89,7 +89,7 @@
   "só conta quem seria consultado e diz o que seria enviado": "only count who would be looked up and show what would be sent",
   "abre a interface local no navegador (só em 127.0.0.1, com a chave mostrada ao iniciar)": "open the local web interface in the browser (127.0.0.1 only, with the key shown at startup)",
   "porta em 127.0.0.1 (padrão: 8765)": "port on 127.0.0.1 (default: 8765)",
-  "usa a base de demonstração inventada (data/demo.db)": "use the synthetic demo database (data/demo.db)",
+  "abre os dados de exemplo, numa pasta à parte (montados na primeira vez)": "open the example data, in a folder of its own (built the first time)",
   "cópia de segurança do banco e das suas decisões em data/backups/ (só você lê; nada sai da máquina)": "back up the database and your decisions to data/backups/ (only you can read it; nothing leaves this machine)",
   "quantas cópias guardar (padrão: {default})": "how many copies to keep (default: {default})",
   "lista os seus comentários feitos na interface (com --stats: só contagens)": "list your comments from the web interface (with --stats: counts only)",
