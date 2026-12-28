@@ -2136,6 +2136,23 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   .intake-pull-cmd { margin-left: 0; width: 100%; }
 }
 
+/* Preferences → You: the owner's own addresses, each with where it came from and his word on it */
+.own-addr { display: flex; flex-direction: column; gap: var(--sp-2); }
+.own-addr > .set-label { font-size: 12px; color: var(--text-2); font-weight: 500; }
+.own-addr .section-title, .own-addr p { margin: 0; }
+.own-addr .section-title { margin-top: var(--sp-2); }
+.own-addr-list { list-style: none; margin: 0; padding: 0; max-width: 640px; }
+.own-addr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-3); padding: 6px 0; border-bottom: 1px solid var(--border); }
+.own-addr-row:last-child { border-bottom: 0; }
+.own-addr-mail { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.own-addr-row .tag-note { flex: 1 1 14em; }
+.own-addr-actions { display: flex; gap: var(--sp-1); margin-left: auto; }
+.own-addr-not > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.own-addr-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-1); }
+.set-item .own-addr-add input[type=text] { flex: 1 1 14em; max-width: 340px; width: auto; }
+.own-addr-apply { align-items: center; flex-wrap: wrap; max-width: 640px; }
+.own-addr-apply .btn { margin-left: auto; }
+
 /* Preferences, in the desktop app: where the data is kept, and "erase everything and start over" */
 .own-data p { margin: var(--sp-2) 0; }
 .own-data-where { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-3) 0; }

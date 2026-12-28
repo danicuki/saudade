@@ -94,6 +94,12 @@ def main() -> None:
             lines.append(f"{name if n != 1 else ''},{local}@assinantes.example")
         lines += ["Leitora Nova,leitora.nova@boletim.example", ",contato@boletim.example"]
         lists.import_addresses(con, made["id"], "\n".join(lines))
+        # The owner's own addresses in each state the Preferences screen shows: found in his
+        # sent mail, found by his name only, and one he said is not his.
+        con.executemany("INSERT OR IGNORE INTO me(email, source, n_sent, confirmed) VALUES (?, ?, ?, ?)", [
+            ("alex.prado@antigo.example", "sent", 212, None), ("a.prado@escola.example", "name", 9, None),
+            ("alex.prado@homonimo.example", "name", 4, 0)])
+        con.commit()
     con.close()
 
     srv = server.make_server(0)

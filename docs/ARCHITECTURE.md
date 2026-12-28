@@ -252,7 +252,8 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   (`contacts people`, `contacts update`, or **Apply my decisions now**); the last decision can be
   undone.
 - The user record (`is_me`) comprises only the user's confirmed or Sent-derived email addresses
-  (`identity.MINE`; addresses matching by name alone wait for `contacts me --review`) and cards
+  (`identity.MINE`; addresses matching by name alone wait for the user's word, on the
+  **Preferences** screen or with `contacts me --review`) and cards
   listing them. No `matches` candidate or signature rule ever merges someone else into the user,
   and the user's own phone or email listed on another person's card stays attached only to the
   user.
@@ -974,6 +975,16 @@ The **Preferences** screen (`#/preferences`; `GET`/`POST /api/preferences` in
 **reset to default** action, plus an **Apply changes** button when saved changes require
 recomputing derived tables. Closeness thresholds, `circle_min_members`, and `academic_domains`
 also take effect across CLI runs and after restarting `contacts web`.
+
+**Your email addresses** has its own editor there (`views/own_addresses.js`; `GET`/`POST
+/api/preferences/me`): one list of what the user typed (the `me` setting), what the system
+found in sent mail or by name, and what the user marked on a person's page, each with where it
+came from. The user adds several at once, says "it's mine" or "not mine", and each change is
+written at once. An address taken away also leaves the typed list, which never ends up empty
+(the last address of the user cannot go), and one typed by mistake that is in no message is
+simply forgotten. Messages and people follow when the user applies it (`POST
+/api/people/rebuild` with `identify`); the screen offers this while the list and the messages
+disagree (`server._me_needs_identify`, which also sees an address the user said is not theirs).
 
 | Key | Default | Description | Applies with |
 |---|---|---|---|
