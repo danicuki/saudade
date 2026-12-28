@@ -2301,6 +2301,28 @@ def test_merged_review_clues_circles_org_band_and_english_facts(app):
     assert "o que você salvou na agenda" in judge_pt
     assert "parece troca de número" in judge_pt
 
+    # Two bands clicked one after the other: the list under the chosen band is that band's own,
+    # even when the answer for the band clicked first arrives last.
+    browser.run("""(() => {
+        const real = window.fetch;
+        window.__slowJudge = real;
+        window.fetch = (url, ...rest) => String(url).includes('evidence=judge')
+            ? new Promise((done) => setTimeout(() => done(real(url, ...rest)), 700)) : real(url, ...rest);
+    })()""")
+    click(browser, '[data-band=""]')
+    browser.wait("document.querySelector('[data-band=\"\"]').classList.contains('on')")
+    click(browser, '[data-band="judge"]')
+    click(browser, '[data-band="org"]')
+    browser.wait("document.querySelector('[data-band=\"org\"]').classList.contains('on') && "
+                 "document.querySelector('.merged-card')?.textContent.includes('clinica-modelo.example')")
+    browser.run("new Promise((done) => setTimeout(done, 1100))")
+    assert browser.run("document.querySelector('[data-band=\"org\"]').classList.contains('on')") is True
+    assert "clinica-modelo.example" in browser.run("document.querySelector('.merged-card').textContent")
+    browser.run("window.fetch = window.__slowJudge")
+    click(browser, '[data-band=""]')
+    browser.wait("document.querySelector('[data-band=\"\"]').classList.contains('on') && "
+                 "document.querySelector('[data-orgs-left-out]')")
+
     # Clicking 'com empresa' shows the left-out desk-address merge and hides the main-list notice.
     click(browser, '[data-band="org"]')
     # Wait for the new band's own card: the card of the band before stays until the list redraws.
