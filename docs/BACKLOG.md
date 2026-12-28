@@ -141,8 +141,6 @@ wave 3.
   (`allowDisguised`), and `POST /api/demo/build` answers `not_available` until it exists.
 - The example base has no voice messages and no Instagram yet: add them when those streams
   land, in the showcase profile only (the default profile is the tests' fixed base).
-- The showcase conversations draw from a small pool of sentences, so a search in Messages
-  shows the same line in many threads: give each topic a larger pool, and vary by person.
 - A server started with `contacts web --demo` shows **Back to my data**, but the browser has
   no key for that base: either hand the way back a one-time pass (as the desktop app does) or
   say on the button's screen where the address with the key is printed.
