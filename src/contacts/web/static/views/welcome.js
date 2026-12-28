@@ -138,15 +138,17 @@ export async function render(el, _params, ctx) {
   const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
   const sourceTitle = (key) => sourceByKey(key)?.name || key;
 
-  function ensureAiLoaded() {
-    if (aiInfo || aiLoading || ac.signal.aborted) return;
+  function ensureAiLoaded(force = false) {
+    if ((!force && aiInfo) || aiLoading || ac.signal.aborted) return;
     aiLoading = true;
+    if (force && el.isConnected && step === 4) draw();
     api.get("/api/intake/ai", null, { signal: ac.signal }).then((info) => {
       aiInfo = info;
       aiLoading = false;
       if (el.isConnected && !ac.signal.aborted && step === 4) draw();
     }).catch(() => {
       aiLoading = false;
+      if (el.isConnected && !ac.signal.aborted && step === 4) draw();
     });
   }
 
@@ -641,20 +643,62 @@ export async function render(el, _params, ctx) {
     const pill = aiInfo.ready
       ? html`<span class="pill src-st st-ok">${t("Pronta neste computador")}</span>`
       : aiInfo.ollama_running
-        ? html`<span class="pill src-st st-warn">${t("Faltam modelos")}</span>`
-        : html`<span class="pill src-st st-muted">${t("Opcional · desligada")}</span>`;
+        ? html`<span class="pill src-st st-warn">${t("Ollama ligado · faltam modelos")}</span>`
+        : html`<span class="pill src-st st-muted">${t("Ollama não respondeu")}</span>`;
+
+    const installed = aiInfo.installed || [];
+    const required = aiInfo.models || [];
+    const anyUsedInstalled = required.some((m) => m.installed) || installed.some((m) => m.used);
+    const plat = aiInfo.platform || "linux";
+    const osGuide = plat === "darwin"
+      ? t("Baixe o Ollama para Mac, arraste para Aplicativos e abra; o ícone fica na barra de menus. Para baixar um modelo, abra o Terminal (Cmd+Espaço, digite Terminal) e cole o comando.")
+      : plat === "win32"
+        ? t("Baixe e instale o Ollama para Windows; o ícone fica ao lado do relógio. Para baixar um modelo, abra o PowerShell (menu Iniciar, digite PowerShell) e cole o comando.")
+        : t("Instale o Ollama para Linux pela página oficial e cole os comandos abaixo no terminal.");
+
+    const memParts = [];
+    if (aiInfo.apple_silicon && aiInfo.ram_gb != null) {
+      memParts.push(t("Neste Mac os modelos usam a memória do próprio computador ({gb} GB).", { gb: num(aiInfo.ram_gb) }));
+    } else {
+      if (plat === "win32" || plat === "linux") {
+        memParts.push(t("Sem placa de vídeo dedicada os modelos rodam bem devagar."));
+      }
+      if (aiInfo.ram_gb != null) {
+        memParts.push(t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }));
+      }
+    }
 
     return html`<section class="card" id="intake-ai-card">
       <div class="card-head">
         <h2>${t("Inteligência local (opcional)")}</h2>
         ${pill}
       </div>
+
+      ${!aiInfo.ollama_running ? html`<div class="intake-ai-offline" role="status">
+        <p class="small">${t("O Saudade procurou o Ollama neste computador (127.0.0.1:11434) e ele não respondeu ({error}).", {
+          error: aiInfo.error || "Error",
+        })}</p>
+        <button class="btn sm" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+          ${icon("refresh")}${t("Verificar de novo")}
+        </button>
+      </div>` : ""}
+
       <p>${t("Todo o resto do Saudade já funciona sem ela: lista de pessoas, proximidade e temperatura, mapa, conversas, retrospectiva, círculos, laços, empresas, listas e revisão de duplicatas.")}</p>
       <p class="muted" style="margin-top:6px">${t("Com modelos locais no seu computador, você ganha histórias escritas de cada relação, classificação mais fina de papéis e empresas, agrupamento por temas, rascunhos pessoais e respostas abertas em Perguntar — tudo sem enviar nada para fora.")}</p>
-      <p class="tag-note" style="margin-top:8px">
-        ${t("Os modelos usados hoje são grandes (dezenas de GB) e pedem um computador com bastante memória RAM ou placa de vídeo dedicada.")}
-        ${aiInfo.ram_gb != null ? " " + t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }) : ""}
-      </p>
+      <p class="tag-note" style="margin-top:8px">${t("O Saudade só usa o Ollama deste computador. Um Ollama em outra máquina (variável OLLAMA_HOST) não é usado: as mensagens não saem daqui.")}</p>
+      ${memParts.length ? html`<p class="tag-note" style="margin-top:4px">${memParts.join(" ")}</p>` : ""}
+
+      ${aiInfo.ollama_running ? html`<div class="intake-ai-section" style="margin-top:12px">
+        <span class="section-title">${t("Modelos que este computador já tem")}</span>
+        ${installed.length ? html`<ul class="intake-model-list">
+          ${installed.map((im) => html`<li class="intake-model-row">
+            <code>${im.name}</code>
+            ${im.size > 0 ? html`<span class="small muted num">${t("{n} GB", { n: fmtGb(im.size, 1) })}</span>` : ""}
+            ${im.used ? html`<span class="pill src-st st-ok">${t("usado pelo Saudade")}</span>` : ""}
+          </li>`)}
+        </ul>` : html`<p class="small muted" style="margin-top:4px">${t("Nenhum modelo instalado ainda neste Ollama.")}</p>`}
+        ${installed.length > 0 && !anyUsedInstalled ? html`<p class="tag-note" style="margin-top:6px">${t("Os modelos que você já tem ainda não podem ser escolhidos pela tela; o Saudade usa os da lista abaixo, que foram os testados.")}</p>` : ""}
+      </div>` : ""}
 
       <details class="how-it-works" style="margin-top:12px" ${aiInfo.ollama_running ? "open" : ""}>
         <summary>${t("Como ativar neste computador")}</summary>
@@ -663,13 +707,14 @@ export async function render(el, _params, ctx) {
             <li>
               <span>${aiInfo.ollama_running
                 ? t("O Ollama já está respondendo localmente em 127.0.0.1:11434.")
-                : t("Instale e abra o Ollama neste computador (ele roda localmente em 127.0.0.1:11434).")}</span>
+                : osGuide}</span>
               ${!aiInfo.ollama_running && aiInfo.ollama_url ? html` <a class="btn sm" href="${aiInfo.ollama_url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Baixar o Ollama")}</a>` : ""}
+              ${aiInfo.ollama_running ? html`<p class="tag-note" style="margin-top:4px">${osGuide}</p>` : ""}
             </li>
             <li>
-              <span>${t("Baixe os modelos locais necessários:")}</span>
+              <span><strong>${t("Modelos que o Saudade usa hoje")}</strong></span>
               <ul class="intake-model-list">
-                ${(aiInfo.models || []).map((m) => html`<li class="intake-model-row">
+                ${required.map((m) => html`<li class="intake-model-row">
                   <code>${m.name}</code>
                   ${m.installed
                     ? html`<span class="pill src-st st-ok">${t("instalado")}</span>`
@@ -1213,6 +1258,11 @@ export async function render(el, _params, ctx) {
         btn.disabled = false;
         toast(err.message, "bad");
       }
+      return;
+    }
+
+    if (e.target.closest("#intake-ai-recheck")) {
+      ensureAiLoaded(true);
       return;
     }
 

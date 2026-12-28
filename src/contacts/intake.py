@@ -12,6 +12,7 @@ import ctypes
 import hashlib
 import json
 import os
+import platform as platform_mod
 import re
 import secrets
 import shutil
@@ -19,12 +20,17 @@ import sqlite3
 import struct
 import sys
 import time
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 
 from . import db, identity, paths, settings, signal_backup, sources_twitter, whatsapp_export
 from .i18n import N_, t
 from .mbox import GMAIL_FROM
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DATA = (_REPO_ROOT / "data").resolve()
@@ -1740,24 +1746,93 @@ def system_ram_bytes() -> int | None:
     return None
 
 
+def _platform_code() -> str:
+    p = sys.platform
+    if p == "darwin":
+        return "darwin"
+    if p.startswith("win"):
+        return "win32"
+    return "linux"
+
+
+def _is_apple_silicon(plat: str | None = None) -> bool:
+    code = _platform_code() if plat is None else plat
+    return code == "darwin" and platform_mod.machine().lower() in ("arm64", "aarch64")
+
+
+def _fetch_ollama_tags(url: str, timeout: float = 5.0) -> list[dict]:
+    """Query local Ollama's `/api/tags` strictly bypassing system HTTP proxies.
+    Delegates to `urllib.request.urlopen` only when a test monkeypatched it."""
+    open_fn = urllib.request.urlopen if urllib.request.urlopen is not _STDLIB_URLOPEN else _NO_PROXY_OPENER.open
+    with open_fn(url, timeout=timeout) as resp:
+        payload = json.load(resp)
+    models = payload.get("models", []) if isinstance(payload, dict) else []
+    return models if isinstance(models, list) else []
+
+
 def ai_status() -> dict:
-    """Read-only check of local Ollama availability, required models, and system RAM."""
+    """Read-only check of local Ollama availability, installed models, required models, and system RAM."""
     from . import pipeline
 
     models_map = pipeline.gpu_models()
+    required_tags = {pipeline._tag(m) for m in models_map}
+    plat = _platform_code()
+    apple_silicon = _is_apple_silicon(plat)
+
+    error: str | None = None
+    listed: list[dict] = []
     try:
-        missing = pipeline.missing_models()
+        listed = _fetch_ollama_tags(pipeline.OLLAMA_TAGS)
         ollama_running = True
-    except SystemExit:
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
+            raise
         ollama_running = False
+        error = type(exc).__name__
+
+    have_tags: set[str] = set()
+    installed: list[dict] = []
+    seen_installed: set[str] = set()
+    if ollama_running:
+        for entry in listed:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("name", "model"):
+                if entry.get(key):
+                    have_tags.add(pipeline._tag(str(entry[key])))
+            raw_name = str(entry.get("name") or entry.get("model") or "").strip()
+            if not raw_name:
+                continue
+            norm_tag = pipeline._tag(raw_name)
+            if norm_tag in seen_installed:
+                continue
+            seen_installed.add(norm_tag)
+            raw_size = entry.get("size")
+            size_bytes = (
+                int(raw_size)
+                if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size >= 0
+                else 0
+            )
+            entry_tags = {pipeline._tag(str(entry[k])) for k in ("name", "model") if entry.get(k)}
+            installed.append({
+                "name": raw_name,
+                "size": size_bytes,
+                "used": bool(entry_tags & required_tags),
+            })
+        missing = [model for model in models_map if pipeline._tag(model) not in have_tags]
+    else:
         missing = list(models_map)
 
     missing_set = set(missing)
     ram = system_ram_bytes()
     return {
         "ollama_running": ollama_running,
+        "error": error,
+        "platform": plat,
+        "apple_silicon": apple_silicon,
         "ollama_url": "https://ollama.com/download",
         "ollama_tags_url": pipeline.OLLAMA_TAGS,
+        "installed": installed,
         "models": [
             {"name": model, "commands": cmds, "installed": ollama_running and model not in missing_set}
             for model, cmds in models_map.items()

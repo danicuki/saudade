@@ -642,16 +642,35 @@ def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
     assert exc.value.extra["free_bytes"] == 2 * 2**30
     assert exc.value.extra["needed_bytes"] > 2 * 2**30
 
-    # Simulated Ollama offline: no SystemExit escapes
+    # Simulated Ollama offline: no SystemExit escapes, reports exact error class name
     def fake_offline(*_a, **_kw):
         raise urllib.error.URLError("connection refused")
 
     monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_offline)
     ai_off = intake.ai_status()
     assert ai_off["ollama_running"] is False and ai_off["ready"] is False and ai_off["missing_models"]
+    assert ai_off["error"] == "URLError"
+    assert ai_off["installed"] == []
+    assert ai_off["platform"] in ("darwin", "win32", "linux")
+    assert isinstance(ai_off["apple_silicon"], bool)
     assert ai_off["ram_bytes"] is None or ai_off["ram_bytes"] > 0
 
-    # Simulated Ollama online with one model installed
+    # Dedicated no-proxy opener replaces the default ProxyHandler so system HTTP_PROXY is never consulted
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    default_opener = intake.urllib.request.build_opener()
+    assert any(isinstance(h, intake.urllib.request.ProxyHandler) for h in default_opener.handlers)
+    assert not any(isinstance(h, intake.urllib.request.ProxyHandler) for h in intake._NO_PROXY_OPENER.handlers)
+
+    # Platform & Apple Silicon detection
+    monkeypatch.setattr(intake.sys, "platform", "darwin")
+    monkeypatch.setattr(intake.platform_mod, "machine", lambda: "arm64")
+    assert intake.ai_status()["platform"] == "darwin" and intake.ai_status()["apple_silicon"] is True
+    monkeypatch.setattr(intake.platform_mod, "machine", lambda: "x86_64")
+    assert intake.ai_status()["platform"] == "darwin" and intake.ai_status()["apple_silicon"] is False
+    monkeypatch.setattr(intake.sys, "platform", "win32")
+    assert intake.ai_status()["platform"] == "win32" and intake.ai_status()["apple_silicon"] is False
+
+    # Simulated Ollama online with one required model and one other already-installed model
     first_model = next(iter(pipeline.gpu_models()))
 
     class FakeResp(io.BytesIO):
@@ -664,11 +683,22 @@ def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
     monkeypatch.setattr(
         pipeline.urllib.request,
         "urlopen",
-        lambda *_a, **_kw: FakeResp(json.dumps({"models": [{"name": first_model}]}).encode()),
+        lambda *_a, **_kw: FakeResp(
+            json.dumps({
+                "models": [
+                    {"name": first_model, "size": 5_000_000_000},
+                    {"name": "outro-modelo:7b", "size": 4_200_000_000},
+                ]
+            }).encode()
+        ),
     )
     ai_on = intake.ai_status()
-    assert ai_on["ollama_running"] is True
+    assert ai_on["ollama_running"] is True and ai_on["error"] is None
     assert any(m["name"] == first_model and m["installed"] is True for m in ai_on["models"])
+    assert ai_on["installed"] == [
+        {"name": first_model, "size": 5_000_000_000, "used": True},
+        {"name": "outro-modelo:7b", "size": 4_200_000_000, "used": False},
+    ]
 
 
 # ---------------------------------------------------------------- WhatsApp chat exports (Part 1a)
