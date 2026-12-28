@@ -1,5 +1,6 @@
 // Preferences: compact, searchable, collapsible user rules (settings.py) with live apply.
 import { $, $$, api, html, icon, mount, num, renderMsg, t, tn, toast, waitJob } from "../lib.js";
+import { mountOwnData } from "./own_data.js";
 
 const YES_NO = (v) => (v ? t("ligado") : t("desligado"));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -244,6 +245,10 @@ export async function render(el) {
     void groupsBy;
   }
 
+  // In the desktop app: where the data is kept, and "erase everything and start over".
+  const ownData = document.createElement("div");
+  mountOwnData(ownData, ac.signal);
+
   function draw() {
     const changedTotal = d.settings.filter(isChanged).length;
     mount(el, html`<div class="page">
@@ -302,9 +307,11 @@ export async function render(el) {
             <p>${t("Nenhuma preferência encontrada com esse filtro.")}</p>
             <button class="btn sm" type="button" id="set-clear-filters">${t("Mostrar todas")}</button>
           </div>
+          <div id="set-own-data-slot"></div>
         </div>
       </div>
     </div>`);
+    $("#set-own-data-slot", el).replaceWith(ownData);   // drawn once, kept across redraws
     syncCountsAndFilters();
   }
 

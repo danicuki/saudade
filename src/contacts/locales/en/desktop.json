@@ -20,5 +20,20 @@
   "ok": "ok",
   "FALHOU": "FAILED",
   "Autoteste passou: {passed} de {total} verificações": "Self-test passed: {passed} of {total} checks",
-  "Autoteste FALHOU: {passed} de {total} verificações": "Self-test FAILED: {passed} of {total} checks"
+  "Autoteste FALHOU: {passed} de {total} verificações": "Self-test FAILED: {passed} of {total} checks",
+
+  "Seus dados neste computador": "Your data on this computer",
+  "Tudo o que o Saudade sabe fica numa pasta só, neste computador.": "Everything Saudade knows lives in one folder, on this computer.",
+  "{size} em disco": "{size} on disk",
+  "Abrir a pasta": "Open the folder",
+  "Apagar o aplicativo não apaga esta pasta: ao instalar de novo, o Saudade continua de onde parou. Para guardar uma cópia, feche o Saudade e copie a pasta inteira.": "Removing the app does not erase this folder: when you install it again, Saudade carries on where it stopped. To keep a copy, quit Saudade and copy the whole folder.",
+  "Isto apaga a base, as suas decisões (quem é a mesma pessoa, papéis, relações), as cópias de segurança e os arquivos que você trouxe para o Saudade. Os arquivos originais que você baixou em outras pastas não são tocados. Não dá para desfazer.": "This erases the database, your decisions (who is the same person, roles, relations), the safety copies and the files you brought into Saudade. The original files you downloaded to other folders are not touched. This cannot be undone.",
+  "Para confirmar, escreva {word}:": "To confirm, type {word}:",
+  "APAGAR": "ERASE",
+  "Apagar tudo e fechar o Saudade": "Erase everything and quit Saudade",
+  "Apagar tudo e começar do zero…": "Erase everything and start over…",
+  "O Saudade vai fechar agora e apagar tudo. Depois ele abre de novo, como no primeiro dia. Se não abrir sozinho, abra pelo ícone.": "Saudade will quit now and erase everything. Then it opens again, as on its first day. If it does not open by itself, open it by its icon.",
+  "confirmação ausente": "confirmation missing",
+  "Há um trabalho rodando ({label}). Espere terminar antes de apagar tudo.": "A job is running ({label}). Wait for it to finish before erasing everything.",
+  "não consegui preparar a limpeza da pasta": "could not prepare the folder to be erased"
 }

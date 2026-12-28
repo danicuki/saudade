@@ -2108,3 +2108,13 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   .intake-pull-btn { margin-left: 0; }
   .intake-pull-cmd { margin-left: 0; width: 100%; }
 }
+
+/* Preferences, in the desktop app: where the data is kept, and "erase everything and start over" */
+.own-data p { margin: var(--sp-2) 0; }
+.own-data-where { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-3) 0; }
+.own-data-path { padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface-2); font-family: var(--font-mono);
+  font-size: 12.5px; overflow-wrap: anywhere; user-select: all; }
+.own-data-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.own-data-confirm { margin-top: var(--sp-3); }
+.own-data-word { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-3) 0; }
+.own-data-word input { width: 12em; }

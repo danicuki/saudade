@@ -469,6 +469,8 @@ export function setDesktop(state, answered = true) {
 }
 
 export const inDesktop = () => Boolean(desktop);
+// The app keeps the data in a folder of its own, which the Preferences screen may show and erase.
+export const ownsData = () => Boolean(desktop && desktop.own_data);
 
 // Whether these pages were last served by the desktop app (known even before the first answer).
 export function seenDesktop() {

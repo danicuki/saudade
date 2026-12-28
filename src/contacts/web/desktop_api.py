@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,9 +31,21 @@ _UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
 
 
+# What the page must send to erase everything: a fixed code, so no stray request does it.
+ERASE_CODE = "erase-everything"
+
+
+def own_folder() -> bool:
+    """The data lives in the app's own folder (not in a developer's checkout): only then may a
+    page show where it is and offer to erase it."""
+    from .. import desktop
+
+    return SHELL is not None and desktop.OWN_HOME
+
+
 def state() -> dict | None:
     """For /api/meta: how the pages are being shown, or None outside the app."""
-    return {"mode": SHELL.mode} if SHELL is not None else None
+    return {"mode": SHELL.mode, "own_data": own_folder()} if SHELL is not None else None
 
 
 def _shell():
@@ -141,4 +154,62 @@ def post_reveal(con, query, body):
         _launch(str(paths.ROOT))
     except (OSError, subprocess.SubprocessError):
         raise actions.BadRequest(t("não consegui abrir a pasta"), code="open_failed") from None
+    return {"ok": True}
+
+
+def _size(folder: Path) -> int:
+    """Bytes under `folder`, without following links out of it."""
+    total, stack = 0, [folder]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+                else:
+                    total += entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+    return total
+
+
+@route("GET", "/api/desktop/data")
+def get_data(con, query, body):
+    """Where everything is kept on this computer, and how much room it takes."""
+    _shell()
+    if not own_folder():
+        raise actions.NotFound()
+    from .. import desktop, paths
+
+    root = Path(paths.ROOT)
+    return {"folder": str(root), "bytes": sum(_size(path) for _part, path in desktop.own_paths(root))}
+
+
+@route("POST", "/api/desktop/start-over")
+def post_start_over(con, query, body):
+    """Erase everything and start over: the app closes, erases its folder and opens again as
+    on its first day. Nothing is erased while the app is open."""
+    shell = _shell()
+    if not own_folder():
+        raise actions.NotFound()
+    if body.get("confirm") != ERASE_CODE:
+        raise actions.BadRequest(t("confirmação ausente"), code="not_confirmed")
+    from .. import desktop, paths
+    from .server import JOBS
+
+    busy = JOBS.running()
+    if busy:
+        raise actions.BadRequest(
+            t("Há um trabalho rodando ({label}). Espere terminar antes de apagar tudo.", label=busy["label"]),
+            code="busy")
+    try:
+        desktop.ask_start_over(Path(paths.ROOT))
+    except (OSError, RuntimeError):
+        raise actions.BadRequest(t("não consegui preparar a limpeza da pasta"), code="start_over_failed") from None
+    threading.Timer(1.5, shell.quit).start()   # after the page has read the answer
     return {"ok": True}

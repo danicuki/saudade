@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -599,6 +600,15 @@ def test_the_search_index_is_built_from_the_screen(tmp_path_factory, monkeypatch
     try:
         demo.generate(tmp_path_factory.mktemp("memoria-screen") / "demo.db", n_people=40, quiet=True)
         srv, base = test_web.start_server()
+
+        def finished(job_id):   # reading and writing every passage takes a while on a slow machine
+            for _ in range(1200):
+                job = test_web.get(base, f"/api/jobs/{job_id}")
+                if job["status"] != "running":
+                    return job
+                time.sleep(0.1)
+            raise AssertionError("job did not finish")
+
         try:
             assert test_web.get(base, "/api/memory/status")["indexed"] is False
             code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": "sim"})
@@ -606,7 +616,7 @@ def test_the_search_index_is_built_from_the_screen(tmp_path_factory, monkeypatch
 
             code, _, payload = test_web.call(base, "/api/memory/index", {})
             assert code == 200
-            job = test_web.wait(base, payload["job"])
+            job = finished(payload["job"])
             assert job["status"] == "done" and job["result"]["passages"] > 0 and "vectors" not in job["result"]
             status = test_web.get(base, "/api/memory/status")
             assert status["indexed"] and status["passages"] == job["result"]["passages"] and not status["vectors"]
@@ -616,14 +626,14 @@ def test_the_search_index_is_built_from_the_screen(tmp_path_factory, monkeypatch
 
             monkeypatch.setattr(memoria, "ollama_embed", no_model)
             code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": True})
-            job = test_web.wait(base, payload["job"])
+            job = finished(payload["job"])
             assert job["status"] == "error" and "Ollama" in job["error"] and memoria.VECTOR_MODEL in job["error"]
             assert "terminal" not in job["error"] and "contacts " not in job["error"]
             assert test_web.get(base, "/api/memory/status")["indexed"]
 
             monkeypatch.setattr(memoria, "ollama_embed", stub_embed)
             code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": True})
-            job = test_web.wait(base, payload["job"])
+            job = finished(payload["job"])
             assert job["status"] == "done" and job["result"]["vectors"] == status["passages"]
             assert sum(test_web.get(base, "/api/memory/status")["vectors"].values()) == status["passages"]
         finally:

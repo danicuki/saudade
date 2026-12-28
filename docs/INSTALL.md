@@ -117,7 +117,13 @@ files you dragged in) and `logs/` (a small log of the app).
 - **Another disk:** a mailbox of many years needs tens of gigabytes. To keep the folder on
   another disk, set the environment variable `SAUDADE_HOME` to the folder you want before
   starting the app.
-- **Start over:** quit Saudade and delete the folder.
+- **See the folder:** **Preferences**, at the end: **Your data on this computer** shows where
+  it is and how much room it takes, and **Open the folder** opens it.
+- **Start over:** in the same place, **Erase everything and start over**. Saudade asks you to
+  type a word, closes, erases what it keeps (the database, your decisions, the safety copies
+  and the files you brought in) and opens again as on its first day. The original files you
+  downloaded elsewhere are not touched. Doing it by hand works too: quit Saudade and delete
+  the folder.
 
 ## Updating and removing
 
@@ -126,7 +132,9 @@ files you dragged in) and `logs/` (a small log of the app).
 - **Remove on macOS:** drag **Saudade** from Applications to the Trash.
 - **Remove on Windows:** **Settings → Apps → Installed apps → Saudade → Uninstall**.
 
-Removing the app never deletes your data. To delete that too, remove the folder above.
+Removing the app never deletes your data: install it again and it carries on where it
+stopped. To delete the data too, use **Erase everything and start over** before removing the
+app, or remove the folder above.
 
 ## Local AI (optional)
 
