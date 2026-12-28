@@ -462,14 +462,15 @@ def test_the_self_test_passes_from_a_clean_process(tmp_path):
     with the mail index's real worker processes, in a folder of its own."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CONTACTS_", "SAUDADE_"))}
     env["PYTHONUTF8"] = "1"
+    env["CONTACTS_NO_REAL_OLLAMA"] = "1"
     report = tmp_path / "report.json"
     done = subprocess.run([sys.executable, "-m", "contacts.desktop", "--smoke", "--report", str(report)],
                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     result = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {}
     failed = [c for c in result.get("checks", []) if not c["ok"]]
     assert done.returncode == 0 and result.get("ok") and not failed, (failed, done.stdout[-1500:], done.stderr[-1500:])
-    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline", "awake", "locale",
-                                                    "start over"]
+    assert [c["name"] for c in result["checks"]] == ["home", "server", "sqlite", "pipeline", "examples", "awake",
+                                                    "locale", "examples open", "start over"]
 
 
 def test_the_window_fits_the_screen_it_opens_on():
