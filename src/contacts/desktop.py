@@ -184,26 +184,22 @@ def _stop_logging() -> None:
 
 
 def _open_again(home: Path) -> None:
-    """Start the installed app again, on the folder it has just emptied (named outright: a
-    program started by the system does not get the environment this one had). Best effort:
-    the person can always open it by its icon."""
+    """Start the installed app again, on the folder it has just emptied (named outright, so
+    that it does not depend on the environment this start had). The program is started
+    directly, the same way on every system. Best effort: the person can always open the app
+    by its icon."""
     if not frozen():
         return
     import subprocess
 
     env = {k: v for k, v in os.environ.items() if k != "CONTACTS_ROOT"}   # ours, not the person's
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # a new start, not a part of this one
-    where = ["--home", str(home)]
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     with contextlib.suppress(Exception):
-        if sys.platform == "darwin":
-            bundle = next((p for p in Path(sys.executable).resolve().parents if p.suffix == ".app"), None)
-            if bundle is not None:
-                subprocess.Popen(["open", "-n", str(bundle), "--args", *where], env=env)
-                return
-        flags = 0
-        if sys.platform == "win32":
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen([sys.executable, *where], env=env, close_fds=True, creationflags=flags,
+        subprocess.Popen([sys.executable, "--home", str(home)], env=env, close_fds=True, creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=sys.platform != "win32")
 
 

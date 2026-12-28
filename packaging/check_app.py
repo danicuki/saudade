@@ -182,7 +182,8 @@ def start_over(app: str, env: dict, home: Path, out: Path) -> bool:
                 pass
             time.sleep(1)
         if again is None:
-            print("start over: the app did not open again by itself")
+            print(f"start over: the app did not open again by itself; left in the folder: "
+                  f"{sorted(p.name for p in home.iterdir())}")
             return False
         new_key = key_file.read_text(encoding="utf-8").strip()
         time.sleep(10)
