@@ -300,6 +300,186 @@ DIALOGUES = {
     ],
 }
 
+# More conversation than twelve dialogues can give: each subject has four openings, each with
+# its own answer (same position in the second list), four follow-ups and four closings that
+# fit after any of them, and a few words that change (a day, a time, a number). `_talks`
+# draws whole dialogues from them, so a search in Messages shows different lines in different
+# conversations instead of one line many times over.
+TALK = {
+    "pt": {
+        "slots": {
+            "dia": ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"],
+            "hora": ["8h", "9h", "10h30", "14h", "17h30", "19h"],
+            "n": ["oito", "dez", "doze", "quinze"],
+            "cap": ["três", "cinco", "sete", "nove"],
+            "mes": ["março", "maio", "agosto", "outubro"],
+        },
+        "subjects": [
+            (["Vai ter jogo na quadra {dia}?", "Quem confirma o vôlei de {dia}?",
+              "A quadra está reservada para {dia} às {hora}?", "Alguém leva a rede nova {dia}?"],
+             ["Confirmado, {dia} às {hora} na quadra de sempre.", "Está de pé! Já somos {n} na lista.",
+              "Sim, reservei a quadra para {dia} às {hora}.", "Eu levo, e a previsão é de tempo firme."],
+             ["Levo a bola e água para todo mundo.", "Chego uns dez minutos antes para montar a rede.",
+              "Posso dar carona para quem vem do centro.", "Depois do jogo tem o lanche de sempre?"],
+             ["Fechado, até {dia}!", "Combinado, nos vemos na quadra.", "Perfeito, aviso o resto do grupo.",
+              "Boa! Não esqueçam o protetor solar."]),
+            (["Já terminou o livro deste mês do clube?", "O que achou do capítulo {cap} do livro do clube?",
+              "O encontro do clube de leitura continua {dia}?", "Qual vai ser a próxima leitura do clube?"],
+             ["Estou no capítulo {cap}, não consigo largar.", "Gostei muito, principalmente do final dessa parte.",
+              "Continua {dia} às {hora}, na casa de sempre.", "Ainda estou em dúvida entre dois títulos."],
+             ["Anotei três trechos para a gente discutir.", "Levo o bolo desta vez.",
+              "Posso emprestar o meu exemplar depois.", "A tradução nova ficou bem melhor que a antiga."],
+             ["Ótimo, conversamos melhor {dia}.", "Combinado, até o encontro!", "Boa, me avisa quando terminar.",
+              "Perfeito, mando a lista para o grupo."]),
+            (["A versão nova entrou no ar sem erro?", "Conseguiu revisar a mudança que mandei {dia}?",
+              "A reunião de planejamento fica para {dia} às {hora}?", "Os testes passaram depois do ajuste?"],
+             ["Entrou, e o tempo de resposta caiu bastante.", "Revisei, deixei {n} comentários pequenos.",
+              "Fica para {dia} às {hora}, na sala de sempre.", "Passaram todos, só faltou atualizar a documentação."],
+             ["Atualizo o cronograma ainda hoje.", "Amanhã cedo eu olho os registros com calma.",
+              "Vale escrever um resumo curto para a equipe.", "Deixei as anotações na pasta do projeto."],
+             ["Ótimo trabalho, obrigado!", "Combinado, seguimos assim.", "Perfeito, falamos {dia}.",
+              "Boa, qualquer coisa me chama."]),
+            (["Vocês vêm para o almoço de {dia}?", "Que horas vocês chegam {dia}?",
+              "Já decidiram a data da viagem em família?", "Quem leva a sobremesa {dia}?"],
+             ["Vamos sim, chegamos por volta das {hora}.", "Estamos saindo cedo, levamos a sobremesa.",
+              "Pensamos na segunda semana de {mes}.", "Deixa comigo, faço aquele pudim."],
+             ["As crianças estão contando os dias.", "Levo também as fotos da última viagem.",
+              "A vó perguntou se alguém precisa de carona.", "Reservei a mesa grande da varanda."],
+             ["Que bom, um beijo grande!", "Perfeito, até {dia}.", "Combinado, aviso todo mundo.",
+              "Maravilha, estamos esperando vocês."]),
+            (["Viu o aviso da manutenção do elevador de {dia}?", "A assembleia do condomínio ficou para {dia}?",
+              "O pintor confirmou o começo da obra?", "Sabe se a água volta ainda hoje?"],
+             ["Vi, vai ser das {hora} até o meio-dia.", "Ficou para {dia} às {hora}, no salão.",
+              "Confirmou, começa na semana que vem.", "O síndico disse que volta até o fim da tarde."],
+             ["Vou subir as compras antes disso.", "Preciso pedir uma cópia da ata.",
+              "O orçamento veio um pouco acima do esperado.", "Deixei um recado na portaria."],
+             ["Obrigado por avisar!", "Combinado, nos vemos lá.", "Boa, qualquer novidade eu conto.",
+              "Perfeito, tomara que acabe logo."]),
+            (["O artigo foi aceito na oficina?", "Conseguiu rodar o experimento de novo?",
+              "O seminário do laboratório é {dia} às {hora}?", "Já mandou a versão revisada para os coautores?"],
+             ["Foi aceito, com pequenas correções!", "Rodei, e os números ficaram estáveis.",
+              "É sim, {dia} às {hora}, na sala do segundo andar.", "Mando até {dia}, falta revisar as tabelas."],
+             ["Os revisores pediram mais um gráfico.", "Guardei os dados na pasta compartilhada.",
+              "Posso apresentar os resultados na próxima reunião.", "Vale comemorar depois do seminário."],
+             ["Que notícia boa, parabéns!", "Ótimo, seguimos {dia}.", "Perfeito, obrigado pela ajuda.",
+              "Combinado, até a reunião."]),
+            (["O encontro da comunidade continua {dia}?", "Quem vai apresentar na oficina de {mes}?",
+              "Já abriram as inscrições para a oficina?", "Sobrou vaga na mesa de {dia}?"],
+             ["Continua, {dia} às {hora}, no espaço de sempre.", "Ainda estamos fechando a lista, já são {n} propostas.",
+              "Abrem {dia}, mando o endereço no grupo.", "Sobrou, coloco o seu nome na lista."],
+             ["Preparei uma apresentação curta sobre o projeto.", "Levo os adesivos novos.",
+              "Vai ter transmissão para quem está longe.", "Precisamos de mais uma pessoa para a recepção."],
+             ["Boa, conto com você!", "Combinado, até {dia}.", "Perfeito, divulgo ainda hoje.",
+              "Ótimo, obrigado por organizar."]),
+            (["Faz tempo que a gente não toma um café.", "Você está livre {dia} depois das {hora}?",
+              "Lembrei de você hoje, como estão as coisas?", "Vamos marcar aquele almoço que ficou para depois?"],
+             ["Verdade, {dia} eu consigo.", "Estou sim, {dia} às {hora} fica ótimo.",
+              "Tudo bem por aqui, com saudade de conversar.", "Vamos! Esta semana está mais tranquila."],
+             ["Conheço um lugar novo perto da praça.", "Tenho novidades para contar.",
+              "Levo o livro que prometi emprestar.", "Pode ser no lugar de sempre."],
+             ["Combinado, nos vemos lá!", "Fechado, até {dia}.", "Que bom, mal posso esperar.",
+              "Perfeito, te mando mensagem antes."]),
+        ],
+    },
+    "en": {
+        "slots": {
+            "dia": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+            "hora": ["8am", "9am", "10:30", "2pm", "5:30", "7pm"],
+            "n": ["eight", "ten", "twelve", "fifteen"],
+            "cap": ["three", "five", "seven", "nine"],
+            "mes": ["March", "May", "August", "October"],
+        },
+        "subjects": [
+            (["Is the game on at the court on {dia}?", "Who's in for volleyball on {dia}?",
+              "Is the court booked for {dia} at {hora}?", "Can someone bring the new net on {dia}?"],
+             ["Confirmed, {dia} at {hora} on the usual court.", "It's on! Already {n} of us on the list.",
+              "Yes, I booked the court for {dia} at {hora}.", "I will, and the forecast looks dry."],
+             ["I'll bring the ball and water for everyone.", "I'll get there ten minutes early to set up the net.",
+              "I can give a lift to anyone coming from the centre.", "Are we having the usual snack after the game?"],
+             ["Done, see you on {dia}!", "Sounds good, see you at the court.", "Perfect, I'll tell the rest of the group.",
+              "Great! Don't forget sunscreen."]),
+            (["Have you finished this month's book for the club?", "What did you think of chapter {cap} of the club book?",
+              "Is the book club still meeting on {dia}?", "What is the club reading next?"],
+             ["I'm on chapter {cap} and can't put it down.", "I liked it a lot, especially the end of that part.",
+              "Still on, {dia} at {hora}, at the usual house.", "I'm still torn between two titles."],
+             ["I marked three passages for us to discuss.", "I'll bring the cake this time.",
+              "I can lend you my copy afterwards.", "The new translation reads much better than the old one."],
+             ["Great, let's talk properly on {dia}.", "Sounds good, see you at the meeting!",
+              "Nice, let me know when you finish.", "Perfect, I'll send the list to the group."]),
+            (["Did the new version go live without errors?", "Did you get to review the change I sent on {dia}?",
+              "Is the planning meeting on {dia} at {hora}?", "Did the tests pass after the fix?"],
+             ["It did, and response times dropped a lot.", "I did, and left {n} small comments.",
+              "Yes, {dia} at {hora}, in the usual room.", "All of them passed; only the documentation is missing."],
+             ["I'll update the schedule later today.", "I'll go through the logs calmly tomorrow morning.",
+              "It's worth writing a short summary for the team.", "I left my notes in the project folder."],
+             ["Great work, thank you!", "Sounds good, let's carry on like this.", "Perfect, we'll talk on {dia}.",
+              "Nice, call me if anything comes up."]),
+            (["Are you coming for lunch on {dia}?", "What time do you arrive on {dia}?",
+              "Have you settled the date for the family trip?", "Who is bringing dessert on {dia}?"],
+             ["We are, we'll be there around {hora}.", "We're leaving early and bringing dessert.",
+              "We were thinking of the second week of {mes}.", "Leave it to me, I'll make that pudding."],
+             ["The children are counting the days.", "I'll bring the photos from the last trip too.",
+              "Grandma asked if anyone needs a lift.", "I booked the big table on the terrace."],
+             ["Lovely, big hug!", "Perfect, see you on {dia}.", "Sounds good, I'll let everyone know.",
+              "Wonderful, we'll be waiting for you."]),
+            (["Did you see the notice about the lift maintenance on {dia}?", "Is the residents' meeting set for {dia}?",
+              "Did the painter confirm when the work starts?", "Do you know if the water is back today?"],
+             ["I did, it's from {hora} until noon.", "It's set for {dia} at {hora}, in the hall.",
+              "He did, it starts next week.", "The manager said it's back by late afternoon."],
+             ["I'll carry the shopping up before then.", "I need to ask for a copy of the minutes.",
+              "The quote came in a little above what we expected.", "I left a note at the front desk."],
+             ["Thanks for the heads-up!", "Sounds good, see you there.", "Nice, I'll tell you if anything changes.",
+              "Perfect, let's hope it ends soon."]),
+            (["Was the paper accepted at the workshop?", "Did you manage to run the experiment again?",
+              "Is the lab seminar on {dia} at {hora}?", "Have you sent the revised version to the co-authors?"],
+             ["It was accepted, with minor corrections!", "I did, and the numbers held steady.",
+              "It is, {dia} at {hora}, in the room on the second floor.", "I'll send it by {dia}; the tables still need a pass."],
+             ["The reviewers asked for one more chart.", "I saved the data in the shared folder.",
+              "I can present the results at the next meeting.", "We should celebrate after the seminar."],
+             ["What good news, congratulations!", "Great, we'll continue on {dia}.", "Perfect, thanks for the help.",
+              "Sounds good, see you at the meeting."]),
+            (["Is the community meetup still on for {dia}?", "Who is presenting at the {mes} workshop?",
+              "Has sign-up for the workshop opened yet?", "Is there a seat left at the {dia} table?"],
+             ["Still on, {dia} at {hora}, at the usual place.", "We're still closing the list, {n} proposals so far.",
+              "It opens on {dia}; I'll post the address in the group.", "There is, I'll put your name on the list."],
+             ["I prepared a short talk about the project.", "I'll bring the new stickers.",
+              "There will be a stream for those far away.", "We need one more person at the welcome desk."],
+             ["Nice, I'm counting on you!", "Sounds good, see you on {dia}.", "Perfect, I'll spread the word today.",
+              "Great, thanks for organising."]),
+            (["It's been a while since we had coffee.", "Are you free on {dia} after {hora}?",
+              "I thought of you today, how are things?", "Shall we book that lunch we keep putting off?"],
+             ["True, {dia} works for me.", "I am, {dia} at {hora} is great.",
+              "All well here, and missing our talks.", "Let's! This week is calmer."],
+             ["I know a new place near the square.", "I have news to tell you.",
+              "I'll bring the book I promised to lend you.", "The usual place is fine."],
+             ["Sounds good, see you there!", "Done, see you on {dia}.", "Lovely, I can't wait.",
+              "Perfect, I'll message you beforehand."]),
+        ],
+    },
+}
+TALKS_PER_SUBJECT = 40
+
+
+def _talks(lang: str, per_subject: int = TALKS_PER_SUBJECT) -> list[list[str]]:
+    """Whole dialogues drawn from TALK, the same ones on every run: an opening with its answer,
+    a follow-up and a closing, and one value for each changing word, kept through the four
+    lines of a dialogue."""
+    rnd = random.Random(f"talk-{lang}")
+    slots, made = TALK[lang]["slots"], []
+    for openings, answers, follow_ups, closings in TALK[lang]["subjects"]:
+        seen: set[tuple[str, ...]] = set()
+        while len(seen) < per_subject:
+            words = {name: rnd.choice(values) for name, values in slots.items()}
+            which = rnd.randrange(len(openings))
+            lines = (openings[which], answers[which], rnd.choice(follow_ups), rnd.choice(closings))
+            seen.add(tuple(line.format(**words) for line in lines))
+        made.extend(list(lines) for lines in sorted(seen))
+    return made
+
+
+for _lang in DIALOGUES:   # the twelve written by hand stay first, in their places
+    DIALOGUES[_lang] = DIALOGUES[_lang] + _talks(_lang)
+
 EMAIL_THREADS = {
     "pt": [
         ("Revisão do cronograma de entrega", [

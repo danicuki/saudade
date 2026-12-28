@@ -563,3 +563,21 @@ def test_browser_demo_branding_title_390px_and_entry_cards(tmp_path, isolated_pa
         browser.close()
         srv_demo.shutdown()
         srv_demo.server_close()
+
+
+def test_showcase_conversations_are_varied_whole_and_the_same_on_every_run():
+    """A search in Messages must not show one line many times over: the showcase draws its chats
+    from a few hundred different lines, every changing word filled in, in both languages."""
+    from contacts import demo_showcase
+
+    for lang in ("pt", "en"):
+        for openings, answers, follow_ups, closings in demo_showcase.TALK[lang]["subjects"]:
+            assert len(openings) == len(answers) >= 4          # each opening has its own answer
+            assert len(follow_ups) >= 4 and len(closings) >= 4
+        dialogues = demo_showcase.DIALOGUES[lang]
+        lines = {line for dialogue in dialogues for line in dialogue}
+        assert len(dialogues) > 300 and len(lines) > 350, (lang, len(dialogues), len(lines))
+        assert all(len(dialogue) == 4 for dialogue in dialogues)
+        assert not any("{" in line or "}" in line for line in lines)
+        assert demo_showcase._talks(lang) == demo_showcase._talks(lang)
+    assert demo_showcase.TALK["pt"]["slots"].keys() == demo_showcase.TALK["en"]["slots"].keys()
