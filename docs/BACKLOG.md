@@ -85,14 +85,10 @@ wave 3.
 ### People stream (`people.py`, `resolve.py`)
 
 - Adding phone numbers (and other non-email identities) by hand on a person's profile, reusing `owner_identities(kind, value, anchor, created_at)`.
-- Language of each person with little text (`languages.py`, `people_query.py`, `views/people.js`):
-  today a person gets a language only after `MIN_VOTES` days of text that clearly voted, so
-  in a large archive most people who wrote once or twice have none, and the **People**
-  language filter looks as if most of the base were missing. Keep a second, weaker answer
-  ("likely": one or two days, all agreeing) that the filter includes and that drafts and
-  stories do not use; show the count next to each language in the filter, with a "not
-  identified" choice. Measure first how often one day agrees with the answer of people who
-  have three or more.
+- Language filter on **People** (`views/people.js`, `web/data.py`): show the count next to
+  each language and add a "not identified" choice, so it is plain that people with no
+  one-to-one text have no language. On the profile, say a likely language as such
+  (`languages.of_person(..., likely=True)`; today the profile only says a sure one).
 - Automatically undo merges that joined a person with a company service address.
 - Completing communities (`people.py`, `resolve.py`): tune `CONTEXT_MIN_SHARED` and
   `CONTEXT_MIN_LIFT`; include `context` signals (including `context_name`) in

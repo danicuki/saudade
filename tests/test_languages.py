@@ -310,8 +310,26 @@ def test_the_recent_years_decide_when_they_have_enough(con):
     assert gus["share"] == pytest.approx(0.75) and gus["second"] == "en"
 
 
-def test_too_little_text_gives_no_row(con):
+def test_one_or_two_days_give_a_likely_language_that_only_serves_to_find_people(con):
+    # Dora: two short Portuguese messages on two days. Not enough to say it of her...
     assert row(con, PID["pdora00001"]) is None
+    # ... but enough to find her among the people the owner talks to in Portuguese.
+    likely = languages.of_person(con, PID["pdora00001"], likely=True)
+    assert likely["lang"] == "pt" and likely["sure"] is False and 1 <= likely["n_votes"] < languages.MIN_VOTES
+    assert languages.of_person(con, PID["pana000001"], likely=True)["sure"] is True
+
+
+def test_how_many_days_make_a_language():
+    since = T(2024, 1, 1)
+    day = lambda lang, d: (lang, T(2020, 1, d), 12)
+    assert languages.decide([], since) is None
+    one = languages.decide([day(PT, 1)], since)
+    assert one[0] == "pt" and one[1] == 1.0 and one[3] == 1 and one[4] is None      # likely: one day
+    two = languages.decide([day(EN, 1), day(EN, 2)], since)
+    assert two[0] == "en" and two[3] == 2
+    assert languages.decide([day(PT, 1), day(EN, 2)], since) is None                # two days that disagree: never guessed
+    three = languages.decide([day(PT, 1), day(EN, 2), day(PT, 3)], since)
+    assert three[0] == "pt" and three[3] == 3 and three[4] == "en"                  # sure: the days vote
 
 
 def test_one_to_one_chats_count_and_group_chats_do_not(con):
@@ -332,7 +350,8 @@ def test_perguntar_finds_people_by_the_language_of_the_exchange(con):
 
     found = people_query.find(con, {"language": "pt", "limit": 50})
     assert found["missing"] == []
-    assert uids(found) == {"pana000001", "pbia000001", "peli000001", "pgus000001"}
+    # Dora's two short days are enough to find her, though not to say her language on her page.
+    assert uids(found) == {"pana000001", "pbia000001", "pdora00001", "peli000001", "pgus000001"}
     english = people_query.find(con, {"language": "en", "limit": 50})
     assert uids(english) == {"pben000001", "pcaio00001"}         # never the shop, an organisation
     assert people_query.find(con, {"language": "it", "limit": 50})["total"] == 0
@@ -358,7 +377,7 @@ def test_the_table_is_redone_when_the_sources_change(con, capsys):
     assert languages.ensure(con) is True and languages.is_fresh(con)
     out = languages.build(con, now=NOW)
     printed = capsys.readouterr().out
-    assert out == {"pt": 4, "en": 3} and "Línguas:" in printed
+    assert out == {"pt": 5, "en": 3} and "Línguas: 8 pessoas" in printed and ", 1 delas só provável" in printed
     assert not any(name.split()[0] in printed for _, name, *_ in PEOPLE.values())    # numbers, never names
 
 
