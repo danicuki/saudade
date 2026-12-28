@@ -321,7 +321,11 @@ function openComment() {
       <button class="btn primary" id="comment-send" value="send">${t("Gravar")}</button></div>
   </form>`);
   dialog.onclose = async () => {
-    if (dialog.returnValue !== "send") return;
+    // One "send", one save: the close event of an earlier opening can still be on its way
+    // when this one is sent, and it must find nothing left to save.
+    const sent = dialog.returnValue === "send";
+    dialog.returnValue = "";
+    if (!sent) return;
     const text = $("#comment-text", dialog).value.trim();
     if (!text) return toast(t("Comentário vazio: nada foi gravado"), "bad");
     try {
