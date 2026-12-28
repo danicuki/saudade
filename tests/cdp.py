@@ -94,21 +94,31 @@ class Browser:
         exe = chromium()
         if not exe:
             raise RuntimeError("chromium não encontrado")
-        self.profile = tempfile.mkdtemp(prefix="cdp-")
-        self.proc = subprocess.Popen(
-            [exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--no-first-run",
-             "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
-             "--disable-background-networking", f"--window-size={width},{height}",
-             # Never touch the system keychain: on macOS it can block on a permission prompt.
-             "--use-mock-keychain", "--password-store=basic",
-             # Extra flags for where the tests run (a CI container may need --no-sandbox).
-             *os.environ.get("SAUDADE_TEST_BROWSER_FLAGS", "").split(), "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        port_file = Path(self.profile) / "DevToolsActivePort"
-        for _ in range(600):   # a cold start on a busy machine can take many seconds
+        # A browser that does not come up (a cold start on a loaded machine, a crash at launch)
+        # is started again: twice more, each time on a fresh profile.
+        for attempt in range(3):
+            self.profile = tempfile.mkdtemp(prefix="cdp-")
+            self.proc = subprocess.Popen(
+                [exe, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.profile}", "--no-first-run",
+                 "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-sync",
+                 "--disable-background-networking", f"--window-size={width},{height}",
+                 # Never touch the system keychain: on macOS it can block on a permission prompt.
+                 "--use-mock-keychain", "--password-store=basic",
+                 # Extra flags for where the tests run (a CI container may need --no-sandbox).
+                 *os.environ.get("SAUDADE_TEST_BROWSER_FLAGS", "").split(), "about:blank"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            port_file = Path(self.profile) / "DevToolsActivePort"
+            for _ in range(600):   # a cold start on a busy machine can take many seconds
+                if (port_file.is_file() and port_file.read_text().strip()) or self.proc.poll() is not None:
+                    break
+                time.sleep(0.05)
             if port_file.is_file() and port_file.read_text().strip():
                 break
-            time.sleep(0.05)
+            self.proc.kill()
+            self.proc.wait(timeout=30)
+            shutil.rmtree(self.profile, ignore_errors=True)
+            if attempt == 2:
+                raise RuntimeError("chromium não abriu a porta de controle")
         port = int(port_file.read_text().split()[0])
         for _ in range(100):
             try:
