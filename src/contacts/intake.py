@@ -17,6 +17,7 @@ import secrets
 import shutil
 import sqlite3
 import struct
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -193,19 +194,23 @@ CATALOG: tuple[dict, ...] = (
         "key": "whatsapp",
         "db_key": "whatsapp",
         "group": "main",
-        "coming_soon": True,
+        "coming_soon": False,
         "can_wait": False,
         "name": "WhatsApp",
         "brings": N_("Conversas individuais, grupos, contatos e ligações do WhatsApp."),
-        "wait": N_("Em breve, de um jeito mais simples"),
+        "wait": N_("Imediato"),
         "url": None,
         "extra_urls": (),
-        "expected_file": N_("ChatStorage.sqlite e ContactsV2.sqlite"),
+        "expected_file": N_("WhatsApp Chat - …zip ou Conversa do WhatsApp com …txt"),
         "steps": (
-            N_("Hoje a leitura direta usa os bancos ChatStorage.sqlite e ContactsV2.sqlite extraídos de um backup local do iPhone sem criptografia (feito pelo Finder no Mac ou pelo Dispositivos Apple no Windows)."),
-            N_("Se você já tem esses dois arquivos, arraste ChatStorage.sqlite e ContactsV2.sqlite para cá."),
+            N_("No celular, abra o WhatsApp e entre na conversa que você quer trazer."),
+            N_("No iPhone, toque no nome da pessoa ou do grupo, no alto da tela, e role até o fim. No Android, toque em ⋮ e depois em \"Mais\"."),
+            N_("Toque em \"Exportar conversa\" e escolha \"Sem mídia\"."),
+            N_("Envie o arquivo para este computador: por AirDrop, por e-mail para você mesmo, ou salvando no Google Drive ou no iCloud."),
+            N_("Arraste o arquivo para cá como veio (.zip ou .txt). Pode arrastar vários de uma vez."),
         ),
-        "note": N_("Um jeito mais simples para qualquer pessoa importar o WhatsApp está em preparo; você pode montar seu mapa com as outras fontes agora e acrescentar o WhatsApp depois."),
+        "note": N_("O WhatsApp exporta uma conversa por vez. Comece pelas pessoas mais próximas; dá para acrescentar outras quando quiser."),
+        "extra_note": N_("Traga também a agenda de contatos do mesmo celular: é ela que liga os nomes das conversas às pessoas."),
     },
     {
         "key": "icq",
@@ -890,6 +895,137 @@ def save_signal_key(raw_key: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def whatsapp_desktop_dir() -> Path:
+    """Shared container of WhatsApp for Mac (never touch in `state()`: reading triggers macOS TCC)."""
+    return Path.home() / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
+
+
+def whatsapp_local_available() -> bool:
+    """True only inside the desktop window app on macOS, without probing the filesystem."""
+    from .web import desktop_api
+
+    return desktop_api.SHELL is not None and sys.platform == "darwin"
+
+
+def _copy_sqlite_backup(source: Path, target: Path) -> None:
+    """Consistent copy of a live SQLite database using the online backup API."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        src_con = db.read_only(source)
+        try:
+            dst_con = sqlite3.connect(tmp)
+            try:
+                src_con.backup(dst_con)
+            finally:
+                dst_con.close()
+        finally:
+            src_con.close()
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _copy_whatsapp_profile_photos(src_dir: Path, target_dir: Path) -> int:
+    """Copy profile pictures from `Media/Profile` into `sources/whatsapp/Profile/` for `photos.py`."""
+    from . import photos
+
+    media_profile = src_dir / "Media" / "Profile"
+    try:
+        if not media_profile.is_dir():
+            return 0
+        entries = list(media_profile.iterdir())
+    except OSError:
+        return 0
+    target_dir.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            st = entry.stat()
+            if not entry.is_file() or not (0 < st.st_size <= photos.MAX_BYTES):
+                continue
+            dst = target_dir / entry.name
+            if not dst.exists() or dst.stat().st_size != st.st_size or int(dst.stat().st_mtime) != int(st.st_mtime):
+                shutil.copy2(entry, dst)
+                with contextlib.suppress(OSError):
+                    os.chmod(dst, 0o600)
+            copied += 1
+        except OSError:
+            continue
+    return copied
+
+
+def copy_whatsapp_desktop(on_progress=None) -> dict:
+    """Copy `ChatStorage.sqlite`, `ContactsV2.sqlite`, and `Media/Profile` from WhatsApp for Mac
+    into `sources/whatsapp/` using SQLite's backup API. Returns aggregate counts only."""
+    src_dir = Path(whatsapp_desktop_dir())
+    chat_src = src_dir / "ChatStorage.sqlite"
+    try:
+        with open(chat_src, "rb") as probe:
+            probe.read(16)
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise IntakeError("whatsapp_not_installed", code="whatsapp_not_installed") from None
+    except OSError as exc:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from exc
+
+    dst_dir = _sources_dir() / "whatsapp"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if on_progress:
+        on_progress(0, 2, t("Copiando conversas do WhatsApp deste Mac…"))
+
+    for stale in (
+        "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
+        "ContactsV2.sqlite-wal", "ContactsV2.sqlite-shm",
+    ):
+        with contextlib.suppress(OSError):
+            (dst_dir / stale).unlink(missing_ok=True)
+
+    try:
+        _copy_sqlite_backup(chat_src, dst_dir / "ChatStorage.sqlite")
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except FileNotFoundError:
+        raise IntakeError("whatsapp_not_installed", code="whatsapp_not_installed") from None
+    except sqlite3.OperationalError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+
+    if on_progress:
+        on_progress(1, 2, t("Copiando contatos e fotos de perfil…"))
+
+    contacts_src = src_dir / "ContactsV2.sqlite"
+    has_contacts = False
+    try:
+        has_contacts = contacts_src.is_file()
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    if has_contacts:
+        try:
+            _copy_sqlite_backup(contacts_src, dst_dir / "ContactsV2.sqlite")
+        except (PermissionError, sqlite3.OperationalError):
+            raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+
+    n_photos = _copy_whatsapp_profile_photos(src_dir, dst_dir / "Profile")
+
+    copied_con = db.read_only(dst_dir / "ChatStorage.sqlite")
+    try:
+        threads = int(copied_con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0] or 0)
+        messages = int(copied_con.execute("SELECT COUNT(*) FROM ZWAMESSAGE").fetchone()[0] or 0)
+    finally:
+        copied_con.close()
+
+    if on_progress:
+        on_progress(2, 2, t("Pronto."))
+    return {"threads": threads, "messages": messages, "photos": n_photos}
+
+
 def save_whatsapp_me(raw_name: str) -> str:
     """Append the user's own WhatsApp display name to `whatsapp_my_names` in `config.json`."""
     cleaned = whatsapp_export.strip_bidi(str(raw_name or "")).strip()
@@ -1514,6 +1650,7 @@ def state(con, *, job_running: bool = False) -> dict:
             "expected_file": t(item["expected_file"]),
             "steps": [t(step) for step in item["steps"]],
             "note": t(item["note"]) if item["note"] else None,
+            "extra_note": t(item["extra_note"]) if item.get("extra_note") else None,
             "status": status,
             "files_count": len(files),
             "total_bytes": total_bytes,
@@ -1554,6 +1691,7 @@ def state(con, *, job_running: bool = False) -> dict:
         "needs_owner_email": bool(gmail_active and not has_seed),
         "pending_me": identity.pending_me(con),
         "me_needs_identify": updates_api._me_needs_identify(con),
+        "whatsapp_local": {"available": whatsapp_local_available()},
         "disk": {"free_bytes": free_b, "total_bytes": total_b},
         "summary": {
             "people": home_counts["people"]["total"],

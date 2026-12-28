@@ -25,8 +25,14 @@ const REASON_HELP = {
   takeout_part: N_("Este arquivo é uma parte de um Google Takeout dividido e o arquivo .mbox não está nesta parte. Envie a parte que contém o .mbox (dica: escolha pacotes de 50 GB para vir num arquivo só)."),
   multiple_mboxes: N_("Este arquivo .zip contém mais de uma caixa de e-mail (.mbox). Envie um arquivo .zip por conta."),
   facebook_json: N_("Esta exportação do Facebook está em formato JSON. Peça novamente escolhendo o formato HTML, que é o formato lido pelo Saudade."),
+  whatsapp_no_chat_text: N_("Este arquivo .zip do WhatsApp traz apenas arquivos de mídia e não contém o arquivo .txt da conversa. No WhatsApp, toque em \"Exportar conversa\" e escolha \"Sem mídia\"."),
   empty: N_("Este arquivo está vazio (0 bytes)."),
   unknown: N_("Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar."),
+};
+
+const WA_LOCAL_ERRORS = {
+  whatsapp_no_permission: N_("O macOS não deixou o Saudade ler o WhatsApp deste Mac. Quando o macOS perguntar se o Saudade pode acessar dados de outros apps, clique em Permitir. Se você recusou, feche o Saudade, abra de novo e tente outra vez."),
+  whatsapp_not_installed: N_("O WhatsApp para Mac não foi encontrado neste computador. Use o passo a passo acima para exportar as conversas pelo celular."),
 };
 
 const FOLDER_HELP = N_("Isto é uma pasta: o navegador descompactou o arquivo que você baixou. Arraste o arquivo .zip original (procure também no Lixo) ou compacte a pasta de novo. No caso do Gmail, abra a pasta e arraste o arquivo que termina em .mbox.");
@@ -98,18 +104,21 @@ export async function render(el, _params, ctx) {
   let aiLoading = false;
   let activeJob = d.running_job || null;
   let buildNotice = null;
+  let waLocalNotice = null;
   let followingId = null;
 
   const qStep = Number(hashQuery().get("step") || 0);
   let step = [1, 2, 3, 4].includes(qStep) ? qStep : (
-    (activeJob && activeJob.status === "running") || d.ingest_interrupted ? 3
+    (activeJob && activeJob.status === "running" && activeJob.meta?.kind !== "whatsapp_local") || d.ingest_interrupted ? 3
       : basePath === "/sources/add" ? 2
         : d.first_run ? 1 : 2
   );
 
   const openCards = new Set();
-  const problemSource = (d.sources || []).find((s) => s.status === "problem");
-  if (problemSource) openCards.add(problemSource.key);
+  for (const s of d.sources || []) {
+    if (s.status === "problem") openCards.add(s.key);
+  }
+  if (activeJob?.meta?.kind === "whatsapp_local") openCards.add("whatsapp");
 
   const uploadQueue = [];
   let activeUpload = null; // { name, loaded, total, xhr, queued }
@@ -344,6 +353,12 @@ export async function render(el, _params, ctx) {
   function renderSourceCard(s) {
     const isOpen = openCards.has(s.key);
     const wa = s.whatsapp_files;
+    const busy = Boolean(activeJob && activeJob.status === "running");
+    const waParts = [];
+    if (wa?.exports > 0) waParts.push(tn(wa.exports, "{n} conversa exportada recebida", "{n} conversas exportadas recebidas"));
+    if (wa && (wa.chats || wa.contacts)) {
+      waParts.push(`${wa.chats ? "✓ ChatStorage.sqlite" : "○ ChatStorage.sqlite"} · ${wa.contacts ? "✓ ContactsV2.sqlite" : "○ ContactsV2.sqlite"}`);
+    }
     return html`<article class="card intake-card ${isOpen ? "is-open" : ""} st-${s.status}" data-source-card="${s.key}">
       <button class="intake-card-head" type="button" data-toggle-card="${s.key}" aria-expanded="${isOpen ? "true" : "false"}">
         <span class="ch ch-${s.key}">${icon(SOURCE_ICON[s.key] || "sources")}</span>
@@ -359,13 +374,22 @@ export async function render(el, _params, ctx) {
       </button>
 
       ${s.problem_text ? html`<p class="intake-problem" role="status">${icon("alert")}<span>${s.problem_text}</span></p>` : ""}
+      ${s.key === "whatsapp" && s.problem === "whatsapp_who_is_me" ? html`<div class="intake-wa-who-box">
+        <strong>${t("Qual destes nomes é você?")}</strong>
+        ${(s.whatsapp_candidates || []).length ? html`<div class="row intake-wa-candidates">
+          ${(s.whatsapp_candidates || []).map((cand) => html`<button class="btn sm" type="button" data-wa-me-pick="${cand}">${cand}</button>`)}
+        </div>` : ""}
+        <div class="row intake-wa-custom-row">
+          <input type="text" id="intake-wa-me-custom" autocomplete="name" placeholder="${t("Ou digite seu nome no WhatsApp")}">
+          <button class="btn sm ghost" type="button" id="intake-wa-me-save">${t("Confirmar")}</button>
+        </div>
+      </div>` : ""}
       ${sourceImportedLine(s)}
-      ${wa && (wa.chats || wa.contacts) ? html`<p class="small muted intake-wa-files">
-        ${wa.chats ? "✓ ChatStorage.sqlite" : "○ ChatStorage.sqlite"} · ${wa.contacts ? "✓ ContactsV2.sqlite" : "○ ContactsV2.sqlite"}
-      </p>` : ""}
+      ${waParts.length ? html`<p class="small muted intake-wa-files">${waParts.join(" · ")}</p>` : ""}
       ${s.waiting_since && !isOpen ? html`<p class="small muted intake-wait-note">${t("Pedido marcado em {day}.", { day: date(s.waiting_since) })}</p>` : ""}
 
       ${isOpen ? html`<div class="intake-card-body">
+        ${s.key === "whatsapp" ? html`<span class="section-title">${t("Do celular (iPhone e Android)")}</span>` : ""}
         <ol class="intake-steps">
           ${(s.steps || []).map((line) => html`<li>${line}</li>`)}
         </ol>
@@ -377,12 +401,35 @@ export async function render(el, _params, ctx) {
 
         <p class="intake-expected">${tHtml("<b>O que você vai receber:</b> {file}", { file: s.expected_file })}</p>
         ${s.note ? html`<p class="tag-note">${s.note}</p>` : ""}
+        ${s.extra_note ? html`<p class="tag-note">${s.extra_note}</p>` : ""}
 
         <label class="intake-drop" data-drop-zone="${s.key}">
           <input type="file" multiple data-intake-input="${s.key}" aria-label="${t("Escolher arquivo de {source}", { source: s.name })}">
           ${icon("upload")}
           <span><strong>${t("Arraste o arquivo para cá ou escolha no computador")}</strong></span>
         </label>
+
+        ${s.key === "whatsapp" && d.whatsapp_local?.available ? html`<div class="intake-wa-mac-box">
+          <span class="section-title">${t("Deste Mac")}</span>
+          <p class="small">${t("O macOS vai perguntar se o Saudade pode acessar dados de outros apps: clique em Permitir.")}</p>
+          <p class="tag-note">${t("Vem o que o WhatsApp deste Mac guarda: as conversas desde que ele foi instalado e parte do histórico anterior. Para conversas antigas importantes, exporte-as também do celular; mensagens repetidas contam uma vez só.")}</p>
+          <div class="row">
+            <button class="btn sm" type="button" id="intake-wa-local-btn" ${busy ? "disabled" : ""}>
+              ${icon("whatsapp")}${t("Trazer do WhatsApp deste Mac")}
+            </button>
+          </div>
+          <div id="intake-wa-local-job">${jobMarkup(activeJob?.meta?.kind === "whatsapp_local" ? activeJob : null, waLocalNotice)}</div>
+        </div>` : ""}
+
+        ${s.key === "whatsapp" ? html`<details class="how-it-works intake-wa-advanced">
+          <summary>${t("Outro jeito (avançado)")}</summary>
+          <div class="how-body">
+            <ol class="intake-steps">
+              <li>${t("Hoje a leitura direta usa os bancos ChatStorage.sqlite e ContactsV2.sqlite extraídos de um backup local do iPhone sem criptografia (feito pelo Finder no Mac ou pelo Dispositivos Apple no Windows).")}</li>
+              <li>${t("Se você já tem esses dois arquivos, arraste ChatStorage.sqlite e ContactsV2.sqlite para cá.")}</li>
+            </ol>
+          </div>
+        </details>` : ""}
 
         ${s.key === "signal" && (s.files_count > 0 || s.problem === "missing_signal_key") ? html`<div class="intake-signal-box">
           <label class="field" for="intake-signal-saved-key">${s.has_key
@@ -688,14 +735,40 @@ export async function render(el, _params, ctx) {
       const finished = await waitJob(jobId, (j) => {
         if (ac.signal.aborted) return;
         activeJob = j;
-        const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
-        if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
+        if (j.meta?.kind === "whatsapp_local") {
+          const waBar = $("#intake-wa-local-job", el);
+          if (waBar) mount(waBar, jobMarkup(activeJob, waLocalNotice));
+        } else {
+          const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
+          if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
+        }
       }, { every: 500, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
+      const wasWaLocal = finished.meta?.kind === "whatsapp_local";
       activeJob = null;
       d = await api.get("/api/intake", null, { signal: ac.signal });
       if (ac.signal.aborted) return;
       if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+      if (wasWaLocal) {
+        if (finished.status === "done") {
+          const r = finished.result || {};
+          const msg = t("Conversas copiadas do WhatsApp deste Mac: {threads} e {messages}.", {
+            threads: tn(r.threads || 0, "{n} conversa", "{n} conversas"),
+            messages: tn(r.messages || 0, "{n} mensagem", "{n} mensagens"),
+          });
+          waLocalNotice = { bad: false, text: msg };
+          toast(msg);
+        } else {
+          const code = finished.meta?.error_code || finished.error || "";
+          const msg = WA_LOCAL_ERRORS[code]
+            ? t(WA_LOCAL_ERRORS[code])
+            : t("Não concluiu: {error}", { error: code || t("erro") });
+          waLocalNotice = { bad: true, text: msg };
+          toast(msg, "bad");
+        }
+        draw();
+        return;
+      }
       if (finished.status === "done") {
         buildNotice = { bad: false, text: renderMsg(finished.result?.message) || t("Mapa montado com sucesso.") };
         toast(t("Mapa montado com sucesso."));
@@ -855,6 +928,9 @@ export async function render(el, _params, ctx) {
         const resp = await api.post("/api/intake/accept", body);
         d = resp.state;
         if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
+        for (const s of d.sources || []) {
+          if (s.status === "problem") openCards.add(s.key);
+        }
         recognizedItems = recognizedItems.filter((r) => r.id !== id);
         toast(t("Arquivo guardado em {source}.", { source: sourceTitle(item.kind) }));
         draw();
@@ -894,6 +970,59 @@ export async function render(el, _params, ctx) {
         draw();
       } catch (err) {
         toast(err.message, "bad");
+      }
+      return;
+    }
+
+    const waMePick = e.target.closest("[data-wa-me-pick]");
+    if (waMePick) {
+      const chosen = waMePick.dataset.waMePick;
+      waMePick.disabled = true;
+      try {
+        const resp = await api.post("/api/intake/whatsapp-me", { name: chosen });
+        d = resp.state;
+        toast(t("Nome registrado nas preferências do WhatsApp."));
+        draw();
+      } catch (err) {
+        waMePick.disabled = false;
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-wa-me-save")) {
+      const input = $("#intake-wa-me-custom", el);
+      const val = input?.value?.trim() || "";
+      if (!val) {
+        toast(t("Digite ou escolha qual nome é o seu."), "bad");
+        input?.focus();
+        return;
+      }
+      try {
+        const resp = await api.post("/api/intake/whatsapp-me", { name: val });
+        d = resp.state;
+        toast(t("Nome registrado nas preferências do WhatsApp."));
+        draw();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-wa-local-btn")) {
+      const btn = e.target.closest("#intake-wa-local-btn");
+      btn.disabled = true;
+      waLocalNotice = null;
+      try {
+        const started = await api.post("/api/intake/whatsapp-local", {});
+        const labelText = t("Copiando conversas do WhatsApp deste Mac…");
+        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: 2, meta: { kind: "whatsapp_local" } };
+        draw();
+        followJob(started.job, false);
+      } catch (err) {
+        btn.disabled = false;
+        waLocalNotice = { bad: true, text: err.message };
+        draw();
       }
       return;
     }

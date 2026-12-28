@@ -250,6 +250,31 @@ def post_intake_whatsapp_me(con, query, body):
     return {"ok": True, "state": intake.state(con, job_running=running is not None)}
 
 
+@route("POST", "/api/intake/whatsapp-local")
+def post_intake_whatsapp_local(con, query, body):
+    _require_main_base()
+    if not intake.whatsapp_local_available():
+        raise actions.BadRequest(
+            t("a leitura direta do WhatsApp local só está disponível no aplicativo para Mac"),
+            code="not_available",
+        )
+    busy = JOBS.running()
+    if busy:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+
+    job_meta: dict = {"kind": "whatsapp_local"}
+
+    def work(_job_con, progress):
+        try:
+            return intake.copy_whatsapp_desktop(on_progress=progress)
+        except intake.IntakeError as exc:
+            job_meta["error_code"] = exc.code
+            raise SystemExit(exc.code) from None
+
+    job = JOBS.start(t("trazer do WhatsApp deste Mac"), work, meta=job_meta)
+    return {"job": job["id"]}
+
+
 @route("POST", "/api/intake/waiting")
 def post_intake_waiting(con, query, body):
     _require_main_base()

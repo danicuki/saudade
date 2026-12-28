@@ -2020,6 +2020,18 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
 .intake-signal-box {
   padding: 10px 12px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border);
 }
+.intake-wa-mac-box {
+  padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-2);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px;
+}
+.intake-wa-who-box {
+  margin: 0 16px 10px; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--surface-2); border: 1px solid var(--warn); display: flex; flex-direction: column; gap: 8px;
+}
+.intake-wa-candidates { gap: 6px; flex-wrap: wrap; }
+.intake-wa-custom-row { gap: 8px; flex-wrap: wrap; }
+.intake-wa-custom-row input { flex: 1 1 200px; max-width: 340px; min-width: 0; }
+.intake-wa-advanced summary { font-size: 13px; }
 
 .intake-interrupted {
   border-color: var(--warn); background: var(--warn-bg); display: flex; flex-direction: column; gap: 6px;

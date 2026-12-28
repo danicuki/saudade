@@ -959,3 +959,91 @@ def test_whatsapp_importer_exports_dedup_90s_and_agenda_name_linking(workspace, 
     finally:
         con.close()
 
+
+# ---------------------------------------------------------------- WhatsApp Desktop on Mac (Part 1b)
+
+
+def test_whatsapp_desktop_mac_availability_backup_copy_photos_and_errors(workspace, tmp_path, monkeypatch):
+    from contacts import photos
+    from contacts.web import desktop_api
+
+    # 1. `state()` never touches `whatsapp_desktop_dir()` and reports available=True only in Mac window app
+    def must_not_touch():
+        raise AssertionError("state() must never probe whatsapp_desktop_dir()")
+
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", must_not_touch)
+    con = db.connect()
+    try:
+        monkeypatch.setattr(desktop_api, "SHELL", None)
+        monkeypatch.setattr(intake.sys, "platform", "darwin")
+        assert intake.state(con)["whatsapp_local"] == {"available": False}
+
+        monkeypatch.setattr(desktop_api, "SHELL", object())
+        monkeypatch.setattr(intake.sys, "platform", "win32")
+        assert intake.state(con)["whatsapp_local"] == {"available": False}
+
+        monkeypatch.setattr(intake.sys, "platform", "linux")
+        assert intake.state(con)["whatsapp_local"] == {"available": False}
+
+        monkeypatch.setattr(intake.sys, "platform", "darwin")
+        assert intake.state(con)["whatsapp_local"] == {"available": True}
+    finally:
+        con.close()
+
+    # 2. Missing container or ChatStorage.sqlite -> whatsapp_not_installed
+    missing_dir = tmp_path / "no_whatsapp_here"
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: missing_dir)
+    with pytest.raises(intake.IntakeError) as exc_missing:
+        intake.copy_whatsapp_desktop()
+    assert exc_missing.value.code == "whatsapp_not_installed"
+
+    # 3. Valid synthetic container with ChatStorage.sqlite, ContactsV2.sqlite, and Media/Profile photo
+    fake_mac_wa = tmp_path / "wa_mac_container"
+    (fake_mac_wa / "Media" / "Profile").mkdir(parents=True)
+    make_whatsapp_chats(fake_mac_wa / "ChatStorage.sqlite")
+    make_whatsapp_contacts(fake_mac_wa / "ContactsV2.sqlite")
+    tiny_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    (fake_mac_wa / "Media" / "Profile" / "5511900001111-1700000000.jpg").write_bytes(tiny_jpg)
+
+    # Pre-plant stale -wal/-shm files in destination to verify they are cleaned up
+    dst_wa = workspace / "sources" / "whatsapp"
+    dst_wa.mkdir(parents=True, exist_ok=True)
+    (dst_wa / "ChatStorage.sqlite-wal").write_bytes(b"stale-wal")
+    (dst_wa / "ContactsV2.sqlite-shm").write_bytes(b"stale-shm")
+
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: fake_mac_wa)
+    counts = intake.copy_whatsapp_desktop()
+    assert counts == {"threads": 1, "messages": 1, "photos": 1}
+    assert (dst_wa / "ChatStorage.sqlite").is_file()
+    assert (dst_wa / "ContactsV2.sqlite").is_file()
+    assert not (dst_wa / "ChatStorage.sqlite-wal").exists()
+    assert not (dst_wa / "ContactsV2.sqlite-shm").exists()
+    assert (dst_wa / "Profile" / "5511900001111-1700000000.jpg").read_bytes() == tiny_jpg
+
+    # `photos.build` reads the copied Profile photo cleanly
+    con = db.connect()
+    try:
+        sources.import_whatsapp(con)
+        ph_counts = photos.build(con, quiet=True)
+        assert ph_counts["whatsapp"] == 1
+    finally:
+        con.close()
+
+    # 4. Simulated PermissionError and sqlite3.OperationalError (cross-platform, works on Windows too)
+    def deny_read_only(_path):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(intake.db, "read_only", deny_read_only)
+    with pytest.raises(intake.IntakeError) as exc_op:
+        intake.copy_whatsapp_desktop()
+    assert exc_op.value.code == "whatsapp_no_permission"
+
+    def deny_open(*_a, **_kw):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr("builtins.open", deny_open)
+    with pytest.raises(intake.IntakeError) as exc_perm:
+        intake.copy_whatsapp_desktop()
+    assert exc_perm.value.code == "whatsapp_no_permission"
+
+
