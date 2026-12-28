@@ -835,6 +835,13 @@ def test_measure_script_prints_only_counts_and_meta_keys_never_personal_values(t
             "string_list_data": [{"timestamp": 1_650_000_000}],
         }],
     })
+    # A label in a language the reader does not know comes back in every contact: that is how a
+    # key name is told from a value, so the archive has a second contact written the same way.
+    contacts = json.loads(files["connections/contacts/synced_contacts.json"])
+    contacts["contacts_contact_info"].append({"string_map_data": {
+        "Etunimi": {"value": "Ilo"}, "Sukunimi": {"value": "Imaginada"}, "Yhteystieto": {"value": "ilo@imaginada.example"},
+    }})
+    files["connections/contacts/synced_contacts.json"] = json.dumps(contacts)
     zpath = write_zip(tmp_path / "measure-me.zip", files)
 
     proc = subprocess.run(
@@ -857,3 +864,120 @@ def test_measure_script_prints_only_counts_and_meta_keys_never_personal_values(t
     )
     for secret in forbidden:
         assert secret.lower() not in out.lower(), f"leaked {secret!r} in measurement output"
+
+
+# --- a download with media only (conversations and lists came in another part, or not at all) ---
+
+MEDIA_ONLY = {
+    "media/posts/202301/foto_1.jpg": b"x",
+    "media/posts/202301/foto_2.jpg": b"x",
+    "media/reels/202302/video_1.mp4": b"x",
+    "media/reels/202302/video_1.srt": "1",
+    "media/stories/202303/story_1.jpg": b"x",
+    "your_instagram_activity/messages/inbox/anaexemplo_111/photos/1.jpg": b"x",
+    "your_instagram_activity/messages/inbox/anaexemplo_111/audio/audioclip-1.mp4": b"x",
+    "your_instagram_activity/messages/inbox/turmadoviolao_222/audio/audioclip-2.mp4": b"x",
+    "your_instagram_activity/messages/inbox/turmadoviolao_222/videos/1.mp4": b"x",
+    "your_instagram_activity/events/no-data.txt": "No data",
+    "connections/contacts/no-data.txt": "No data",
+}
+MEDIA_ONLY_COUNTS = {"media_files": 8, "conversation_folders": 2, "voice_files": 2}
+
+
+def test_a_download_with_media_only_is_told_apart_and_counted():
+    assert ig.media_only_summary(MEDIA_ONLY) == MEDIA_ONLY_COUNTS
+    # The same files under one outer folder, as some downloads come.
+    assert ig.media_only_summary([f"instagram-export/{name}" for name in MEDIA_ONLY]) == MEDIA_ONLY_COUNTS
+    # Reels and stories alone are enough to know whose download it is.
+    assert ig.media_only_summary(["media/reels/a.mp4", "media/stories/b.jpg"]) == {
+        "media_files": 2, "conversation_folders": 0, "voice_files": 0}
+
+    # One data file and it is an ordinary download, read by the importer.
+    with_data = [*MEDIA_ONLY, "connections/followers_and_following/followers_1.json"]
+    assert ig.media_only_summary(with_data) is None
+    # Not Instagram's: a folder of photos, and Facebook's own media.
+    assert ig.media_only_summary(["media/posts/a.jpg", "media/b.jpg", "fotos/c.jpg"]) is None
+    assert ig.media_only_summary(["your_facebook_activity/messages/inbox/alguem_1/photos/1.jpg",
+                                  "media/reels/a.mp4", "media/stories/b.jpg"]) is None
+    assert ig.media_only_summary([]) is None
+
+
+def test_a_media_only_part_changes_nothing_alone_and_adds_nothing_beside_the_data_part(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sources, "_config", lambda: {})
+    src_dir = tmp_path / "sources"
+    monkeypatch.setattr(ig, "SOURCES", src_dir)
+    con = sqlite3.connect(tmp_path / "contacts.db")
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA)
+    try:
+        ig.import_instagram(con, write_zip(tmp_path / "whole.zip", layout_a_files()))
+        snap = _counts(con)
+        assert all(snap)
+
+        # Alone: nothing is erased, nothing is added, and the reason is said with the count.
+        capsys.readouterr()
+        media = write_zip(tmp_path / "media.zip", MEDIA_ONLY)
+        assert ig.import_instagram(con, media) is None
+        out = capsys.readouterr().out
+        assert "só traz mídia (8 fotos, vídeos e áudios)" in out
+        assert "anaexemplo" not in out and "turmadoviolao" not in out
+        assert _counts(con) == snap
+
+        # Beside the data part of the same download: read together, same result as the data alone.
+        ig_dir = src_dir / "instagram"
+        ig_dir.mkdir(parents=True)
+        write_zip(ig_dir / "download-part1.zip", layout_a_files())
+        write_zip(ig_dir / "download-part2.zip", MEDIA_ONLY)
+        assert ig.import_instagram(con) is not None
+        assert _counts(con) == snap
+        with ig.Export(ig.find_export(ig_dir)) as both:
+            assert both.layouts == ["json_folders"] and both.media_only is None
+    finally:
+        con.close()
+
+
+def test_measuring_a_media_only_download_says_so_with_counts_and_no_folder_names(tmp_path):
+    zpath = write_zip(tmp_path / "so-midia.zip", MEDIA_ONLY)
+    stats = ig.measure_archive(zpath)
+    assert stats["layouts"] == [] and stats["media_only"] == MEDIA_ONLY_COUNTS
+    assert stats["conversations"]["messages"] == 0
+
+    out = subprocess.run([sys.executable, str(ROOT / "tools" / "measure_instagram.py"), str(zpath)],
+                         capture_output=True, text=True, check=True).stdout
+    assert "arquivo do Instagram só com mídia" in out and "nenhum reconhecido" not in out
+    assert "8 arquivos de mídia" in out and "2 pastas de conversa com mídia" in out and "2 áudios de conversa" in out
+    assert "anaexemplo" not in out and "turmadoviolao" not in out and "audioclip" not in out
+
+
+def test_unknown_key_names_that_look_like_values_are_counted_never_shown(tmp_path):
+    files = layout_a_files()
+    inbox = "your_instagram_activity/messages/inbox/"
+    thread = next(name for name in files if name.startswith(inbox) and name.endswith("message_1.json"))
+    chat = json.loads(files[thread])
+    assert len(chat["messages"]) >= 2
+    # A new field in two messages is a key name. A value used as a key shows up once, or has the
+    # shape of an address or a number.
+    chat["messages"][0]["campo_novo_da_meta"] = 1
+    chat["messages"][1]["campo_novo_da_meta"] = 2
+    chat["messages"][0]["nina.inventada"] = 1
+    chat["messages"][0]["@otto.inventado"] = 1
+    chat["messages"][1]["@otto.inventado"] = 2
+    chat["messages"][0]["+55 11 90000-0199"] = 1
+    chat["messages"][1]["+55 11 90000-0199"] = 2
+    files[thread] = json.dumps(chat)
+    # A list file whose shape changed into a map keyed by accounts: many names in one place.
+    files["connections/followers_and_following/close_friends.json"] = json.dumps(
+        {f"conta_inventada_{chr(97 + i)}": [] for i in range(15)})
+    zpath = write_zip(tmp_path / "chaves.zip", files)
+
+    stats = ig.measure_archive(zpath)
+    assert "messages.campo_novo_da_meta" in stats["unknown_keys"]
+    shown = " ".join(stats["unknown_keys"])
+    for value in ("nina.inventada", "otto.inventado", "90000", "conta_inventada"):
+        assert value not in shown
+    assert stats["unknown_keys_hidden"] >= 3 + 15
+
+    out = subprocess.run([sys.executable, str(ROOT / "tools" / "measure_instagram.py"), str(zpath)],
+                         capture_output=True, text=True, check=True).stdout
+    assert "messages.campo_novo_da_meta" in out and "escondidas" in out
+    for value in ("nina.inventada", "otto.inventado", "90000-0199", "conta_inventada"):
+        assert value not in out

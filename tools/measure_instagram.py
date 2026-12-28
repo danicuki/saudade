@@ -6,7 +6,8 @@ Reads the export in memory without touching `data/` or any SQLite database and p
 aggregate counts only: detected archive layout(s), conversations, groups, messages
 (sent, received, calls, media, deleted), people by signal type, ignored entries by
 reason, and unknown Meta schema key names encountered (never personal names, usernames,
-addresses, phone numbers, or message text).
+addresses, phone numbers, or message text). A key name is printed only when it looks like
+a label and not like a value; the others are counted.
 """
 
 from __future__ import annotations
@@ -41,8 +42,15 @@ def _print_human(stats: dict) -> None:
         print("Nenhum arquivo .zip encontrado.")
         return
 
-    layouts = ", ".join(stats["layouts"]) or "nenhum reconhecido"
+    only_media = stats.get("media_only")
+    layouts = ", ".join(stats["layouts"]) or ("arquivo do Instagram só com mídia" if only_media else "nenhum reconhecido")
     print(f"Desenho(s) detectado(s): {layouts}")
+    if only_media:
+        print(
+            f"Só mídia: {only_media['media_files']:,} arquivos de mídia,"
+            f" {only_media['conversation_folders']:,} pastas de conversa com mídia,"
+            f" {only_media['voice_files']:,} áudios de conversa; nenhuma conversa e nenhuma lista de seguidores."
+        )
     print(f"Zips lidos: {stats['zips_read']} (ignorados por repetição: {stats['zips_skipped']})")
     owner_status = (
         "perfil do arquivo"
@@ -87,6 +95,8 @@ def _print_human(stats: dict) -> None:
             print(f"  {key_name}")
     else:
         print("  (nenhuma)")
+    if stats.get("unknown_keys_hidden"):
+        print(f"  ({stats['unknown_keys_hidden']:,} fora do padrão de um rótulo, escondidas)")
 
 
 def main(argv: list[str] | None = None) -> int:

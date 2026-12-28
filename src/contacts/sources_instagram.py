@@ -348,6 +348,57 @@ def is_recognized_canonical_path(cpath: str) -> str | None:
     return None
 
 
+# --- a download part with media only --------------------------------------------------
+
+_MEDIA_EXT = frozenset({
+    "jpg", "jpeg", "png", "webp", "heic", "gif", "mp4", "mov", "m4a", "mp3", "aac", "opus", "ogg", "wav",
+})
+# Folders under `media/` that only an Instagram download has (`media/posts` alone could be anything).
+_IG_ONLY_MEDIA_DIRS = frozenset({"reels", "stories", "igtv", "archived_posts"})
+_THREAD_BOXES = frozenset({"inbox", "message_requests", "archived_threads", "filtered_threads", "e2ee_cutover"})
+
+
+def media_only_summary(member_names) -> dict | None:
+    """Counts for an Instagram download that holds photos, videos and voice clips but none of
+    the files the importer reads (no conversations, no follower lists).
+
+    `None` when the names are not Instagram's own, when Facebook folders are mixed in, or when
+    at least one data file is there. Counts only: no member name leaves this function.
+    """
+    activity = False
+    ig_media_dirs: set[str] = set()
+    media_files = voice_files = 0
+    thread_folders: set[tuple[str, str]] = set()
+    for raw in member_names:
+        norm = raw.replace("\\", "/").strip("/")
+        if not norm or raw.endswith(("/", "\\")) or _is_macos_junk(norm):
+            continue
+        parts = [seg.lower() for seg in norm.split("/") if seg]
+        if any(seg in _FB_REJECT_DIRS for seg in parts):
+            return None
+        cpath = canonical_member_path(raw)
+        if cpath is not None and is_recognized_canonical_path(cpath) is not None:
+            return None
+        head = parts[:2]
+        if "your_instagram_activity" in head:
+            activity = True
+        if "media" in head:
+            at = head.index("media")
+            if len(parts) > at + 2 and parts[at + 1] in _IG_ONLY_MEDIA_DIRS:
+                ig_media_dirs.add(parts[at + 1])
+        if "." in parts[-1] and parts[-1].rsplit(".", 1)[1] in _MEDIA_EXT:
+            media_files += 1
+        for at, seg in enumerate(parts[:-2]):
+            if seg in _THREAD_BOXES and at and parts[at - 1] == "messages":
+                thread_folders.add((seg, parts[at + 1]))
+                if parts[-2] == "audio":
+                    voice_files += 1
+                break
+    if not activity and len(ig_media_dirs) < 2:
+        return None
+    return {"media_files": media_files, "conversation_folders": len(thread_folders), "voice_files": voice_files}
+
+
 # --- opening one or more export zips ---------------------------------------------------
 
 
@@ -374,6 +425,7 @@ class Export:
         # canonical_path -> list[(ZipFile, raw_member_name)] (newest first; most files have 1,
         # while multi-part downloads keep distinct canonical paths across zips).
         self._where: dict[str, tuple[zipfile.ZipFile, str]] = {}
+        raw_names: list[str] = []
         try:
             for zp in zip_paths:
                 z = zipfile.ZipFile(zp)
@@ -394,6 +446,7 @@ class Export:
                     z.close()
                     continue
                 self.zips.append(z)
+                raw_names.extend(raw_non_dir)
                 for cpath, raw_name in canon_files:
                     self._where.setdefault(cpath, (z, raw_name))
         except BaseException:
@@ -404,6 +457,8 @@ class Export:
         self.layouts = sorted({
             lay for name in self.names if (lay := is_recognized_canonical_path(name)) is not None
         })
+        # Photos, videos and voice clips with none of the files read here: said as such, with counts.
+        self.media_only = None if self.layouts else media_only_summary(raw_names)
         self.tz = self._timezone()
 
     def close(self) -> None:
@@ -466,7 +521,7 @@ _KNOWN_PROFILE_MAP_KEYS = _PROFILE_USERNAME_KEYS | _PROFILE_NAME_KEYS | _PROFILE
 })
 
 
-def parse_owner_profile(export: Export, unknown_keys: set[str] | None = None) -> dict[str, str]:
+def parse_owner_profile(export: Export, unknown_keys: _KeyNames | None = None) -> dict[str, str]:
     """Extract `{'username': ..., 'name': ..., 'email': ...}` from JSON (A/B) or HTML (C)."""
     from .sources import _email
 
@@ -585,7 +640,7 @@ _COMMENT_META_KEYS = _COMMENT_OWNER_KEYS | frozenset({
 
 
 def _extract_string_list_entries(payload, *, wrapper_domain: str = "",
-                                 unknown_keys: set[str] | None = None) -> list[tuple[str, int | None]]:
+                                 unknown_keys: _KeyNames | None = None) -> list[tuple[str, int | None]]:
     """Extract `(username, ts)` pairs from Meta's `[{title, string_list_data: [{href, value, timestamp}]}]`."""
     items: list = []
     if isinstance(payload, list):
@@ -654,7 +709,7 @@ def _extract_html_user_entries(root: fb.Node | None, tz) -> list[tuple[str, int 
 
 
 def parse_social(export: Export, owner_username: str = "",
-                 unknown_keys: set[str] | None = None) -> tuple[list[tuple[str, int | None, str, str]], Counter]:
+                 unknown_keys: _KeyNames | None = None) -> tuple[list[tuple[str, int | None, str, str]], Counter]:
     """Parse all social signals across Layouts A, B, and C -> `(events, ignored_counts)`.
     Each event is `(kind, ts, username, direction)`."""
     events: list[tuple[str, int | None, str, str]] = []
@@ -838,7 +893,7 @@ def _contact_value_identities(raw_val: str, region: str) -> list[tuple[str, str,
 def _parse_contact_field_pairs(
     pairs: list[tuple[str, str, bool]],
     region: str,
-    unknown_keys: set[str] | None = None,
+    unknown_keys: _KeyNames | None = None,
 ) -> tuple[str, str, str, list[tuple[str, str, str, str]]]:
     """Resolve `(full_name, given, family, identities)` from `(key, value, has_timestamp)` pairs.
 
@@ -893,7 +948,7 @@ def _parse_contact_field_pairs(
 def parse_uploaded_contacts(
     export: Export,
     region: str,
-    unknown_keys: set[str] | None = None,
+    unknown_keys: _KeyNames | None = None,
 ) -> tuple[list[dict], int]:
     """Parse uploaded contacts across Layouts A, B, and C -> `(entries, skipped_without_contact)`."""
     entries: list[dict] = []
@@ -1008,7 +1063,7 @@ _KNOWN_LEGACY_MSG_KEYS = frozenset({
 })
 
 
-def _classify_json_message(m: dict, unknown_keys: set[str] | None = None) -> tuple[str, str | None, int, int] | None:
+def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
     """Classify one Layout A JSON message object -> `(kind, text, n_att, n_reactions)`,
     or `None` when it is a reaction/system bookkeeping notice."""
     if unknown_keys is not None:
@@ -1062,7 +1117,7 @@ def _classify_json_message(m: dict, unknown_keys: set[str] | None = None) -> tup
     return "other", None, 0, n_reactions
 
 
-def _classify_legacy_message(m: dict, unknown_keys: set[str] | None = None) -> tuple[str, str | None, int, int] | None:
+def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
     """Classify one Layout B (`messages.json`) message object -> `(kind, text, n_att, n_reactions)` or `None`."""
     if unknown_keys is not None:
         for k in m:
@@ -1201,7 +1256,7 @@ def _resolve_participant(
     return f"name:{fb.fb_key(cleaned)}", cleaned, ""
 
 
-def parse_raw_threads(export: Export, unknown_keys: set[str] | None = None) -> tuple[list[dict], Counter]:
+def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> tuple[list[dict], Counter]:
     """Read raw threads from Layout A (JSON), Layout B (`messages.json`), and Layout C (HTML)."""
     raw_threads: list[dict] = []
     counts: Counter = Counter()
@@ -1487,9 +1542,65 @@ def build_threads(
 # --- full parse & read-only measurement ------------------------------------------------
 
 
+class _KeyNames(dict):
+    """Key names the parser did not know, with how many times each one was met."""
+
+    def add(self, name: str) -> None:
+        self[name] = self.get(name, 0) + 1
+
+
+# Where an unknown key name can come from: the text before the name itself, longest first.
+# `True` = one object per archive (a profile, the top of one file): the name is met once by
+# nature. `False` = one object per entry (a message, a contact): a real key name comes back.
+_KEY_DOMAINS = (
+    ("profile.string_map_data.", True), ("comments.string_map_data.", False), ("connections.json.", True),
+    ("messages.json.", False), ("likes.json.", True), ("comments.json.", True),
+    ("followers_and_following.", True), ("synced_contacts.", False), ("connections.", True),
+    ("messages.", False),
+)
+_MAX_NAMES_PER_DOMAIN = 12
+_LABEL_CHARS_RE = re.compile(r"[^\W\d]|[ _.'()-]|\d", re.UNICODE)
+
+
+def _shown_key_names(found: _KeyNames) -> tuple[list[str], int]:
+    """`(names to show, how many were hidden)`.
+
+    A key name is Meta's own word and safe to print; a personal value used as a key (an account
+    name, a phone number, an address) is not, and a changed file shape could put one there.
+    A name is shown only when all of this holds:
+
+    - it reads like a label: letters, spaces and a little punctuation, no `@`, `/` or `:`, no
+      run of four digits, up to 80 characters;
+    - it comes back in more than one entry, where entries repeat (messages, contacts, comments):
+      a map keyed by people has each key once;
+    - its place has few unknown names: more than a dozen is a map keyed by values, not a schema.
+    """
+    by_domain: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    once: dict[str, bool] = {}
+    for name, times in found.items():
+        domain, single = next(((d, one) for d, one in _KEY_DOMAINS if name.startswith(d)), ("", False))
+        by_domain[domain].append((name, times))
+        once[domain] = single
+    shown: list[str] = []
+    hidden = 0
+    for domain, names in by_domain.items():
+        crowded = len(names) > _MAX_NAMES_PER_DOMAIN
+        for name, times in names:
+            label_like = (
+                0 < len(name) <= 80
+                and all(_LABEL_CHARS_RE.fullmatch(ch) for ch in name)
+                and not re.search(r"\d{4}", name)
+            )
+            if label_like and not crowded and (times > 1 or once[domain]):
+                shown.append(name)
+            else:
+                hidden += 1
+    return sorted(shown), hidden
+
+
 def parse_export(export: Export, region: str = "BR") -> dict:
     """Parse an `Export` completely into memory without touching SQLite."""
-    unknown_keys: set[str] = set()
+    unknown_keys = _KeyNames()
     profile = parse_owner_profile(export, unknown_keys)
     owner_username = profile["username"]
     owner_name = profile["name"]
@@ -1541,7 +1652,9 @@ def parse_export(export: Export, region: str = "BR") -> dict:
             "contacts_without_email_or_phone": skipped_contacts,
             **dict(ignored_social),
         },
-        "unknown_keys": sorted(unknown_keys),
+        "unknown_keys": _shown_key_names(unknown_keys)[0],
+        "unknown_keys_hidden": _shown_key_names(unknown_keys)[1],
+        "media_only": export.media_only,
     }
 
 
@@ -1633,6 +1746,8 @@ def measure_archive(target: Path | list[Path] | None = None, *, region: str = "B
         "social_events": dict(sorted(by_signal.items())),
         "ignored": ignored,
         "unknown_keys": parsed["unknown_keys"],
+        "unknown_keys_hidden": parsed["unknown_keys_hidden"],
+        "media_only": parsed["media_only"],
     }
 
 
@@ -1672,7 +1787,16 @@ def import_instagram(con, path: Path | None = None) -> dict | None:
         ))
 
     if not parsed["layouts"]:
-        print(i18n.t("Instagram: nenhum arquivo do Instagram reconhecido no zip; mantendo o que já foi importado"))
+        if parsed["media_only"]:
+            print(i18n.tn(
+                parsed["media_only"]["media_files"],
+                "Instagram: o arquivo só traz mídia ({n} foto, vídeo ou áudio); as conversas e as listas de "
+                "seguidores não vieram nele. Mantendo o que já foi importado.",
+                "Instagram: o arquivo só traz mídia ({n} fotos, vídeos e áudios); as conversas e as listas de "
+                "seguidores não vieram nele. Mantendo o que já foi importado.",
+            ))
+        else:
+            print(i18n.t("Instagram: nenhum arquivo do Instagram reconhecido no zip; mantendo o que já foi importado"))
         return None
 
     if parsed["raw_threads_count"] and not parsed["owner_keys"]:

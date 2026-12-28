@@ -386,6 +386,10 @@
   "Instagram: um zip não abre (download incompleto?); mantendo o que já foi importado": "Instagram: a zip cannot be opened (incomplete download?); keeping what was already imported",
   "Instagram: arquivo JSON inválido no zip (download incompleto?); mantendo o que já foi importado": "Instagram: invalid JSON file inside zip (incomplete download?); keeping what was already imported",
   "Instagram: {read} zip(s) do download mais recente lidos juntos; {ignored} de downloads anteriores ignorado(s).": "Instagram: {read} zip(s) from the newest download read together; {ignored} from older downloads ignored.",
+  "Instagram: o arquivo só traz mídia ({n} foto, vídeo ou áudio); as conversas e as listas de seguidores não vieram nele. Mantendo o que já foi importado.|Instagram: o arquivo só traz mídia ({n} fotos, vídeos e áudios); as conversas e as listas de seguidores não vieram nele. Mantendo o que já foi importado.": {
+    "one": "Instagram: the archive holds media only ({n} photo, video or voice clip); conversations and follower lists are not in it. Keeping what was already imported.",
+    "other": "Instagram: the archive holds media only ({n} photos, videos and voice clips); conversations and follower lists are not in it. Keeping what was already imported."
+  },
   "Instagram: nenhum arquivo do Instagram reconhecido no zip; mantendo o que já foi importado": "Instagram: no recognized Instagram files in zip; keeping what was already imported",
   "Instagram: não foi possível identificar quem é você nas conversas (falta o perfil do dono); mantendo o que já foi importado": "Instagram: could not identify which participant is you in chats (missing owner profile); keeping what was already imported",
   "seguidores": "followers",

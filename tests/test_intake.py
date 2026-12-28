@@ -1157,4 +1157,27 @@ def test_instagram_recognize_three_layouts_facebook_disambiguation_mixed_signals
         con.close()
 
 
+def test_an_instagram_download_with_media_only_is_refused_with_its_own_reason_and_counts(workspace, tmp_path):
+    from test_instagram import MEDIA_ONLY, MEDIA_ONLY_COUNTS, layout_a_files, write_zip
+
+    media = write_zip(tmp_path / "meta-2026.zip", MEDIA_ONLY)   # the name says nothing: the content decides
+    seen = intake.recognize(media)
+    assert (seen["ok"], seen["kind"], seen["reason"]) == (False, None, "instagram_media_only")
+    assert seen["detail"] == MEDIA_ONLY_COUNTS
+    with pytest.raises(intake.IntakeError) as refused:
+        intake.place(media, "instagram")
+    assert refused.value.code == "instagram_media_only"
+    assert not list((workspace / "sources").glob("instagram/*.zip"))
+
+    # Any folder of photos stays unknown, and Facebook's media is not taken for Instagram's.
+    photos = write_zip(tmp_path / "fotos.zip", {"media/posts/a.jpg": b"x", "media/b.jpg": b"x"})
+    assert intake.recognize(photos)["reason"] == "unknown"
+    facebook = write_zip(tmp_path / "fb.zip", {
+        "your_facebook_activity/messages/inbox/alguem_1/photos/1.jpg": b"x",
+        "media/reels/a.mp4": b"x", "media/stories/b.jpg": b"x"})
+    assert intake.recognize(facebook)["reason"] != "instagram_media_only"
+
+    # The same media beside the data files is an ordinary download.
+    whole = write_zip(tmp_path / "inteiro.zip", {**layout_a_files(), **MEDIA_ONLY})
+    assert intake.recognize(whole)["kind"] == "instagram"
 

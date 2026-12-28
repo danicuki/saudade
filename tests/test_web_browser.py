@@ -5538,7 +5538,7 @@ def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path,
         sources_twitter as tw,
     )
     from contacts.web import server
-    from test_instagram import layout_a_files, write_zip
+    from test_instagram import MEDIA_ONLY, layout_a_files, write_zip
 
     data_dir = tmp_path / "data"
     sources_dir = tmp_path / "sources"
@@ -5567,6 +5567,13 @@ def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path,
     )
 
     ig_zip = write_zip(tmp_path / "incoming" / "instagram-teste.zip", layout_a_files())
+    media_zip = write_zip(tmp_path / "incoming" / "download-so-midia.zip", MEDIA_ONLY)
+
+    def send(path):
+        wb.call("DOM.enable")
+        root = wb.call("DOM.getDocument")["root"]["nodeId"]
+        node = wb.call("DOM.querySelector", nodeId=root, selector='input[data-intake-input="instagram"]')["nodeId"]
+        wb.call("DOM.setFileInputFiles", nodeId=node, files=[str(path)])
 
     settings.reset_cache()
     db.invalidate_init_cache()
@@ -5601,6 +5608,14 @@ def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path,
         assert "Who you follow and who follows you, direct messages, and close friends." in ig_en
         assert "JSON" in ig_en and "multiple .zip files" in ig_en
 
+        # A download with media only is named as such, with what to do next, and is not kept.
+        send(media_zip)
+        wb.wait("document.querySelector('.intake-alert-row')")
+        alert_en = wb.run("document.querySelector('.intake-alert-row').textContent")
+        assert "holds media only (8 photos, videos and voice clips)" in alert_en
+        assert "another .zip file of the same download" in alert_en and '"All time"' in alert_en
+        assert not list((sources_dir / "instagram").glob("*.zip"))
+
         wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
         wb.wait("window.innerWidth === 390")
         assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
@@ -5618,10 +5633,16 @@ def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path,
             click(wb, '[data-toggle-card="instagram"]')
             wb.wait('document.querySelector(\'[data-source-card="instagram"].is-open\')')
 
-        wb.call("DOM.enable")
-        root_id = wb.call("DOM.getDocument")["root"]["nodeId"]
-        node_id = wb.call("DOM.querySelector", nodeId=root_id, selector='input[data-intake-input="instagram"]')["nodeId"]
-        wb.call("DOM.setFileInputFiles", nodeId=node_id, files=[str(ig_zip)])
+        send(media_zip)
+        wb.wait("document.querySelector('.intake-alert-row')?.textContent.includes('só traz mídia')")
+        alert_pt = wb.run("document.querySelector('.intake-alert-row').textContent")
+        assert "só traz mídia (8 fotos, vídeos e áudios)" in alert_pt and "outro arquivo .zip do mesmo download" in alert_pt
+        assert not wb.run("!!document.querySelector('.intake-recognized')")
+        click(wb, "[data-dismiss-alert]")
+        wb.wait("!document.querySelector('.intake-alert-row')")
+        assert not list((sources_dir / "instagram").glob("*.zip"))
+
+        send(ig_zip)
 
         wb.wait("document.querySelector('.intake-recognized')")
         rec_text = wb.run("document.querySelector('.intake-recognized').textContent")

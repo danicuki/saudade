@@ -747,6 +747,19 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
                 "detail": {},
             }
 
+        # An Instagram download with photos and videos only: said as such, never "unknown".
+        if not ig_score and not fb_score:
+            only_media = sources_instagram.media_only_summary(names)
+            if only_media is not None:
+                return {
+                    "ok": False,
+                    "kind": None,
+                    "reason": "instagram_media_only",
+                    "size": size,
+                    "files": n_files,
+                    "detail": only_media,
+                }
+
         # 5. Telegram (zip holding result.json).
         tg_candidates = [i for norm, i in norm_map.items() if norm.endswith("result.json")]
         for tg_info in tg_candidates:

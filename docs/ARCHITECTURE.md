@@ -78,7 +78,14 @@ blocked accounts populate `social_events` (weak signals such as likes, comments,
 and restrictions attach only to accounts already known from chats or connections so viral posts
 never create strangers), and uploaded contacts (`synced_contacts`) create phone/email cards.
 `tools/measure_instagram.py` inspects any archive zip read-only and prints aggregate counts
-and unknown schema keys only.
+and unknown schema keys only; a key name is printed only when it reads like a label, comes
+back in more than one entry, and has few neighbours, so a value used as a key is counted and
+never shown. A download that holds photos, videos and voice clips but none of the files read
+here (Meta splits large downloads into several zips, and a request can leave messages and
+follower lists out) is told apart by its folders (`media_only_summary`): the upload screen
+refuses it with the reason `instagram_media_only` and its counts, says to send the other zip
+or to request again, and does not keep the file; beside the data part it is read without
+changing anything.
 
 ICQ (`sources_icq.py`) reads the databases of the classic client, ICQ 99a to 2003a: each
 `<number>.idx` + `<number>.dat` pair under `sources/icq/`, as folders or inside zips. The
