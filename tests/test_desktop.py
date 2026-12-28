@@ -322,11 +322,16 @@ def run_main(monkeypatch, home, run, open_now=None):
     """`desktop.main` on `home`, with the window replaced by `run`. Returns what was opened again."""
     again = []
 
-    def prepare(_home=None):
-        monkeypatch.setattr(desktop, "OWN_HOME", True)
+    def prepare(given=None):
+        # As the real one: a folder not named is taken from the environment the first call left,
+        # which is how a developer's checkout arrives, and that is never the app's own.
+        monkeypatch.setattr(desktop, "OWN_HOME", given is not None or not prepared)
+        prepared.append(given)
         (home / "data").mkdir(parents=True, exist_ok=True)
         (home / "sources").mkdir(parents=True, exist_ok=True)
         return home
+
+    prepared = []
 
     monkeypatch.setattr(desktop, "SERVED", False)
     monkeypatch.setattr(desktop, "_workers_start_fresh", lambda: None)
@@ -336,7 +341,7 @@ def run_main(monkeypatch, home, run, open_now=None):
     monkeypatch.setattr(desktop, "_open_again", again.append)
     monkeypatch.setattr(desktop, "_fatal", lambda _home, error: (_ for _ in ()).throw(error))
     with pytest.raises(SystemExit) as left:
-        desktop.main(["--home", str(home)])
+        desktop.main([])
     assert left.value.code == 0
     return again
 
@@ -380,6 +385,7 @@ def test_a_request_left_from_last_time_is_finished_before_the_app_opens(tmp_path
 
     again = run_main(monkeypatch, home, run)
     assert seen == {"data": [], "asked": False}      # the app opened on an emptied folder
+    assert desktop.OWN_HOME is True                  # which is still its own: the card stays there
     assert not (home / "logs").exists() and (home / "anotacoes.txt").is_file()
     assert again == []                               # it is already open: nothing to open again
 

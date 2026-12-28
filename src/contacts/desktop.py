@@ -663,7 +663,7 @@ def main(argv: list[str] | None = None) -> None:
             left = erase(home, patience=10.0)
             if left:
                 raise OSError(f"could not erase: {', '.join(left)}")
-            home = prepare(args.home)
+            home = prepare(home)   # by name: the folder is still the app's own
         if frozen():
             log_to_file(home)
         code = run(home, browser=args.browser)
@@ -680,4 +680,8 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # `python -m contacts.desktop` runs this file under another name: hand over to the one copy
+    # the rest of the program imports, so what it knows (which folder is the app's own) is shared.
+    from contacts.desktop import main as _main
+
+    _main()
