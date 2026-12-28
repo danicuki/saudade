@@ -1,5 +1,12 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.1**
+
+- **WhatsApp is in the welcome guide.** Bring conversations exported from the phone (iPhone and Android, one file per conversation), or, on a Mac, read the WhatsApp installed on that Mac with one click.
+- **Several of your own e-mail addresses.** The build step takes all of them at once, and the last step has a field for one more.
+- **An honest local AI card.** It says where it looked for Ollama and what answered, lists the models the computer already has, and gives the steps for macOS, Windows and Linux.
+- **Ask builds its search index with a button**, with its progress on the screen.
+
 **This is a preview.** The installers are not signed with a paid developer certificate yet, so each system asks once before opening the app:
 
 - **macOS** — open the `.dmg`, drag **Saudade** onto **Applications**, and start it. macOS says it cannot verify the app. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** beside "Saudade". From then on it opens like any other app.
