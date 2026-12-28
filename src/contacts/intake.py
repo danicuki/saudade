@@ -1467,6 +1467,28 @@ def _files_fingerprint(files: list[Path]) -> str:
     return h.hexdigest()[:24]
 
 
+_IG_MEDIA_ONLY: dict[tuple, bool] = {}   # the parts of a download (path, size, time) -> media only?
+
+
+def _instagram_media_only(folder: Path) -> bool:
+    """True when the newest download copied into `sources/instagram/` holds media only.
+
+    The upload screen refuses such a file; this is for one copied into the folder by hand, so
+    the card says what is wrong instead of offering to import nothing.
+    """
+    parts = sources_instagram.find_export(folder)
+    try:
+        key = tuple((str(part), part.stat().st_size, part.stat().st_mtime_ns) for part in parts)
+        if key not in _IG_MEDIA_ONLY:
+            with sources_instagram.Export(parts) as export:
+                found = export.media_only is not None
+            _IG_MEDIA_ONLY.clear()
+            _IG_MEDIA_ONLY[key] = found
+        return _IG_MEDIA_ONLY[key]
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
 def _inspect_source_disk(key: str) -> dict:
     """Return `{"files": list[Path], "problem": str | None, "extra": dict}` for one source."""
     if not _can_read_disk():
@@ -1528,6 +1550,8 @@ def _inspect_source_disk(key: str) -> dict:
         folder = sources / key
         files = sorted(folder.glob("*.zip")) if folder.is_dir() else []
         problem = "corrupt_file" if any(not zipfile.is_zipfile(f) for f in files) else None
+        if key == "instagram" and files and problem is None and _instagram_media_only(folder):
+            problem = "instagram_media_only"
         return {"files": files, "problem": problem, "extra": {}}
 
     if key == "telegram":
@@ -1652,6 +1676,11 @@ PROBLEM_TEXT: dict[str, str] = {
     "corrupt_file": N_("Um arquivo desta fonte parece incompleto ou corrompido; envie novamente."),
     "multiple_zips": N_("Há mais de um arquivo .zip na mesma pasta de conta do Gmail."),
     "ingest_interrupted": N_("A leitura do e-mail parou no meio."),
+    "instagram_media_only": N_(
+        "O arquivo do Instagram nesta pasta só traz fotos e vídeos: as conversas e as listas de seguidores não "
+        "vieram nele. Envie o outro arquivo .zip do mesmo download, ou peça de novo escolhendo \"Todas as "
+        "informações disponíveis\", período \"Desde o início\" e formato \"JSON\"."
+    ),
 }
 
 
