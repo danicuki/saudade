@@ -24,6 +24,7 @@ from contacts import (
     identity,
     ingest,
     intake,
+    ollama,
     paths,
     pipeline,
     settings,
@@ -646,7 +647,7 @@ def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
     def fake_offline(*_a, **_kw):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_offline)
+    monkeypatch.setattr(ollama, "_open", fake_offline)
     ai_off = intake.ai_status()
     assert ai_off["ollama_running"] is False and ai_off["ready"] is False and ai_off["missing_models"]
     assert ai_off["error"] == "URLError"
@@ -681,8 +682,8 @@ def test_disk_space_check_and_simulated_ai_status(workspace, monkeypatch):
             return False
 
     monkeypatch.setattr(
-        pipeline.urllib.request,
-        "urlopen",
+        ollama,
+        "_open",
         lambda *_a, **_kw: FakeResp(
             json.dumps({
                 "models": [

@@ -691,7 +691,7 @@ def test_a_yes_or_a_no_in_several_languages():
 def test_noul_reads_an_answer_in_another_language_and_keeps_its_portuguese_prompt(monkeypatch):
     import urllib.request
 
-    from contacts import evaluate
+    from contacts import evaluate, ollama
 
     def fake_urlopen(request, timeout=0):
         answer = {"logprobs": [{"top_logprobs": [{"token": "Sí", "logprob": math.log(0.6)},
@@ -699,7 +699,7 @@ def test_noul_reads_an_answer_in_another_language_and_keeps_its_portuguese_promp
                                                  {"token": "Hmm", "logprob": math.log(0.1)}]}]}
         return io.BytesIO(json.dumps(answer).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
     assert evaluate.noul("gemma", "trecho", "pergunta?") == pytest.approx(0.75)
     assert evaluate.NOUL_SYSTEM == ("Você responde perguntas sobre a correspondência privada entre EU (o dono do "
                                     "arquivo) e um CONTATO. Baseie-se só no que está escrito. Responda apenas com uma "

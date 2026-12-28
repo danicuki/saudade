@@ -345,7 +345,9 @@ def test_noul_takes_another_system_prompt_and_keeps_its_own_by_default(monkeypat
                                                  {"token": "não", "logprob": math.log(0.25)}]}]}
         return io.BytesIO(json.dumps(answer).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    from contacts import ollama
+
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
     assert evaluate.noul("gemma", "trecho", "pergunta?") == pytest.approx(0.75)
     assert evaluate.noul("gemma", "trecho", "pergunta?", 8192, system="outro sistema") == pytest.approx(0.75)
     assert bodies[0]["messages"][0]["content"] == evaluate.NOUL_SYSTEM

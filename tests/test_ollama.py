@@ -53,7 +53,7 @@ def test_models_accepting_false_keep_requests_byte_for_byte_identical(monkeypatc
             return _Resp(json.dumps({"message": {"content": '{"ok": true}'}}).encode())
         return _Resp(json.dumps({"message": {"content": "  texto limpo  "}}).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
 
     # 1. topics.chat
     msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
@@ -135,7 +135,7 @@ def test_always_thinking_model_uses_low_headroom_and_reads_token_after_reasoning
             "message": {"thinking": "pensando...", "content": "História apoiada nos fatos."},
         }).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
 
     p = evaluate.noul("reasoner:20b", "trecho", "é parente?")
     assert p == pytest.approx(0.1)  # read from "não" after </think>, NOT "sim" inside thinking!
@@ -218,7 +218,7 @@ def test_empty_model_replies_raise_instead_of_returning_half_or_empty_text(monke
             {"token": "pensando", "top_logprobs": [{"token": "pensando", "logprob": -0.1}]},
         ],
     }
-    monkeypatch.setattr(urllib.request, "urlopen", make_urlopen(exhausted))
+    monkeypatch.setattr(ollama, "_open", make_urlopen(exhausted))
     with pytest.raises(ollama.EmptyResponse):
         evaluate.noul("reasoner:20b", "trecho", "pergunta?")
     with pytest.raises(ollama.EmptyResponse):
@@ -233,7 +233,7 @@ def test_empty_model_replies_raise_instead_of_returning_half_or_empty_text(monke
             {"token": "talvez", "top_logprobs": [{"token": "talvez", "logprob": -0.1}]},
         ],
     }
-    monkeypatch.setattr(urllib.request, "urlopen", make_urlopen(unclosed_only))
+    monkeypatch.setattr(ollama, "_open", make_urlopen(unclosed_only))
     with pytest.raises(ollama.EmptyResponse):
         evaluate.noul("reasoner:20b", "trecho", "pergunta?")
 
@@ -268,7 +268,7 @@ def _crowded_ollama(monkeypatch, loaded, room=1):
         memory.add(body["model"])
         return Reply(json.dumps({"message": {"content": "oi"}}).encode())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
     return memory, unloaded, chats
 
 

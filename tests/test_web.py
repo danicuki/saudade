@@ -2497,7 +2497,7 @@ def test_intake_chunked_upload_over_1mb_security_and_end_to_end_build(tmp_path, 
         assert final_intake["summary"]["people"] >= 2
         assert get(url, "/api/people")["total"] == final_intake["summary"]["people"]
 
-        # Simulated local AI info endpoint (intercept only Ollama's tags URL, not our test HTTP server)
+        # Simulated local AI info endpoint via `ollama._open`
         class FakeOllama(io.BytesIO):
             def __enter__(self):
                 return self
@@ -2505,15 +2505,9 @@ def test_intake_chunked_upload_over_1mb_security_and_end_to_end_build(tmp_path, 
             def __exit__(self, *_a):
                 return False
 
-        real_urlopen = pipeline.urllib.request.urlopen
+        from contacts import ollama
 
-        def fake_urlopen(req, *a, **kw):
-            target = req if isinstance(req, str) else req.full_url
-            if target == pipeline.OLLAMA_TAGS:
-                return FakeOllama(b'{"models": []}')
-            return real_urlopen(req, *a, **kw)
-
-        monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(ollama, "_open", lambda _req, *a, **kw: FakeOllama(b'{"models": []}'))
         ai = get(url, "/api/intake/ai")
         assert ai["ollama_running"] is True and ai["ready"] is False and len(ai["missing_models"]) >= 1
     finally:
@@ -2695,6 +2689,7 @@ def test_intake_whatsapp_routes_multiple_owner_emails_and_ai_states(tmp_path, mo
         assert loc_done["status"] == "done" and loc_done["result"]["threads"] == 1
 
         # 4. Three states of GET /api/intake/ai: offline (with error class), missing models, and all ready
+        orig_fetch_tags = intake._fetch_ollama_tags
         monkeypatch.setattr(
             intake,
             "_fetch_ollama_tags",
@@ -2716,6 +2711,108 @@ def test_intake_whatsapp_routes_multiple_owner_emails_and_ai_states(tmp_path, mo
         monkeypatch.setattr(intake, "_fetch_ollama_tags", lambda *_a, **_kw: all_req)
         ai_3 = get(url, "/api/intake/ai")
         assert ai_3["ollama_running"] is True and ai_3["ready"] is True and ai_3["missing_models"] == []
+
+        # 5. Remote Ollama host routes (`/api/intake/ai-host`) and model pull job (`/api/intake/ai-pull`)
+        import socket
+
+        from contacts import ollama
+
+        ollama.reset_cache()
+        monkeypatch.setenv("OLLAMA_HOST", "servidor-casa.ts.net:11434")
+
+        real_getaddrinfo = socket.getaddrinfo
+
+        def fake_dns(host, port, *a, **kw):
+            if host in ("127.0.0.1", "localhost"):
+                return real_getaddrinfo(host, port, *a, **kw)
+            if host == "publico.exemplo":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+            if host == "inexistente.lan":
+                raise socket.gaierror("not found")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.22.10", 0))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake_dns)
+        remote_installed = [{"name": next(iter(pipeline.gpu_models())), "size": 2_500_000_000}]
+        local_installed = []
+
+        class FakeStream(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        pull_state = {"mode": "ok"}
+
+        def fake_ollama_open(req, timeout=0):
+            target = req if isinstance(req, str) else req.full_url
+            if target == "http://127.0.0.1:11434/api/tags":
+                return FakeStream(json.dumps({"models": local_installed}).encode())
+            if target.endswith("/api/tags"):
+                return FakeStream(json.dumps({"models": remote_installed}).encode())
+            if target.endswith("/api/pull"):
+                payload = json.loads(req.data)
+                if pull_state["mode"] == "error":
+                    return FakeStream(b'{"status":"pulling manifest"}\n{"error":"model not found"}\n')
+                remote_installed.append({"name": payload["model"], "size": 1_800_000_000})
+                return FakeStream(
+                    b'{"status":"pulling manifest"}\n'
+                    b'{"status":"downloading","completed":900000000,"total":1800000000}\n'
+                    b'{"status":"success"}\n'
+                )
+            raise AssertionError(f"unexpected Ollama URL {target}")
+
+        monkeypatch.setattr(intake, "_fetch_ollama_tags", orig_fetch_tags)
+        monkeypatch.setattr(ollama, "_open", fake_ollama_open)
+
+        # Environment hint appears before acceptance, while active host stays local.
+        ai_env = get(url, "/api/intake/ai")
+        assert ai_env["host"]["remote"] is False and ai_env["host"]["base"] == ollama.LOCAL
+        assert ai_env["env_host"] == "http://servidor-casa.ts.net:11434"
+
+        # Rejecting `env_host` remembers dismissal in meta and keeps local active.
+        st_rej, _, resp_rej = call(url, "/api/intake/ai-host", {"host": ""})
+        assert st_rej == 200 and resp_rej["ai"]["env_host"] is None and resp_rej["ai"]["host"]["remote"] is False
+        assert get(url, "/api/intake/ai")["env_host"] is None
+
+        # Public internet, https://, and unresolvable hosts are refused with structured codes.
+        st_pub, _, err_pub = call(url, "/api/intake/ai-host", {"host": "http://publico.exemplo:11434"})
+        assert st_pub == 400 and err_pub["code"] == "public_host"
+        st_sch, _, err_sch = call(url, "/api/intake/ai-host", {"host": "https://servidor-casa.ts.net:11434"})
+        assert st_sch == 400 and err_sch["code"] == "invalid_scheme"
+        st_unr, _, err_unr = call(url, "/api/intake/ai-host", {"host": "http://inexistente.lan:11434"})
+        assert st_unr == 400 and err_unr["code"] == "unresolvable_host"
+        assert settings.get("ollama_host") == ""
+
+        # Accepting private host switches active Ollama and reports both remote and local model lists.
+        st_acc, _, resp_acc = call(url, "/api/intake/ai-host", {"host": "http://servidor-casa.ts.net:11434"})
+        assert st_acc == 200
+        assert resp_acc["ai"]["host"] == {
+            "base": "http://servidor-casa.ts.net:11434",
+            "address": "servidor-casa.ts.net:11434",
+            "remote": True,
+        }
+        assert len(resp_acc["ai"]["installed"]) == 1 and resp_acc["ai"]["local"]["installed"] == []
+
+        # `/api/intake/ai-pull`: rejects unknown and `:cloud` models, runs background pull for required models.
+        st_unk, _, err_unk = call(url, "/api/intake/ai-pull", {"model": "outro:7b"})
+        assert st_unk == 400 and err_unk["code"] == "unknown_model"
+        st_cld, _, err_cld = call(url, "/api/intake/ai-pull", {"model": "gemma4:cloud"})
+        assert st_cld == 400 and err_cld["code"] == "cloud_model"
+
+        missing_one = resp_acc["ai"]["missing_models"][0]
+        pull_state["mode"] = "error"
+        st_pe, _, job_pe = call(url, "/api/intake/ai-pull", {"model": missing_one})
+        assert st_pe == 200
+        done_pe = wait(url, job_pe["job"])
+        assert done_pe["status"] == "error" and done_pe["meta"]["error_code"] == "ollama_error"
+
+        pull_state["mode"] = "ok"
+        st_pok, _, job_pok = call(url, "/api/intake/ai-pull", {"model": missing_one})
+        assert st_pok == 200
+        done_pok = wait(url, job_pok["job"])
+        assert done_pok["status"] == "done" and done_pok["result"]["host"] == "http://servidor-casa.ts.net:11434"
+        assert missing_one not in get(url, "/api/intake/ai")["missing_models"]
     finally:
         srv.shutdown()
         srv.server_close()

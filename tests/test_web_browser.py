@@ -4973,7 +4973,7 @@ def test_welcome_wizard_end_to_end_with_file_inputs_empty_home_and_mobile(tmp_pa
         monkeypatch.setattr(mod, "SOURCES", sources_dir)
     monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
 
-    # Simulate Ollama without intercepting local test server or Chromium CDP HTTP calls.
+    # Simulate Ollama via `ollama._open` without touching local test server or Chromium CDP HTTP calls.
     class FakeOllama(io.BytesIO):
         def __enter__(self):
             return self
@@ -4981,15 +4981,9 @@ def test_welcome_wizard_end_to_end_with_file_inputs_empty_home_and_mobile(tmp_pa
         def __exit__(self, *_a):
             return False
 
-    real_urlopen = pipeline.urllib.request.urlopen
+    from contacts import ollama
 
-    def fake_urlopen(req, *a, **kw):
-        target = req if isinstance(req, str) else req.full_url
-        if target == pipeline.OLLAMA_TAGS:
-            return FakeOllama(b'{"models": []}')
-        return real_urlopen(req, *a, **kw)
-
-    monkeypatch.setattr(pipeline.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ollama, "_open", lambda _req, *a, **kw: FakeOllama(b'{"models": []}'))
 
     # Build tiny synthetic Takeout zip (with an extra address carrying the owner's display name) + vCard
     incoming = tmp_path / "downloads"
@@ -5310,18 +5304,21 @@ def test_welcome_whatsapp_card_multiple_emails_extra_address_and_three_ai_states
         wb.wait("document.querySelector('#intake-pending-me').textContent.includes('extra.dono@terceiro.example')")
 
         # 4. Three states of Local AI card via "Verificar de novo":
-        # State 1: Ollama offline (ConnectionRefusedError) + Apple Silicon memory note + macOS Terminal instructions
+        # State 1: Ollama offline (ConnectionRefusedError) + Apple Silicon memory note + macOS install instructions (no Terminal prompt)
         ai_text_1 = wb.run("document.querySelector('#intake-ai-card').textContent")
         assert "Ollama não respondeu" in ai_text_1 and "ConnectionRefusedError" in ai_text_1
-        assert "OLLAMA_HOST" in ai_text_1 and "Cmd+Espaço" in ai_text_1
+        assert "Por padrão o Saudade só usa o Ollama deste computador." in ai_text_1
+        assert "arraste para Aplicativos" in ai_text_1 and "Cmd+Espaço" not in ai_text_1
+        assert "Prefere o terminal?" in ai_text_1
 
-        # State 2: Ollama running, non-Saudade model installed -> "Ollama ligado · faltam modelos"
+        # State 2: Ollama running, non-Saudade model installed -> "Ollama ligado · faltam modelos" + "Baixar este modelo" buttons
         ai_mode["state"] = "partial"
         click(wb, "#intake-ai-recheck")
         wb.wait("document.querySelector('#intake-ai-card').textContent.includes('Ollama ligado · faltam modelos')")
         ai_text_2 = wb.run("document.querySelector('#intake-ai-card').textContent")
         assert "modelo-ja-instalado:7b" in ai_text_2
         assert "ainda não podem ser escolhidos pela tela" in ai_text_2
+        assert "Baixar este modelo" in ai_text_2 and "ollama.com" in ai_text_2
 
         # State 3: Ollama running with all required models -> "Pronta neste computador"
         ai_mode["state"] = "ready"
@@ -5343,5 +5340,160 @@ def test_welcome_whatsapp_card_multiple_emails_extra_address_and_three_ai_states
         wb.close()
         srv.shutdown()
         srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()
+
+
+def test_browser_ollama_host_alert_manual_private_host_and_model_pull(tmp_path, monkeypatch):
+    """End-to-end browser test for the OLLAMA_HOST alert (reject & accept), manual private host,
+    public internet address refusal, and one-click model downloading without a terminal."""
+    import io
+    import socket
+
+    if not cdp.chromium():
+        pytest.skip("sem Chromium nesta máquina")
+
+    from contacts import db, intake, ollama, paths, pipeline, settings
+    from contacts.web import server
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+    data_dir.mkdir()
+    sources_dir.mkdir()
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+
+    all_models = list(pipeline.gpu_models())
+    remote_models: dict[str, list[dict]] = {
+        "http://mac-remoto.ts.net:11434": [{"name": m, "size": 3_000_000_000} for m in all_models[:-1]],
+        "http://100.64.2.3:11434": [{"name": m, "size": 3_000_000_000} for m in all_models[:-1]],
+    }
+    local_models = [{"name": m, "size": 3_000_000_000} for m in all_models]
+
+    def fake_dns(host, _port):
+        if host in ("93.184.216.34", "publico.exemplo"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.2.3", 0))]
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def selective_dns(host, port, *a, **kw):
+        if host in ("127.0.0.1", "localhost"):
+            return real_getaddrinfo(host, port, *a, **kw)
+        return fake_dns(host, port)
+
+    monkeypatch.setattr(socket, "getaddrinfo", selective_dns)
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_open(req, timeout=0):
+        target = req if isinstance(req, str) else req.full_url
+        if target == "http://127.0.0.1:11434/api/tags":
+            return FakeResp(json.dumps({"models": local_models}).encode())
+        for base_url, mod_list in remote_models.items():
+            if target == f"{base_url}/api/tags":
+                return FakeResp(json.dumps({"models": mod_list}).encode())
+            if target == f"{base_url}/api/pull":
+                pulled = json.loads(req.data)["model"]
+                mod_list.append({"name": pulled, "size": 2_200_000_000})
+                return FakeResp(
+                    b'{"status":"pulling manifest"}\n'
+                    b'{"status":"downloading","completed":1100000000,"total":2200000000}\n'
+                    b'{"status":"success"}\n'
+                )
+        raise ConnectionRefusedError(f"offline {target}")
+
+    monkeypatch.setattr(ollama, "_open", fake_open)
+    monkeypatch.setenv("OLLAMA_HOST", "primeiro-remoto.ts.net:11434")
+    ollama.reset_cache()
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    try:
+        wb.go(f"{base}/?t={srv.key}#/welcome?step=4")
+        wb.wait("document.querySelector('#intake-ai-env-alert')")
+
+        # 1. Alert shows OLLAMA_HOST; clicking "Usar só o deste computador" dismisses and remembers refusal.
+        alert_text = wb.run("document.querySelector('#intake-ai-env-alert').textContent")
+        assert "http://primeiro-remoto.ts.net:11434" in alert_text
+        click(wb, "#intake-ai-reject-env")
+        wb.wait("!document.querySelector('#intake-ai-env-alert')")
+        assert wb.run("document.querySelector('#intake-ai-card').textContent").count("Pronta neste computador") >= 1
+        click(wb, "#intake-ai-recheck")
+        wb.wait("!document.querySelector('#intake-ai-recheck').disabled")
+        assert not wb.run("!!document.querySelector('#intake-ai-env-alert')")
+
+        # 2. If OLLAMA_HOST points to another address, accepting it switches the card to that machine.
+        monkeypatch.setenv("OLLAMA_HOST", "mac-remoto.ts.net:11434")
+        ollama.reset_cache()
+        click(wb, "#intake-ai-recheck")
+        wb.wait("document.querySelector('#intake-ai-env-alert')")
+        click(wb, "#intake-ai-accept-env")
+        wb.wait("document.querySelector('#intake-ai-remote-active')")
+        remote_card = wb.run("document.querySelector('#intake-ai-card').textContent")
+        assert "Faltam modelos em http://mac-remoto.ts.net:11434" in remote_card
+        assert "Voltar a usar só este computador" in remote_card
+
+        # 3. Manual collapsed field refuses public internet address with clear message, then accepts Tailscale IP.
+        wb.run("document.querySelector('#intake-ai-remote-details').open = true")
+        wb.run("""(() => {
+            const inp = document.querySelector('#intake-ai-host-input');
+            inp.value = 'http://publico.exemplo:11434';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-ai-host-save")
+        wb.wait("document.querySelector('#intake-ai-host-err')")
+        err_txt = wb.run("document.querySelector('#intake-ai-host-err').textContent")
+        assert "internet pública" in err_txt and "rede privada" in err_txt
+
+        wb.run("""(() => {
+            const inp = document.querySelector('#intake-ai-host-input');
+            inp.value = '100.64.2.3:11434';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        click(wb, "#intake-ai-host-save")
+        wb.wait("document.querySelector('#intake-ai-card').textContent.includes('Faltam modelos em http://100.64.2.3:11434')")
+
+        # 4. One-click model download ("Baixar este modelo") downloads on the active host and refreshes to Ready!
+        missing_model = all_models[-1]
+        click(wb, f'[data-pull-model="{missing_model}"]')
+        wb.wait("document.querySelector('#intake-ai-card').textContent.includes('Pronta · no Ollama de http://100.64.2.3:11434')", timeout=15.0)
+
+        # Switch back to local computer with one click
+        click(wb, "#intake-ai-use-local")
+        wb.wait("!document.querySelector('#intake-ai-remote-active') && document.querySelector('#intake-ai-card').textContent.includes('Pronta neste computador')")
+
+        # Responsive check at 390 px
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        assert [e for e in wb.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
+        ollama.reset_cache()
         settings.reset_cache()
         db.invalidate_init_cache()
