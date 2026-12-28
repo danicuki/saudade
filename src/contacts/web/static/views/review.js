@@ -767,9 +767,12 @@ async function merged(body, total) {
     const count = $(".tabs a.active .count");
     if (count && n != null) count.textContent = num(n);
   };
+  let asked = 0;   // answers can arrive out of order: only the latest request draws the list
   async function load() {
+    const mine = ++asked;
     const [data, pending] = await Promise.all([api.get("/api/review/merged", { limit: 40, evidence }),
       api.get("/api/decisions/pending").catch(() => ({ waiting: null }))]);
+    if (mine !== asked) return;
     if (data.available === false) return mount(body, unavailable(t("A revisão de junções fracas")));
     const bands = Object.entries(data.bands || {});
     orgsLeft = data.orgs_left_out || 0;
