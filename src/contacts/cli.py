@@ -21,7 +21,7 @@ from .i18n import N_, NX_, t
 # Modules that bring their own commands: each defines `register(sub) -> list[str]`
 # (the command names it added) and `run(args)`. A module not written yet is skipped.
 PLUGINS = (
-    "sources_facebook", "sources_twitter", "deliverability", "interactions", "resolve",
+    "sources_facebook", "sources_instagram", "sources_twitter", "deliverability", "interactions", "resolve",
     "topics", "story", "dossier", "campaigns", "enrich", "web", "pipeline", "backup",
     "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "relay_inbox",
 )
@@ -120,8 +120,9 @@ _DYNAMIC_HELP: dict[tuple[tuple[str, ...], str], str] = {
 
 # Static help strings registered by plugin modules (translated here when building the parser).
 _PLUGIN_HELP: tuple[str, ...] = (
-    # sources_facebook.py / sources_twitter.py
+    # sources_facebook.py / sources_instagram.py / sources_twitter.py
     N_("importa o arquivo do Facebook (sources/facebook/*.zip): conversas, amigos, curtidas, comentários e a agenda enviada"),
+    N_("importa o arquivo do Instagram (sources/instagram/*.zip): seguidores, conversas, amigos próximos e a agenda enviada"),
     N_("importa o arquivo do Twitter/X (sources/twitter/*.zip) e mostra o que foi robô"),
     # deliverability.py
     N_("quais e-mails ainda funcionam (erros de entrega e idade; DNS opcional, sai da máquina; sem sondar servidores)"),

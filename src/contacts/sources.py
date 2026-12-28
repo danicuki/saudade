@@ -1310,7 +1310,8 @@ def import_telegram(con) -> bool | None:
 
 
 SOURCE_NAMES = {"agenda": N_("Agenda"), "signal": "Signal", "whatsapp": "WhatsApp", "linkedin": "LinkedIn",
-                "telegram": "Telegram", "facebook": "Facebook", "twitter": "Twitter", "icq": "ICQ"}
+                "telegram": "Telegram", "facebook": "Facebook", "instagram": "Instagram", "twitter": "Twitter",
+                "icq": "ICQ"}
 
 
 def import_all() -> None:
@@ -1319,6 +1320,7 @@ def import_all() -> None:
     global _IN_IMPORT_ALL
     from .sources_facebook import import_facebook
     from .sources_icq import import_icq
+    from .sources_instagram import import_instagram
     from .sources_twitter import import_twitter
 
     con = db.connect()
@@ -1327,7 +1329,8 @@ def import_all() -> None:
     try:
         for origin, importer in (("agenda", import_agenda), ("signal", import_signal), ("whatsapp", import_whatsapp),
                                  ("linkedin", import_linkedin), ("telegram", import_telegram),
-                                 ("facebook", import_facebook), ("twitter", import_twitter), ("icq", import_icq)):
+                                 ("facebook", import_facebook), ("instagram", import_instagram),
+                                 ("twitter", import_twitter), ("icq", import_icq)):
             try:
                 importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
             except Exception as exc:
