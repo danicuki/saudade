@@ -1,5 +1,11 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.2**
+
+- **Your own Ollama on another machine.** If your computer points Ollama at another machine of yours on a private network (home network, Tailscale), the local AI card shows it and asks before using it; you can also type the address. Public internet addresses and `:cloud` models are always refused, and each step is logged before any content leaves this computer.
+- **Download the models with a button**, with progress on the screen. No terminal.
+- **Comments stay with you.** The Comment form now says so: the note is kept on this computer and sent to nobody. Review > Quality lists your comments, to read again, copy, mark as resolved and erase.
+
 **New in 0.1.1**
 
 - **WhatsApp is in the welcome guide.** Bring conversations exported from the phone (iPhone and Android, one file per conversation), or, on a Mac, read the WhatsApp installed on that Mac with one click.
