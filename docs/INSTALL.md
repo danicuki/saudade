@@ -74,14 +74,22 @@ numbers without a country code from the computer's region. Both can be changed i
 **Preferences**. It starts empty and walks you through bringing your own archives in:
 
 1. **Ask each service for a copy of your data.** The app shows, for each one (Gmail, your
-   address book, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and which
-   options to pick. Some services send the file in minutes, others take a day or two.
+   address book, WhatsApp, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and
+   which options to pick. Some services send the file in minutes, others take a day or two.
+   - **WhatsApp from your phone (iPhone and Android):** export conversations one at a time in
+     WhatsApp (*Export chat → Without media*) and drag the `.zip` or `.txt` files straight in
+     (bring your phone's address book too so chat names link to people).
+   - **WhatsApp on this Mac (macOS app):** if you use WhatsApp for Mac on the same computer, click
+     **Bring from WhatsApp on this Mac**. macOS will ask *"Saudade" would like to access data from
+     other apps*: click **Allow**. If you clicked *Don't Allow*, quit Saudade, open it again, and
+     try once more. (Never grant Full Disk Access.)
 2. **Drag each file into the app** when it arrives. There is no need to unzip anything:
    Saudade reads the file as it comes and tells you what it recognized. (Safari unzips what it
    downloads; if you find a folder where you expected a `.zip`, the guide says what to drag.)
-3. **Build your map.** One button reads everything, finds the people and works out who you
-   were close to. A large mailbox takes from twenty minutes to more than an hour; keep the
-   window open (you can minimize it).
+3. **Build your map.** Enter your own email addresses (one per line, including older addresses and
+   other domains that forward into the same inbox) and click one button to read everything, find
+   the people, and work out who you were close to. A large mailbox takes from twenty minutes to
+   more than an hour; keep the window open (you can minimize it).
 
 You can start with whatever you already have and add the rest later, from the **Sources**
 screen.
@@ -124,12 +132,16 @@ Removing the app never deletes your data. To delete that too, remove the folder 
 
 Finding people, closeness, the map, circles, Rewind, messages and review all work without any
 AI. Some extras (the written story of each relationship, roles, topics, **Ask**) use language
-models that run on your own computer through [Ollama](https://ollama.com/download).
+models that run on your own computer through [Ollama](https://ollama.com/download) on
+`127.0.0.1:11434` (a remote `OLLAMA_HOST` is never used, so your messages never leave your
+machine).
 
-Be aware that the models Saudade uses today are large: they need a computer with a lot of
-memory (tens of gigabytes), such as a recent Mac with 32 GB or more, or a PC with a strong
-graphics card. On an ordinary laptop, leave this part off; everything else works. The
-welcome guide tells you what your computer has and which models are missing.
+On a Mac with Apple silicon, local models use the computer's own unified memory; on Windows and
+Linux without a dedicated graphics card, they run very slowly. On an ordinary laptop, leave this
+part off; everything else works. At the end of the welcome guide, the local-AI card checks Ollama
+directly without going through system proxies, lists any models already installed on your computer
+alongside the models Saudade uses today, and shows step-by-step instructions for macOS and
+Windows.
 
 ## If something goes wrong
 

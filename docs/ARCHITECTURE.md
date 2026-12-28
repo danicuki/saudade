@@ -96,16 +96,30 @@ email domain, a contact written in the bio, and an X or LinkedIn link someone si
 emails with. An @ that is the name of the other side's domain is the company's account and links
 nobody.
 
-WhatsApp and Signal each merge up to two local copies when present: a phone export
-(`sources/whatsapp/`, or Signal backup in `sources/signal/`) and what the relay on a second
-computer sends (`sources/relay/`, `relay/mac_relay.py`). Conversations merge into one (groups
-by WhatsApp JID or Signal group master-key hash; direct chats by person), and messages present
-in both copies count once (WhatsApp by `ZSTANZAID`; Signal by conversation, second, direction,
-and sender), deduplicating only across copies while preserving repeated identical messages
-within the same copy. If the Signal Android backup key is absent, previously imported rows stay
-and Signal Desktop adds newer history. Signal Desktop arrives in a minimal normalized SQLite
-format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw encrypted database or
-account keys.
+WhatsApp and Signal each merge local copies cleanly when present: a phone database
+(`sources/whatsapp/`, or Signal backup in `sources/signal/`), what the relay on a second
+computer sends (`sources/relay/`, `relay/mac_relay.py`), and — for WhatsApp — per-conversation
+chat exports (`sources/whatsapp/exports/`, parsed by `whatsapp_export.py` from iPhone and Android
+`.zip` or `.txt` files across `pt`/`en`/`es`/`it`, resolving DD/MM vs. MM/DD across the whole
+file, multiline bodies, system notices, and media/sticker/deleted markers). Inside the macOS
+desktop app, `POST /api/intake/whatsapp-local` also copies `ChatStorage.sqlite`,
+`ContactsV2.sqlite`, and `Media/Profile` (`sources/whatsapp/Profile/`) straight from WhatsApp for
+Mac using SQLite's online backup API while macOS prompts for cross-app data access. In exported
+WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
+single sender present in every received export (when 2 or more exist), else the non-title sender
+of a two-person chat (otherwise the UI asks `whatsapp_who_is_me` without guessing); each other
+sender resolves in order to an E.164 `phone` when the name is a phone number, a `ContactsV2.sqlite`
+phone identity when the normalized name uniquely matches one contact in `book`, or
+`("whatsapp", "name:" + key)` (`~ Nickname` stores the pushname in `nickname` with an empty
+`name`). Conversations merge into one (groups by WhatsApp JID or unique normalized group title, or
+Signal group master-key hash; direct chats by person), and messages present in multiple copies
+count once (WhatsApp SQLite copies by `ZSTANZAID` or text within 2 s; WhatsApp chat exports by
+conversation, side, `kind`, and text within 90 s because Android drops seconds; Signal by
+conversation, second, direction, and sender), deduplicating only across copies while preserving
+repeated identical messages within the same copy. If the Signal Android backup key is absent,
+previously imported rows stay and Signal Desktop adds newer history. Signal Desktop arrives in a
+minimal normalized SQLite format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw
+encrypted database or account keys.
 
 **Lost accents** (`accents.py`, `contacts accents`): Google Takeout writes 8-bit Latin-1 mail with
 each accented letter already replaced by U+FFFD, so the letter is not in the file. After `ingest`
@@ -183,11 +197,15 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   person was assembled (which identities and what evidence).
 - Evidence tiers, strongest to weakest: `owner` (user confirmed) · `card` (source grouped them)
   · `written` (the person wrote their own email, phone or ICQ number in a chat or signature) · `name` (same
-  rare full name) · `approx` (similar rare name linking a phone-only cluster to an email
-  cluster) · `judge` (local model compared two mini-profiles). Exact `name` joins apply only to
+  rare full name, or a name-only WhatsApp phone export matching a single entry in `agenda`) · `approx` (similar rare name linking a phone-only cluster to an email
+  cluster) · `judge` (local model compared two mini-profiles). Exact `name` joins apply to
   rare full names with no conflict (two active chat phone numbers, or two address-book cards
-  with different phones) and distinct from the user's own name. `people.merged_by` records the
-  weakest evidence tier used.
+  with different phones) and distinct from the user's own name; additionally, because a phone's
+  WhatsApp export writes contact names straight from that phone's address book, a name-only
+  WhatsApp export card (`("whatsapp", "name:...")` with a saved `name`) joins `agenda` when
+  `agenda` has a single entry (or component) under that normalized name, stays apart when
+  `agenda` has two or more distinct entries with that name, and always yields to user merge or
+  split decisions (`link_decisions`). `people.merged_by` records the weakest evidence tier used.
 - `link_decisions(a, b, same)` stores the user's word by identity: `same=1` forces a merge,
   `same=0` forbids any union that would put the two together. `owner_identities(kind, value,
   anchor, created_at)` stores identities added by hand by the user (currently `email`), anchored
@@ -889,6 +907,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | Key | Default | Description | Applies with |
 |---|---|---|---|
 | `me` | `[]` | You: Your email addresses. Addresses that belong to you; the system starts from these to find your others (Sent mail, same name). | `contacts identify` |
+| `whatsapp_my_names` | `[]` | You: Your names in exported WhatsApp chats. Display names you appear under as a sender in `.txt` / `.zip` phone chat exports. | `contacts update` |
 | `default_region` | `"BR"` | You: Country for your phone numbers. Two-letter code (`US`, `GB`, `BR`, `PT`, `IT`, …) used to parse numbers without a country prefix. | `contacts update` |
 | `language` | `"pt"` | You: Your language. The language you write in. Drafts use each person's conversation language, falling back to this one. | next action |
 | `shared_language` | `"en"` | You: Language for people who don't speak yours. Recipients who talk with you in another language get a piece's version in this language when available. | next action |
