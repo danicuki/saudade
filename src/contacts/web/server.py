@@ -778,11 +778,7 @@ def post_comment(con, query, body):
     """A comment from the "Comentar" button: the screen, the person on it (optional), a kind, his words."""
     from .. import feedback
 
-    screen, uid = body.get("screen"), body.get("uid")
-    if screen is not None and (not isinstance(screen, str) or len(screen) > 40):
-        raise actions.BadRequest(t("tela inválida"))
-    if uid is not None and (not isinstance(uid, str) or not re.fullmatch(r"[\w-]{1,40}", uid)):
-        raise actions.BadRequest(t("pessoa inválida"))
+    screen, uid = _comment_place(body)
     if not isinstance(body.get("text"), str):
         raise actions.BadRequest(t("escreva o comentário"))
     try:
@@ -790,6 +786,52 @@ def post_comment(con, query, body):
     except ValueError as exc:
         raise actions.BadRequest(str(exc))
     return {"ok": True, "id": cid}
+
+
+def _comment_place(body: dict) -> tuple:
+    """The screen and the person a comment is about, checked."""
+    screen, uid = body.get("screen"), body.get("uid")
+    if screen is not None and (not isinstance(screen, str) or len(screen) > 40):
+        raise actions.BadRequest(t("tela inválida"))
+    if uid is not None and (not isinstance(uid, str) or not re.fullmatch(r"[\w-]{1,40}", uid)):
+        raise actions.BadRequest(t("pessoa inválida"))
+    return screen, uid
+
+
+@route("GET", "/api/feedback/comments")
+def get_comments(con, query, body):
+    """The owner's own comments, newest first, for the screen where he reads them again."""
+    from .. import feedback
+
+    return {"items": feedback.comments(con, limit=_int(query, "limit", 500, 1, 2000))}
+
+
+@route("POST", "/api/feedback/comment/restore")
+def post_comment_restore(con, query, body):
+    """Undo of an erased comment: the page sends back what the erase returned."""
+    from .. import feedback
+
+    _comment_place(body)
+    try:
+        return {"ok": True, "id": feedback.restore_comment(con, body)}
+    except ValueError as exc:
+        raise actions.BadRequest(str(exc))
+
+
+@route("POST", r"/api/feedback/comment/(?P<cid>\d{1,15})")
+def post_comment_change(con, query, body, cid):
+    """Erase one comment (`{"delete": true}`) or mark it (`{"status": "resolvido"}`)."""
+    from .. import feedback
+
+    try:
+        if body.get("delete") is True:
+            return {"ok": True, "removed": feedback.delete_comment(con, int(cid))}
+        feedback.set_comment_status(con, int(cid), body.get("status"))
+    except KeyError:
+        raise actions.NotFound(t("comentário não encontrado"))
+    except ValueError as exc:
+        raise actions.BadRequest(str(exc))
+    return {"ok": True}
 
 
 @route("POST", "/api/client-log")

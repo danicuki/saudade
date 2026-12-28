@@ -197,6 +197,14 @@ export function vocab(table) {
 }
 
 // The server's names (tags.ROLE_LABEL) replace these at start (app.js), so every screen says the same.
+/** The name of each screen, by its code (the code is what a comment keeps). */
+export const SCREEN_LABEL = vocab({
+  home: N_("Início"), news: N_("Novidades"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"),
+  rewind: N_("Retrospectiva"), circles: N_("Círculos"),
+  list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
+  sources: N_("Fontes"), welcome: N_("Trazer dados"), ask: N_("Perguntar"), settings: N_("Preferências"),
+});
+
 export const ROLE_LABEL = vocab({
   familia: N_("família"), amigo: N_("amigo"), romance: N_("relacionamento"), socio: N_("sócio"), equipe: N_("equipe"),
   colega: N_("colega"), academico: N_("acadêmico"), negocios: N_("relação de negócios"), prestador: N_("prestador de serviço"),

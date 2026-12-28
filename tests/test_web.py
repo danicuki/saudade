@@ -1183,6 +1183,48 @@ def test_comments_from_any_screen_and_quality_counts(base, capsys, monkeypatch):
     assert "/api/feedback/comment" in app and "Comentar" in app
 
 
+def test_the_owner_reads_marks_erases_and_gets_back_his_comments(base):
+    """The comments are the owner's notes: listed for him, marked, erased, and put back by Undo."""
+    assert call(base, "/api/feedback/comment", {"screen": "people", "kind": "ideia", "text": "Uma busca por cidade."})[0] == 200
+    status, _, saved = call(base, "/api/feedback/comment", {"screen": "person", "uid": "p7f3a9c2", "kind": "erro",
+                                                            "text": "A foto não abriu."})
+    assert status == 200
+    cid = saved["id"]
+    items = get(base, "/api/feedback/comments")["items"]
+    mine = next(c for c in items if c["id"] == cid)
+    assert items[0]["id"] == cid                                                  # newest first
+    assert {k: mine[k] for k in ("screen", "uid", "kind", "text", "status")} == {
+        "screen": "person", "uid": "p7f3a9c2", "kind": "erro", "text": "A foto não abriu.", "status": "novo"}
+
+    assert call(base, f"/api/feedback/comment/{cid}", {"status": "resolvido"})[0] == 200
+    assert next(c for c in get(base, "/api/feedback/comments")["items"] if c["id"] == cid)["status"] == "resolvido"
+    assert call(base, f"/api/feedback/comment/{cid}", {"status": "arquivado"})[0] == 400
+    assert call(base, f"/api/feedback/comment/{cid}", {})[0] == 400                # neither a mark nor an erase
+    assert call(base, "/api/feedback/comment/99999999", {"delete": True})[0] == 404
+
+    status, _, r = call(base, f"/api/feedback/comment/{cid}", {"delete": True})
+    assert status == 200 and r["removed"]["text"] == "A foto não abriu." and r["removed"]["status"] == "resolvido"
+    assert cid not in [c["id"] for c in get(base, "/api/feedback/comments")["items"]]
+    assert call(base, f"/api/feedback/comment/{cid}", {"delete": True})[0] == 404  # already gone
+
+    # Undo sends back what the erase returned: the same comment, with its number, date and mark.
+    status, _, back = call(base, "/api/feedback/comment/restore", r["removed"])
+    assert status == 200 and back["id"] == cid
+    assert next(c for c in get(base, "/api/feedback/comments")["items"] if c["id"] == cid) == r["removed"]
+    # Sent twice, it does not take the place of the one already there: it gets a new number.
+    status, _, again = call(base, "/api/feedback/comment/restore", r["removed"])
+    assert status == 200 and again["id"] != cid
+    assert call(base, f"/api/feedback/comment/{again['id']}", {"delete": True})[0] == 200
+    for bad in ({**r["removed"], "kind": "elogio"}, {**r["removed"], "text": " "}, {**r["removed"], "status": "x"},
+                {**r["removed"], "uid": "<script>"}, {**r["removed"], "text": "x" * 4001}):
+        assert call(base, "/api/feedback/comment/restore", bad)[0] == 400
+
+    # The screens say where the comments stay and name no terminal command.
+    app, review = (STATIC / "app.js").read_text(), (STATIC / "views" / "review.js").read_text()
+    assert "contacts feedback" not in app and "contacts feedback" not in review
+    assert "não é enviado a ninguém" in app and "/api/feedback/comments" in review
+
+
 def test_the_key_survives_a_restart(tmp_path):
     import os
     import stat

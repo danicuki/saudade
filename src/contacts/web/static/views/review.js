@@ -3,8 +3,8 @@
 // shown, to keep or undo; (4) quality: how many of the system's answers the owner marked;
 // (5) how two people close to the owner relate to each other, where the system is in doubt.
 import {
-  $, ago, api, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, empty, hashQuery, html, icon, monthYear, mount, N_, num, pct,
-  renderMsg, ROLE_LABEL, ROLES, score, setBadge, SOURCE_LABEL, t, tempChip, tHtml, tn, toast, tx, unavailable, vocab,
+  $, ago, api, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, empty, hashQuery, html, icon, monthYear, mount, N_, num, pct,
+  renderMsg, ROLE_LABEL, ROLES, score, SCREEN_LABEL, setBadge, SOURCE_LABEL, t, tempChip, tHtml, tn, toast, tx, unavailable, vocab,
 } from "../lib.js";
 import { personAvatar, profileLinks, reviewGlance, workLines } from "../context.js";
 import { avatar } from "./people.js";
@@ -916,7 +916,7 @@ async function relations(body) {
   });
 }
 
-// (4) quality: counts only, from the owner's own marks and decisions.
+// (4) quality: counts from the owner's own marks and decisions, and the comments he wrote.
 const AREA = vocab({ fact: N_("Fatos"), topic: N_("Temas"), story: N_("Histórias"), suggestion: N_("Sugestões de campanha") });
 const COMMENT_KIND = vocab({ erro: N_("erro"), "dado errado": N_("dado errado"), ideia: N_("ideia"), outro: N_("outro") });
 const COMMENT_STATUS = vocab({ novo: N_("novo"), visto: N_("visto"), resolvido: N_("resolvido") });
@@ -941,12 +941,78 @@ async function quality(body) {
         <span>${t("Pessoas: você mudou os papéis")}</span><span class="v">${num(d.roles_changed)}</span>
       </div>
     </section>
-    <section class="card quality">
-      <div class="card-head"><h2>${t("Seus comentários")}</h2><span class="hint">${t("botão Comentar, em qualquer tela")}</span></div>
-      <div class="kv">${Object.entries(s.comments?.by_kind || {}).map(([k, n]) => html`<span>${COMMENT_KIND[k] || k}</span><span class="v">${num(n)}</span>`)}</div>
-      <p class="tag-note" style="margin-top:10px">${Object.entries(s.comments?.by_status || {}).map(([k, n]) => `${COMMENT_STATUS[k] || k} ${num(n)}`).join(" · ")}.</p>
-    </section>
+    <section class="card quality own-comments" id="own-comments"></section>
   </div>`);
+  const card = $("#own-comments", body);
+  redrawComments = () => (card.isConnected ? ownComments(card) : null);
+  await ownComments(card);
+}
+
+// The comments written with the "Comentar" button: the person's own notes, kept on this
+// computer and sent to nobody. Here they are read again, copied, marked and erased.
+let redrawComments = null;
+document.addEventListener("comment-saved", () => redrawComments?.());
+
+/** The day a comment was written, as the calendar of this computer has it. */
+function commentDay(c) {
+  const d = new Date(c.ts * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** One comment as plain text, to paste somewhere else. */
+function commentLine(c) {
+  return `${commentDay(c)} · ${SCREEN_LABEL[c.screen] || c.screen || "-"} · ${COMMENT_KIND[c.kind] || c.kind}\n${c.text}`;
+}
+
+async function ownComments(card) {
+  const { items } = await api.get("/api/feedback/comments");
+  const row = (c) => html`<li class="own-comment ${c.status === "resolvido" ? "done" : ""}" data-comment="${c.id}">
+    <p class="muted small">${date(commentDay(c))} · ${SCREEN_LABEL[c.screen] || c.screen || ""} · ${COMMENT_KIND[c.kind] || c.kind}${c.uid
+      ? html` · <a href="#/p/${c.uid}">${t("ver a pessoa")}</a>` : ""}${c.status === "resolvido"
+      ? html` · <span class="pill aprovado">${icon("check")}${COMMENT_STATUS.resolvido}</span>` : ""}</p>
+    <p class="own-comment-text">${c.text}</p>
+    <div class="buttons">
+      <button class="btn ghost sm" type="button" data-comment-status="${c.status === "resolvido" ? "novo" : "resolvido"}">${c.status === "resolvido"
+        ? t("Reabrir") : html`${icon("check")}${t("Marcar como resolvido")}`}</button>
+      <button class="btn ghost sm" type="button" data-comment-erase>${icon("x")}${t("Apagar")}</button>
+    </div>
+  </li>`;
+  mount(card, html`
+    <div class="card-head"><h2>${t("Seus comentários")}</h2><span class="hint">${t("anotações suas · ficam só neste computador")}</span>
+      ${items.length ? html`<button class="btn sm" type="button" id="own-comments-copy">${icon("copy")}${t("Copiar todos")}</button>` : ""}</div>
+    ${items.length
+      ? html`<ul class="own-comment-list">${items.map(row)}</ul>
+        <p class="tag-note">${t("Ninguém recebe estes comentários. Para mandar a alguém, copie e cole onde quiser.")}</p>`
+      : html`<p class="muted small">${t("Nenhum comentário ainda. O botão Comentar, em qualquer tela, guarda uma anotação sua aqui; ela não é enviada a ninguém.")}</p>`}`);
+  card.onclick = async (e) => {
+    if (e.target.closest("#own-comments-copy")) return copyText(items.map(commentLine).join("\n\n"));
+    const li = e.target.closest("[data-comment]");
+    const mark = e.target.closest("[data-comment-status]");
+    const erase = e.target.closest("[data-comment-erase]");
+    if (!li || !(mark || erase)) return;
+    const id = li.dataset.comment;
+    (mark || erase).disabled = true;
+    try {
+      if (mark) {
+        await api.post(`/api/feedback/comment/${id}`, { status: mark.dataset.commentStatus });
+        return await ownComments(card);
+      }
+      const { removed } = await api.post(`/api/feedback/comment/${id}`, { delete: true });
+      await ownComments(card);
+      toast(t("Comentário apagado"), "", {
+        label: t("Desfazer"),
+        run: async () => {
+          try {
+            await api.post("/api/feedback/comment/restore", removed);
+            if (card.isConnected) await ownComments(card);
+          } catch (err) { toast(err.message, "bad"); }
+        },
+      });
+    } catch (err) {
+      (mark || erase).disabled = false;
+      toast(err.message, "bad");
+    }
+  };
 }
 
 const NEXT = { "": "atual", atual: "passado", passado: "" };

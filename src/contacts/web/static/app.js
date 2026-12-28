@@ -2,8 +2,8 @@
 // language switch, and an in-page error reporter (errors go to the local server's terminal,
 // nowhere else).
 import {
-  $, api, BRAND, currentLang, html, icon, inDesktop, mount, N_, openOutside, pageTitle, ROLE_LABEL, seenDesktop, setCircleThresholds,
-  setDesktop, setLocale, storedLang, t, tHtml, toast,
+  $, api, BRAND, currentLang, html, icon, inDesktop, mount, N_, openOutside, pageTitle, ROLE_LABEL, SCREEN_LABEL, seenDesktop,
+  setCircleThresholds, setDesktop, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
 import { adoptOldLink } from "./links.js";
@@ -216,7 +216,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
     // On a short window the list scrolls: the section just opened comes into sight. Here and
     // not in drawNav, which also runs for a badge or a language while the owner may be scrolling.
     $("#nav a.active")?.scrollIntoView({ block: "nearest" });
-    document.title = section === "home" ? BRAND : pageTitle(SCREEN[section] ? t(SCREEN[section]) : "");
+    document.title = section === "home" ? BRAND : pageTitle(SCREEN_LABEL[section] || "");
     if (!keepScroll) window.scrollTo(0, 0);
     mount(root, html`<div class="loading">${t("Carregando…")}</div>`);
     try {
@@ -291,12 +291,6 @@ const KINDS = [
   ["erro", N_("erro"), N_("algo não funcionou")], ["dado errado", N_("dado errado"), N_("uma informação está errada")],
   ["ideia", N_("ideia"), N_("uma ideia")], ["outro", N_("outro"), N_("outro")],
 ];
-const SCREEN = {
-  home: N_("Início"), news: N_("Novidades"), people: N_("Pessoas"), person: N_("Dossiê"), messages: N_("Mensagens"), map: N_("Mapa"),
-  rewind: N_("Retrospectiva"), circles: N_("Círculos"),
-  list: N_("Listas"), ties: N_("Laços"), orgs: N_("Empresas"), review: N_("Revisar"), share: N_("Divulgar"),
-  sources: N_("Fontes"), welcome: N_("Trazer dados"), ask: N_("Perguntar"), settings: N_("Preferências"),
-};
 
 function where() {
   const drawerUid = activeDrawerUid();
@@ -314,17 +308,17 @@ function openComment() {
     dialog.id = "comment";
     document.body.append(dialog);
   }
-  const screenName = SCREEN[screen] ? t(SCREEN[screen]) : screen;
+  const screenName = SCREEN_LABEL[screen] || screen;
   mount(dialog, html`<form method="dialog" class="comment-form">
-    <div class="card-head"><h2>${t("Comentar")}</h2><span class="hint">${t("fica só nesta máquina")}</span></div>
+    <div class="card-head"><h2>${t("Comentar")}</h2><span class="hint">${t("uma anotação sua · ninguém recebe")}</span></div>
     <p class="tag-note">${uid ? tHtml("Tela: <b>{screen}</b> · pessoa <code>{uid}</code>", { screen: screenName, uid }) : tHtml("Tela: <b>{screen}</b>", { screen: screenName })}</p>
     ${uid ? html`<label class="check"><input type="checkbox" id="comment-uid" checked> ${t("sobre esta pessoa")}</label>` : ""}
     <label class="field">${t("Tipo")}<select id="comment-kind">${KINDS.map(([k, name, hint]) => html`<option value="${k}">${t(name)} — ${t(hint)}</option>`)}</select></label>
     <label class="field">${t("O que você viu ou quer")}
       <textarea id="comment-text" rows="5" maxlength="4000" placeholder="${t("Ex.: o cargo no cabeçalho é de 2012; a pessoa saiu dessa empresa.")}"></textarea></label>
-    <p class="tag-note">${tHtml("Seus comentários aparecem com <code>contacts feedback</code>, para você e para o assistente quando você pedir.")}</p>
+    <p class="tag-note" id="comment-where">${t("Fica guardado só neste computador e não é enviado a ninguém. Você relê, copia ou apaga os seus comentários em Revisar, na aba Qualidade.")}</p>
     <div class="row" style="justify-content:flex-end"><button class="btn" value="cancel" formnovalidate>${t("Cancelar")}</button>
-      <button class="btn primary" id="comment-send" value="send">${t("Enviar")}</button></div>
+      <button class="btn primary" id="comment-send" value="send">${t("Gravar")}</button></div>
   </form>`);
   dialog.onclose = async () => {
     if (dialog.returnValue !== "send") return;
@@ -334,7 +328,8 @@ function openComment() {
       await api.post("/api/feedback/comment", {
         screen, uid: uid && $("#comment-uid", dialog)?.checked ? uid : null, kind: $("#comment-kind", dialog).value, text,
       });
-      toast(t("Comentário gravado. Obrigado!"));
+      toast(t("Comentário gravado neste computador."), "", { label: t("Ver comentários"), run: () => { location.hash = "#/review/quality"; } });
+      document.dispatchEvent(new CustomEvent("comment-saved"));
     } catch (err) {
       toast(t("Não gravou ({error}). Seu texto continua no formulário.", { error: err.message }), "bad");
       dialog.showModal();   // the text is still there: try again

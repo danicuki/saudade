@@ -11,8 +11,9 @@ Two tables, both the owner's own word and kept apart from everything recomputabl
   marked 'errado' leaves the dossier (dossier.facts). Keyed by the person's stable uid;
   verdicts kept under a uid a merge absorbed still count (uid_alias).
 - `system_feedback(id, ts, screen, uid, kind, text, status)`: what he wrote with the
-  "Comentar" button on any screen. These are his own words, meant to be read by him and
-  by the assistant when he asks (`contacts feedback`).
+  "Comentar" button on any screen. These are his own notes: they stay in this database and
+  are sent to nobody. He reads, copies and erases them on the Review screen (Quality), or
+  with `contacts feedback`.
 
 `contacts feedback --stats` and GET /api/feedback/stats give counts only.
 """
@@ -169,6 +170,40 @@ def comments(con, status: str | None = None, limit: int = 200) -> list[dict]:
         (*([status] if status else []), limit),
     ).fetchall()
     return [dict(zip(("id", "ts", "screen", "uid", "kind", "text", "status"), r)) for r in rows]
+
+
+COMMENT_FIELDS = ("id", "ts", "screen", "uid", "kind", "text", "status")
+
+
+def delete_comment(con, comment_id: int) -> dict:
+    """Erase one comment and return it as it was, so the screen can offer to put it back."""
+    ensure_schema(con)
+    row = con.execute(f"SELECT {', '.join(COMMENT_FIELDS)} FROM system_feedback WHERE id = ?", (comment_id,)).fetchone()
+    if row is None:
+        raise KeyError(comment_id)
+    con.execute("DELETE FROM system_feedback WHERE id = ?", (comment_id,))
+    con.commit()
+    return dict(zip(COMMENT_FIELDS, row))
+
+
+def restore_comment(con, item: dict) -> int:
+    """Put back a comment erased by mistake, with its date and state. It keeps its number when
+    the number is still free."""
+    kind, status, text = item.get("kind"), item.get("status") or "novo", item.get("text")
+    if kind not in KINDS or status not in STATUSES:
+        raise ValueError("comentário inválido")
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+        raise ValueError("escreva o comentário (até 4.000 caracteres)")
+    ts, old_id = item.get("ts"), item.get("id")
+    if not isinstance(ts, int) or isinstance(ts, bool) or not 0 < ts < 2**40:
+        ts = int(time.time())
+    ensure_schema(con)
+    free = (isinstance(old_id, int) and not isinstance(old_id, bool) and 0 < old_id < 2**60
+            and not con.execute("SELECT 1 FROM system_feedback WHERE id = ?", (old_id,)).fetchone())
+    cur = con.execute("INSERT INTO system_feedback(id, ts, screen, uid, kind, text, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (old_id if free else None, ts, item.get("screen") or None, item.get("uid") or None, kind, text.strip(), status))
+    con.commit()
+    return cur.lastrowid
 
 
 def set_comment_status(con, comment_id: int, status: str) -> None:
