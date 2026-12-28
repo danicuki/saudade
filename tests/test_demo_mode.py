@@ -403,6 +403,7 @@ def test_terminal_server_switches_to_demo_and_back_on_same_port(tmp_path, isolat
         if not k.startswith("CONTACTS_")
     }
     env["CONTACTS_ROOT"] = str(real_root)
+    env["CONTACTS_NO_REAL_OLLAMA"] = "1"
     env["PYTHONUTF8"] = "1"
     if elsewhere:
         env["CONTACTS_DB"] = str(own_db)
