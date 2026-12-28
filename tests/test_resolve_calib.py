@@ -407,7 +407,7 @@ def test_side_context_leaves_out_an_address_a_profile_only_lists(tmp_path):
     plain = resolve_calib._side_context(con, record)[1]
 
     listed = db.add_card(con, "linkedin", sources.CONTACT_INFO_SOURCE,
-                         [("linkedin", "dora-valim", "", ""), ("email", "dora.casa@gmail.com", "linkedin", "")])
+                         [("linkedin", "dora-valim", "", ""), ("email", "dora.valim.inventada@gmail.com", "linkedin", "")])
     con.commit()
     assert resolve_calib._side_context(con, record)[1] == plain
 
