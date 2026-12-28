@@ -2,7 +2,7 @@
 // language switch, and an in-page error reporter (errors go to the local server's terminal,
 // nowhere else).
 import {
-  $, api, BRAND, currentLang, html, icon, inDesktop, mount, N_, openOutside, pageTitle, ROLE_LABEL, setCircleThresholds,
+  $, api, BRAND, currentLang, html, icon, inDesktop, mount, N_, openOutside, pageTitle, ROLE_LABEL, seenDesktop, setCircleThresholds,
   setDesktop, setLocale, storedLang, t, tHtml, toast,
 } from "./lib.js";
 import { activeDrawerUid, closeDrawer } from "./drawer.js";
@@ -248,9 +248,15 @@ async function route({ keepScroll = false, keep = null } = {}) {
 // the owner is typing stay, and a save that failed keeps its text, so it can be retried after.
 let locked = false;
 let started = false;
-const lockText = () => html`${icon("lock")}<p><strong>${t("Esta página precisa da chave.")}</strong></p>
+// In the desktop app there is no terminal and no address to open: the window gets its key from
+// the app itself, so starting the app again is what brings it back.
+const lockText = () => (seenDesktop()
+  ? html`${icon("lock")}<p><strong>${t("O Saudade perdeu a chave desta janela.")}</strong></p>
+  <p class="muted">${t("Feche o Saudade e abra de novo pelo ícone: a janela volta com a chave. Nada do que está guardado se perde.")}</p>
+  <p><button class="btn primary" type="button" data-unlock>${t("Tentar de novo")}</button></p>`
+  : html`${icon("lock")}<p><strong>${t("Esta página precisa da chave.")}</strong></p>
   <p class="muted">${tHtml("Abra o endereço que o terminal mostrou ao rodar <code>contacts web</code> (ele termina em <code>?t=…</code>), numa aba nova. A chave fica guardada entre um início e outro; ela só muda se o arquivo da chave, ao lado da base (<code>data/contacts.db.web.key</code>), for apagado.")}</p>
-  <p><button class="btn primary" type="button" data-unlock>${t("Já abri o endereço com a chave: continuar")}</button></p>`;
+  <p><button class="btn primary" type="button" data-unlock>${t("Já abri o endereço com a chave: continuar")}</button></p>`);
 
 function drawLock() {
   if (!started) {   // nothing on screen yet: nothing to lose
@@ -414,7 +420,7 @@ async function start() {
   await setLocale(wanted || "pt", { remember: Boolean(meta?.lang) });
   ctx.meta = meta || { roles: [], channels: [], topics: [], modules: {}, demo: false };
   setCircleThresholds(ctx.meta.circles);
-  setDesktop(ctx.meta.desktop);
+  setDesktop(ctx.meta.desktop, Boolean(meta));
   // A file dropped outside a place that takes files would make the window (or the tab) open
   // that file in place of the app. Places that take files handle the drop themselves first.
   for (const kind of ["dragover", "drop"]) {

@@ -33,6 +33,34 @@ def get_status(con, query, body):
     return out
 
 
+@route("POST", "/api/memory/index")
+def post_index(con, query, body):
+    """Build or refresh the search index from the screen, as `contacts memory index` does in a
+    terminal. The words index needs no model. With `"vectors": true` it then adds the search by
+    meaning, which asks the local embedding model for every passage that has no vector yet."""
+    memoria = actions.need("memoria", "index", "build_vectors", "status")
+    vectors = body.get("vectors", False)
+    if not isinstance(vectors, bool):
+        raise actions.BadRequest(t("vetores: sim ou não"), code="invalid_vectors")
+
+    def work(job_con, progress):
+        out = memoria.index(con=job_con, quiet=True, progress=progress)
+        if vectors and out["passages"]:
+            try:
+                out["vectors"] = memoria.build_vectors(quiet=True, progress=progress)["done"]
+            except OSError as exc:   # no Ollama, or it lacks the model: the words index stays
+                raise SystemExit(t(
+                    "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). "
+                    "A busca por significado precisa do Ollama com o modelo {model}.",
+                    error=type(exc).__name__, model=memoria.VECTOR_MODEL,
+                )) from exc
+        return out
+
+    label = t("índice de busca com significado") if vectors else t("índice de busca")
+    job = JOBS.start(label, work, meta={"kind": "memoria_index"})
+    return {"job": job["id"]}
+
+
 @route("POST", "/api/memory/ask")
 def post_ask(con, query, body):
     memoria = _module()

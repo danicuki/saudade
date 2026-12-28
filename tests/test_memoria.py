@@ -544,6 +544,93 @@ def test_the_ask_page_route(tmp_path_factory):
         db.DB, paths.DB = keep
 
 
+def test_without_an_index_the_answer_names_no_command(tmp_path, capsys):
+    """The answer only says the index is missing. How to build it is said by whoever shows it:
+    a button on the screen, the command in the terminal."""
+    con = build(tmp_path / "contacts.db")
+    mem = memoria.connect(":memory:")
+    try:
+        m = memoria.Memoria(con=con, mem=mem, now=NOW)
+        r = memoria.ask("O que a Ana Souza me disse sobre o retiro?", memoria=m, chat=boom)
+        assert r["found"] is False and r["needs_index"] is True
+        assert r["answer"] == memoria.TEXT["pt"]["no_index"] and "contacts" not in r["answer"]
+        capsys.readouterr()
+        memoria.print_answer(r)
+        assert "contacts memoria indexar" in capsys.readouterr().out      # the terminal still says how
+        memoria.index(con, mem, quiet=True)
+        m = memoria.Memoria(con=con, mem=mem, now=NOW)
+        assert "needs_index" not in memoria.ask("O que a Ana Souza me disse sobre submarinos?", memoria=m, chat=boom)
+    finally:
+        mem.close()
+        con.close()
+
+
+def test_the_index_and_the_vectors_tell_a_job_how_far_they_are(tmp_path, monkeypatch):
+    con = build(tmp_path / "contacts.db")
+    mem = memoria.connect(":memory:")
+    try:
+        monkeypatch.setattr(memoria, "PROGRESS_EVERY", 2)
+        heard = []
+        counts = memoria.index(con, mem, quiet=True, progress=lambda done, total=None, detail=None: heard.append((done, total, detail)))
+        assert heard and [done for done, _, _ in heard] == sorted(done for done, _, _ in heard)
+        assert heard[-1][0] <= counts["passages"] and all(total is None and detail for _, total, detail in heard)
+        heard.clear()
+        made = memoria.build_vectors(mem, embedder=stub_embed, quiet=True,
+                                     progress=lambda done, total=None, detail=None: heard.append((done, total)))
+        assert heard[-1] == (made["done"], counts["passages"])
+    finally:
+        mem.close()
+        con.close()
+
+
+def test_the_search_index_is_built_from_the_screen(tmp_path_factory, monkeypatch):
+    """No terminal: a route builds the index as a job. Search by meaning without a local model
+    fails in words a person can act on, and the words index stays."""
+    import urllib.error
+
+    import demo
+    from contacts import paths
+
+    import test_web
+
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("memoria-screen") / "demo.db", n_people=40, quiet=True)
+        srv, base = test_web.start_server()
+        try:
+            assert test_web.get(base, "/api/memory/status")["indexed"] is False
+            code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": "sim"})
+            assert code == 400 and payload["code"] == "invalid_vectors"
+
+            code, _, payload = test_web.call(base, "/api/memory/index", {})
+            assert code == 200
+            job = test_web.wait(base, payload["job"])
+            assert job["status"] == "done" and job["result"]["passages"] > 0 and "vectors" not in job["result"]
+            status = test_web.get(base, "/api/memory/status")
+            assert status["indexed"] and status["passages"] == job["result"]["passages"] and not status["vectors"]
+
+            def no_model(texts, model, dim):
+                raise urllib.error.URLError("refused")
+
+            monkeypatch.setattr(memoria, "ollama_embed", no_model)
+            code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": True})
+            job = test_web.wait(base, payload["job"])
+            assert job["status"] == "error" and "Ollama" in job["error"] and memoria.VECTOR_MODEL in job["error"]
+            assert "terminal" not in job["error"] and "contacts " not in job["error"]
+            assert test_web.get(base, "/api/memory/status")["indexed"]
+
+            monkeypatch.setattr(memoria, "ollama_embed", stub_embed)
+            code, _, payload = test_web.call(base, "/api/memory/index", {"vectors": True})
+            job = test_web.wait(base, payload["job"])
+            assert job["status"] == "done" and job["result"]["vectors"] == status["passages"]
+            assert sum(test_web.get(base, "/api/memory/status")["vectors"].values()) == status["passages"]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
 def test_multistep_rag_does_not_duplicate_passages_across_turns(archive):
     m, _ = archive
     seen_messages = []

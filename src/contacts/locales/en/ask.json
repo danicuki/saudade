@@ -91,7 +91,6 @@
   "Não há mensagens de texto com {name} no arquivo — apenas {calls} (por {channel}).": "There are no text messages with {name} in your archive — only {calls} (by {channel}).",
   "Não encontrei nada no seu arquivo que responda a isso.": "I found nothing in your archive that answers this.",
   "Não encontrei uma mensagem que sustente uma resposta.": "I found no message that supports an answer.",
-  "O índice de busca ainda não foi montado: rode `contacts memoria indexar`.": "The search index is not built yet: run `contacts memory index`.",
   "Entendi “{said}” como {name}{others}.": "I took “{said}” to be {name}{others}.",
   "(há mais {n} com esse nome)|(há mais {n} com esse nome)": {
     "one": "(there is {n} more with that name)",
@@ -292,5 +291,13 @@
     "other": "who mentioned {words} in conversations with you or are in the {n} circles by that name"
   },
   "que citaram {words} nas conversas com você": "who mentioned {words} in conversations with you",
-  "o assunto": "the subject"
+  "o assunto": "the subject",
+  "O índice de busca ainda não foi montado.": "The search index has not been built yet.",
+  "Para montar o índice, rode `contacts memoria indexar`.": "To build the index, run `contacts memory index`.",
+  "{n} trechos lidos…": "{n} passages read…",
+  "{done} de {total} trechos com vetor…": "{done} of {total} passages with a vector…",
+  "vetores: sim ou não": "vectors: yes or no",
+  "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). A busca por significado precisa do Ollama com o modelo {model}.": "The words index is ready, but the local model did not answer ({error}). Search by meaning needs Ollama with the model {model}.",
+  "índice de busca com significado": "search index with meaning",
+  "índice de busca": "search index"
 }
