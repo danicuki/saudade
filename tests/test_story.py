@@ -13,11 +13,9 @@ from contacts import classify, db, evaluate, i18n, interactions, ollama, owner, 
 @pytest.fixture(autouse=True)
 def _no_real_ollama(monkeypatch):
     """Never touch a real local model in tests; default sentence check approves unless overridden."""
-    import urllib.request
-
     monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
+        ollama,
+        "_open",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("teste tentou chamar Ollama real")),
     )
     monkeypatch.setattr(evaluate, "noul", lambda *a, **k: 0.95)

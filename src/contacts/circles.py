@@ -57,6 +57,7 @@ import heapq
 import itertools
 import json
 import math
+import contextlib
 import random
 import secrets
 import time
@@ -850,29 +851,32 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
                 c["_needs_model"] = True
     model_down = False
     if name_with_model:
+        from . import ollama
+
         todo = [c for c in found if c["_needs_model"] and c["sources"]]
         if on_progress and todo:
             on_progress(0, len(todo))
-        for idx, c in enumerate(todo, start=1):
-            parent = found[c["parent"]] if c["parent"] is not None else None
-            try:
-                named = ask_name(c, parent, lang=out_lang) or None
-            except (OSError, ValueError, KeyError):   # the local model is not answering: keep prior or data name
-                model_down = True
-                break
-            if named:
-                th = _model_hash(c, parent, out_lang)
-                c["model_name"] = named
-                c["model_hash"] = th
-                c["model_lang"] = out_lang
-                con.execute(
-                    "INSERT OR REPLACE INTO circle_names(key, model_lang, model_hash, model_name, model)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (c["key"], out_lang, th, named, NAME_MODEL),
-                )
-                known_names.setdefault(c["key"], {})[out_lang] = (th, named)
-            if on_progress:
-                on_progress(idx, len(todo))
+        with (ollama.logged_step("circulos", con) if todo else contextlib.nullcontext()):
+            for idx, c in enumerate(todo, start=1):
+                parent = found[c["parent"]] if c["parent"] is not None else None
+                try:
+                    named = ask_name(c, parent, lang=out_lang) or None
+                except (OSError, ValueError, KeyError):   # the local model is not answering: keep prior or data name
+                    model_down = True
+                    break
+                if named:
+                    th = _model_hash(c, parent, out_lang)
+                    c["model_name"] = named
+                    c["model_hash"] = th
+                    c["model_lang"] = out_lang
+                    con.execute(
+                        "INSERT OR REPLACE INTO circle_names(key, model_lang, model_hash, model_name, model)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (c["key"], out_lang, th, named, NAME_MODEL),
+                    )
+                    known_names.setdefault(c["key"], {})[out_lang] = (th, named)
+                if on_progress:
+                    on_progress(idx, len(todo))
     for c in found:
         c.pop("_needs_model", None)
     con.commit()

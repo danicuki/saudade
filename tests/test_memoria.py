@@ -411,9 +411,11 @@ def test_a_reply_that_is_not_a_json_object_is_no_reply(monkeypatch):
         def __exit__(self, *exc):
             return False
 
+    from contacts import ollama
+
     for content in ('["responder"]', '"oi"', "7", "não é json"):
         body = json_.dumps({"message": {"content": content}}).encode()
-        monkeypatch.setattr(memoria.urllib.request, "urlopen", lambda *a, body=body, **k: Response(body))
+        monkeypatch.setattr(ollama, "_open", lambda *a, body=body, **k: Response(body))
         assert memoria.ollama_json("modelo-local", [], {}) == {}, content
 
 

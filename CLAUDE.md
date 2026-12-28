@@ -18,9 +18,11 @@ social network archives. Everything runs locally on the user's machine. Architec
    hardcodes life choices.
 3. **Privacy and sovereignty.** Nothing leaves the machine unless the user enables it,
    provider by provider, and every outbound request is logged beforehand (`outbound_log`).
-   Models run locally only (Ollama); `:cloud` tags are rejected. Logs and default CLI commands
-   print aggregate counts only, never names or message content, except explicit user-facing
-   display commands (`--show`, `top`, `profile`, `memory ask`).
+   Models run on the user's own Ollama: on this computer by default; on another machine of
+   theirs over a private network only after explicit acceptance on screen (`ollama_host`).
+   `:cloud` model tags and public internet addresses are always rejected. Logs and default CLI
+   commands print aggregate counts only, never names or message content, except explicit
+   user-facing display commands (`--show`, `top`, `profile`, `memory ask`).
 4. **The user's word is final.** User decisions (same or different person, split, merge,
    roles, relations, confirmed email, do not contact) are stored by identity, survive every
    rebuild, and override any rule or model. They also train the classifiers and rules.

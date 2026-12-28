@@ -25,12 +25,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import db, identity, paths, settings, signal_backup, sources_twitter, whatsapp_export
+from . import db, i18n, identity, ollama, paths, settings, signal_backup, sources_twitter, whatsapp_export
 from .i18n import N_, t
 from .mbox import GMAIL_FROM
 
-_STDLIB_URLOPEN = urllib.request.urlopen
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_NO_PROXY_OPENER = ollama._NO_PROXY_OPENER
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_DATA = (_REPO_ROOT / "data").resolve()
@@ -1713,24 +1712,122 @@ def _is_apple_silicon(plat: str | None = None) -> bool:
     return code == "darwin" and platform_mod.machine().lower() in ("arm64", "aarch64")
 
 
-def _fetch_ollama_tags(url: str, timeout: float = 5.0) -> list[dict]:
-    """Query local Ollama's `/api/tags` strictly bypassing system HTTP proxies.
-    Delegates to `urllib.request.urlopen` only when a test monkeypatched it."""
-    open_fn = urllib.request.urlopen if urllib.request.urlopen is not _STDLIB_URLOPEN else _NO_PROXY_OPENER.open
-    with open_fn(url, timeout=timeout) as resp:
+def _fetch_ollama_tags(url: str, timeout: float = 5.0, *, rewrite: bool = True) -> list[dict]:
+    """Query Ollama's `/api/tags` strictly bypassing system HTTP proxies via `ollama.urlopen`."""
+    with ollama.urlopen(url, timeout=timeout, rewrite=rewrite) as resp:
         payload = json.load(resp)
     models = payload.get("models", []) if isinstance(payload, dict) else []
     return models if isinstance(models, list) else []
 
 
-def ai_status() -> dict:
-    """Read-only check of local Ollama availability, installed models, required models, and system RAM."""
+def used_ollama_models() -> dict[str, list[str]]:
+    """Models Saudade's local-AI steps use (including `story_reader_model` / `story_writer_model`
+    from settings, ignoring any invalid `:cloud` tag)."""
+    from . import circles, embed, orgs, pipeline, relations, resolve, tags, topics
+
+    reader = str(settings.get("story_reader_model") or settings.DEFAULT_STORY_MODEL).strip()
+    writer = str(settings.get("story_writer_model") or settings.DEFAULT_STORY_MODEL).strip()
+    if "cloud" in reader.lower() or not reader:
+        reader = settings.DEFAULT_STORY_MODEL
+    if "cloud" in writer.lower() or not writer:
+        writer = settings.DEFAULT_STORY_MODEL
+    try:
+        models_map = pipeline.gpu_models()
+    except SystemExit:
+        uses = [
+            ("embed", embed.MODEL),
+            ("topics", topics.LABEL_MODEL),
+            ("judge", resolve.MODEL),
+            ("orgs", orgs.MODEL),
+            ("circulos", circles.NAME_MODEL),
+            ("tag", tags.MODEL),
+            ("story", reader),
+            ("story", writer),
+            ("relacoes-modelo", relations.MODEL),
+        ]
+        models_map = {}
+        for cmd, m in uses:
+            cmds = models_map.setdefault(m, [])
+            if cmd not in cmds:
+                cmds.append(cmd)
+    return {m: cmds for m, cmds in models_map.items() if "cloud" not in m.lower()}
+
+
+def _inspect_tags_payload(
+    listed: list[dict],
+    models_map: dict[str, list[str]],
+    required_tags: set[str],
+) -> tuple[list[dict], list[str], dict[str, int]]:
     from . import pipeline
 
-    models_map = pipeline.gpu_models()
+    have_tags: set[str] = set()
+    installed: list[dict] = []
+    seen_installed: set[str] = set()
+    sizes_by_tag: dict[str, int] = {}
+    for entry in listed:
+        if not isinstance(entry, dict):
+            continue
+        entry_tags: set[str] = set()
+        for key in ("name", "model"):
+            if entry.get(key):
+                tag = pipeline._tag(str(entry[key]))
+                have_tags.add(tag)
+                entry_tags.add(tag)
+        raw_name = str(entry.get("name") or entry.get("model") or "").strip()
+        if not raw_name:
+            continue
+        norm_tag = pipeline._tag(raw_name)
+        if norm_tag in seen_installed:
+            continue
+        seen_installed.add(norm_tag)
+        raw_size = entry.get("size")
+        size_bytes = (
+            int(raw_size)
+            if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size >= 0
+            else 0
+        )
+        if size_bytes > 0:
+            for tag in entry_tags:
+                sizes_by_tag.setdefault(tag, size_bytes)
+        installed.append({
+            "name": raw_name,
+            "size": size_bytes,
+            "used": bool(entry_tags & required_tags),
+        })
+    missing = [model for model in models_map if pipeline._tag(model) not in have_tags]
+    return installed, missing, sizes_by_tag
+
+
+def _ignored_env_host(con=None) -> str | None:
+    def _read(c) -> str | None:
+        has_meta = c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
+        return db.get_meta(c, "ollama_env_ignored") if has_meta else None
+
+    if con is not None:
+        with contextlib.suppress(sqlite3.Error):
+            return _read(con)
+        return None
+    if str(db.DB) != ":memory:" and Path(db.DB).is_file():
+        with contextlib.suppress(sqlite3.Error):
+            own = db.connect()
+            try:
+                return _read(own)
+            finally:
+                own.close()
+    return None
+
+
+def ai_status(con=None) -> dict:
+    """Read-only check of active Ollama availability, local Ollama status, `OLLAMA_HOST` hint,
+    installed models, required models, and system RAM."""
+    from . import pipeline
+
+    models_map = used_ollama_models()
     required_tags = {pipeline._tag(m) for m in models_map}
     plat = _platform_code()
     apple_silicon = _is_apple_silicon(plat)
+    active_base = ollama.base()
+    remote = active_base != ollama.LOCAL
 
     error: str | None = None
     listed: list[dict] = []
@@ -1743,51 +1840,74 @@ def ai_status() -> dict:
         ollama_running = False
         error = type(exc).__name__
 
-    have_tags: set[str] = set()
-    installed: list[dict] = []
-    seen_installed: set[str] = set()
+    known_sizes: dict[str, int] = {}
     if ollama_running:
-        for entry in listed:
-            if not isinstance(entry, dict):
-                continue
-            for key in ("name", "model"):
-                if entry.get(key):
-                    have_tags.add(pipeline._tag(str(entry[key])))
-            raw_name = str(entry.get("name") or entry.get("model") or "").strip()
-            if not raw_name:
-                continue
-            norm_tag = pipeline._tag(raw_name)
-            if norm_tag in seen_installed:
-                continue
-            seen_installed.add(norm_tag)
-            raw_size = entry.get("size")
-            size_bytes = (
-                int(raw_size)
-                if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and raw_size >= 0
-                else 0
-            )
-            entry_tags = {pipeline._tag(str(entry[k])) for k in ("name", "model") if entry.get(k)}
-            installed.append({
-                "name": raw_name,
-                "size": size_bytes,
-                "used": bool(entry_tags & required_tags),
-            })
-        missing = [model for model in models_map if pipeline._tag(model) not in have_tags]
+        installed, missing, active_sizes = _inspect_tags_payload(listed, models_map, required_tags)
+        known_sizes.update(active_sizes)
     else:
+        installed = []
         missing = list(models_map)
+
+    if remote:
+        local_error: str | None = None
+        try:
+            local_listed = _fetch_ollama_tags(pipeline.OLLAMA_TAGS, timeout=2.5, rewrite=False)
+            local_running = True
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
+                raise
+            local_running = False
+            local_error = type(exc).__name__
+        if local_running:
+            local_installed, local_missing, local_sizes = _inspect_tags_payload(
+                local_listed, models_map, required_tags
+            )
+            for tag, sz in local_sizes.items():
+                known_sizes.setdefault(tag, sz)
+        else:
+            local_installed = []
+            local_missing = list(models_map)
+    else:
+        local_running = ollama_running
+        local_error = error
+        local_installed = installed
+        local_missing = missing
+
+    detected_env = ollama.env_host()
+    ignored_env = _ignored_env_host(con) if detected_env else None
+    shown_env = detected_env if (detected_env and detected_env != active_base and detected_env != ignored_env) else None
 
     missing_set = set(missing)
     ram = system_ram_bytes()
     return {
+        "host": {
+            "base": active_base,
+            "address": ollama.address(active_base),
+            "remote": remote,
+        },
+        "local": {
+            "base": ollama.LOCAL,
+            "ollama_running": local_running,
+            "error": local_error,
+            "installed": local_installed,
+            "missing_models": local_missing,
+            "ready": local_running and not local_missing,
+        },
+        "env_host": shown_env,
         "ollama_running": ollama_running,
         "error": error,
         "platform": plat,
         "apple_silicon": apple_silicon,
         "ollama_url": "https://ollama.com/download",
-        "ollama_tags_url": pipeline.OLLAMA_TAGS,
+        "ollama_tags_url": ollama.at(pipeline.OLLAMA_TAGS),
         "installed": installed,
         "models": [
-            {"name": model, "commands": cmds, "installed": ollama_running and model not in missing_set}
+            {
+                "name": model,
+                "commands": cmds,
+                "installed": ollama_running and model not in missing_set,
+                "size": known_sizes.get(pipeline._tag(model)),
+            }
             for model, cmds in models_map.items()
         ],
         "missing_models": missing,
@@ -1795,3 +1915,188 @@ def ai_status() -> dict:
         "ram_bytes": ram,
         "ram_gb": round(ram / 2**30, 1) if ram else None,
     }
+
+
+def save_ai_host(con, raw_host: str) -> str:
+    """Save the user's explicit Ollama host choice (`""` = this computer; non-empty = private
+    network machine validated with `ollama.check_private`). Remembers a dismissed `OLLAMA_HOST`
+    in `meta` so the alert does not reappear for the same address."""
+    if not isinstance(raw_host, str):
+        raise IntakeError(t("informe o endereço do Ollama"), code="invalid_host")
+    cleaned = raw_host.strip()
+    if not cleaned:
+        settings.save({"ollama_host": ""})
+        if con is not None and (detected := ollama.env_host()):
+            db.set_meta(con, "ollama_env_ignored", detected)
+            con.commit()
+        return ollama.LOCAL
+
+    try:
+        checked = settings.validate("ollama_host", cleaned)
+    except ollama.HostError as exc:
+        raise IntakeError(str(exc), code=exc.code) from None
+    except ValueError as exc:
+        raise IntakeError(str(exc), code="invalid_host") from None
+
+    settings.save({"ollama_host": checked})
+    if con is not None:
+        if not checked:
+            if detected := ollama.env_host():
+                db.set_meta(con, "ollama_env_ignored", detected)
+        else:
+            con.execute("DELETE FROM meta WHERE key = 'ollama_env_ignored'")
+        con.commit()
+    return ollama.base()
+
+
+def _fmt_pull_bytes(n: int) -> str:
+    b = max(0, int(n))
+    if b >= 2**30:
+        return t("{n} GB", n=i18n.fmt_num(b / 2**30, 1))
+    if b >= 2**20:
+        return t("{n} MB", n=i18n.fmt_num(b / 2**20, 1 if b < 10 * 2**20 else 0))
+    return t("{n} KB", n=i18n.fmt_num(max(1, round(b / 1024)), 0))
+
+
+def validate_pull_model(raw_model) -> str:
+    """Ensure `raw_model` is one of the local models Saudade uses (never `:cloud`)."""
+    if not isinstance(raw_model, str) or not raw_model.strip():
+        raise IntakeError(t("informe qual modelo baixar"), code="invalid_model")
+    model = raw_model.strip()
+    if "cloud" in model.lower():
+        raise IntakeError(
+            t("Modelo '{model}' roda fora desta máquina; recusado.", model=model),
+            code="cloud_model",
+        )
+    allowed = set(used_ollama_models())
+    if model not in allowed:
+        raise IntakeError(
+            t("O modelo '{model}' não faz parte da lista usada pelo Saudade.", model=model),
+            code="unknown_model",
+        )
+    return model
+
+
+def _classify_pull_error(model: str, err_msg: str) -> IntakeError:
+    low = err_msg.lower()
+    if any(w in low for w in ("no space left", "not enough space", "disk full", "insufficient space", "enospc")):
+        return IntakeError(
+            t("Falta espaço em disco para baixar {model}: {reason}", model=model, reason=err_msg),
+            code="disk_full",
+        )
+    return IntakeError(
+        t("O Ollama recusou o download de {model}: {reason}", model=model, reason=err_msg),
+        code="ollama_error",
+    )
+
+
+def pull_ollama_model(model: str, on_progress=None) -> dict:
+    """Stream `POST {base}/api/pull` from the active Ollama and report `on_progress(done, total, detail)`."""
+    model = validate_pull_model(model)
+    target_addr = ollama.address()
+    body = json.dumps({"model": model, "stream": True}).encode()
+    request = urllib.request.Request(ollama.PULL_URL, body, {"Content-Type": "application/json"})
+
+    try:
+        resp_ctx = ollama.urlopen(request, timeout=600)
+    except urllib.error.HTTPError as exc:
+        raw_err = ""
+        with contextlib.suppress(Exception):
+            raw_err = exc.read().decode("utf-8", "replace")
+        err_msg = ""
+        if raw_err.strip():
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(raw_err)
+                if isinstance(parsed, dict):
+                    err_msg = str(parsed.get("error") or "").strip()
+            if not err_msg:
+                err_msg = raw_err.strip()
+        raise _classify_pull_error(model, err_msg or f"HTTP {exc.code}") from None
+    except OSError as exc:
+        raise IntakeError(
+            t("O Ollama em {address} não respondeu ({error}).", address=target_addr, error=type(exc).__name__),
+            code="ollama_unreachable",
+            error_type=type(exc).__name__,
+        ) from None
+
+    saw_any = False
+    saw_success = False
+    last_done = 0
+    last_total: int | None = None
+
+    with resp_ctx as resp:
+        while True:
+            try:
+                raw_line = resp.readline()
+            except OSError as exc:
+                raise IntakeError(
+                    t("A conexão com o Ollama em {address} caiu durante o download de {model} ({error}).",
+                      address=target_addr, model=model, error=type(exc).__name__),
+                    code="ollama_unreachable",
+                    error_type=type(exc).__name__,
+                ) from None
+            if not raw_line:
+                break
+            line = (
+                raw_line.decode("utf-8", "replace").strip()
+                if isinstance(raw_line, (bytes, bytearray))
+                else str(raw_line).strip()
+            )
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                raise IntakeError(
+                    t("A conexão com o Ollama em {address} caiu durante o download de {model} ({error}).",
+                      address=target_addr, model=model, error="JSONDecodeError"),
+                    code="ollama_unreachable",
+                    error_type="JSONDecodeError",
+                ) from None
+            if not isinstance(event, dict):
+                continue
+            saw_any = True
+            err_msg = str(event.get("error") or "").strip()
+            if err_msg:
+                raise _classify_pull_error(model, err_msg)
+            status_txt = str(event.get("status") or "").strip()
+            if status_txt == "success":
+                saw_success = True
+            raw_tot = event.get("total")
+            raw_done = event.get("completed")
+            if isinstance(raw_tot, (int, float)) and not isinstance(raw_tot, bool) and raw_tot > 0:
+                tot_b = int(raw_tot)
+                done_b = (
+                    max(0, min(tot_b, int(raw_done)))
+                    if isinstance(raw_done, (int, float)) and not isinstance(raw_done, bool)
+                    else 0
+                )
+                last_done, last_total = done_b, tot_b
+                if on_progress is not None:
+                    on_progress(
+                        done_b,
+                        tot_b,
+                        t("Baixando {model}: {done} de {total}",
+                          model=model, done=_fmt_pull_bytes(done_b), total=_fmt_pull_bytes(tot_b)),
+                    )
+            elif on_progress is not None and status_txt and status_txt != "success":
+                if last_total is None:
+                    on_progress(0, None, t("Preparando o download de {model}…", model=model))
+                else:
+                    on_progress(last_done, last_total, t("Verificando {model}…", model=model))
+
+    if not saw_any or (not saw_success and (last_total is None or last_done < last_total)):
+        raise IntakeError(
+            t("A conexão com o Ollama em {address} caiu durante o download de {model} ({error}).",
+              address=target_addr, model=model, error="EOFError"),
+            code="ollama_unreachable",
+            error_type="EOFError",
+        )
+    if on_progress is not None and last_total:
+        on_progress(
+            last_total,
+            last_total,
+            t("Baixando {model}: {done} de {total}",
+              model=model, done=_fmt_pull_bytes(last_total), total=_fmt_pull_bytes(last_total)),
+        )
+    return {"model": model, "host": ollama.base(), "bytes": last_total or 0}

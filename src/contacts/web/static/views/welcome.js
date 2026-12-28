@@ -102,6 +102,12 @@ export async function render(el, _params, ctx) {
 
   let aiInfo = null;
   let aiLoading = false;
+  let typedAiHost = "";
+  let aiHostError = "";
+  let aiHostSaving = false;
+  let aiHostBoxOpen = false;
+  let aiTerminalOpen = false;
+  let aiPullNotice = null;
   let activeJob = d.running_job || null;
   let buildNotice = null;
   let waLocalNotice = null;
@@ -109,9 +115,10 @@ export async function render(el, _params, ctx) {
 
   const qStep = Number(hashQuery().get("step") || 0);
   let step = [1, 2, 3, 4].includes(qStep) ? qStep : (
-    (activeJob && activeJob.status === "running" && activeJob.meta?.kind !== "whatsapp_local") || d.ingest_interrupted ? 3
-      : basePath === "/sources/add" ? 2
-        : d.first_run ? 1 : 2
+    activeJob && activeJob.status === "running" && activeJob.meta?.kind === "ai_pull" ? 4
+      : (activeJob && activeJob.status === "running" && activeJob.meta?.kind !== "whatsapp_local") || d.ingest_interrupted ? 3
+        : basePath === "/sources/add" ? 2
+          : d.first_run ? 1 : 2
   );
 
   const openCards = new Set();
@@ -633,6 +640,27 @@ export async function render(el, _params, ctx) {
     </div>`;
   }
 
+  function renderAiPullJob(job, notice) {
+    if (job && job.status === "running" && job.meta?.kind === "ai_pull") {
+      const frac = job.total > 0 ? Math.max(0, Math.min(1, job.done / job.total)) : null;
+      const text = renderMsg(job.detail || job.label);
+      return html`<div class="jobbar" role="status">
+        <span class="spin" aria-hidden="true"></span>
+        <span class="jobbar-text">${text}</span>
+        ${frac != null ? html`<span class="meter"><span style="width:${(100 * frac).toFixed(1)}%"></span></span>` : html`<span style="flex:1"></span>`}
+        <span class="muted small">${t("um trabalho por vez · pode sair desta tela")}</span>
+      </div>`;
+    }
+    if (notice) {
+      return html`<div class="jobbar ${notice.bad ? "bad" : "good"}" role="status">
+        ${icon(notice.bad ? "alert" : "check")}
+        <span class="jobbar-text">${notice.text}</span>
+        <button class="btn sm ghost" type="button" data-ai-pull-notice-off aria-label="${t("Fechar")}">${icon("x")}</button>
+      </div>`;
+    }
+    return "";
+  }
+
   function renderAiCard() {
     if (!aiInfo) {
       return html`<section class="card" id="intake-ai-card">
@@ -640,61 +668,108 @@ export async function render(el, _params, ctx) {
         <p class="muted small">${t("Verificando memória e modelos locais neste computador…")}</p>
       </section>`;
     }
-    const pill = aiInfo.ready
-      ? html`<span class="pill src-st st-ok">${t("Pronta neste computador")}</span>`
-      : aiInfo.ollama_running
-        ? html`<span class="pill src-st st-warn">${t("Ollama ligado · faltam modelos")}</span>`
-        : html`<span class="pill src-st st-muted">${t("Ollama não respondeu")}</span>`;
+    const busy = Boolean(activeJob && activeJob.status === "running");
+    const hostInfo = aiInfo.host || { base: "http://127.0.0.1:11434", address: "127.0.0.1:11434", remote: false };
+    const isRemote = Boolean(hostInfo.remote);
+    const hostBase = hostInfo.base || "http://127.0.0.1:11434";
+    const hostAddr = hostInfo.address || "127.0.0.1:11434";
+
+    const pill = isRemote
+      ? aiInfo.ready
+        ? html`<span class="pill src-st st-ok intake-ai-pill">${t("Pronta · no Ollama de {host}", { host: hostBase })}</span>`
+        : aiInfo.ollama_running
+          ? html`<span class="pill src-st st-warn intake-ai-pill">${t("Faltam modelos em {host}", { host: hostBase })}</span>`
+          : html`<span class="pill src-st st-muted intake-ai-pill">${t("{host} não respondeu ({error})", { host: hostBase, error: aiInfo.error || "Error" })}</span>`
+      : aiInfo.ready
+        ? html`<span class="pill src-st st-ok intake-ai-pill">${t("Pronta neste computador")}</span>`
+        : aiInfo.ollama_running
+          ? html`<span class="pill src-st st-warn intake-ai-pill">${t("Ollama ligado · faltam modelos")}</span>`
+          : html`<span class="pill src-st st-muted intake-ai-pill">${t("Ollama não respondeu")}</span>`;
 
     const installed = aiInfo.installed || [];
     const required = aiInfo.models || [];
+    const anyMissing = required.some((m) => !m.installed);
     const anyUsedInstalled = required.some((m) => m.installed) || installed.some((m) => m.used);
     const plat = aiInfo.platform || "linux";
     const osGuide = plat === "darwin"
-      ? t("Baixe o Ollama para Mac, arraste para Aplicativos e abra; o ícone fica na barra de menus. Para baixar um modelo, abra o Terminal (Cmd+Espaço, digite Terminal) e cole o comando.")
+      ? t("Baixe o Ollama para Mac, arraste para Aplicativos e abra; o ícone fica na barra de menus.")
       : plat === "win32"
-        ? t("Baixe e instale o Ollama para Windows; o ícone fica ao lado do relógio. Para baixar um modelo, abra o PowerShell (menu Iniciar, digite PowerShell) e cole o comando.")
-        : t("Instale o Ollama para Linux pela página oficial e cole os comandos abaixo no terminal.");
+        ? t("Baixe e instale o Ollama para Windows; o ícone fica ao lado do relógio.")
+        : t("Instale o Ollama para Linux pela página oficial e deixe o serviço em execução.");
 
     const memParts = [];
-    if (aiInfo.apple_silicon && aiInfo.ram_gb != null) {
-      memParts.push(t("Neste Mac os modelos usam a memória do próprio computador ({gb} GB).", { gb: num(aiInfo.ram_gb) }));
-    } else {
-      if (plat === "win32" || plat === "linux") {
-        memParts.push(t("Sem placa de vídeo dedicada os modelos rodam bem devagar."));
-      }
-      if (aiInfo.ram_gb != null) {
-        memParts.push(t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }));
+    if (!isRemote) {
+      if (aiInfo.apple_silicon && aiInfo.ram_gb != null) {
+        memParts.push(t("Neste Mac os modelos usam a memória do próprio computador ({gb} GB).", { gb: num(aiInfo.ram_gb) }));
+      } else {
+        if (plat === "win32" || plat === "linux") {
+          memParts.push(t("Sem placa de vídeo dedicada os modelos rodam bem devagar."));
+        }
+        if (aiInfo.ram_gb != null) {
+          memParts.push(t("Memória detectada neste computador: {gb} GB.", { gb: num(aiInfo.ram_gb) }));
+        }
       }
     }
+
+    const pullRunning = Boolean(activeJob && activeJob.status === "running" && activeJob.meta?.kind === "ai_pull");
+    const pullingModel = pullRunning ? (activeJob.meta?.model || "") : "";
 
     return html`<section class="card" id="intake-ai-card">
       <div class="card-head">
         <h2>${t("Inteligência local (opcional)")}</h2>
         <div class="row">
           ${pill}
-          ${aiInfo.ollama_running ? html`<button class="btn sm ghost" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+          ${aiInfo.ollama_running ? html`<button class="btn sm ghost" type="button" id="intake-ai-recheck" ${aiLoading || busy ? "disabled" : ""}>
             ${icon("refresh")}${t("Verificar de novo")}
           </button>` : ""}
         </div>
       </div>
 
-      ${!aiInfo.ollama_running ? html`<div class="intake-ai-offline" role="status">
-        <p class="small">${t("O Saudade procurou o Ollama neste computador (127.0.0.1:11434) e ele não respondeu ({error}).", {
-          error: aiInfo.error || "Error",
+      ${aiInfo.env_host ? html`<div class="intake-ai-env-alert" id="intake-ai-env-alert" role="region" aria-label="${t("Configuração OLLAMA_HOST detectada")}">
+        <p class="small">${t("O Ollama deste computador está configurado (OLLAMA_HOST) para outra máquina: {host}. Se você aceitar, o Saudade usa o Ollama de lá: o conteúdo das suas mensagens passa pela rede até essa máquina. Aceite só se a máquina é sua.", {
+          host: aiInfo.env_host,
         })}</p>
-        <button class="btn sm" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+        <div class="row" style="margin-top:8px">
+          <button class="btn sm" type="button" id="intake-ai-accept-env" data-accept-ai-host="${aiInfo.env_host}" ${aiHostSaving || busy ? "disabled" : ""}>
+            ${icon("check")}${t("Usar o Ollama de {host}", { host: aiInfo.env_host })}
+          </button>
+          <button class="btn sm ghost" type="button" id="intake-ai-reject-env" ${aiHostSaving || busy ? "disabled" : ""}>
+            ${t("Usar só o deste computador")}
+          </button>
+        </div>
+        ${aiHostError && !aiHostBoxOpen ? html`<p class="intake-email-err" id="intake-ai-env-err" role="alert" style="margin-top:8px">${icon("alert")}<span>${aiHostError}</span></p>` : ""}
+      </div>` : ""}
+
+      ${isRemote ? html`<div class="intake-ai-remote-active" id="intake-ai-remote-active" role="status">
+        <p class="small">${t("Usando o Ollama de {host} (rede privada). O conteúdo das mensagens lidas pelas etapas da IA passa pela rede até essa máquina.", {
+          host: hostBase,
+        })}</p>
+        <button class="btn sm" type="button" id="intake-ai-use-local" ${aiHostSaving || busy ? "disabled" : ""}>
+          ${t("Voltar a usar só este computador")}
+        </button>
+      </div>` : ""}
+
+      ${!aiInfo.ollama_running ? html`<div class="intake-ai-offline" role="status">
+        <p class="small">${isRemote
+          ? t("O Saudade procurou o Ollama em {host} e ele não respondeu ({error}).", {
+              host: hostBase,
+              error: aiInfo.error || "Error",
+            })
+          : t("O Saudade procurou o Ollama neste computador (127.0.0.1:11434) e ele não respondeu ({error}).", {
+              error: aiInfo.error || "Error",
+            })}</p>
+        <button class="btn sm" type="button" id="intake-ai-recheck" ${aiLoading || busy ? "disabled" : ""}>
           ${icon("refresh")}${t("Verificar de novo")}
         </button>
       </div>` : ""}
 
       <p>${t("Todo o resto do Saudade já funciona sem ela: lista de pessoas, proximidade e temperatura, mapa, conversas, retrospectiva, círculos, laços, empresas, listas e revisão de duplicatas.")}</p>
       <p class="muted" style="margin-top:6px">${t("Com modelos locais no seu computador, você ganha histórias escritas de cada relação, classificação mais fina de papéis e empresas, agrupamento por temas, rascunhos pessoais e respostas abertas em Perguntar — tudo sem enviar nada para fora.")}</p>
-      <p class="tag-note" style="margin-top:8px">${t("O Saudade só usa o Ollama deste computador. Um Ollama em outra máquina (variável OLLAMA_HOST) não é usado: as mensagens não saem daqui.")}</p>
+      <p class="tag-note" style="margin-top:8px">${t("Por padrão o Saudade só usa o Ollama deste computador.")}</p>
       ${memParts.length ? html`<p class="tag-note" style="margin-top:4px">${memParts.join(" ")}</p>` : ""}
 
       ${aiInfo.ollama_running ? html`<div class="intake-ai-section" style="margin-top:12px">
-        <span class="section-title">${t("Modelos que este computador já tem")}</span>
+        <span class="section-title">${isRemote ? t("Modelos que {host} já tem", { host: hostBase }) : t("Modelos que este computador já tem")}</span>
         ${installed.length ? html`<ul class="intake-model-list">
           ${installed.map((im) => html`<li class="intake-model-row">
             <code>${im.name}</code>
@@ -705,31 +780,63 @@ export async function render(el, _params, ctx) {
         ${installed.length > 0 && !anyUsedInstalled ? html`<p class="tag-note" style="margin-top:6px">${t("Os modelos que você já tem ainda não podem ser escolhidos pela tela; o Saudade usa os da lista abaixo, que foram os testados.")}</p>` : ""}
       </div>` : ""}
 
-      <details class="how-it-works" style="margin-top:12px" ${aiInfo.ollama_running ? "open" : ""}>
-        <summary>${t("Como ativar neste computador")}</summary>
+      <details class="how-it-works" style="margin-top:12px" ${aiInfo.ollama_running || pullRunning || aiPullNotice ? "open" : ""}>
+        <summary>${isRemote ? t("Modelos e ativação em {host}", { host: hostBase }) : t("Como ativar neste computador")}</summary>
         <div class="how-body">
           <ol class="intake-steps">
             <li>
               <span>${aiInfo.ollama_running
-                ? t("O Ollama já está respondendo localmente em 127.0.0.1:11434.")
-                : osGuide}</span>
-              ${!aiInfo.ollama_running && aiInfo.ollama_url ? html` <a class="btn sm" href="${aiInfo.ollama_url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Baixar o Ollama")}</a>` : ""}
-              ${aiInfo.ollama_running ? html`<p class="tag-note" style="margin-top:4px">${osGuide}</p>` : ""}
+                ? t("O Ollama já está respondendo em {address}.", { address: hostAddr })
+                : isRemote
+                  ? t("Inicie o Ollama em {host} e confira se ele aceita conexões da sua rede privada.", { host: hostBase })
+                  : osGuide}</span>
+              ${!aiInfo.ollama_running && !isRemote && aiInfo.ollama_url ? html` <a class="btn sm" href="${aiInfo.ollama_url}" target="_blank" rel="noopener noreferrer">${icon("external")}${t("Baixar o Ollama")}</a>` : ""}
             </li>
             <li>
               <span><strong>${t("Modelos que o Saudade usa hoje")}</strong></span>
               <ul class="intake-model-list">
-                ${required.map((m) => html`<li class="intake-model-row">
+                ${required.map((m) => html`<li class="intake-model-row" data-ai-model="${m.name}">
                   <code>${m.name}</code>
                   ${m.installed
                     ? html`<span class="pill src-st st-ok">${t("instalado")}</span>`
-                    : html`<code class="intake-pull-cmd">ollama pull ${m.name}</code>
-                        <button class="btn sm ghost" type="button" data-copy-cmd="ollama pull ${m.name}">${icon("copy")}${t("Copiar")}</button>`}
+                    : html`<button class="btn sm intake-pull-btn" type="button" data-pull-model="${m.name}" ${busy || !aiInfo.ollama_running ? "disabled" : ""}>
+                        ${icon("download")}${m.size > 0
+                          ? t("Baixar este modelo (~{size})", { size: fmtSize(m.size) })
+                          : t("Baixar este modelo")}
+                      </button>`}
                 </li>`)}
               </ul>
+              ${anyMissing ? html`<p class="tag-note" style="margin-top:6px">${isRemote
+                ? t("O Ollama baixa o modelo do site dele (ollama.com) em {host}. Nada seu é enviado.", { host: hostBase })
+                : t("O Ollama baixa o modelo do site dele (ollama.com). Nada seu é enviado.")}</p>` : ""}
+              <div id="intake-ai-pull-job" style="margin-top:${pullingModel || aiPullNotice ? "8px" : "0"}">${renderAiPullJob(activeJob, aiPullNotice)}</div>
             </li>
             <li>${t("Depois, abra a tela Fontes e rode as etapas do modelo local (Temas, Papéis, Empresas e Histórias) quando quiser.")}</li>
           </ol>
+        </div>
+      </details>
+
+      <details class="how-it-works" id="intake-ai-remote-details" style="margin-top:10px" ${aiHostBoxOpen ? "open" : ""}>
+        <summary>${t("Usar o Ollama de outra máquina minha")}</summary>
+        <div class="how-body">
+          <p class="small">${t("Se você aceitar, o Saudade usa o Ollama dessa máquina numa rede privada (como a sua rede local ou Tailscale): o conteúdo das suas mensagens passa pela rede até ela. Aceite só se a máquina é sua.")}</p>
+          <div class="row intake-ai-host-row" style="margin-top:8px">
+            <input type="text" id="intake-ai-host-input" value="${typedAiHost}" placeholder="${t("http://meu-servidor:11434")}" aria-label="${t("Endereço do Ollama")}" autocomplete="off" ${aiHostSaving || busy ? "disabled" : ""}>
+            <button class="btn sm" type="button" id="intake-ai-host-save" ${aiHostSaving || busy ? "disabled" : ""}>${t("Usar")}</button>
+          </div>
+          ${aiHostError ? html`<p class="intake-email-err" id="intake-ai-host-err" role="alert" style="margin-top:8px">${icon("alert")}<span>${aiHostError}</span></p>` : ""}
+        </div>
+      </details>
+
+      <details class="how-it-works" id="intake-ai-terminal-details" style="margin-top:10px" ${aiTerminalOpen ? "open" : ""}>
+        <summary>${t("Prefere o terminal?")}</summary>
+        <div class="how-body">
+          <ul class="intake-model-list">
+            ${required.map((m) => html`<li class="intake-model-row">
+              <code class="intake-pull-cmd">ollama pull ${m.name}</code>
+              <button class="btn sm ghost" type="button" data-copy-cmd="ollama pull ${m.name}">${icon("copy")}${t("Copiar")}</button>
+            </li>`)}
+          </ul>
         </div>
       </details>
     </section>`;
@@ -786,7 +893,7 @@ export async function render(el, _params, ctx) {
         ${d.me_needs_identify ? html`<div class="row" style="margin-top:10px">
           <button class="btn sm" type="button" id="intake-reidentify" ${busy ? "disabled" : ""}>${icon("refresh")}${t("Recalcular pessoas com os endereços confirmados")}</button>
         </div>` : ""}
-        <div id="intake-me-job" style="margin-top:8px">${busy ? jobMarkup(activeJob, null) : ""}</div>
+        <div id="intake-me-job" style="margin-top:8px">${busy && activeJob?.meta?.kind !== "ai_pull" && activeJob?.meta?.kind !== "whatsapp_local" ? jobMarkup(activeJob, null) : ""}</div>
       </section>
 
       ${renderAiCard()}
@@ -831,6 +938,9 @@ export async function render(el, _params, ctx) {
         if (j.meta?.kind === "whatsapp_local") {
           const waBar = $("#intake-wa-local-job", el);
           if (waBar) mount(waBar, jobMarkup(activeJob, waLocalNotice));
+        } else if (j.meta?.kind === "ai_pull") {
+          const aiBar = $("#intake-ai-pull-job", el);
+          if (aiBar) mount(aiBar, renderAiPullJob(activeJob, aiPullNotice));
         } else {
           const bar = $("#intake-build-job", el) || $("#intake-me-job", el);
           if (bar) mount(bar, jobMarkup(activeJob, buildNotice));
@@ -838,7 +948,23 @@ export async function render(el, _params, ctx) {
       }, { every: 500, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
       const wasWaLocal = finished.meta?.kind === "whatsapp_local";
+      const wasAiPull = finished.meta?.kind === "ai_pull";
       activeJob = null;
+      if (wasAiPull) {
+        if (finished.status === "done") {
+          const modelName = finished.meta?.model || finished.result?.model || "";
+          const msg = t("Modelo {model} baixado.", { model: modelName });
+          aiPullNotice = { bad: false, text: msg };
+          toast(msg);
+        } else {
+          const msg = finished.error || t("Falha ao baixar o modelo.");
+          aiPullNotice = { bad: true, text: msg };
+          toast(msg, "bad");
+        }
+        ensureAiLoaded(true);
+        draw();
+        return;
+      }
       d = await api.get("/api/intake", null, { signal: ac.signal });
       if (ac.signal.aborted) return;
       if (ctx.meta?.setup) ctx.meta.setup.first_run = d.first_run;
@@ -900,6 +1026,10 @@ export async function render(el, _params, ctx) {
       typedExtraMeEmail = e.target.value;
       if (extraMeInvalid.length) extraMeInvalid = [];
     }
+    if (e.target.id === "intake-ai-host-input") {
+      typedAiHost = e.target.value;
+      if (aiHostError) aiHostError = "";
+    }
     const sigKeyInput = e.target.closest("[data-rec-signal-key]");
     if (sigKeyInput) {
       const item = recognizedItems.find((r) => r.id === sigKeyInput.dataset.recSignalKey);
@@ -912,7 +1042,19 @@ export async function render(el, _params, ctx) {
       e.preventDefault();
       $("#intake-me-add-btn", el)?.click();
     }
+    if (e.target.id === "intake-ai-host-input" && e.key === "Enter") {
+      e.preventDefault();
+      $("#intake-ai-host-save", el)?.click();
+    }
   });
+
+  el.addEventListener("toggle", (e) => {
+    if (e.target.id === "intake-ai-remote-details") {
+      aiHostBoxOpen = e.target.open;
+    } else if (e.target.id === "intake-ai-terminal-details") {
+      aiTerminalOpen = e.target.open;
+    }
+  }, true);
 
   el.addEventListener("change", (e) => {
     const fileInput = e.target.closest("input[type=file][data-intake-input]");
@@ -1268,6 +1410,115 @@ export async function render(el, _params, ctx) {
 
     if (e.target.closest("#intake-ai-recheck")) {
       ensureAiLoaded(true);
+      return;
+    }
+
+    if (e.target.closest("[data-ai-pull-notice-off]")) {
+      aiPullNotice = null;
+      draw();
+      return;
+    }
+
+    const acceptEnvBtn = e.target.closest("[data-accept-ai-host]");
+    if (acceptEnvBtn) {
+      const targetHost = acceptEnvBtn.dataset.acceptAiHost || "";
+      aiHostSaving = true;
+      aiHostError = "";
+      draw();
+      try {
+        const resp = await api.post("/api/intake/ai-host", { host: targetHost });
+        aiInfo = resp.ai;
+        aiHostSaving = false;
+        toast(t("Agora o Saudade usa o Ollama de {host}.", { host: aiInfo.host?.base || targetHost }));
+        draw();
+      } catch (err) {
+        aiHostSaving = false;
+        aiHostError = err.message;
+        toast(err.message, "bad");
+        draw();
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-ai-reject-env") || e.target.closest("#intake-ai-use-local")) {
+      aiHostSaving = true;
+      aiHostError = "";
+      draw();
+      try {
+        const resp = await api.post("/api/intake/ai-host", { host: "" });
+        aiInfo = resp.ai;
+        aiHostSaving = false;
+        toast(t("Agora o Saudade usa só o Ollama deste computador."));
+        draw();
+      } catch (err) {
+        aiHostSaving = false;
+        aiHostError = err.message;
+        toast(err.message, "bad");
+        draw();
+      }
+      return;
+    }
+
+    if (e.target.closest("#intake-ai-host-save")) {
+      const rawVal = ($("#intake-ai-host-input", el)?.value ?? typedAiHost ?? "").trim();
+      if (!rawVal) {
+        aiHostError = t("Informe o endereço do Ollama.");
+        aiHostBoxOpen = true;
+        draw();
+        $("#intake-ai-host-input", el)?.focus();
+        return;
+      }
+      aiHostSaving = true;
+      aiHostError = "";
+      aiHostBoxOpen = true;
+      draw();
+      try {
+        const resp = await api.post("/api/intake/ai-host", { host: rawVal });
+        aiInfo = resp.ai;
+        aiHostSaving = false;
+        typedAiHost = "";
+        aiHostBoxOpen = false;
+        toast(aiInfo.host?.remote
+          ? t("Agora o Saudade usa o Ollama de {host}.", { host: aiInfo.host.base })
+          : t("Agora o Saudade usa só o Ollama deste computador."));
+        draw();
+      } catch (err) {
+        aiHostSaving = false;
+        aiHostError = err.message;
+        aiHostBoxOpen = true;
+        toast(err.message, "bad");
+        draw();
+        $("#intake-ai-host-input", el)?.focus();
+      }
+      return;
+    }
+
+    const pullBtn = e.target.closest("[data-pull-model]");
+    if (pullBtn) {
+      const modelName = pullBtn.dataset.pullModel;
+      if (!modelName) return;
+      pullBtn.disabled = true;
+      aiPullNotice = null;
+      try {
+        const started = await api.post("/api/intake/ai-pull", { model: modelName });
+        const prepText = t("Preparando o download de {model}…", { model: modelName });
+        activeJob = {
+          id: started.job,
+          label: prepText,
+          detail: prepText,
+          status: "running",
+          done: 0,
+          total: null,
+          meta: { kind: "ai_pull", model: modelName },
+        };
+        draw();
+        followJob(started.job, false);
+      } catch (err) {
+        pullBtn.disabled = false;
+        aiPullNotice = { bad: true, text: err.message };
+        toast(err.message, "bad");
+        draw();
+      }
       return;
     }
 

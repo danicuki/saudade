@@ -12,6 +12,7 @@ back after a new `ingest` without asking the model again.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -177,18 +178,19 @@ def run(con=None, model: str | None = None, show=None) -> dict:
         todo = [(key, item) for key, item in _questions(
             text for row in con.execute(f"SELECT {cols} FROM messages WHERE {where}") for text in row).items() if key not in known]
         failed = 0
-        for at in range(0, len(todo), BATCH):
-            batch = todo[at:at + BATCH]
-            try:
-                lines = ask(model, [item for _, item in batch])
-            except ValueError:      # an empty or cut reply: asked again next time
-                failed += len(batch)
-                continue
-            con.executemany("INSERT OR REPLACE INTO accent_lines VALUES (?, ?, ?)",
-                            [(key, line, model) for (key, _), line in zip(batch, lines, strict=True)])
-            con.commit()
-            if show:
-                show(min(at + BATCH, len(todo)), len(todo))
+        with (ollama.logged_step("accents", con) if todo else contextlib.nullcontext()):
+            for at in range(0, len(todo), BATCH):
+                batch = todo[at:at + BATCH]
+                try:
+                    lines = ask(model, [item for _, item in batch])
+                except ValueError:      # an empty or cut reply: asked again next time
+                    failed += len(batch)
+                    continue
+                con.executemany("INSERT OR REPLACE INTO accent_lines VALUES (?, ?, ?)",
+                                [(key, line, model) for (key, _), line in zip(batch, lines, strict=True)])
+                con.commit()
+                if show:
+                    show(min(at + BATCH, len(todo)), len(todo))
         known = answers(con)
         out = {"lines": len(todo) - failed, "failed": failed, "messages": 0, "lost": 0, "restored": 0}
         changed = []

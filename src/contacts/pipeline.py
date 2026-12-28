@@ -25,7 +25,7 @@ import time
 import traceback
 import urllib.request
 
-from . import i18n
+from . import i18n, ollama
 from .i18n import N_, t
 
 FAST = [
@@ -98,14 +98,15 @@ def _tag(name: str) -> str:
 
 
 def missing_models() -> list[str]:
-    """The GPU steps' models the local Ollama does not have. Stops when Ollama does not answer."""
+    """The GPU steps' models the active Ollama does not have. Stops when Ollama does not answer."""
     try:
-        with urllib.request.urlopen(OLLAMA_TAGS, timeout=10) as response:
+        with ollama.urlopen(OLLAMA_TAGS, timeout=10) as response:
             listed = json.load(response).get("models", [])
     except (OSError, ValueError) as exc:
         raise SystemExit(t(
-            "O Ollama não respondeu em 127.0.0.1:11434 ({error}). Inicie o Ollama "
+            "O Ollama não respondeu em {address} ({error}). Inicie o Ollama "
             "ou rode só os passos rápidos: uv run contacts atualizar --sem-gpu",
+            address=ollama.address(),
             error=type(exc).__name__,
         ))
     have = {_tag(m[key]) for m in listed for key in ("name", "model") if m.get(key)}
@@ -128,7 +129,7 @@ def _auto_refresh_stories(main) -> None:
     from . import story
 
     try:
-        with urllib.request.urlopen(OLLAMA_TAGS, timeout=5) as response:
+        with ollama.urlopen(OLLAMA_TAGS, timeout=5) as response:
             listed = json.load(response).get("models", [])
     except (OSError, ValueError):
         print(t("Histórias atrasadas mantidas para depois: o Ollama não respondeu."), flush=True)
@@ -169,8 +170,9 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
     if any(n > len(FAST) for n, _, _ in steps) and (missing := missing_models()):
         pulls = "\n".join(f"  ollama pull {model}" for model in missing)
         raise SystemExit(t(
-            "Faltam modelos no Ollama desta máquina. Baixe-os e rode de novo:\n{pulls}\n"
+            "Faltam modelos no Ollama ({address}). Baixe-os e rode de novo:\n{pulls}\n"
             "Ou só os passos rápidos: uv run contacts atualizar --sem-gpu",
+            address=ollama.address(),
             pulls=pulls,
         ))
     started = time.monotonic()
@@ -195,7 +197,11 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
         shown = " ".join(display_argv([command, *args]))
         print(f"\n=== {n}/{total} {label} (contacts {shown})", flush=True)
         step_started = time.monotonic()
-        failed = _call(main, [command, *args])
+        if n > len(FAST):
+            with ollama.logged_step(command):
+                failed = _call(main, [command, *args])
+        else:
+            failed = _call(main, [command, *args])
         if failed and command == "import":
             # Each failed source kept what it had imported before: the rest can run on that.
             import_failed = failed

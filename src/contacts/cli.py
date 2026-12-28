@@ -493,7 +493,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _dispatch(args: argparse.Namespace, owners: dict) -> None:
     if args.cmd in owners:
-        owners[args.cmd].run(args)
+        if args.cmd == "judge":
+            from . import ollama
+
+            with ollama.logged_step("judge"):
+                owners[args.cmd].run(args)
+        else:
+            owners[args.cmd].run(args)
     elif args.cmd == "extract":
         from .extract import extract
 

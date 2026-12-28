@@ -221,7 +221,9 @@ On a fresh database, opening Saudade in your browser launches the **Welcome** as
    land in the same inbox) and click **Build my map** to run backup, Gmail extraction and
    indexing, owner address detection, source imports, people linking, and closeness circles in one
    local job with live progress. Afterwards, review any extra owner addresses found and check the
-   optional local-AI card to see which Ollama models are already installed on your computer.
+   optional local-AI card to see which Ollama models are already installed, download missing
+   models with one click (no terminal required), or opt in to an Ollama running on another
+   machine of yours over a private network.
 
 ## Adding new exports
 
@@ -406,8 +408,10 @@ Takeout rebuild.
 
 ## First-time setup (new machine or fresh install)
 
-1. Install [Ollama](https://ollama.com) listening on `127.0.0.1:11434` (the default) and pull
-   the three local models:
+1. Install [Ollama](https://ollama.com) listening on `127.0.0.1:11434` (the default; another
+   machine of yours on a private network such as a home LAN or Tailscale can also be accepted on
+   the welcome card or in **Preferences**) and pull the three models — either by clicking
+   **Download this model** on the welcome card or from a terminal:
    ```bash
    ollama pull nomic-embed-text:latest
    ollama pull qwen3.8:latest
@@ -461,7 +465,10 @@ Never delete `data/contacts.db`: your decisions live only there and in your back
   websites are queried only when you run
   `uv run contacts enrich --provider github|gravatar|website`; `uv run contacts enrich` alone
   shows which providers are enabled.
-- All AI inference uses local Ollama; `:cloud` models are refused in code.
+- All AI inference runs on your own Ollama: on this computer by default (`127.0.0.1:11434`), or
+  on another machine of yours on a private network only after you explicitly accept it on screen
+  (logged per step in `outbound_log`). Cloud models (`:cloud`) and public internet addresses are
+  always refused in code.
 - Commands that display names or message content (`top`, `tags`, `profile`, `story --show`,
   `memory ask`, …) are for direct local use; all other commands print aggregate numbers only.
 - `data/memoria.db` (the **Ask** search index) holds message text locally, stays out of

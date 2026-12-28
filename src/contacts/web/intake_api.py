@@ -17,7 +17,7 @@ import secrets
 import time
 from datetime import date
 
-from .. import db, identity, intake, settings
+from .. import db, identity, intake, ollama, settings
 from ..i18n import t, tn
 from . import actions, updates_api
 from .server import JOBS, Handler, _public_job, route
@@ -44,7 +44,44 @@ def get_intake(con, query, body):
 
 @route("GET", "/api/intake/ai")
 def get_intake_ai(con, query, body):
-    return intake.ai_status()
+    return intake.ai_status(con)
+
+
+@route("POST", "/api/intake/ai-host")
+def post_intake_ai_host(con, query, body):
+    raw_host = body.get("host")
+    if not isinstance(raw_host, str):
+        raise actions.BadRequest(t("informe o endereço do Ollama"), code="invalid_host")
+    try:
+        intake.save_ai_host(con, raw_host)
+    except intake.IntakeError as exc:
+        raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+    return {"ok": True, "ai": intake.ai_status(con)}
+
+
+@route("POST", "/api/intake/ai-pull")
+def post_intake_ai_pull(con, query, body):
+    try:
+        model = intake.validate_pull_model(body.get("model"))
+    except intake.IntakeError as exc:
+        raise actions.BadRequest(str(exc), code=exc.code, **exc.extra) from None
+    busy = JOBS.running()
+    if busy:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+
+    job_meta: dict = {"kind": "ai_pull", "model": model, "host": ollama.base()}
+
+    def work(_job_con, progress):
+        try:
+            return intake.pull_ollama_model(model, on_progress=progress)
+        except intake.IntakeError as exc:
+            job_meta["error_code"] = exc.code
+            if "error_type" in exc.extra:
+                job_meta["error_type"] = exc.extra["error_type"]
+            raise SystemExit(str(exc)) from None
+
+    job = JOBS.start(t("baixar modelo {model}", model=model), work, meta=job_meta)
+    return {"job": job["id"], "model": model}
 
 
 def handle_upload(handler: Handler, query: dict) -> dict:

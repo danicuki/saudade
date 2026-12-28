@@ -1823,9 +1823,12 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
         relevance, labels, years, method, stale = {}, {}, {}, METHOD_NA, False
         text = ""
     else:
-        text = _theme_text(con, campaign)
-        relevance, labels, years, method, stale = _relevance(con, text)
-        coverage = _coverage(con)
+        from . import ollama
+
+        with ollama.logged_step("campanha: sugerir", con, lazy=True):
+            text = _theme_text(con, campaign)
+            relevance, labels, years, method, stale = _relevance(con, text)
+            coverage = _coverage(con)
     method_code = _METHOD_CODE_MAP.get(method, "none")
 
     reach = _Reach(con, identities, now)
@@ -1867,7 +1870,10 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
         try:
             wanted = {pid for _, _, pid, _, _, rel, _ in picked if rel >= RECONNECT_TOPIC}
             if wanted:
-                years = {pid: y for pid, (_, y) in _units_match(con, _content_vector(text), wanted).items()}
+                from . import ollama
+
+                with ollama.logged_step("campanha: sugerir", con, lazy=True):
+                    years = {pid: y for pid, (_, y) in _units_match(con, _content_vector(text), wanted).items()}
         except Exception:
             pass
 
@@ -2971,8 +2977,11 @@ def draft_with_info(con, campaign_id: int, uid: str, model: str = DRAFT_MODEL) -
         raise ValueError(i18n.t("{reason}: esta pessoa não pode mais ser contatada", reason=entry["excluded"]))
     if entry["status"] in DONE:
         raise ValueError(i18n.t("esta mensagem já foi enviada; não dá para reescrever o rascunho"))
+    from . import ollama
+
     system, prompt, language, link, fallback = _draft_input_full(con, campaign, entry)
-    message, subject = _write(model, system, prompt, campaign, link, language)
+    with ollama.logged_step("campanha: rascunhos", con):
+        message, subject = _write(model, system, prompt, campaign, link, language)
     if _store_draft(con, campaign_id, uid, message, subject, language, _digest(model, system, prompt, language), model,
                     status=entry["status"]):
         return message, fallback
@@ -3005,39 +3014,43 @@ def draft_all(con, campaign_id: int, tier: str | None = None, limit: int | None 
                  n=i18n.fmt_num(len(todo)), model=model), flush=True)
     started, done, skipped, failed = time.monotonic(), 0, len(pending) - len(todo), 0
     fallbacks: Counter[tuple[str, str]] = Counter()
-    for entry in todo:
-        if limit is not None and done >= limit:
-            break
-        now = con.execute("SELECT status, edited, draft_hash, draft IS NOT NULL FROM campaign_people"
-                          " WHERE campaign_id = ? AND uid = ?", (campaign_id, entry["uid"])).fetchone()
-        if now is None or now[1] or now[0] not in ("sugerido", "aprovado"):
-            skipped += 1   # the owner wrote, sent or skipped it since the job started
-            continue
-        system, prompt, language, link, fallback = _draft_input_full(con, campaign, entry)
-        digest = _digest(model, system, prompt, language)
-        if now[3] and now[2] == digest:
-            skipped += 1
-            continue
-        try:
-            message, subject = _write(model, system, prompt, campaign, link, language)
-        except SystemExit:
-            raise
-        except Exception as exc:
-            failed += 1
-            if failed <= 3:
-                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
-            continue
-        if not _store_draft(con, campaign_id, entry["uid"], message, subject, language, digest, model,
-                            pending_only=True):
-            skipped += 1   # the owner acted on it while the model was writing: his stays
-            continue
-        if fallback:
-            fallbacks[(fallback["requested"], fallback["used"])] += 1
-        done += 1
-        if done % 10 == 0:
-            rate = (time.monotonic() - started) / done
-            print("  " + i18n.t("{done} feitos, {rate}s cada",
-                                done=i18n.fmt_num(done), rate=f"{rate:.0f}"), flush=True)
+    from . import ollama
+
+    with ollama.logged_step("campanha: rascunhos", con, lazy=True):
+        for entry in todo:
+            if limit is not None and done >= limit:
+                break
+            now = con.execute("SELECT status, edited, draft_hash, draft IS NOT NULL FROM campaign_people"
+                              " WHERE campaign_id = ? AND uid = ?", (campaign_id, entry["uid"])).fetchone()
+            if now is None or now[1] or now[0] not in ("sugerido", "aprovado"):
+                skipped += 1   # the owner wrote, sent or skipped it since the job started
+                continue
+            system, prompt, language, link, fallback = _draft_input_full(con, campaign, entry)
+            digest = _digest(model, system, prompt, language)
+            if now[3] and now[2] == digest:
+                skipped += 1
+                continue
+            ollama.mark_step_used()
+            try:
+                message, subject = _write(model, system, prompt, campaign, link, language)
+            except SystemExit:
+                raise
+            except Exception as exc:
+                failed += 1
+                if failed <= 3:
+                    print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
+                continue
+            if not _store_draft(con, campaign_id, entry["uid"], message, subject, language, digest, model,
+                                pending_only=True):
+                skipped += 1   # the owner acted on it while the model was writing: his stays
+                continue
+            if fallback:
+                fallbacks[(fallback["requested"], fallback["used"])] += 1
+            done += 1
+            if done % 10 == 0:
+                rate = (time.monotonic() - started) / done
+                print("  " + i18n.t("{done} feitos, {rate}s cada",
+                                    done=i18n.fmt_num(done), rate=f"{rate:.0f}"), flush=True)
     print(i18n.t(
         "Pronto: {done} rascunhos, {skipped} já em dia, {failed} falhas, {mins} min.",
         done=i18n.fmt_num(done),

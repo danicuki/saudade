@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from contacts import backup, campaigns, classify, cli, closeness, db, extract, i18n, orgs, paths, people, pipeline, stats
+from contacts import backup, campaigns, classify, cli, closeness, db, extract, i18n, ollama, orgs, paths, people, pipeline, stats
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -148,7 +148,7 @@ def test_missing_models_stop_before_any_step_with_the_pull_line(monkeypatch):
         asked.append(url)
         return io.BytesIO(json.dumps(listed).encode())
 
-    monkeypatch.setattr(pipeline.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ollama, "_open", urlopen)
     needed = pipeline.gpu_models()
     assert {"nomic-embed-text:latest", "qwen3.8:latest", "gemma4:26b-a4b-it-q8_0"} <= set(needed)
     assert pipeline.missing_models() == [m for m in needed if m not in ("nomic-embed-text:latest", "qwen3.8:latest")]
@@ -167,7 +167,7 @@ def test_ollama_down_says_how_to_go_on(monkeypatch):
     def urlopen(url, timeout=None):
         raise ConnectionRefusedError()
 
-    monkeypatch.setattr(pipeline.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ollama, "_open", urlopen)
     with pytest.raises(SystemExit) as end:
         pipeline.missing_models()
     assert "--sem-gpu" in end.value.code
@@ -469,7 +469,7 @@ def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ol
     def offline(url, timeout=None):
         raise ConnectionRefusedError("offline")
 
-    monkeypatch.setattr(pipeline.urllib.request, "urlopen", offline)
+    monkeypatch.setattr(ollama, "_open", offline)
     pipeline.run_all(gpu=False, skip_import=True, backup=False)
     out_off = capsys.readouterr().out
     assert not any(c[0] == "story" for c in ran)
@@ -484,7 +484,7 @@ def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ol
         ]
     }
     monkeypatch.setattr(
-        pipeline.urllib.request, "urlopen",
+        ollama, "_open",
         lambda url, timeout=None: io.BytesIO(json.dumps(listed).encode()),
     )
     pipeline.run_all(gpu=False, skip_import=True, backup=False)

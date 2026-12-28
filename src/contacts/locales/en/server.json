@@ -306,5 +306,10 @@
   },
   "Seus nomes no WhatsApp": "Your WhatsApp names",
   "Como o seu próprio nome aparece nas conversas do WhatsApp exportadas do celular, quando o sistema não consegue descobrir sozinho.": "How your own name appears in WhatsApp chats exported from your phone, when the system cannot figure it out automatically.",
-  "Ana Exemplo": "Ana Example"
+  "Ana Exemplo": "Ana Example",
+  "Inteligência local": "Local AI",
+  "Onde rodam os modelos do Ollama usados pelas histórias, temas, papéis, empresas, rascunhos e perguntas.": "Where the Ollama models used for stories, topics, roles, companies, drafts, and questions run.",
+  "Endereço do Ollama": "Ollama address",
+  "Endereço do Ollama de outra máquina sua, numa rede privada (por exemplo http://meu-servidor:11434). Vazio: o Ollama deste computador. O conteúdo das mensagens passa pela rede até essa máquina.": "Address of Ollama on another machine of yours on a private network (for example http://my-server:11434). Leave blank to use Ollama on this computer. Message content travels over the network to that machine.",
+  "http://meu-servidor:11434": "http://my-server:11434"
 }

@@ -795,7 +795,9 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
         return embedder([doc_prefix + text[:EMBED_CHARS] for text in texts], model, dim)
 
     window = EMBED_BATCH * EMBED_WORKERS * 8      # texts read from disk a window at a time, not all at once
-    with ThreadPoolExecutor(EMBED_WORKERS) as pool:
+    from . import ollama
+
+    with (ollama.logged_step("memoria: vetores") if todo else contextlib.nullcontext()), ThreadPoolExecutor(EMBED_WORKERS) as pool:
         for start in range(0, len(todo), window):
             part = todo[start:start + window]
             texts = {pid: f"{header}\n{body}" for pid, header, body in mem.execute(
@@ -2755,7 +2757,9 @@ def ask(question: str, uid: str | None = None, groups: bool = True, model: str =
     try:
         ui = i18n.current()
         lang = ui if ui != i18n.DEFAULT else language(question)
-        with i18n.using(lang):
+        from . import ollama
+
+        with i18n.using(lang), ollama.logged_step("memoria", memoria.con, lazy=True):
             if progress:
                 progress(0, MAX_STEPS + 1)
             u = understand(memoria, question, uid, groups, model, chat)
@@ -3003,6 +3007,8 @@ def generate_questions(memoria: Memoria, n: int = 300, model: str = ANSWER_MODEL
     """Content questions written by the local model from sampled passages (one-to-one chats
     and emails with 300+ characters), kept only when the model says the passage answers them
     and that general knowledge would not. Stored in memoria.db, never printed. Uses the GPU."""
+    from . import ollama
+
     _local_model(model)
     chat = chat or ollama_json
     mem = memoria.mem
@@ -3011,28 +3017,30 @@ def generate_questions(memoria: Memoria, n: int = 300, model: str = ANSWER_MODEL
     rnd = random.Random(seed)
     rnd.shuffle(ids)
     kept = tried = 0
-    for pid in ids:
-        if kept >= n:
-            break
-        key, header, body = mem.execute("SELECT key, header, body FROM passages WHERE id = ?", (pid,)).fetchone()
-        if key in done:
-            continue
-        tried += 1
-        made = chat(model, [{"role": "user", "content": GEN_PROMPT.format(header=header, body=body[:SHOWN_CHARS])}],
-                    GEN_SCHEMA) or {}
-        question = " ".join(str(made.get("pergunta") or "").split())
-        if not question or not made.get("especifica") or len(question) < 15:
-            continue
-        general = chat(model, [{"role": "user", "content": GENERAL_PROMPT.format(q=question)}], GENERAL_SCHEMA) or {}
-        if general.get("geral") is not False:
-            continue
-        mem.execute("INSERT INTO eval_questions(passage_key, question, answer, model, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (key, question, str(made.get("resposta") or ""), model, int(time.time())))
-        mem.commit()
-        kept += 1
-        if kept % 25 == 0:
-            out("  " + t("{kept} perguntas guardadas ({tried} trechos lidos)…",
-                         kept=fmt_num(kept), tried=fmt_num(tried)))
+    with ollama.logged_step("memoria: avaliar", memoria.con, lazy=True):
+        for pid in ids:
+            if kept >= n:
+                break
+            key, header, body = mem.execute("SELECT key, header, body FROM passages WHERE id = ?", (pid,)).fetchone()
+            if key in done:
+                continue
+            tried += 1
+            ollama.mark_step_used()
+            made = chat(model, [{"role": "user", "content": GEN_PROMPT.format(header=header, body=body[:SHOWN_CHARS])}],
+                        GEN_SCHEMA) or {}
+            question = " ".join(str(made.get("pergunta") or "").split())
+            if not question or not made.get("especifica") or len(question) < 15:
+                continue
+            general = chat(model, [{"role": "user", "content": GENERAL_PROMPT.format(q=question)}], GENERAL_SCHEMA) or {}
+            if general.get("geral") is not False:
+                continue
+            mem.execute("INSERT INTO eval_questions(passage_key, question, answer, model, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (key, question, str(made.get("resposta") or ""), model, int(time.time())))
+            mem.commit()
+            kept += 1
+            if kept % 25 == 0:
+                out("  " + t("{kept} perguntas guardadas ({tried} trechos lidos)…",
+                             kept=fmt_num(kept), tried=fmt_num(tried)))
     out(t("(b) Perguntas de conteúdo: {kept} novas guardadas de {tried} trechos lidos pelo modelo.",
           kept=fmt_num(kept), tried=fmt_num(tried)))
     return {"kept": kept, "tried": tried}
@@ -3211,18 +3219,21 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
 
 def evaluate(n_people: int = 200, with_model: bool = False, generate: int = 0, model: str = ANSWER_MODEL,
              memoria: Memoria | None = None, out=print) -> dict:
+    from . import ollama
+
     own = memoria is None
     memoria = memoria or Memoria()
     try:
-        results = {"structured": evaluate_structured(memoria, n_people, out=out)}
-        if memoria.indexed:
-            results["lexical"] = lexical_sanity(memoria, out=out)
-            if generate:
-                results["generated"] = generate_questions(memoria, generate, model, out=out)
-            results["recall"] = evaluate_recall(memoria, out=out)
-        else:
-            out(t("(b) Sem índice de trechos: rode `contacts memoria indexar` para medir a busca."))
-        results["owner"] = evaluate_owner(memoria, with_model, model, out=out)
+        with ollama.logged_step("memoria: avaliar", memoria.con, lazy=True):
+            results = {"structured": evaluate_structured(memoria, n_people, out=out)}
+            if memoria.indexed:
+                results["lexical"] = lexical_sanity(memoria, out=out)
+                if generate:
+                    results["generated"] = generate_questions(memoria, generate, model, out=out)
+                results["recall"] = evaluate_recall(memoria, out=out)
+            else:
+                out(t("(b) Sem índice de trechos: rode `contacts memoria indexar` para medir a busca."))
+            results["owner"] = evaluate_owner(memoria, with_model, model, out=out)
         return results
     finally:
         if own:

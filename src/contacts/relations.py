@@ -1990,39 +1990,43 @@ def ask_model(con=None, limit: int = 40, model: str = MODEL, ask=None, quiet: bo
     uid_of = _uids(con)
     queue = doubtful(con, 0.3, SURE)[:limit]
     done = skipped = failed = 0
-    for _, _, a, b, _ in queue:
-        ua, ub = sorted((uid_of[a], uid_of[b]))
-        rows = con.execute("SELECT relation, p, source, reason, input_hash FROM person_relations"
-                           " WHERE uid_a = ? AND uid_b = ?", (ua, ub)).fetchall()
-        state = model_state(con, a, b, [r[:4] for r in rows])
-        digest = hashlib.sha256(f"{MODEL_VERSION}|{model}|{state}".encode()).hexdigest()[:16]
-        if any(r[2] == "modelo" and r[4] == digest for r in rows):
-            skipped += 1
-            continue
-        try:
-            probs = {rel: float(ask(model, state, q, CTX, system=SYSTEM)) for rel, q in QUESTIONS.items()}
-            family = max([probs["familia"]] + [r[1] for r in rows if r[2] == "regra" and is_specific(r[0])
-                                                and r[0] != "conjuge" and edge_type(r[0]) == "familia"])
-            kin = {cat: float(ask(model, state, q, CTX, system=SYSTEM)) for cat, q in KIN_QUESTIONS.items()} \
-                if family >= SHOW else {}
-        except SystemExit:
-            raise
-        except Exception as exc:
-            failed += 1
-            if not quiet and failed <= 3:
-                print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
-            continue
-        now = int(time.time())
-        why = "o modelo local leu os grupos em comum"
-        rcodes = json.dumps([{"code": "modelo_grupos"}])
-        g = _genders(con, [b]).get(b)
-        con.execute("DELETE FROM person_relations WHERE uid_a = ? AND uid_b = ? AND source = 'modelo'", (ua, ub))
-        con.executemany(INSERT_ROW, [(ua, ub, rel, round(p, 4), "modelo", why, now, digest, None, rcodes)
-                                     for rel, p in probs.items()]
-                        + [(ua, ub, kin_key(cat, g), round(p, 4), "modelo", why, now, digest, uid_of[b], rcodes)
-                           for cat, p in kin.items()])
-        con.commit()
-        done += 1
+    from . import ollama
+
+    with ollama.logged_step("relacoes-modelo", con, lazy=True):
+        for _, _, a, b, _ in queue:
+            ua, ub = sorted((uid_of[a], uid_of[b]))
+            rows = con.execute("SELECT relation, p, source, reason, input_hash FROM person_relations"
+                               " WHERE uid_a = ? AND uid_b = ?", (ua, ub)).fetchall()
+            state = model_state(con, a, b, [r[:4] for r in rows])
+            digest = hashlib.sha256(f"{MODEL_VERSION}|{model}|{state}".encode()).hexdigest()[:16]
+            if any(r[2] == "modelo" and r[4] == digest for r in rows):
+                skipped += 1
+                continue
+            ollama.mark_step_used()
+            try:
+                probs = {rel: float(ask(model, state, q, CTX, system=SYSTEM)) for rel, q in QUESTIONS.items()}
+                family = max([probs["familia"]] + [r[1] for r in rows if r[2] == "regra" and is_specific(r[0])
+                                                    and r[0] != "conjuge" and edge_type(r[0]) == "familia"])
+                kin = {cat: float(ask(model, state, q, CTX, system=SYSTEM)) for cat, q in KIN_QUESTIONS.items()} \
+                    if family >= SHOW else {}
+            except SystemExit:
+                raise
+            except Exception as exc:
+                failed += 1
+                if not quiet and failed <= 3:
+                    print("  " + i18n.t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
+                continue
+            now = int(time.time())
+            why = "o modelo local leu os grupos em comum"
+            rcodes = json.dumps([{"code": "modelo_grupos"}])
+            g = _genders(con, [b]).get(b)
+            con.execute("DELETE FROM person_relations WHERE uid_a = ? AND uid_b = ? AND source = 'modelo'", (ua, ub))
+            con.executemany(INSERT_ROW, [(ua, ub, rel, round(p, 4), "modelo", why, now, digest, None, rcodes)
+                                         for rel, p in probs.items()]
+                            + [(ua, ub, kin_key(cat, g), round(p, 4), "modelo", why, now, digest, uid_of[b], rcodes)
+                               for cat, p in kin.items()])
+            con.commit()
+            done += 1
     if done:
         deduce(con)
     if own:

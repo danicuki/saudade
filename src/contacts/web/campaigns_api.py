@@ -453,11 +453,14 @@ def post_drafts(con, query, body, cid):
             " AND status IN ('sugerido', 'aprovado') AND edited = 0", (cid, tier, tier)).fetchone()[0]
 
         def work(job_con, progress):
-            groups = {}
-            if tier is None and (module := _groups()) and hasattr(module, "draft_all"):
-                groups = module.draft_all(job_con, cid)   # the whole campaign: its groups first (top of the page)
-            done = campaigns.draft_all(job_con, cid, tier=tier)
-            return _merge_draft_results(done, groups)
+            from .. import ollama
+
+            with ollama.logged_step("campanha: rascunhos", job_con, lazy=True):
+                groups = {}
+                if tier is None and (module := _groups()) and hasattr(module, "draft_all"):
+                    groups = module.draft_all(job_con, cid)   # the whole campaign: its groups first (top of the page)
+                done = campaigns.draft_all(job_con, cid, tier=tier)
+                return _merge_draft_results(done, groups)
 
     def poll(poll_con):
         """Progress straight from the table: model drafts written since the job started
