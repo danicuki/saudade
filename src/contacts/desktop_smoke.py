@@ -225,6 +225,26 @@ def _check_window(url: str, hold: float, drawn_note: Path | None = None) -> str:
     return f"{seen.get('renderer')}, the pages asked for {len(asked)} things"
 
 
+def _check_start_over(home: Path) -> str:
+    """Erase everything and start over: after the app was really used here (a database written
+    and read, the server closed), every part it keeps goes, by this system's rules for files in
+    use, and a file of the person's own stays."""
+    from . import desktop
+
+    for part in ("logs", "webview"):
+        (home / part).mkdir(exist_ok=True)
+        (home / part / "kept-by-the-app.txt").write_text("x", encoding="utf-8")
+    (home / "my-notes.txt").write_text("the person's own", encoding="utf-8")
+    assert (home / "data" / "contacts.db").is_file(), "there was no database to erase"
+    desktop.ask_start_over(home)
+    left = desktop.erase(home, patience=15.0)
+    assert not left, f"could not remove: {', '.join(left)}"
+    there = sorted(p.name for p in home.iterdir())
+    assert not set(there) & set(desktop.OWN_PARTS), f"left in the folder: {there}"
+    assert "my-notes.txt" in there and "downloads" in there, f"more than the app's own went: {there}"
+    return "the app's parts went; the person's own files stayed"
+
+
 def run(window: bool = False, hold: float = 0.0, report: str | None = None) -> int:
     from . import desktop
     from .i18n import t
@@ -267,6 +287,10 @@ def run(window: bool = False, hold: float = 0.0, report: str | None = None) -> i
             check("locale", _check_locale)
             if window:
                 check("window", _check_window, srv.address(), hold, Path(f"{report}.drawn") if report else None)
+            srv.shutdown()
+            srv.server_close()
+            srv = None
+            check("start over", _check_start_over, home)
     finally:
         if srv is not None:
             srv.shutdown()

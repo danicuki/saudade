@@ -58,14 +58,40 @@ so a page seen through a tunnel can never make the server's machine open a progr
 | `POST /api/desktop/open {url}` | open a link in the user's browser, mail program or messenger; only `http`, `https`, `mailto`, `tel`, `sms`, `whatsapp`, `sgnl`, `tg` |
 | `POST /api/desktop/save {name, text}` | write a file the page built (a CSV) into Downloads, never over another |
 | `POST /api/desktop/reveal` | show the data folder in the file manager |
+| `GET /api/desktop/data` | where the data folder is and how much room it takes (the app's own folder only) |
+| `POST /api/desktop/start-over {confirm}` | erase everything and start over: see below |
 
-`/api/meta` carries `"desktop": {"mode": "window" | "browser"}` (or `null`). With it, `app.js`
+`/api/meta` carries `"desktop": {"mode": "window" | "browser", "own_data": bool}` (or `null`). With it, `app.js`
 sends links that leave the app to `/api/desktop/open` and keeps "open in a new tab" in the one
 window, and `lib.js` `saveFile()` saves through the server instead of a browser download.
 
 The pages' Content-Security-Policy stays as strict as in the browser (`script-src 'self'`).
 That rules out pywebview's `evaluate_js` (it uses `eval`): the app never pushes script into
 the pages; the pages call the local server.
+
+### Erase everything and start over
+
+**Preferences** ends, in the app, with the card "Your data on this computer" (`views/own_data.js`):
+the folder, its size, a button that opens it, and "Erase everything and start over". The person
+types a word to confirm; the page then sends a fixed code to `/api/desktop/start-over`, which
+refuses while a job runs.
+
+Nothing is erased while the app is open (on Windows a file in use cannot be removed, and a
+half-erased folder under a running server helps nobody). The route leaves a note in the folder
+(`start-over.json`) and tells the app to close. On its way out, with the server stopped and
+the log let go, `desktop.erase` removes the parts the app keeps (`OWN_PARTS`: `data/`,
+`sources/`, `webview/`, `logs/`; for the installed Mac app also what the system's web view
+stores under the app's name in `~/Library/WebKit`, `Caches` and `HTTPStorages`, whose cache
+holds the photos the pages showed) and then the note, and the installed app starts itself
+again on the emptied folder, as on its first day. A part that could not be removed yet keeps the
+note: the next start finishes the job before opening anything. A second start while the first
+is still closing only brings that window forward.
+
+What is never erased: anything else in the folder (a file the person put there), what a link
+inside the folder points to, and the original exports wherever the person downloaded them.
+And the card is never offered on a working copy of the program (`desktop.OWN_HOME` is false
+when the folder comes from `CONTACTS_ROOT` or holds `.git` / `pyproject.toml`): a developer's
+`data/` and `sources/` are real archives.
 
 ### Closing
 
@@ -119,8 +145,10 @@ folder, with invented data: the pages and the English catalog are served, SQLite
 search, and a tiny mailbox and address book take the way of the welcome guide, by the same
 requests the pages make (sent, recognized, put in place, then one job: extraction, the parallel
 mail index with real worker processes, identification and the fast update chain). With
-`--window` the native window opens and the pages start. A file left out of the bundle or a
-library that behaves differently on one system fails it.
+`--window` the native window opens and the pages start. Last, with the server closed, it
+erases the folder the way "Erase everything and start over" does, which is where a file still
+held open on one system would show. A file left out of the bundle or a library that behaves
+differently on one system fails it.
 
 `python packaging/check_app.py <program> <results folder>` runs that self-test with the
 window and takes a picture of the screen; starts the app plainly on an empty folder (it must
@@ -130,7 +158,9 @@ of that screen in the real window. `SAUDADE_START_AT` (`#/…`, a screen of the 
 opens the window at a given screen.
 
 `tests/test_desktop.py` covers the folder on each system, the single instance, the routes
-above and their refusals, and runs the self-test (without a window) from a clean process.
+above and their refusals, erasing the folder (what goes, what stays, a part still in use, a
+working copy never touched), and runs the self-test (without a window) from a clean process.
+`tests/test_own_data_browser.py` drives the Preferences card.
 
 ## Releasing
 

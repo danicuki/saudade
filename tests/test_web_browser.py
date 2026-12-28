@@ -1559,7 +1559,8 @@ def test_calculate_now_comes_back_to_a_rebuild_still_running_and_redraws_when_it
         show(browser, "#/circles", "document.querySelector('#calc-circles')")
         assert browser.run("document.querySelector('#calc-circles').disabled") is True
         assert browser.run("!!document.querySelector('#circles-job .jobbar:not(.bad) .spin')") is True
-        assert "reconstruindo as pessoas" in browser.run("document.querySelector('#circles-job').textContent")
+        # The job's own label arrives with the page's first question about it.
+        browser.wait("document.querySelector('#circles-job').textContent.includes('reconstruindo as pessoas')")
 
         gate.set()   # the job ends: the list draws itself, nobody has to leave and come back
         browser.wait("document.querySelectorAll('.circle-card').length > 0", timeout=20)
