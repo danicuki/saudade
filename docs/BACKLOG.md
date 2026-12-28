@@ -123,6 +123,27 @@ wave 3.
   browser that unzips downloads leaves a folder, and today the guide asks for the `.zip` again
   (only Gmail's unzipped `.mbox` is taken as it is).
 
+### Voice messages stream (importers, `web/messages`, a new transcription job)
+
+Voice messages are lost today: every importer files them as `media` with no text, and no audio
+file is brought in. Two steps, in this order:
+
+- **Audio as a message of its own.** Each importer says which messages are voice messages, how
+  long they are, and where the file is, when the source has it: WhatsApp conversations exported
+  with media, the WhatsApp app on a Mac (its media folder), Instagram and Facebook archives
+  (`audio/` beside each conversation), Telegram (`voice_messages/`), Signal Desktop attachments.
+  Messages shows "voice message · 0:42" with a player instead of an empty media line; counts on
+  the Sources screen say how many voice messages have their file and how many do not.
+- **Transcription on this computer, by button.** A job with progress that reads the audio and
+  stores the text beside the message (recomputable, incremental by file hash), shown under the
+  player, found by search, and read by stories and Ask like any other message. Engine: Ollama
+  documents `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs
+  no new runtime; measure it on Portuguese and English voice notes before settling, and keep
+  the engine behind one function so a Whisper runtime can replace it. Either way the app needs
+  a decoder for Opus/OGG and AAC/M4A (the formats the apps record in). Rules: `:cloud` models
+  refused, another machine only by the same consent as the other steps, one `outbound_log`
+  line per run when remote, nothing transcribed without the person asking.
+
 ### Live sync (second step)
 
 - Keep the map up to date automatically after the first import: repeat the local Mac WhatsApp copy
