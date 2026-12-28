@@ -2064,6 +2064,18 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
 .intake-me-row:first-child { border-top: 0; padding-top: 2px; }
 .intake-me-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 
+.intake-ai-pill {
+  height: auto; min-height: 20px; padding: 2px 9px; line-height: 1.3; overflow-wrap: anywhere;
+}
+.intake-ai-env-alert {
+  margin-bottom: 10px; padding: 11px 13px; border-radius: var(--radius-md);
+  background: var(--warn-bg); border: 1px solid var(--warn);
+}
+.intake-ai-remote-active {
+  margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
 .intake-ai-offline {
   margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-md);
   background: var(--surface-2); border: 1px solid var(--border);
@@ -2078,10 +2090,13 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+.intake-pull-btn { margin-left: auto; }
 .intake-pull-cmd {
-  margin-left: auto; font-size: 12px; background: var(--surface); padding: 2px 6px; border-radius: var(--radius-xs);
+  flex: 1 1 auto; font-size: 12px; background: var(--surface); padding: 2px 6px; border-radius: var(--radius-xs);
   overflow-wrap: anywhere;
 }
+.intake-ai-host-row { gap: 8px; flex-wrap: wrap; }
+.intake-ai-host-row input { flex: 1 1 220px; max-width: 380px; min-width: 0; }
 .welcome-foot-bar { padding-top: 4px; }
 
 @media (max-width: 640px) {
@@ -2090,5 +2105,6 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   .welcome-hero { padding: 16px; }
   .intake-card-head { padding: 12px; gap: 10px; }
   .intake-card-body { padding: 12px; }
+  .intake-pull-btn { margin-left: 0; }
   .intake-pull-cmd { margin-left: 0; width: 100%; }
 }
