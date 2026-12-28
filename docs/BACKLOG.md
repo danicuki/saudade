@@ -232,6 +232,14 @@ Remaining ideas:
 
 ## Waiting on product decision (do not start)
 
+- **Several bases, or choosing the data folder on a screen.** The desktop app keeps one base
+  per user of the computer, in the system's place for it; another folder is possible only
+  through the `SAUDADE_HOME` environment variable. Two ideas wait for a decision: a screen
+  that moves the data to another folder or disk (it needs a small note outside the data folder
+  saying where the data went), and several bases side by side with a way to switch between
+  them (one person keeping bases for different people). Until then, another user account of
+  the computer is another base.
+
 - **Signed installers.** macOS needs a paid Developer ID certificate from Apple (sign with the hardened runtime
   and notarize); Windows needs a code-signing certificate or a signing service. Without them
   each system asks the user once before opening the app ([INSTALL.md](INSTALL.md) says what to

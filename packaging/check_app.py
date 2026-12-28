@@ -8,6 +8,9 @@
 2. A plain start on an empty folder: the app comes up on the welcome guide (first-run-alone.png),
    a second start finds it and leaves (first-run.png), and the app closes when asked.
 3. A start at the guide's "your data" step, for its picture in the real window (welcome-data.png).
+4. "Erase everything and start over", asked the way the Preferences screen asks: the app
+   closes, what it kept in its folder is gone, a file of the person's own is still there, and
+   the app opens again by itself as on its first day (start-over.png).
 
 Exit code 0 only when all of it worked. Standard library only.
 """
@@ -73,9 +76,10 @@ def self_test(app: str, out: Path) -> bool:
     return code == 0 and bool(result.get("ok"))
 
 
-def ask(port: int, key: str, path: str, post: bool = False) -> dict:
+def ask(port: int, key: str, path: str, post: bool = False, body: dict | None = None) -> dict:
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}", method="POST" if post else "GET", data=b"{}" if post else None,
+        f"http://127.0.0.1:{port}{path}", method="POST" if post else "GET",
+        data=json.dumps(body or {}).encode() if post else None,
         headers={"X-Contatos-Key": key, "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
@@ -111,6 +115,7 @@ def plain_start(app: str, out: Path) -> bool:
               and (meta.get("desktop") or {}).get("mode") == "window" and not state.exists()
               and (meta.get("setup") or {}).get("first_run") is True)
         ok = data_step(app, env, home, out) and ok
+        ok = start_over(app, env, home, out) and ok
         log = home / "logs" / "saudade.log"
         if log.is_file():
             print(log.read_text(encoding="utf-8", errors="replace")[-3000:])
@@ -141,6 +146,66 @@ def data_step(app: str, env: dict, home: Path, out: Path) -> bool:
     finally:
         if process.poll() is None:
             process.kill()
+
+
+def start_over(app: str, env: dict, home: Path, out: Path) -> bool:
+    """Erase everything and start over, as the Preferences screen asks for it."""
+    process = subprocess.Popen([app], env=env)
+    state = home / "data" / "app.json"
+    key_file = home / "data" / "contacts.db.web.key"
+    try:
+        if not wait_for(state, 180, process):
+            print(f"start over: the app did not come up (exit {process.poll()})")
+            return False
+        was = json.loads(state.read_text(encoding="utf-8"))
+        key = key_file.read_text(encoding="utf-8").strip()
+        for part in ("data", "sources"):
+            (home / part / "kept-by-the-app.txt").write_text("x", encoding="utf-8")
+        (home / "my-notes.txt").write_text("the person's own", encoding="utf-8")
+        time.sleep(8)   # the window is up and has asked for its first screen
+        where = ask(was["port"], key, "/api/desktop/data")
+        shown = Path(where.get("folder", "")).resolve() == home.resolve()
+        ask(was["port"], key, "/api/desktop/start-over", post=True, body={"confirm": "erase-everything"})
+        code = process.wait(timeout=120)
+        gone = not any((home / part / "kept-by-the-app.txt").exists() for part in ("data", "sources"))
+        kept = (home / "my-notes.txt").is_file()
+        print(f"start over: closed with exit {code}; folder shown = {shown}; the app's files gone = {gone}; "
+              f"the person's file kept = {kept}; request left behind = {(home / 'start-over.json').exists()}")
+        # The app opens again by itself, on the same folder, as on its first day.
+        again, deadline = None, time.monotonic() + 180
+        while time.monotonic() < deadline and again is None:
+            try:
+                now = json.loads(state.read_text(encoding="utf-8"))
+                if now.get("pid") != was.get("pid") and key_file.is_file():
+                    again = now
+            except (OSError, ValueError):
+                pass
+            time.sleep(1)
+        if again is None:
+            print("start over: the app did not open again by itself")
+            return False
+        new_key = key_file.read_text(encoding="utf-8").strip()
+        time.sleep(10)
+        screenshot(out / "start-over.png")
+        meta = ask(again["port"], new_key, "/api/meta")
+        ask(again["port"], new_key, "/api/desktop/quit", post=True)
+        closed = not wait_for_gone(state, 60)
+        fresh = (meta.get("setup") or {}).get("first_run") is True and new_key != key
+        print(f"start over: opened again on port {again['port']}; first run = {fresh}; closed = {closed}")
+        return code == 0 and shown and gone and kept and fresh and closed
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def wait_for_gone(path: Path, seconds: float) -> bool:
+    """True when `path` is still there after `seconds`."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not path.exists():
+            return False
+        time.sleep(0.5)
+    return True
 
 
 def main() -> int:

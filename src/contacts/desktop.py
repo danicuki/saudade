@@ -22,6 +22,7 @@ import json
 import multiprocessing
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -35,6 +36,16 @@ HOME_ENV = "SAUDADE_HOME"
 # port keeps what the pages store in the web view (the language chosen, the last visit).
 PORTS = tuple(range(47650, 47660))
 STATE_FILE = "app.json"
+# "Erase everything and start over" (Preferences): the page leaves this note in the app's
+# folder, and the app erases its own parts of the folder as it closes (or as it next opens).
+START_OVER = "start-over.json"
+OWN_PARTS = ("data", "sources", "webview", "logs")   # all the app keeps; nothing else is touched
+BUNDLE_ID = "org.saudade.app"   # the Mac app's name for the system (as in packaging/saudade.spec)
+# The folder is the app's own (the system's place, $SAUDADE_HOME or --home). False on a
+# developer's checkout, whose `data/` and `sources/` the app must never offer to erase.
+OWN_HOME = False
+SERVED = False   # this process opened the app itself (it did not hand over to one already open)
+_LOG = None      # the log file of an installed app, while it is open
 IDLE_QUIT = 300        # browser mode: seconds without a sign of the page before the app leaves
 WINDOW = (1280, 860)
 MIN_WINDOW = (400, 560)
@@ -65,17 +76,135 @@ def home_dir(platform: str | None = None, env=None, user_home: Path | str | None
 def prepare(home: Path | str | None = None) -> Path:
     """Point the whole program at the app's folder, before any module reads `paths`.
     A CONTACTS_ROOT already set (a developer's own checkout) is kept."""
+    global OWN_HOME
+    own = True
     if home is None and os.environ.get("CONTACTS_ROOT"):
-        home = os.environ["CONTACTS_ROOT"]
+        home, own = os.environ["CONTACTS_ROOT"], False
     home = Path(home) if home is not None else home_dir()
     home = home.expanduser().resolve()
+    # A folder that holds the program's source is somebody's working copy, however it was
+    # given: its `data/` and `sources/` are never the app's to erase.
+    if (home / ".git").exists() or (home / "pyproject.toml").is_file():
+        own = False
     loaded = sys.modules.get("contacts.paths")
     if loaded is not None and Path(loaded.ROOT).resolve() != home:
         raise RuntimeError("contacts.paths was imported before the app's folder was chosen")
     os.environ["CONTACTS_ROOT"] = str(home)
+    OWN_HOME = own
     (home / "data").mkdir(parents=True, exist_ok=True)
     (home / "sources").mkdir(parents=True, exist_ok=True)
     return home
+
+
+# ------------------------------------------------------------------ erase everything, start over
+
+def ask_start_over(home: Path) -> None:
+    """Leave the note that makes the app erase its folder as it closes. Only the app's own
+    folder can be asked this: never a developer's checkout."""
+    if not OWN_HOME:
+        raise RuntimeError("this folder is not the app's own")
+    (Path(home) / START_OVER).write_text(json.dumps({"asked": int(time.time())}), encoding="utf-8")
+
+
+def start_over_asked(home: Path) -> bool:
+    return OWN_HOME and (Path(home) / START_OVER).is_file()
+
+
+def _remove(path: Path) -> None:
+    """Remove one of the app's parts. A link is removed as a link: what it points to, outside
+    the app's folder, is not ours to erase."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path, onexc=_unlock_and_retry)
+
+
+def _unlock_and_retry(remove, path, _error) -> None:
+    """A file marked read-only (an export copied from a disc, on Windows) is still the app's
+    to erase: make it writable and try once more."""
+    os.chmod(path, 0o700)
+    remove(path)
+
+
+def own_paths(home: Path) -> list[tuple[str, Path]]:
+    """All the app keeps: its parts of the folder and, for the installed Mac app, what the
+    system's web view stores under the app's name outside the folder (its cache holds the
+    photos of people the pages showed). On Windows the web view's storage is `webview/`."""
+    paths = [(part, Path(home) / part) for part in OWN_PARTS]
+    if frozen() and sys.platform == "darwin":
+        library = Path.home() / "Library"
+        paths += [(f"{kind}/{BUNDLE_ID}", library / kind / BUNDLE_ID) for kind in ("WebKit", "Caches", "HTTPStorages")]
+    return paths
+
+
+def erase(home: Path, patience: float = 0.0) -> list[str]:
+    """Erase what the app keeps (`own_paths`), and then the note that asked for it. Returns
+    the parts that could not be removed (a file still held by a program that is closing, on
+    Windows): the note stays, and the next start tries again. Anything else the person put in
+    the folder is left alone."""
+    home = Path(home)
+    if not start_over_asked(home):
+        return []
+    deadline = time.monotonic() + patience
+    while True:
+        left = []
+        for part, path in own_paths(home):
+            try:
+                _remove(path)
+            except OSError:
+                pass
+            if path.is_symlink() or path.exists():
+                left.append(part)
+        if not left or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if not left:
+        with contextlib.suppress(OSError):
+            (home / START_OVER).unlink()
+    return left
+
+
+def _open_now(home: Path) -> int | None:
+    """The port of the app already open on this folder, if there is one."""
+    from . import db
+    from .web import server
+
+    return running_instance(home, server.stored_key(server.key_file(db.DB)))
+
+
+def _stop_logging() -> None:
+    """Let go of the log file `log_to_file` opened (it lives in the folder about to be erased)."""
+    global _LOG
+    stream, _LOG = _LOG, None
+    if stream is None:
+        return
+    sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    with contextlib.suppress(Exception):
+        stream.close()
+
+
+def _open_again(home: Path) -> None:
+    """Start the installed app again, on the folder it has just emptied (named outright: a
+    program started by the system does not get the environment this one had). Best effort:
+    the person can always open it by its icon."""
+    if not frozen():
+        return
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k != "CONTACTS_ROOT"}   # ours, not the person's
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # a new start, not a part of this one
+    where = ["--home", str(home)]
+    with contextlib.suppress(Exception):
+        if sys.platform == "darwin":
+            bundle = next((p for p in Path(sys.executable).resolve().parents if p.suffix == ".app"), None)
+            if bundle is not None:
+                subprocess.Popen(["open", "-n", str(bundle), "--args", *where], env=env)
+                return
+        flags = 0
+        if sys.platform == "win32":
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        subprocess.Popen([sys.executable, *where], env=env, close_fds=True, creationflags=flags,
+                         start_new_session=sys.platform != "win32")
 
 
 def frozen() -> bool:
@@ -92,7 +221,8 @@ def log_to_file(home: Path) -> Path:
     with contextlib.suppress(OSError):
         if path.stat().st_size > LOG_BYTES:
             os.replace(path, logs / "saudade.1.log")
-    stream = open(path, "a", buffering=1, encoding="utf-8", errors="replace")
+    global _LOG
+    stream = _LOG = open(path, "a", buffering=1, encoding="utf-8", errors="replace")
     sys.stdout = sys.stderr = stream
     print(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {APP} {version()} {sys.platform}")
     return path
@@ -429,8 +559,10 @@ def run(home: Path, browser: bool = False) -> int:
     if port is not None:   # already open: bring that window forward and leave
         _ask(port, key, "/api/desktop/show", post=True)
         return 0
+    global SERVED
     first_settings()
     srv = _bind(server)
+    SERVED = True
     srv.key = key
     port = srv.server_address[1]
     state = _state_path(home)
@@ -525,9 +657,20 @@ def main(argv: list[str] | None = None) -> None:
     home = None
     try:
         home = prepare(args.home)
+        # Asked last time, and a part could not be removed then. An app still open on this
+        # folder erases it as it closes: this start only brings its window forward.
+        if start_over_asked(home) and _open_now(home) is None:
+            left = erase(home, patience=10.0)
+            if left:
+                raise OSError(f"could not erase: {', '.join(left)}")
+            home = prepare(args.home)
         if frozen():
             log_to_file(home)
         code = run(home, browser=args.browser)
+        if SERVED and start_over_asked(home):   # the person asked to erase everything: now, closed
+            _stop_logging()
+            if not erase(home, patience=10.0):
+                _open_again(home)
     except SystemExit:
         raise
     except BaseException as error:  # no terminal to show a traceback in
