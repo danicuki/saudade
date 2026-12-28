@@ -1,5 +1,6 @@
 // Preferences: compact, searchable, collapsible user rules (settings.py) with live apply.
 import { $, $$, api, html, icon, mount, num, renderMsg, t, tn, toast, waitJob } from "../lib.js";
+import { mountDemoCard } from "./demo_card.js";
 import { mountOwnData } from "./own_data.js";
 
 const YES_NO = (v) => (v ? t("ligado") : t("desligado"));
@@ -245,7 +246,9 @@ export async function render(el) {
     void groupsBy;
   }
 
-  // In the desktop app: where the data is kept, and "erase everything and start over".
+  // Demonstration mode (sample archive) and, inside the desktop app, where the data is kept.
+  const demoCard = document.createElement("div");
+  mountDemoCard(demoCard, ac.signal, { allowDisguised: false });
   const ownData = document.createElement("div");
   mountOwnData(ownData, ac.signal);
 
@@ -283,6 +286,9 @@ export async function render(el) {
               <span class="pill set-changed-pill num" data-toc-changed="${g.key}" ${nCh ? "" : "hidden"}>${nCh}</span>
             </button>`;
           })}
+          <button type="button" class="set-toc-item" data-jump-card="demo-card">
+            <span class="set-toc-label">${t("Demonstração")}</span>
+          </button>
         </nav>
 
         <div class="stack set-groups">
@@ -307,10 +313,12 @@ export async function render(el) {
             <p>${t("Nenhuma preferência encontrada com esse filtro.")}</p>
             <button class="btn sm" type="button" id="set-clear-filters">${t("Mostrar todas")}</button>
           </div>
+          <div id="set-demo-slot"></div>
           <div id="set-own-data-slot"></div>
         </div>
       </div>
     </div>`);
+    $("#set-demo-slot", el).replaceWith(demoCard);
     $("#set-own-data-slot", el).replaceWith(ownData);   // drawn once, kept across redraws
     syncCountsAndFilters();
   }
@@ -467,6 +475,12 @@ export async function render(el) {
         else openGroups.delete(g.dataset.group);
       }
       syncCountsAndFilters();
+      return;
+    }
+    const jumpCard = e.target.closest("[data-jump-card]");
+    if (jumpCard) {
+      const target = $(`#${CSS.escape(jumpCard.dataset.jumpCard)}`, el);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     const jump = e.target.closest("[data-jump]");

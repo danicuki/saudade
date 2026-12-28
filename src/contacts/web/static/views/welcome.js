@@ -5,6 +5,7 @@ import {
   setHashQuery, t, tHtml, tn, toast, waitJob,
 } from "../lib.js";
 import { langDecided } from "../i18n.js";
+import { openSampleDemo } from "./demo_card.js";
 import { jobMarkup } from "./sources.js";
 
 const SOURCE_ICON = {
@@ -328,7 +329,14 @@ export async function render(el, _params, ctx) {
     const files = [...(fileList || [])].filter(Boolean);
     if (!files.length) return;
     if (!d.main_base) {
-      toast(t("Esta é a base de demonstração: para trazer seus arquivos, abra o Saudade na sua base principal."), "bad");
+      if (ctx?.meta?.demo) {
+        const msg = ctx.meta.demo.kind === "disguised"
+          ? t("Estes são seus dados disfarçados: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.")
+          : t("Isto são dados de exemplo: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.");
+        toast(msg, "bad");
+      } else {
+        toast(t("Esta é a base de demonstração: para trazer seus arquivos, abra o Saudade na sua base principal."), "bad");
+      }
       return;
     }
     for (const file of files) uploadQueue.push({ file, hint });
@@ -493,10 +501,12 @@ export async function render(el, _params, ctx) {
         </div>
       </div>
 
-      <div class="row welcome-actions">
+      <div class="row welcome-actions" style="flex-wrap:wrap;gap:8px">
         <button class="btn primary" type="button" id="welcome-start">${t("Escolher meus dados")}${icon("arrowRight")}</button>
         <button class="btn ghost" type="button" id="welcome-later">${t("Agora não")}</button>
+        ${d.first_run && !ctx?.meta?.demo ? html`<button class="btn ghost" type="button" id="welcome-try-demo">${icon("sparkle")}${t("Ver primeiro com dados de exemplo")}</button>` : ""}
       </div>
+      <div id="welcome-demo-slot"></div>
       <p class="tag-note">${t("Se preferir conhecer as telas antes, clique em \"Agora não\". Você pode abrir este assistente quando quiser pelo Início ou pelo botão \"Adicionar dados\" na tela Fontes.")}</p>
     </section>`;
   }
@@ -517,7 +527,11 @@ export async function render(el, _params, ctx) {
 
         ${!d.main_base ? html`<div class="jobbar bad" role="status" style="margin-top:12px">
           ${icon("alert")}
-          <span class="jobbar-text">${t("Você está na base de demonstração. Para trazer seus próprios arquivos, inicie o Saudade na sua base principal.")}</span>
+          <span class="jobbar-text">${ctx?.meta?.demo
+            ? (ctx.meta.demo.kind === "disguised"
+              ? t("Estes são seus dados disfarçados: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.")
+              : t("Isto são dados de exemplo: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos."))
+            : t("Você está na base de demonstração. Para trazer seus próprios arquivos, inicie o Saudade na sua base principal.")}</span>
         </div>` : html`<label class="intake-drop intake-drop-any" for="intake-global-input" style="margin-top:12px">
           <input type="file" id="intake-global-input" multiple data-intake-input="" aria-label="${t("Escolher arquivos exportados no computador")}">
           ${icon("upload")}
@@ -1119,6 +1133,14 @@ export async function render(el, _params, ctx) {
 
     if (e.target.closest("#welcome-start")) {
       goToStep(2);
+      return;
+    }
+
+    const tryDemoBtn = e.target.closest("#welcome-try-demo");
+    if (tryDemoBtn && !tryDemoBtn.disabled) {
+      tryDemoBtn.disabled = true;
+      await openSampleDemo({ slot: $("#welcome-demo-slot", el), signal: ac.signal });
+      if (!ac.signal.aborted && el.isConnected) tryDemoBtn.disabled = false;
       return;
     }
 

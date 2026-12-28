@@ -201,6 +201,10 @@ def http_fetch(url: str, headers: dict, timeout: float, max_bytes: int) -> Respo
     not followed (see Client.get). Refuses anything that is not a public http(s) address,
     so a URL found in an email cannot reach this machine or the local network (Ollama
     listens on 127.0.0.1)."""
+    from . import demo_mode
+
+    if demo_mode.active():
+        raise PermissionError(demo_mode.outbound_error())
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not public_host(parts.hostname or "") \
             or not _resolves_public(parts.hostname):

@@ -92,6 +92,10 @@ def post_list_addresses(con, query, body, list_id):
     """Import email addresses from free text into a list: {"text", "mode"?: "add"|"replace"}
     -> {"read", "new", "already_there", "people_matched", "unmatched", "n_addresses", "n_matched",
     "n_unmatched", "n_aside", "n"}."""
+    from .. import demo_mode
+
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.import_error(), code="demo_mode")
     text = body.get("text")
     mode = body.get("mode", "add")
     if not isinstance(text, str):

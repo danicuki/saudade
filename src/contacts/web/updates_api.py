@@ -14,7 +14,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .. import db, i18n, settings
+from .. import db, demo_mode, i18n, settings
 from ..i18n import N_, t, tn
 from . import actions, data
 from .server import JOBS, _me_needs_identify, _public_job, route
@@ -542,12 +542,20 @@ def _main_base() -> bool:
     a demo or scratch base must never receive the real archive."""
     from .. import paths
 
+    if demo_mode.active():
+        return False
     return str(db.DB) != ":memory:" and Path(db.DB).resolve() == (paths.DATA / "contacts.db").resolve()
 
 
 def run_step(con, key: str, on_progress=None) -> None:
     """Execute one update step synchronously. Monkeypatched in tests for heavy/GPU steps."""
     from .. import circles, cli, closeness, extract, ingest, intake, orgs, ties
+
+    if demo_mode.active():
+        if key in ("extrair", "indexar", "importar"):
+            raise actions.BadRequest(demo_mode.import_error(), code="demo_mode")
+        if key in ("emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"):
+            raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
 
     if key == "extrair":
         if not _main_base():
@@ -617,7 +625,8 @@ def run_step(con, key: str, on_progress=None) -> None:
             cli.main(["people"])   # with the links just made, as `contacts atualizar` does
     elif key in ("emails", "emails_dns"):
         if data.optional("deliverability") is not None:
-            cli.main(["emails", "--dns"] if settings.get("online.dns") else ["emails"])
+            use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
+            cli.main(["emails", "--dns"] if use_dns else ["emails"])
     elif key == "circulos":
         closeness.build(con)   # the circles stand on closeness, whose rule is in the same preferences
         circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
@@ -642,7 +651,8 @@ def run_step(con, key: str, on_progress=None) -> None:
             cli.main(["matches"])
             cli.main(["people"])
         if data.optional("deliverability") is not None:
-            cli.main(["emails", "--dns"] if settings.get("online.dns") else ["emails"])
+            use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
+            cli.main(["emails", "--dns"] if use_dns else ["emails"])
         if data.optional("circles") is not None:
             circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
         if data.optional("roles_estimate") is not None:
@@ -783,8 +793,16 @@ def post_sources_run(con, query, body):
     if requested == ["tudo_rapido"]:
         if body.get("confirm") is not True:
             raise actions.BadRequest(t("confirme antes de atualizar tudo"))
-        return start_steps(list(FAST_CHAIN), t("atualizar tudo (passos rápidos)"),
-                           allow_import_warn=True, meta={"kind": "sources", "steps": list(FAST_CHAIN)})
+        steps_fast = [s for s in FAST_CHAIN if s != "importar"] if demo_mode.active() else list(FAST_CHAIN)
+        return start_steps(steps_fast, t("atualizar tudo (passos rápidos)"),
+                           allow_import_warn=True, meta={"kind": "sources", "steps": steps_fast})
+
+    if demo_mode.active():
+        for s in requested:
+            if s in ("extrair", "indexar", "importar"):
+                raise actions.BadRequest(demo_mode.import_error(), code="demo_mode")
+            if s in ("emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"):
+                raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
 
     bad = [s for s in requested if s not in SOURCES_STEPS]
     if bad:

@@ -17,7 +17,7 @@ import secrets
 import time
 from datetime import date
 
-from .. import db, identity, intake, ollama, settings
+from .. import db, demo_mode, identity, intake, ollama, settings
 from ..i18n import t, tn
 from . import actions, updates_api
 from .server import JOBS, Handler, _public_job, route
@@ -27,6 +27,8 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{24}$")
 
 
 def _require_main_base() -> None:
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.import_error(), code="demo_mode")
     if not updates_api._main_base():
         raise actions.BadRequest(
             t("esta base é de demonstração: para trazer seus arquivos, abra o Saudade na sua base principal"),
@@ -49,6 +51,8 @@ def get_intake_ai(con, query, body):
 
 @route("POST", "/api/intake/ai-host")
 def post_intake_ai_host(con, query, body):
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.network_settings_error(), code="demo_mode")
     raw_host = body.get("host")
     if not isinstance(raw_host, str):
         raise actions.BadRequest(t("informe o endereço do Ollama"), code="invalid_host")
@@ -61,6 +65,8 @@ def post_intake_ai_host(con, query, body):
 
 @route("POST", "/api/intake/ai-pull")
 def post_intake_ai_pull(con, query, body):
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
     try:
         model = intake.validate_pull_model(body.get("model"))
     except intake.IntakeError as exc:

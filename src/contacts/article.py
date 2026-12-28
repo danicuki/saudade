@@ -223,6 +223,10 @@ def extract(page: str, url: str = "") -> dict:
 
 def read(con, url: str, fetch=None) -> dict:
     """Fetch the owner's piece at `url` (logged before DNS and on every redirect) and extract it."""
+    from . import demo_mode
+
+    if demo_mode.active():
+        raise RuntimeError(demo_mode.outbound_error())
     url = (url or "").strip()
     _check_url(url)
     enrich.ensure_schema(con)

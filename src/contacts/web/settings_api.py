@@ -10,7 +10,7 @@ runs only those steps in a single background job.
 
 from __future__ import annotations
 
-from .. import paths, settings
+from .. import demo_mode, paths, settings
 from ..i18n import N_, t, tn
 from . import actions, updates_api
 from .server import JOBS, _public_job, route
@@ -68,11 +68,21 @@ def get_settings(con, query, body):
     return _payload(con)
 
 
+_DEMO_BLOCKED_SETTINGS = frozenset({
+    "online.dns", "online.gravatar", "online.github", "online.website",
+    "ollama_host", "web_hosts",
+})
+
+
 @route("POST", "/api/preferences")
 def post_settings(con, query, body):
     values = body.get("values")
     if not isinstance(values, dict) or not values:
         raise actions.BadRequest(t("nada para salvar"))
+    if demo_mode.active():
+        for k, v in values.items():
+            if k in _DEMO_BLOCKED_SETTINGS and v not in (False, "", [], None):
+                raise actions.BadRequest(demo_mode.network_settings_error(), code="demo_mode")
     try:
         result = settings.save(values)
     except ValueError as exc:
@@ -90,6 +100,10 @@ def post_apply_settings(con, query, body):
     bad = [s for s in steps if s not in updates_api.PREFS_STEPS]
     if bad:
         raise actions.BadRequest(t("etapa desconhecida: {step}", step=bad[0]))
+    if demo_mode.active():
+        for s in steps:
+            if s in ("emails_dns", "enrich_gravatar", "enrich_github", "enrich_website"):
+                raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
     ordered = list(dict.fromkeys(steps))
     label = (t(updates_api.STEP_INFO[steps[0]][0]) if len(steps) == 1
              else tn(len(ordered), "aplicar mudanças ({n} etapa)", "aplicar mudanças ({n} etapas)"))

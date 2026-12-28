@@ -3,15 +3,15 @@
 The page is the one place where names and content appear, for the owner only:
 it runs on 127.0.0.1, loads nothing from outside and sends nothing anywhere,
 and answers only whoever opened the address with the key the terminal shows
-at start (a new key every start; other accounts on this machine reach
-127.0.0.1 too). `--demo` points it at data/demo.db, the invented database made
-by tests/demo.py, with preferences of its own (data/demo.config.json), so trying the
-Preferences screen there never changes the real ones.
+at start (one key per base; other accounts on this machine reach 127.0.0.1 too).
+`--demo` serves `<root>/demo/`, building the showcase sample database automatically
+when none is built yet, with its own preferences and its own access key.
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 
 def register(sub) -> list[str]:
@@ -26,23 +26,28 @@ def use_database(path) -> None:
     from .. import db, paths
 
     os.environ["CONTACTS_DB"] = str(path)
-    paths.DB = db.DB = path
+    paths.DB = db.DB = Path(path)
+
+
+def enter_demo(real_root: Path | None = None) -> Path:
+    """Ensure `<real_root>/demo/` has a built demonstration base and activate it."""
+    from .. import demo_mode, i18n, paths
+    from ..i18n import t
+
+    base = Path(real_root).resolve() if real_root is not None else Path(paths.REAL_ROOT).resolve()
+    demo_dir = demo_mode.demo_folder(base)
+    if not (demo_dir / "data" / "contacts.db").is_file():
+        lang = "en" if i18n.current() == "en" else "pt"
+        print(t("Montando dados de exemplo em {path}…", path=demo_dir), flush=True)
+        demo_mode.build_sample(base, lang=lang)
+    return paths.activate_root(demo_dir, demo=True, real_root=base)
 
 
 def run(args) -> None:
     if args.cmd != "web":
         return
     if args.demo:
-        from ..i18n import t
-        from ..paths import DEMO_DB
-
-        if not DEMO_DB.is_file():
-            raise SystemExit(t("Base de demonstração não encontrada: rode `uv run python tests/demo.py` antes."))
-        use_database(DEMO_DB)
-        if not os.environ.get("CONTACTS_CONFIG"):
-            from .. import paths
-
-            paths.CONFIG = paths.config_for(DEMO_DB)
+        enter_demo()
     from .server import serve
 
     serve(args.port)

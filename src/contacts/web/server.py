@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .. import db, i18n, settings
+from .. import db, demo_mode, i18n, settings
 from ..i18n import t
 from . import actions, data
 
@@ -140,6 +140,29 @@ class Jobs:
 
 
 JOBS = Jobs()
+_ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
+
+
+def current_server() -> Server | None:
+    return _ACTIVE_SERVER.get()
+
+
+def current_port() -> int | None:
+    srv = _ACTIVE_SERVER.get()
+    return int(srv.server_address[1]) if srv is not None else None
+
+
+def request_switch(target: str) -> bool:
+    """Ask a `serve()`-managed HTTP server to shut down and `execv` into `target` ('demo'|'real')."""
+    srv = _ACTIVE_SERVER.get()
+    if srv is None or os.name == "nt":
+        return False
+    if not getattr(srv, "_can_exec_switch", False):
+        return False
+    srv.switch_to = target
+    if getattr(srv, "_shutdown_on_switch", True):
+        threading.Timer(0.15, srv.shutdown).start()
+    return True
 
 @dataclass(frozen=True)
 class RawResponse:
@@ -217,7 +240,8 @@ def get_meta(con, query, body):
             "channels": list(data.CHANNELS), "topics": topics, "modules": modules,
             "circles": {"close": close_band, "present": present_band, "past_peak": past_peak},
             "layers": [{"key": k, "label": label, "hint": hint} for k, label, hint in data.kinds.LAYERS],
-            "demo": str(db.DB).endswith("demo.db"), "lang": i18n.current(), "langs": _langs(),
+            "demo": demo_mode.meta_state(in_desktop=desktop_api.SHELL is not None),
+            "lang": i18n.current(), "langs": _langs(),
             "desktop": desktop_api.state(),
             "person_langs": data.person_langs(con), "setup": {"first_run": intake.first_run(con)}}
 
@@ -905,12 +929,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _allowed_hosts(self) -> set[str]:
         """127.0.0.1 and localhost on this port, plus the names the owner listed (`web_hosts`):
-        his own machine seen from his other devices, through a private network's proxy."""
+        his own machine seen from his other devices, through a private network's proxy.
+        In demo mode, only loopback on this machine is ever allowed."""
         port = self.server.server_address[1]
-        try:
-            extra = {h.strip().lower() for h in settings.get("web_hosts") or () if isinstance(h, str) and h.strip()}
-        except Exception:  # unreadable preferences: this machine only
-            extra = set()
+        if getattr(self.server, "demo_mode", False) or demo_mode.active():
+            extra: set[str] = set()
+        else:
+            try:
+                extra = {h.strip().lower() for h in settings.get("web_hosts") or () if isinstance(h, str) and h.strip()}
+            except Exception:  # unreadable preferences: this machine only
+                extra = set()
         return {f"127.0.0.1:{port}", f"localhost:{port}", *extra}
 
     def _allowed_origins(self) -> set[str]:
@@ -963,7 +991,10 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _cookie_name(self) -> str:
-        return f"contatos_{self.server.server_address[1]}"
+        port = self.server.server_address[1]
+        if getattr(self.server, "demo_mode", False) or demo_mode.active():
+            return f"contatos_demo_{port}"
+        return f"contatos_{port}"
 
     def _key_ok(self, given: str | None) -> bool:
         key = getattr(self.server, "key", None)
@@ -1109,6 +1140,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._error(HTTPStatus.NOT_FOUND, "unknown_route", t("rota desconhecida"))
         con = db.connect(web=True)
+        tok = _ACTIVE_SERVER.set(self.server)
         try:
             if method == "POST":
                 con.isolation_level = "IMMEDIATE"
@@ -1150,6 +1182,7 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", type(exc).__name__)
         finally:
+            _ACTIVE_SERVER.reset(tok)
             con.close()
 
     @staticmethod
@@ -1195,6 +1228,10 @@ class Server(ThreadingHTTPServer):
     # port is asked for exclusively instead.
     allow_reuse_address = not WINDOWS
     key: str = ""
+    demo_mode: bool = False
+    switch_to: str | None = None
+    _can_exec_switch: bool = False
+    _shutdown_on_switch: bool = True
 
     def server_bind(self) -> None:
         if WINDOWS:
@@ -1215,8 +1252,10 @@ def make_server(port: int = 8765) -> Server:
     """Bound to 127.0.0.1 only; port 0 picks a free one (tests). A new key every start."""
     from .. import intake
 
-    intake.cleanup_staging()
+    if not demo_mode.active():
+        intake.cleanup_staging()
     server = Server((HOST, port), Handler)
+    server.demo_mode = demo_mode.active()
     server.key = secrets.token_urlsafe(32)
     return server
 
@@ -1256,12 +1295,32 @@ def key_file(db_path) -> Path:
     return db_path.with_name(db_path.name + ".web.key")
 
 
+def _exec_switched_server(target: str, port: int) -> None:
+    """Replace this terminal server process with the same `contacts web` command on `target`."""
+    import sys
+
+    from .. import paths
+
+    real_root = Path(paths.REAL_ROOT).resolve()
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("CONTACTS_DEMO", "CONTACTS_REAL_ROOT", "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB")
+    }
+    env["CONTACTS_ROOT"] = str(real_root)
+    cmd = [sys.executable, "-m", "contacts.cli", "web", "--port", str(port)]
+    if target == "demo":
+        cmd.append("--demo")
+    os.execve(sys.executable, cmd, env)
+
+
 def serve(port: int = 8765) -> None:
     try:
         server = make_server(port)
     except OSError:
         raise SystemExit(t("A porta {port} já está em uso. Use --port com outro número.", port=port))
+    server._can_exec_switch = not WINDOWS
     server.key = stored_key(key_file(db.DB))
+    actual_port = server.server_address[1]
     print(t("Saudade em {address}", address=server.address()) + "\n  "
           + t("(só nesta máquina; abra este endereço, com a chave, no navegador; Ctrl+C para sair)"), flush=True)
     try:
@@ -1270,9 +1329,12 @@ def serve(port: int = 8765) -> None:
         print("\n" + t("Até logo."))
     finally:
         server.server_close()
+    if server.switch_to in ("demo", "real") and not WINDOWS:
+        _exec_switched_server(server.switch_to, actual_port)
 
 
 from . import campaigns_api  # noqa: E402,F401  (registers the campaign routes)
+from . import demo_api  # noqa: E402,F401  (registers the demonstration mode routes)
 from . import desktop_api  # noqa: E402,F401  (registers what the pages ask of the desktop app)
 from . import memoria_api  # noqa: E402,F401  (registers the Ask routes)
 from . import lists_api  # noqa: E402,F401  (registers the Lists routes)

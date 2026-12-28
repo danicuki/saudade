@@ -12,7 +12,7 @@ import re
 import time
 import urllib.parse
 
-from .. import i18n
+from .. import demo_mode, i18n
 from . import actions, data
 from .server import JOBS, route
 
@@ -84,6 +84,8 @@ def _start_suggest(cid: int) -> dict:
 @route("POST", "/api/campaigns/read-link")
 def post_read_link(con, query, body):
     """The owner's piece read from its link (title, text, language), to fill the form."""
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
     from .. import article
     try:
         return article.read(con, body.get("url") or "")
@@ -280,6 +282,8 @@ def post_campaign_person(con, query, body, cid, uid):
         if "status" in body:
             if body["status"] not in campaigns.STATUSES:
                 raise actions.BadRequest(i18n.t("estado inválido"), code="invalid_status")
+            if demo_mode.active() and body["status"] in ("enviado", "respondeu", "aceitou"):
+                raise actions.BadRequest(demo_mode.campaign_send_error(), code="demo_mode")
             campaigns.set_status(con, cid, uid, body["status"], note)
         if address is not None:
             campaigns.set_subscribe_email(con, cid, uid, address)
@@ -328,6 +332,8 @@ def post_campaign_group(con, query, body, cid):
         if "status" in body:
             if body["status"] not in module.STATUSES:
                 raise actions.BadRequest(i18n.t("estado inválido"), code="invalid_status")
+            if demo_mode.active() and body["status"] == "enviado":
+                raise actions.BadRequest(demo_mode.campaign_send_error(), code="demo_mode")
             out = module.set_status(con, cid, key, body["status"], (note or "").strip() or None)
     except ValueError as exc:   # someone in the group may no longer be reached: only skipping
         raise actions.BadRequest(str(exc), code="invalid_change")
@@ -339,6 +345,8 @@ def _export(con, cid: int | None) -> dict:
     """The Substack import file: only the e-mails of people who agreed to receive the
     newsletter (consent), nothing else; who accepted but has no address to export is listed
     by name for the owner's page. Built here, downloaded by the page; nothing leaves the machine."""
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.campaign_send_error(), code="demo_mode")
     import csv
     import io
 

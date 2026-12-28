@@ -36,11 +36,11 @@ ERASE_CODE = "erase-everything"
 
 
 def own_folder() -> bool:
-    """The data lives in the app's own folder (not in a developer's checkout): only then may a
-    page show where it is and offer to erase it."""
-    from .. import desktop
+    """The data lives in the app's own folder (not in a developer's checkout, and not in
+    demonstration mode): only then may a page show where it is and offer to erase it."""
+    from .. import demo_mode, desktop
 
-    return SHELL is not None and desktop.OWN_HOME
+    return SHELL is not None and desktop.OWN_HOME and not demo_mode.active()
 
 
 def state() -> dict | None:
@@ -111,7 +111,11 @@ def post_quit(con, query, body):
 def post_open(con, query, body):
     """Open a link outside the app's window: the browser for a site, the mail program for an
     address, the messenger for its own links."""
+    from .. import demo_mode
+
     _shell()
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.campaign_send_error(), code="demo_mode")
     url = body.get("url")
     if not isinstance(url, str) or not url or len(url) > MAX_URL or re.search(r"[\x00-\x20\x7f]", url):
         raise actions.BadRequest(t("endereço inválido"), code="invalid_param")

@@ -539,6 +539,10 @@ def check_domains(con, domains, resolver=resolve, now: int | None = None, config
     how many were asked. The lookups leave the machine, so this refuses unless DNS is
     on in config, and writes each batch to outbound_log (how many domains, never
     which) before it goes."""
+    from . import demo_mode
+
+    if demo_mode.active():
+        raise PermissionError(demo_mode.outbound_error())
     if not dns_on(config):
         raise PermissionError("consulta de DNS desligada")
     now = now or int(time.time())
