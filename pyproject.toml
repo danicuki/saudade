@@ -1,6 +1,6 @@
 [project]
 name = "saudade"
-version = "0.1.2"
+version = "0.1.3"
 description = "A private, local-first personal relationship manager: a map of the people in your life, built from your email and chat archives"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

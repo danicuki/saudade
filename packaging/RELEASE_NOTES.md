@@ -1,5 +1,11 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.3**
+
+- **Look first, with example data.** The welcome screen and Preferences have a button that opens Saudade on an invented archive: people, conversations, circles and stories, in a folder of its own. A mark on every screen says so, nothing of yours is read or changed, and one click brings you back.
+- **Instagram.** Bring the file Instagram lets you download (JSON or HTML): conversations, followers and following, close friends, blocked accounts. A download that only has photos and videos is told apart, with a plain message about what to ask Instagram for.
+- **Two fixes from testing:** a comment is saved once (a late click could save it twice), and the list of people merged automatically no longer shows the answer of an earlier click.
+
 **New in 0.1.2**
 
 - **Your own Ollama on another machine.** If your computer points Ollama at another machine of yours on a private network (home network, Tailscale), the local AI card shows it and asks before using it; you can also type the address. Public internet addresses and `:cloud` models are always refused, and each step is logged before any content leaves this computer.
