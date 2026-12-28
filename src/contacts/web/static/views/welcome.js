@@ -671,7 +671,12 @@ export async function render(el, _params, ctx) {
     return html`<section class="card" id="intake-ai-card">
       <div class="card-head">
         <h2>${t("Inteligência local (opcional)")}</h2>
-        ${pill}
+        <div class="row">
+          ${pill}
+          ${aiInfo.ollama_running ? html`<button class="btn sm ghost" type="button" id="intake-ai-recheck" ${aiLoading ? "disabled" : ""}>
+            ${icon("refresh")}${t("Verificar de novo")}
+          </button>` : ""}
+        </div>
       </div>
 
       ${!aiInfo.ollama_running ? html`<div class="intake-ai-offline" role="status">

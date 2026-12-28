@@ -2521,3 +2521,201 @@ def test_intake_chunked_upload_over_1mb_security_and_end_to_end_build(tmp_path, 
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_intake_whatsapp_routes_multiple_owner_emails_and_ai_states(tmp_path, monkeypatch):
+    import http.client
+    import io
+    import urllib.error
+    from urllib.parse import urlsplit
+
+    from contacts import (
+        db,
+        ingest,
+        intake,
+        paths,
+        pipeline,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from contacts.web import desktop_api
+    from test_ingest import InlinePool
+    from test_intake import (
+        make_gmail_zip,
+        make_vcard,
+        make_whatsapp_chats,
+        make_whatsapp_contacts,
+        make_whatsapp_export_zip,
+    )
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv, url = start_server()
+    try:
+        u = urlsplit(url)
+        port = u.port
+        cookie = f"contatos_{port}={KEYS[url]}"
+
+        def upload_bytes(name: str, raw: bytes) -> dict:
+            conn = http.client.HTTPConnection(u.hostname, port, timeout=15)
+            try:
+                from urllib.parse import urlencode
+
+                conn.request(
+                    "PUT",
+                    f"/api/intake/upload?{urlencode({'name': name})}",
+                    body=raw,
+                    headers={
+                        "Host": f"127.0.0.1:{port}",
+                        "Origin": url,
+                        "Cookie": cookie,
+                        "Content-Length": str(len(raw)),
+                    },
+                )
+                resp = conn.getresponse()
+                return json.loads(resp.read())
+            finally:
+                conn.close()
+
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+
+        # 1. Upload an untitled WhatsApp chat export -> problem whatsapp_who_is_me, resolved via /api/intake/whatsapp-me
+        exp_path = make_whatsapp_export_zip(
+            incoming / "chat_ambig.zip",
+            "[12/04/2024, 10:00:00] Dono Exemplo: Oi Ana!\n[12/04/2024, 10:01:00] Ana Exemplo: Oi!\n",
+        )
+        up_wa = upload_bytes("_chat.zip", exp_path.read_bytes())
+        assert up_wa["ok"] is True and up_wa["kind"] == "whatsapp" and up_wa["detail"]["role"] == "export"
+        st_acc, _, acc_wa = call(url, "/api/intake/accept", {"id": up_wa["id"], "kind": "whatsapp"})
+        assert st_acc == 200
+        wa_card = next(s for s in acc_wa["state"]["sources"] if s["key"] == "whatsapp")
+        assert wa_card["problem"] == "whatsapp_who_is_me"
+        assert set(wa_card["whatsapp_candidates"]) == {"Dono Exemplo", "Ana Exemplo"}
+
+        st_wme, _, resp_wme = call(url, "/api/intake/whatsapp-me", {"name": "Dono Exemplo"})
+        assert st_wme == 200
+        wa_card2 = next(s for s in resp_wme["state"]["sources"] if s["key"] == "whatsapp")
+        assert wa_card2["status"] == "received" and wa_card2["problem"] is None
+
+        # Discard source via /api/intake/discard {"kind": "whatsapp"} deletes exports too
+        st_disc, _, resp_disc = call(url, "/api/intake/discard", {"kind": "whatsapp"})
+        assert st_disc == 200
+        assert next(s for s in resp_disc["state"]["sources"] if s["key"] == "whatsapp")["status"] == "none"
+
+        # Re-upload named WhatsApp export + vCard + Gmail Takeout
+        named_exp = make_whatsapp_export_zip(
+            incoming / "WhatsApp Chat - Ana Exemplo.zip",
+            "[12/04/2024, 10:00:00] Dono Exemplo: Oi Ana!\n[12/04/2024, 10:01:00] Ana Exemplo: Tudo ótimo!\n",
+        )
+        up_wa2 = upload_bytes("WhatsApp Chat - Ana Exemplo.zip", named_exp.read_bytes())
+        assert call(url, "/api/intake/accept", {"id": up_wa2["id"], "kind": "whatsapp"})[0] == 200
+
+        vcf = make_vcard(incoming / "contacts.vcf", name="Ana Exemplo", email="ana@amigo.example")
+        up_vcf = upload_bytes("contacts.vcf", vcf.read_bytes())
+        assert call(url, "/api/intake/accept", {"id": up_vcf["id"], "kind": "contacts"})[0] == 200
+
+        gm = make_gmail_zip(incoming / "takeout.zip", n_messages=2)
+        up_gm = upload_bytes("takeout.zip", gm.read_bytes())
+        assert call(url, "/api/intake/accept", {"id": up_gm["id"], "kind": "gmail"})[0] == 200
+
+        # 2. Multiple owner emails in POST /api/intake/build: invalid ones refused with structured list
+        st_bad, _, err_bad = call(
+            url,
+            "/api/intake/build",
+            {"emails": ["dono@mail.example", "nao-e-email", "outro_ruim@"]},
+        )
+        assert st_bad == 400 and err_bad["code"] == "invalid_email"
+        assert err_bad["invalid"] == ["nao-e-email", "outro_ruim@"]
+        assert settings.get("me") == []
+
+        # Valid list of multiple owner addresses saves all of them and builds end-to-end
+        st_ok, _, started = call(
+            url,
+            "/api/intake/build",
+            {"emails": ["dono@mail.example", "dono.antigo@outro.example"]},
+        )
+        assert st_ok == 200 and started["job"]
+        finished = wait(url, started["job"])
+        assert finished["status"] == "done", finished
+        assert settings.get("me") == ["dono@mail.example", "dono.antigo@outro.example"]
+
+        # Adding another owner address via POST /api/intake/me {"action": "add"}
+        st_add, _, resp_add = call(url, "/api/intake/me", {"email": "terceiro@dominio.example", "action": "add"})
+        assert st_add == 200
+        assert "terceiro@dominio.example" in resp_add["state"]["owner_emails"]
+
+        # 3. POST /api/intake/whatsapp-local: refused outside Mac app, runs background job inside Mac app
+        monkeypatch.setattr(desktop_api, "SHELL", None)
+        st_na, _, err_na = call(url, "/api/intake/whatsapp-local", {})
+        assert st_na == 400 and err_na["code"] == "not_available"
+
+        fake_mac_dir = tmp_path / "mac_wa"
+        fake_mac_dir.mkdir()
+        make_whatsapp_chats(fake_mac_dir / "ChatStorage.sqlite")
+        make_whatsapp_contacts(fake_mac_dir / "ContactsV2.sqlite")
+        monkeypatch.setattr(desktop_api, "SHELL", object())
+        monkeypatch.setattr(intake.sys, "platform", "darwin")
+        monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: fake_mac_dir)
+
+        st_loc, _, loc_job = call(url, "/api/intake/whatsapp-local", {})
+        assert st_loc == 200 and loc_job["job"]
+        loc_done = wait(url, loc_job["job"])
+        assert loc_done["status"] == "done" and loc_done["result"]["threads"] == 1
+
+        # 4. Three states of GET /api/intake/ai: offline (with error class), missing models, and all ready
+        monkeypatch.setattr(
+            intake,
+            "_fetch_ollama_tags",
+            lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("timed out")),
+        )
+        ai_1 = get(url, "/api/intake/ai")
+        assert ai_1["ollama_running"] is False and ai_1["error"] == "TimeoutError"
+
+        monkeypatch.setattr(
+            intake,
+            "_fetch_ollama_tags",
+            lambda *_a, **_kw: [{"name": "modelo-qualquer:7b", "size": 4_000_000_000}],
+        )
+        ai_2 = get(url, "/api/intake/ai")
+        assert ai_2["ollama_running"] is True and ai_2["ready"] is False
+        assert ai_2["installed"] == [{"name": "modelo-qualquer:7b", "size": 4_000_000_000, "used": False}]
+
+        all_req = [{"name": m, "size": 3_000_000_000} for m in pipeline.gpu_models()]
+        monkeypatch.setattr(intake, "_fetch_ollama_tags", lambda *_a, **_kw: all_req)
+        ai_3 = get(url, "/api/intake/ai")
+        assert ai_3["ollama_running"] is True and ai_3["ready"] is True and ai_3["missing_models"] == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()
