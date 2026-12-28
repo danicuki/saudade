@@ -593,3 +593,16 @@ def test_showcase_conversations_are_varied_whole_and_the_same_on_every_run():
         assert not any("{" in line or "}" in line for line in lines)
         assert demo_showcase._talks(lang) == demo_showcase._talks(lang)
     assert demo_showcase.TALK["pt"]["slots"].keys() == demo_showcase.TALK["en"]["slots"].keys()
+
+
+def test_after_a_switch_of_folder_the_instagram_importer_follows_the_active_one(tmp_path, monkeypatch, isolated_paths):
+    """The importer keeps a copy of the sources folder and a default to tell a test's own
+    folder apart: a switch moves both, or the importer would stay on the folder of the
+    switch whatever `paths.SOURCES` says later."""
+    from contacts import sources_instagram as ig
+
+    paths.activate_root(tmp_path / "another", demo=False)
+    assert ig._sources_dir() == paths.SOURCES == (tmp_path / "another").resolve() / "sources"
+    monkeypatch.setattr(paths, "SOURCES", tmp_path / "elsewhere")
+    assert ig._sources_dir() == tmp_path / "elsewhere"
+
