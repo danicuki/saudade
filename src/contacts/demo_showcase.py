@@ -30,8 +30,8 @@ FIRST_POOL = {
     "pt": [
         "Adriana", "Aline", "Amanda", "Ana", "André", "Antônio", "Beatriz", "Bernardo", "Bianca", "Bruna",
         "Bruno", "Caio", "Camila", "Carla", "Carlos", "Carolina", "Cecília", "Clara", "Cláudia", "Cristiano",
-        "Daniel", "Daniela", "Davi", "Débora", "Diego", "Diogo", "Eduardo", "Elisa", "Emanuel", "Fábio",
-        "Felipe", "Fernanda", "Flávia", "Flávio", "Gabriel", "Gabriela", "Guilherme", "Gustavo", "Helena", "Henrique",
+        "Dante", "Daniela", "Davi", "Débora", "Diego", "Diogo", "Eduardo", "Elisa", "Emanuel", "Fábio",
+        "Fabiano", "Fernanda", "Fabíola", "Francisco", "Gabriel", "Gabriela", "Guilherme", "Gustavo", "Heloísa", "Henrique",
         "Hugo", "Igor", "Isabela", "Ítalo", "Joana", "João", "Jorge", "Júlia", "Juliana", "Larissa",
         "Laura", "Leandro", "Leonardo", "Letícia", "Lívia", "Lorena", "Lucas", "Luciana", "Luís", "Luísa",
         "Manuela", "Marcelo", "Márcia", "Marcos", "Mariana", "Marina", "Mateus", "Matias", "Mauro", "Melissa",
@@ -43,10 +43,10 @@ FIRST_POOL = {
     "en": [
         "Abigail", "Adam", "Adrian", "Alice", "Alison", "Amanda", "Amber", "Amelia", "Amy", "Andrew",
         "Anna", "Anthony", "Arthur", "Audrey", "Beatrice", "Benjamin", "Bethany", "Brian", "Caleb", "Caroline",
-        "Catherine", "Charles", "Charlotte", "Chloe", "Christopher", "Claire", "Clara", "Colin", "Daniel", "David",
+        "Catherine", "Charles", "Charlotte", "Chloe", "Christopher", "Claire", "Clara", "Colin", "Desmond", "David",
         "Deborah", "diana".capitalize(), "Dominic", "Douglas", "Edward", "Eleanor", "eliot".capitalize(), "Elizabeth", "Ella", "Emily",
         "Emma", "Ethan", "Evelyn", "Fiona", "Florence", "Frances", "Gabriel", "Gareth", "George", "Georgia",
-        "Grace", "Graham", "Gregory", "Hannah", "Harriet", "Harry", "Hazel", "Helen", "Henry", "Hugh",
+        "Georgina", "Graham", "Gregory", "Hannah", "Harriet", "Harold", "Heather", "Hilary", "Humphrey", "Hugh",
         "Ian", "Imogen", "Isaac", "Isabel", "Jack", "Jacob", "James", "jasmine".capitalize(), "Jason", "Jessica",
         "Joanna", "Jonathan", "Joseph", "Joshua", "Julia", "Julian", "Katherine", "Kenneth", "Laura", "Lauren",
         "Leo", "Liam", "Lily", "Lucy", "Luke", "Lydia", "Madeleine", "malcolm".capitalize(), "Marcus", "Margaret",
@@ -86,8 +86,8 @@ LAST_POOL = {
         "Ford", "Foster", "Fowler", "Fox", "Francis", "Fraser", "Freeman", "Fuller", "Gardner", "Gibson",
         "Gilbert", "Gill", "Glover", "Gordon", "Graham", "Grant", "Gray", "Green", "griffiths".capitalize(), "Hall",
         "Hamilton", "Hammond", "Harding", "Harper", "Harris", "Harrison", "Hart", "Harvey", "Hawkins", "Hayes",
-        "Henderson", "Higgins", "Hill", "Hodgson", "Holland", "Holmes", "Hopkins", "Horton", "Howard", "Hudson",
-        "Hughes", "Hunt", "Hunter", "Jackson", "James", "Jenkins", "Johnson", "Johnston", "Jones", "Jordan",
+        "Henderson", "Higgins", "Hill", "Hodgson", "Holland", "Holloway", "Hopkins", "Hornsby", "Hawthorne", "Hutchins",
+        "Hughes", "Hunt", "Hunter", "Jackson", "Jenkins", "Johnson", "Johnston", "Jones", "Jordan",
         "Kelly", "Kennedy", "Kerr", "King", "Knight", "Lambert", " Lane".strip(), "Lawrence", "Lawson", "Lewis",
     ],
 }
@@ -118,7 +118,7 @@ COMPANIES = {
         ("Universidade Exemplo", "secretaria", "universidade-exemplo.example", "lab", 0),
         ("Consultoria Vértice", "contato", "vertice-consultoria.example", "extra_prestador", 4),
         ("Clínica Modelo", "agendamento", "clinica-modelo.example", "extra_prestador", 3),
-        ("Estúdio Atlântico", "projetos", "estudio-atlantico.example", "extra_negocios", 3),
+        ("Estúdio do Farol", "projetos", "estudio-farol.example", "extra_negocios", 3),
         ("Contabilidade Alvorada", "fiscal", "alvorada-contabil.example", "extra_prestador", 2),
         ("Advocacia Monteiro & Associados", "escritorio", "monteiro-adv.example", "extra_prestador", 2),
         ("Imobiliária Jardim", "locacao", "imobiliaria-jardim.example", "extra_prestador", 2),
@@ -228,7 +228,7 @@ DIALOGUES = {
         [
             "Did you get a chance to look over yesterday's meeting notes?",
             "Yes, I left three comments on the release timeline section.",
-            "Just read them — moving the milestone by a week makes total sense.",
+            "Just read them — moving the date by a week makes total sense.",
             "Great, I'll send the updated schedule to everyone this afternoon.",
         ],
         [
@@ -280,7 +280,7 @@ DIALOGUES = {
             "No problem at all!",
         ],
         [
-            "Came across old photos from our coastal trip today and smiled.",
+            "Came across old photos from our trip to the coast today and smiled.",
             "That little inn by the harbour! Hard to believe that was six years ago.",
             "We really ought to plan another long weekend there this autumn.",
             "Count me in — let's look at October dates.",
@@ -353,7 +353,7 @@ EMAIL_THREADS = {
     ],
     "en": [
         ("Updated delivery schedule for next quarter", [
-            "Attached is the revised milestone plan for next quarter so we can align before Friday's review.",
+            "Attached is the revised plan for next quarter so we can align before Friday's review.",
             "Went through it carefully — splitting the first two phases makes the rollout much safer. I only suggested one tweak to the testing week.",
             "Folded your suggestion into the final table. Thanks for the sharp eye!",
         ]),
@@ -591,7 +591,7 @@ def generate_showcase(out: Path, n_people: int = SHOWCASE_PEOPLE, seed: int = 7,
          ["amigo", "colega", "academico", "conhecido"], None),
         ("dados", "Oficina de Dados Abertos", "Open Data Workshop", "telegram", 2019, 2026, sz(19, 12, 30),
          ["academico", "colega", "amigo"], None),
-        ("atlantico", "Seminário Atlântico", "Atlantic Fellows", "whatsapp", 2015, 2023, sz(8, 6, 14),
+        ("farol", "Seminário do Farol", "Lighthouse Fellows", "whatsapp", 2015, 2023, sz(8, 6, 14),
          ["academico", "colega"], None),
     ]
 
