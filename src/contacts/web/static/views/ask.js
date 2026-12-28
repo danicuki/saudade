@@ -30,10 +30,15 @@ const STEPS = [
   N_("conferindo as citações…"),
 ];
 
-function statusNote(s) {
+// The state of the search index, and the buttons that build it here: no terminal. `work` is the
+// progress line of a build that is running; `confirmVectors` asks before the local model is used.
+function statusNote(s, { work = null, confirmVectors = false } = {}) {
   if (!s) return "";
+  if (work) return html`<p class="tag-note" role="status">${icon("refresh")} ${work}</p>`;
   if (!s.indexed) {
-    return html`<p class="flag-note">${icon("alert")}<span>${tHtml("O índice de busca ainda não foi montado. Rode <code>contacts memoria indexar</code> no terminal; até lá, só as perguntas de contagem e datas funcionam.")}</span></p>`;
+    return html`<p class="flag-note">${icon("alert")}<span>${t("O índice de busca ainda não foi montado: até lá, só as perguntas de contagem e datas funcionam.")}</span></p>
+      <p style="margin-top:8px"><button class="btn sm" type="button" data-index>${icon("refresh")}${t("Montar o índice de busca")}</button></p>
+      <p class="tag-note" style="margin-top:6px">${t("O índice é montado neste computador, lendo as suas mensagens, e pode levar alguns minutos num arquivo grande. Não usa o modelo local.")}</p>`;
   }
   const vectors = Object.values(s.vectors || {}).reduce((a, n) => a + n, 0);
   const indexed = s.indexed_at
@@ -42,7 +47,12 @@ function statusNote(s) {
   const search = vectors
     ? tn(vectors, "busca por palavras e por significado ({n} vetor)", "busca por palavras e por significado ({n} vetores)")
     : t("busca por palavras");
-  return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}</p>`;
+  return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}
+      <button class="btn sm ghost" type="button" data-index>${t("Atualizar o índice")}</button>
+      ${confirmVectors ? "" : html`<button class="btn sm ghost" type="button" data-index-vectors>${vectors ? t("Atualizar a busca por significado") : t("Acrescentar busca por significado")}</button>`}</p>
+    ${confirmVectors ? html`<p class="tag-note" style="margin-top:6px">${t("A busca por significado pede ao modelo local (Ollama) um vetor para cada trecho: num arquivo grande leva bastante tempo, e o computador fica ocupado.")}
+      <button class="btn sm" type="button" data-index-vectors-go>${t("Começar")}</button>
+      <button class="btn sm ghost" type="button" data-index-vectors-no>${t("Agora não")}</button></p>` : ""}`;
 }
 
 function personChip(person) {
@@ -144,8 +154,9 @@ function answer(r) {
   const people = r.people || [];
   return html`<section class="card">
       <div class="card-head"><h2>${t("Resposta")}</h2><span class="hint">${t("{how} · {sec} s", { how, sec })}</span></div>
-      ${r.found ? "" : html`<p class="tag-note">${icon("help")} ${t("Não encontrado não é erro: o arquivo pode não ter isso, ou a pergunta pode ser dita de outro jeito.")}</p>`}
+      ${r.found || r.needs_index ? "" : html`<p class="tag-note">${icon("help")} ${t("Não encontrado não é erro: o arquivo pode não ter isso, ou a pergunta pode ser dita de outro jeito.")}</p>`}
       <p class="answer">${mainText(r)}</p>
+      ${r.needs_index ? html`<p style="margin-top:8px"><button class="btn sm" type="button" data-index>${icon("refresh")}${t("Montar o índice de busca")}</button></p>` : ""}
       ${notes(r)}
       ${people.length ? html`<ul class="list-plain" id="ask-list" style="margin-top:8px">${people.map((p) => html`<li>
         <a href="#/p/${p.uid}">${p.lead ? html`<strong>${p.name || p.uid}</strong>` : p.name || p.uid}</a>
@@ -168,7 +179,7 @@ export async function render(el, _args, ctx) {
   const again = Boolean(ctx?.relocalize);
   const query = hashQuery();
   let uid = query.get("uid") || "";
-  const status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null);
+  let status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null);
   if (status && status.available === false) {
     mount(el, empty(t("Perguntar ainda não está disponível nesta base.")));
     return;
@@ -192,7 +203,7 @@ export async function render(el, _args, ctx) {
         const text = t(ex);
         return html`${i ? " · " : ""}<a href="#" data-example="${text}">${text}</a>`;
       })}</p>
-      ${statusNote(status)}
+      <div id="ask-status" style="margin-top:10px">${statusNote(status)}</div>
     </section>
     <div id="ask-out" class="stack"></div>
   </div>`);
@@ -246,6 +257,34 @@ export async function render(el, _args, ctx) {
     });
   }
 
+  // The search index, built or refreshed from here. One job at a time: not while a question waits.
+  let indexing = false;
+  const drawStatus = (opts) => { const box = $("#ask-status", el); if (box) mount(box, statusNote(status, opts)); };
+  async function buildIndex(vectors) {
+    if (indexing || running) return;
+    indexing = true;
+    drawStatus({ work: t("Montando o índice de busca…") });
+    try {
+      const { job: id } = await api.post("/api/memory/index", { vectors });
+      const job = await waitJob(id, (j) => {
+        if (j.status === "running" && j.detail) drawStatus({ work: j.detail });
+      }, 1000);
+      status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => status);
+      if (job.status !== "done") {
+        toast(job.error ? t("O índice não ficou pronto: {error}", { error: job.error }) : t("O índice não ficou pronto."), "bad");
+      } else if (!job.result?.passages) {
+        toast(t("Ainda não há mensagens para indexar. Traga os seus dados primeiro."), "bad");
+      } else {
+        toast(tn(job.result.passages, "Índice de busca pronto: {n} trecho.", "Índice de busca pronto: {n} trechos."));
+      }
+    } catch (err) {
+      toast(err.message, "bad");
+    } finally {
+      indexing = false;
+      drawStatus();
+    }
+  }
+
   el.addEventListener("submit", (e) => { e.preventDefault(); ask(); });
   el.addEventListener("keydown", (e) => {
     if (e.target === box && e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask(); }
@@ -260,6 +299,10 @@ export async function render(el, _args, ctx) {
       if (at >= 0) box.setSelectionRange(at, at + 1);
       return;
     }
+    if (e.target.closest("[data-index]")) return void buildIndex(false);
+    if (e.target.closest("[data-index-vectors]")) return void drawStatus({ confirmVectors: true });
+    if (e.target.closest("[data-index-vectors-no]")) return void drawStatus();
+    if (e.target.closest("[data-index-vectors-go]")) return void buildIndex(true);
     const copy = e.target.closest("[data-copy]");
     if (copy && last?.table) {
       copyEmails(last.table.rows, copy.dataset.copy);

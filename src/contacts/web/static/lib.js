@@ -455,11 +455,25 @@ export function toast(message, kind = "", action = null) {
 // How the pages are being shown: null in a browser, {mode} inside the desktop app (from /api/meta).
 let desktop = null;
 
-export function setDesktop(state) {
+const DESKTOP_SEEN = "saudade.desktop";
+
+// `answered`: the server really said so. Without its answer (no key) what was seen last stays.
+export function setDesktop(state, answered = true) {
   desktop = state && typeof state === "object" ? state : null;
+  if (!answered) return;
+  try {   // remembered for the one screen drawn before the server answers (the missing key)
+    if (desktop) localStorage.setItem(DESKTOP_SEEN, "1");
+    else localStorage.removeItem(DESKTOP_SEEN);
+  } catch { /* storage switched off: the screen falls back to the browser's wording */ }
 }
 
 export const inDesktop = () => Boolean(desktop);
+
+// Whether these pages were last served by the desktop app (known even before the first answer).
+export function seenDesktop() {
+  if (desktop) return true;
+  try { return localStorage.getItem(DESKTOP_SEEN) === "1"; } catch { return false; }
+}
 
 /** Save a text file the page built (a list as CSV). In a browser it is a download; in the
  *  desktop app's window, which has no downloads of its own, the local server writes it to
@@ -670,7 +684,7 @@ export function calcNow({ button, box, what, running = null }) {
       return;
     }
     if (finished.result?.circles_built === false) {
-      fail(t("Não consegui calcular {what}. O motivo aparece no terminal onde a interface está rodando.", { what }));
+      fail(t("Não consegui calcular {what}. Abra a tela Fontes e rode a etapa Círculos: o motivo aparece lá.", { what }));
       return;
     }
     toast(renderMsg(finished.result?.message) || t("Pronto."));

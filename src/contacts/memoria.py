@@ -611,10 +611,14 @@ UPDATE_META = (
     " meta_hash = :meta_hash, src = :src WHERE id = :id")
 
 
-def index(con=None, mem=None, quiet: bool = False) -> dict:
+PROGRESS_EVERY = 2000        # passages between two progress notes of `index`
+
+
+def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
     """Bring memoria.db in line with contacts.db: new passages in, changed ones redone (by
     hash), gone ones out. Reads contacts.db in one snapshot; writes memoria.db in one
-    transaction (a reader sees the old index or the new one). Returns the counts."""
+    transaction (a reader sees the old index or the new one). Returns the counts.
+    `progress(done, total, detail)` hears how many passages were read so far (a screen's job)."""
     started = time.monotonic()
     own_con, own_mem = con is None, mem is None
     con = con or db.connect()
@@ -637,6 +641,8 @@ def index(con=None, mem=None, quiet: bool = False) -> dict:
                     continue
             produced.add(key)
             counts[p["kind"]] += 1
+            if progress is not None and len(produced) % PROGRESS_EVERY == 0:
+                progress(len(produced), None, t("{n} trechos lidos…", n=fmt_num(len(produced))))
             p["people_json"] = json.dumps(p["people"], ensure_ascii=False)
             p["text_hash"] = _digest(p["header"], p["body"])
             p["meta_hash"] = _digest(p["kind"], p["channel"], p["ts"], p["ts_end"], p["part"], p["n_parts"],
@@ -761,9 +767,10 @@ def ollama_embed(texts: list[str], model: str, dim: int) -> np.ndarray:
 
 
 def build_vectors(mem=None, space: str | None = None, limit: int | None = None, embedder=None,
-                  quiet: bool = False) -> dict:
+                  quiet: bool = False, progress=None) -> dict:
     """Vectors for every passage that has none in this setting (or one made from another
-    text), newest first, so an interrupted run already serves the recent years."""
+    text), newest first, so an interrupted run already serves the recent years.
+    `progress(done, total, detail)` hears each batch stored (a screen's job)."""
     own = mem is None
     mem = mem or connect()
     space = space or make_space()
@@ -799,6 +806,9 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
                                 [(space, pid, th, v.astype(np.float16).tobytes()) for (pid, th), v in zip(batch, vectors)])
                 mem.commit()
                 done += len(batch)
+                if progress is not None:
+                    progress(done, len(todo), t("{done} de {total} trechos com vetor…",
+                                                done=fmt_num(done), total=fmt_num(len(todo))))
                 if not quiet and done / max(len(todo), 1) >= next_report:
                     rate = done / max(time.monotonic() - started, 1e-6)
                     print("  " + t(
@@ -1571,7 +1581,7 @@ _TEXT_KEYS = {
     "only_calls": N_("Não há mensagens de texto com {name} no arquivo — apenas {calls} (por {channel})."),
     "not_found": N_("Não encontrei nada no seu arquivo que responda a isso."),
     "unsupported": N_("Não encontrei uma mensagem que sustente uma resposta."),
-    "no_index": N_("O índice de busca ainda não foi montado: rode `contacts memoria indexar`."),
+    "no_index": N_("O índice de busca ainda não foi montado."),
     "guessed": N_("Entendi “{said}” como {name}{others}."),
 }
 TEXT = {code: people_query._TranslatedMap(_TEXT_KEYS, code) for code in ("pt", "en")}
@@ -2218,7 +2228,9 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 "period": {"start": _day(plan["period"]["start"]), "end": _day(plan["period"]["end"] - 1),
                            "label": say_period(plan["period"], lang)} if plan["period"] else None}
         if not memoria.indexed:
-            return _result(question, lang, **base, found=False, answer=t(_TEXT_KEYS["no_index"]))
+            # How to build it is said by whoever shows the answer: a button on the screen, a
+            # command in the terminal (`needs_index`).
+            return _result(question, lang, **base, found=False, answer=t(_TEXT_KEYS["no_index"]), needs_index=True)
         steps = ["search_messages"]
         wants_recent = bool(re.search(r"\bultim[oa]s?\b|\brecente\w*|\blatest\b|\blast\b", flat(question)))
         ids = hybrid(memoria, plan["text"], plan["terms"], filt) if plan["terms"] else []
@@ -3270,6 +3282,8 @@ def print_answer(result: dict, full: bool = False) -> None:
     if result.get("planned_by"):
         how = t("lido por {planner} · {how}", planner=result["planned_by"], how=how)
     print(f"\n{result['answer']}\n")
+    if result.get("needs_index"):
+        print("  " + t("Para montar o índice, rode `contacts memoria indexar`.") + "\n")
     if result["person"] and result["person"].get("note"):
         print(f"  ({result['person']['note']})")
     print("  [" + t("{how} · {sec} s", how=how, sec=f"{result['seconds']:.1f}") + "]")

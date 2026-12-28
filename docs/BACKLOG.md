@@ -156,6 +156,14 @@ wave 3.
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
+- **No screen sends the person to a terminal.** The Ask screen builds its search index with a
+  button, and the page's own notices no longer name a command. What is left: messages written
+  for the terminal that a failed job shows on a screen as they are (`pipeline.py`,
+  `identity.py`, `memoria.py`, `deliverability.py`, `campaigns.py`, `actions.py`: "run
+  `contacts identify`", "run `uv run contacts update --no-gpu`"). Each needs a second wording
+  for a job started from a screen, naming the screen and the button that does the same. Also
+  build the search index at the end of the first build of the welcome guide, so Ask works
+  right after it.
 - **Open web UI locking `contacts update`.** While `contacts web` was running after finishing
   a background profile job (and logging `"dossier falhou (OperationalError)"`),
   `contacts update --from 2` hit `"database is locked"` in `contacts people` (`kinds.apply`

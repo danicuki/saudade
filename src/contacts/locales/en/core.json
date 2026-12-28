@@ -158,7 +158,6 @@
   "Esperando outro trabalho terminar: {label}": "Waiting for another job to finish: {label}",
   "trabalho": "job",
   "Não concluiu: {error}": "Did not finish: {error}",
-  "Não consegui calcular {what}. O motivo aparece no terminal onde a interface está rodando.": "I couldn't compute {what}. The reason shows in the terminal where the interface is running.",
   "Pronto.": "Done.",
 
   "A mesma conta do “hoje”, no fim de cada ano: todo o contato até ali, cada dia valendo metade a cada 2 anos. O último ponto é o “hoje”. O auge conta só os 2 anos com mais contato, por isso a linha pode passar dele.": "The same measure as “today”, at the end of each year: all contact up to then, each day worth half as much every 2 years. The last point is “today”. The peak counts only the 2 years with the most contact, so the line can rise above it.",
@@ -251,5 +250,9 @@
   "reescrever temas": "rewrite topics",
   "reescrever história": "rewrite story",
   "Reescrevendo…": "Rewriting…",
-  "O modelo local não respondeu; o texto atual foi mantido.": "The local model did not respond; the current text was kept."
+  "O modelo local não respondeu; o texto atual foi mantido.": "The local model did not respond; the current text was kept.",
+  "Não consegui calcular {what}. Abra a tela Fontes e rode a etapa Círculos: o motivo aparece lá.": "I couldn't compute {what}. Open the Sources screen and run the Circles step: the reason shows there.",
+  "O Saudade perdeu a chave desta janela.": "Saudade lost the key of this window.",
+  "Feche o Saudade e abra de novo pelo ícone: a janela volta com a chave. Nada do que está guardado se perde.": "Quit Saudade and open it again from its icon: the window comes back with the key. Nothing that is stored is lost.",
+  "Tentar de novo": "Try again"
 }
