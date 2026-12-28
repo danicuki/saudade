@@ -8,7 +8,9 @@ contents of `sources/instagram/*.zip` rather than filenames:
 - Layout B (`json_legacy`): 2018-2020 flat JSON export at the root (`profile.json`,
   `connections.json`, `messages.json`, `contacts.json`, `comments.json`, `likes.json`).
 - Layout C (`html_folders`): Meta Accounts Center HTML export using the same folder tree
-  as Layout A and the `_a6-g` markup family shared with `sources_facebook`.
+  as Layout A and the `_a6-g` markup family shared with `sources_facebook`. A record is a
+  `<section>` in some downloads and a `<div>` in others; its date is a `<footer>` or a
+  closing `_a6-o` line; a labelled row has two cells, or one cell with the value inside.
 
 Multi-part downloads split across several `.zip` files are merged as one logical export,
 and an import that would wipe previously imported conversations or followers with none
@@ -495,7 +497,7 @@ class Export:
 
     def _timezone(self):
         root = self.page("logged_information/location/timezone.html")
-        for _label, value, _row in fb._labelled(root) if root else []:
+        for _label, value, _row in _labelled(root) if root else []:
             try:
                 return ZoneInfo(value)
             except (ValueError, KeyError, OSError):
@@ -518,6 +520,10 @@ _KNOWN_PROFILE_MAP_KEYS = _PROFILE_USERNAME_KEYS | _PROFILE_NAME_KEYS | _PROFILE
     "phone number", "numero de telefone", "telefone", "phone", "phone confirmed",
     "phone confirmation method", "gender", "genero", "date of birth", "data de nascimento",
     "bio", "biografia", "website", "site", "private account", "conta privada",
+    # rows of the HTML profile pages that say nothing about who the owner is
+    "profile photo", "phone number confirmed", "contact syncing", "first country code",
+    "has shared live video", "last login", "last logout", "first story time", "last story time",
+    "emoji pong high score",
 })
 
 
@@ -588,7 +594,7 @@ def parse_owner_profile(export: Export, unknown_keys: _KeyNames | None = None) -
                 if th is not None and td is not None:
                     href = next((a.attrs.get("href", "") for a in td.find_all("a")), "")
                     _apply_kv(th.text(), td.text(), href)
-            for lbl, val, row in fb._labelled(root):
+            for lbl, val, row in _labelled(root):
                 href = next((a.attrs.get("href", "") for a in row.find_all("a")), "")
                 _apply_kv(lbl, val, href)
 
@@ -637,6 +643,8 @@ _COMMENT_META_KEYS = _COMMENT_OWNER_KEYS | frozenset({
     "comment", "comentario", "time", "hora", "data", "date", "timestamp",
     "media", "midia", "post", "url",
 })
+_ACCOUNT_ROW_KEYS = _PROFILE_USERNAME_KEYS | _COMMENT_OWNER_KEYS   # a row whose value is an account
+
 
 
 def _extract_string_list_entries(payload, *, wrapper_domain: str = "",
@@ -675,30 +683,87 @@ def _extract_string_list_entries(payload, *, wrapper_domain: str = "",
     return out
 
 
+def _records(root: fb.Node | None) -> list[fb.Node]:
+    """The records of an HTML page. Meta wraps each one in an element of class `_a6-g`: a
+    <section> in some downloads and a <div> in others. A record can hold smaller ones (a liked
+    post holds its owner's card): only the outer ones are returned."""
+    if root is None:
+        return []
+    out = []
+    for node in root.find_all(None, "_a6-g"):
+        parent = node.parent
+        while parent is not None and "_a6-g" not in parent.classes:
+            parent = parent.parent
+        if parent is None:
+            out.append(node)
+    return out
+
+
+def _labelled(node: fb.Node) -> list[tuple[str, str, fb.Node]]:
+    """(label, value, row) for every labelled table row under `node`, in the two shapes Meta
+    writes: two cells (<td class=_a6_q>label<td class=_a6_r>value), or one cell that holds the
+    label as its own text and the value in an element inside it."""
+    out = []
+    for tr in node.find_all("tr"):
+        cells = tr.elements()
+        if not cells or "_a6_q" not in cells[0].classes:
+            continue
+        if len(cells) == 2:
+            out.append((cells[0].text().strip(), cells[1].text().strip(), tr))
+        elif len(cells) == 1:
+            label = " ".join("".join(c for c in cells[0].children if isinstance(c, str)).split())
+            if label:
+                out.append((label, "\n".join(e.text() for e in cells[0].elements()).strip(), tr))
+    return out
+
+
+def _record_ts(record: fb.Node, tz) -> int | None:
+    """When a record happened: its <footer>, the `_a6-o` line that closes it, or the value
+    cell of a row that holds a date."""
+    footer = record.child("footer")
+    if footer is not None and (ts := fb.parse_date(footer.text(), tz)) is not None:
+        return ts
+    for part in record.elements():
+        if "_a6-o" in part.classes and (ts := fb.parse_date(part.text(), tz)) is not None:
+            return ts
+    for cell in record.find_all("td", "_a6_r"):
+        if (ts := fb.parse_date(cell.text(), tz)) is not None:
+            return ts
+    return None
+
+
 def _extract_html_user_entries(root: fb.Node | None, tz) -> list[tuple[str, int | None]]:
     """Extract `(username, ts)` pairs from an `_a6-g` HTML list page."""
     if root is None:
         return []
     out: list[tuple[str, int | None]] = []
-    sections = root.find_all("section", "_a6-g")
-    if sections:
-        for sec in sections:
+    records = _records(root)
+    if records:
+        for sec in records:
             user = None
+            # A row that names the account ("Username", "Media Owner") says it outright; a
+            # heading inside a smaller record is a label ("Owner"), never the account.
+            for lbl, val, row in _labelled(sec):
+                if clean_key(lbl) in _ACCOUNT_ROW_KEYS:
+                    href = next((a.attrs.get("href", "") for a in row.find_all("a")), "")
+                    user = clean_username(val) or username_from_href(href)
+                    if user:
+                        break
             h2 = sec.child("h2")
-            if h2 is not None:
+            if not user and h2 is not None:
                 user = clean_username(h2.text())
             if not user:
                 for a in sec.find_all("a"):
                     user = username_from_href(a.attrs.get("href")) or clean_username(a.text())
                     if user:
                         break
-            if not user:
+            if not user and not sec.find_all("tr"):
                 for line in sec.text().splitlines():
                     user = clean_username(line)
                     if user:
                         break
             if user:
-                ts = fb._footer_ts(sec, tz) or fb.parse_date(sec.text(), tz)
+                ts = _record_ts(sec, tz) or fb._footer_ts(sec, tz) or fb.parse_date(sec.text(), tz)
                 out.append((user, ts))
         return out
     for a in root.find_all("a"):
@@ -818,16 +883,16 @@ def parse_social(export: Export, owner_username: str = "",
                         _add("comment", ts, user, "out")
         elif _COMMENTS_HTML_RE.match(name):
             root = export.page(name)
-            for sec in root.find_all("section", "_a6-g") if root else []:
+            for sec in _records(root):
                 target_user = None
-                for lbl, val, row in fb._labelled(sec):
+                for lbl, val, row in _labelled(sec):
                     ck = clean_key(lbl)
                     if ck in _COMMENT_OWNER_KEYS:
                         href = next((a.attrs.get("href", "") for a in row.find_all("a")), "")
                         target_user = clean_username(val) or username_from_href(href)
                         break
                 if target_user:
-                    _add("comment", fb._footer_ts(sec, export.tz), target_user, "out")
+                    _add("comment", _record_ts(sec, export.tz) or fb._footer_ts(sec, export.tz), target_user, "out")
 
     legacy_comments = export.read_json("comments.json")
     if isinstance(legacy_comments, dict):
@@ -1003,7 +1068,7 @@ def parse_uploaded_contacts(
         for table in root.find_all("table") if root else []:
             if table.find_all("table")[1:]:
                 continue
-            pairs = [(lbl, val, False) for lbl, val, _row in fb._labelled(table)]
+            pairs = [(lbl, val, False) for lbl, val, _row in _labelled(table)]
             if pairs:
                 _record(*_parse_contact_field_pairs(pairs, region, unknown_keys))
 
@@ -1375,7 +1440,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
                 continue
             if not title and (h1 := root.find_all("h1")):
                 title = h1[0].text().strip()
-            for sec in root.find_all("section", "_a6-g"):
+            for sec in _records(root):
                 h2 = sec.child("h2")
                 if h2 is None:
                     continue
@@ -1386,7 +1451,8 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
                 if line.startswith(("Participantes:", "Participants:")):
                     participants = fb._participants(line)
                     is_group_hint = True
-                elif line.startswith(("Link de convite do grupo", "Group invite link")):
+                elif line.startswith(("Link de convite do grupo", "Link do convite do grupo", "Group invite link",
+                                      "Group invitation link")):
                     is_group_hint = True
         if title.startswith(("Participantes:", "Participants:")):
             participants = participants or fb._participants(title)
@@ -1410,7 +1476,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
                     kind, text, n_att = "call", None, 0
                 elif _IG_SENT_MEDIA_RE.match(text):
                     kind, text, n_att = "media", None, max(n_att, 1)
-            ts = fb._footer_ts(sec, export.tz)
+            ts = _record_ts(sec, export.tz) or fb._footer_ts(sec, export.tz)
             dk = (ts, fb.fb_key(sender), kind, text or "", n_att)
             if dk in seen_html_keys:
                 continue

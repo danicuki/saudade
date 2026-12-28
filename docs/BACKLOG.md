@@ -127,6 +127,13 @@ wave 3.
 - Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Instagram,
   Twitter/X): a browser that unzips downloads leaves a folder, and today the guide asks for the
   `.zip` again (only Gmail's unzipped `.mbox` is taken as it is).
+- Facebook HTML downloads in the newer markup: the Instagram reader takes a record written as
+  a `<div>` (not a `<section>`), a date in a closing `_a6-o` line (no `<footer>`) and a
+  labelled row of one cell (`sources_instagram._records`, `_labelled`, `_record_ts`). Meta
+  writes both products with the same tool, so `sources_facebook` should take them too: move
+  the three helpers there once a download in that markup is at hand to test with.
+- An Instagram or Facebook HTML download without its time zone page has every date read as
+  UTC (a few hours off): let the person say the zone on the Sources screen, as a setting.
 
 ### Demonstration stream (`demo_mode.py`, `demo.py`, `web/demo_api.py`, `views/demo_card.js`)
 

@@ -482,6 +482,127 @@ def layout_c_files() -> dict[str, str]:
     }
 
 
+# The markup Meta writes in an HTML download today: every record is a <div> (not a <section>)
+# with these classes, a date is a plain line that closes the record (no <footer>), and a
+# labelled row is often one cell holding the label and, inside it, the value.
+_BOX = "pam _3-95 _2ph- _a6-g uiBoxWhite noborder"
+_SENDER = "_3-95 _2pim _a6-h _a6-i"
+
+
+def _box_page(body: str, title: str = "Instagram") -> str:
+    return (
+        '<html><head><meta charset="utf-8"><title>x</title></head><body class="_5vb_ _2yq _a7o5">'
+        f'<div class="_li"><div class="_as_0"><header class="_as-_ _a70a"><div class="_a70d"><h1>{title}</h1></div>'
+        f'</header><main class="_a706">{body}</main></div></div></body></html>'
+    )
+
+
+def _box(inner: str) -> str:
+    return f'<div class="{_BOX}">{inner}</div>'
+
+
+def _box_msg(sender: str, when: str, text: str = "", share: str = "", extra: str = "") -> str:
+    return _box(
+        f'<h2 class="{_SENDER}">{sender}</h2>'
+        f'<div class="_3-95 _a6-p"><div><div></div><div>{text}</div><div>{share}</div><div></div>{extra}</div></div>'
+        f'<div class="_3-94 _a6-o">{when}</div>'
+    )
+
+
+def _one_cell(label: str, value: str) -> str:
+    return f'<tr><td class="_2pin _a6_q">{label}<div><div>{value}</div></div></td></tr>'
+
+
+def _two_cells(label: str, value: str) -> str:
+    return f'<tr><td class="_a6_q">{label}</td><td class="_2piu _a6_r">{value}</td></tr>'
+
+
+def _liked_post(username: str, name: str, when: str) -> str:
+    """A liked post: the record holds smaller records, down to its owner's card."""
+    owner = _box('<div class="_a6-p"><table>'
+                 + _two_cells("URL", f"https://www.instagram.com/{username}")
+                 + _two_cells("Name", name) + _two_cells("Username", username) + "</table></div>")
+    card = _box(f'<h2 class="{_SENDER}">Owner</h2><div class="_a6-p">'
+                + _box(f'<div class="_a6-p"><table><tr><td class="_a6_q"><div>{owner}</div></td></tr></table></div>')
+                + "</div>")
+    post = _box('<div class="_a6-p"><table>'
+                '<tr><td class="_a6_q">URL<div><a href="https://www.instagram.com/p/Abc123xyz/">'
+                "https://www.instagram.com/p/Abc123xyz/</a></div></td></tr>"
+                f'<tr><td class="_a6_q"><div>{card}</div></td></tr></table></div>')
+    return _box(f'<div class="_3-95 _a6-p">{post}</div><div class="_3-94 _a6-o">{when}</div>')
+
+
+BOX_D1 = "Mar 05, 2022 3:04 pm"
+BOX_D2 = "Mar 05, 2022 3:10 pm"
+BOX_D3 = "Dec 31, 2023 12:05 am"
+
+
+def layout_c_box_files() -> dict[str, str]:
+    link = '<div><div><a target="_blank" href="https://www.instagram.com/{u}">{u}</a></div><div>{d}</div></div>'
+    return {
+        "start_here.html": _box_page(""),
+        "personal_information/personal_information/personal_information.html": _box_page(_box(
+            '<h2 class="_3-95 _2pim _a6-h _a6-i">User information</h2><div class="_a6-p"><table>'
+            '<tr><td class="_2pin _a6_q">Profile photo<div><div><a href="media/other/1.jpg">'
+            '<img class="_a6_o _3-96" src="media/other/1.jpg"></a></div></div></td></tr>'
+            + _one_cell("Email address", OWNER_EMAIL) + _one_cell("Phone number confirmed", "True")
+            + _one_cell("Username", OWNER_USER) + _one_cell("Name", OWNER_NAME) + _one_cell("Private account", "False")
+            + "</table></div>"
+        )),
+        "personal_information/personal_information/instagram_profile_information.html": _box_page(_box(
+            '<div class="_a6-p"><table>' + _one_cell("Contact syncing", "False") + _one_cell("Last login", BOX_D1)
+            + _one_cell("First story time", BOX_D1) + "</table></div>"
+        )),
+        "connections/followers_and_following/followers_1.html": _box_page(
+            _box('<div class="_a6-p">' + link.format(u="ana.exemplo", d=BOX_D1) + "</div>")
+            + _box('<div class="_a6-p">' + link.format(u="caio.inventado", d=BOX_D2) + "</div>")
+        ),
+        "connections/followers_and_following/following.html": _box_page(
+            _box(f'<h2 class="{_SENDER}">ana.exemplo</h2><div class="_a6-p"><div><div>'
+                 '<a target="_blank" href="https://www.instagram.com/_u/ana.exemplo">https://www.instagram.com/_u/ana.exemplo</a>'
+                 f"</div><div>{BOX_D1}</div></div></div>")
+        ),
+        "connections/followers_and_following/blocked_profiles.html": _box_page(
+            _box(f'<h2 class="{_SENDER}">bloqueado.caixa</h2><div class="_a6-p"><div><div>{BOX_D2}</div></div></div>')
+        ),
+        "your_instagram_activity/likes/liked_posts.html": _box_page(
+            _liked_post("ana.exemplo", "Ana Exemplo", BOX_D2) + _liked_post("pagina.viral.caixa", "Página Viral", BOX_D3)
+        ),
+        "your_instagram_activity/story_interactions/story_likes.html": _box_page(
+            _box(f'<h2 class="{_SENDER}">ana.exemplo</h2><div class="_a6-p"><div><div>{BOX_D3}</div></div></div>')
+        ),
+        "your_instagram_activity/comments/post_comments_1.html": _box_page(_box(
+            '<div class="_a6-p"><div><div><div><a href="media/posts/2.jpg"><img class="_a6_o _3-96" src="media/posts/2.jpg">'
+            "</a></div></div></div><table>" + _one_cell("Comment", "Que foto boa!") + _one_cell("Media Owner", "ana.exemplo")
+            + f'<tr><td class="_2pin _a6_q">Time</td><td class="_2pin _2piu _a6_r">{BOX_D2}</td></tr></table></div>'
+        )),
+        "your_instagram_activity/messages/inbox/anaexemplo_9001/message_1.html": _box_page(
+            _box_msg("Ana Exemplo", BOX_D3, "Liked a message")
+            + _box_msg("Ana Exemplo", BOX_D3, "", share='<a href="https://www.instagram.com/reel/Zz9/">https://www.instagram.com/reel/Zz9/</a>')
+            + _box_msg(OWNER_NAME, BOX_D2, "", extra='<div><audio src="your_instagram_activity/messages/inbox/anaexemplo_9001/audio/a1.mp4" controls="1"></audio></div>')
+            + _box_msg("Ana Exemplo", BOX_D2, "Oi pela caixa nova!",
+                       extra='<ul class="_a6-q"><li><span>&#10084;' + OWNER_NAME + f"</span><span> ({BOX_D2})</span></li></ul>")
+            + _box_msg(OWNER_NAME, BOX_D1, "Olá Ana, quanto tempo!"),
+            title="Ana Exemplo",
+        ),
+        "your_instagram_activity/messages/inbox/turmadovolei_9002/message_1.html": _box_page(
+            _box(f'<h2 class="_a6-h">Participants: {OWNER_NAME}, Ana Exemplo, Caio Inventado</h2>')
+            + _box('<h2 class="_a6-h">Group invitation link: https://ig.me/j/Inventado/</h2>')
+            + _box_msg("Caio Inventado", BOX_D3, "Levo a rede")
+            + _box_msg("Ana Exemplo", BOX_D2, "Quadra reservada"),
+            title="Turma do Vôlei",
+        ),
+        "your_instagram_activity/messages/message_requests/desconhecidainventada_9003/message_1.html": _box_page(
+            _box('<h2 class="_a6-h">Mailbox thread pending</h2>')
+            + _box_msg("Desconhecida Inventada", BOX_D3, "Oi, podemos conversar?"),
+            title="Desconhecida Inventada",
+        ),
+        "your_instagram_activity/messages/chats.html": _box_page(
+            _box('<h2 class="_a6-h"><a href="your_instagram_activity/messages/inbox/anaexemplo_9001/message_1.html">Ana Exemplo</a></h2>')
+        ),
+    }
+
+
 def write_zip(path: Path, files: dict[str, str | bytes]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as z:
@@ -592,6 +713,62 @@ def test_layout_c_html_export(con, tmp_path):
     assert r["system_notices"] == 1
     assert r["followers"] == 1 and r["following"] == 1 and r["blocked"] == 1
     assert r["uploaded"] == 1 and r["uploaded_email"] == 1
+
+
+def _utc(y, mo, d, h, mi) -> int:
+    return int(datetime(y, mo, d, h, mi, tzinfo=timezone.utc).timestamp())
+
+
+def test_html_export_in_the_div_markup_meta_writes_today(con, tmp_path):
+    """Records are <div class="… _a6-g …">, dates are a closing line without a <footer>, and
+    labelled rows are one cell (label, with the value inside it)."""
+    zpath = write_zip(tmp_path / "ig-box.zip", layout_c_box_files())
+    with ig.Export([zpath]) as export:
+        assert ig.parse_owner_profile(export) == {"username": OWNER_USER, "name": OWNER_NAME, "email": OWNER_EMAIL}
+    r = ig.import_instagram(con, zpath)
+    assert r is not None and r["layouts"] == ["html_folders"]
+    assert r["direct"] == 2 and r["groups"] == 1          # Ana, the message request, the volleyball group
+    assert r["mine"] == 2 and r["received"] == 5 and r["system_notices"] == 1
+    assert r["followers"] == 2 and r["following"] == 1 and r["mutual"] == 1 and r["blocked"] == 1
+
+    # every message has its date, read from the line that closes the record
+    rows = con.execute(
+        "SELECT m.ts, m.from_me, m.kind, m.text FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+        " WHERE t.source = 'instagram' AND t.is_group = 0 AND t.ext_id LIKE 'inbox/%' ORDER BY m.ts, m.id"
+    ).fetchall()
+    assert rows == [
+        (_utc(2022, 3, 5, 15, 4), 1, "text", "Olá Ana, quanto tempo!"),
+        (_utc(2022, 3, 5, 15, 10), 0, "text", "Oi pela caixa nova!"),
+        (_utc(2022, 3, 5, 15, 10), 1, "media", None),
+        (_utc(2023, 12, 31, 0, 5), 0, "media", "https://www.instagram.com/reel/Zz9/"),
+    ]
+    assert con.execute("SELECT COUNT(*) FROM chat_messages WHERE ts IS NULL").fetchone()[0] == 0
+    group = con.execute("SELECT title, (SELECT COUNT(*) FROM chat_members cm WHERE cm.thread_id = t.id)"
+                        " FROM chat_threads t WHERE source = 'instagram' AND is_group = 1").fetchone()
+    assert group == ("Turma do Vôlei", 2)
+
+    # lists, likes and comments: the right account, each with its date
+    events = con.execute(
+        "SELECT i.value, e.kind, e.ts FROM social_events e JOIN identities i ON i.id = e.identity_id"
+        " WHERE e.source = 'instagram' ORDER BY i.value, e.kind, e.ts"
+    ).fetchall()
+    assert events == [
+        ("ana.exemplo", "comment", _utc(2022, 3, 5, 15, 10)),
+        ("ana.exemplo", "follow", _utc(2022, 3, 5, 15, 4)),
+        ("ana.exemplo", "follower", _utc(2022, 3, 5, 15, 4)),
+        ("ana.exemplo", "like", _utc(2022, 3, 5, 15, 10)),
+        ("ana.exemplo", "like", _utc(2023, 12, 31, 0, 5)),
+        ("bloqueado.caixa", "block", _utc(2022, 3, 5, 15, 10)),
+        ("caio.inventado", "follower", _utc(2022, 3, 5, 15, 10)),
+    ]
+    # a liked post names its owner in a row: the heading "Owner" and the post's link are not accounts
+    for wrong in ("owner", "p", "abc123xyz", "pagina.viral.caixa"):
+        assert con.execute("SELECT 1 FROM identities WHERE kind = 'instagram' AND value = ?", (wrong,)).fetchone() is None
+
+    # the measurement names no label of these pages as unknown
+    m = ig.measure_archive(zpath)
+    assert m["unknown_keys"] == [] and not m["owner_unresolved"]
+    assert m["conversations"]["direct"] == 2 and m["conversations"]["groups"] == 1 and m["conversations"]["mine"] == 2
 
 
 def test_owner_fallback_without_profile_file(con, tmp_path):
