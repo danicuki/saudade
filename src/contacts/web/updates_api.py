@@ -659,16 +659,31 @@ def run_step(con, key: str, on_progress=None) -> None:
     elif key == "enrich_website":
         cli.main(["enrich", "--provider", "website"])
     elif key == "temas":
-        cli.main(["embed"])
-        cli.main(["topics"])
+        from .. import ollama
+
+        with ollama.logged_step("temas", con):
+            cli.main(["embed"])
+            cli.main(["topics"])
     elif key == "historias":
-        cli.main(["story", "--limit", str(settings.get("story_people"))])
+        from .. import ollama
+
+        with ollama.logged_step("historias", con, lazy=True):
+            cli.main(["story", "--limit", str(settings.get("story_people"))])
     elif key == "papeis":
-        cli.main(["tag", "--limit", "300", "--incertos", "50"])
+        from .. import ollama
+
+        with ollama.logged_step("papeis", con, lazy=True):
+            cli.main(["tag", "--limit", "300", "--incertos", "50"])
     elif key == "empresas":
-        cli.main(["orgs", "--todos"])
+        from .. import ollama
+
+        with ollama.logged_step("empresas", con, lazy=True):
+            cli.main(["orgs", "--todos"])
     elif key == "juiz":
-        cli.main(["judge", "--limit", "5000"])
+        from .. import ollama
+
+        with ollama.logged_step("juiz", con):
+            cli.main(["judge", "--limit", "5000"])
     else:
         raise actions.BadRequest(t("etapa desconhecida: {step}", step=key))
 

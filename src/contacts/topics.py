@@ -442,60 +442,64 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
     rows, labelled, reused, failed = [], 0, 0, 0
     if on_progress:
         on_progress(0, k)
-    for c in range(k):
-        picked = representatives(cluster, sims, source, c)
-        unit_hashes = [units["hash"][i] for i in picked]
-        # By text, not by unit key: a re-import renumbers messages and chats, and the same
-        # samples under new numbers must not be labelled again. Output language enters only
-        # when non-Portuguese so existing PT databases keep their hashes unchanged.
-        digest = _sample_hash(model, unit_hashes, out_lang)
-        fallback = None
-        if digest not in known:
-            for cand in (i18n.DEFAULT, *i18n.SUPPORTED):
-                if cand == out_lang:
-                    continue
-                other = _sample_hash(model, unit_hashes, cand)
-                if other in known:
-                    fallback = (other, *known[other])
-                    break
-        label = noise = p_subject = used_model = label_lang = None
-        used_hash = digest
-        if digest in known:
-            label, noise, p_subject, used_model, label_lang = known[digest]
-            reused += 1
-        elif labels and picked:
-            texts = [unit_text(con, units["kind"][i], units["key"][i], units["message_id"][i], units["thread_id"][i])
-                     for i in picked]
-            prior_p = fallback[3] if fallback else None
-            try:
-                label, p_subject = label_cluster(con, model, texts, lang=out_lang, p_subject=prior_p)
-            except SystemExit:
-                raise
-            except Exception as exc:
-                failed += 1
-                if failed <= 3:
-                    print("  " + t("falha ao nomear um tema ({error}); seguindo", error=type(exc).__name__), flush=True)
-                if fallback:
-                    used_hash, label, noise, p_subject, used_model, label_lang = fallback
-            else:
-                noise, used_model, label_lang = int(p_subject < 0.5), model, out_lang
-                con.execute(
-                    "INSERT OR REPLACE INTO topic_labels(sample_hash, label, is_noise, p_subject, model, label_lang)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (digest, label, noise, p_subject, model, label_lang),
-                )
-                known[digest] = (label, noise, p_subject, model, label_lang)
-                con.commit()
-                labelled += 1
-                if labelled % 10 == 0:
-                    print("  " + t("{n} temas nomeados…", n=labelled), flush=True)
-        elif fallback:
-            # Never erase existing labels in another language when running without the model.
-            used_hash, label, noise, p_subject, used_model, label_lang = fallback
-        rows.append((c + 1, label, int((cluster == c).sum()), centroids[c].astype(np.float32).tobytes(),
-                     used_hash, noise, p_subject, used_model, label_lang))
-        if on_progress:
-            on_progress(c + 1, k)
+    from . import ollama
+
+    with ollama.logged_step("topics", con, lazy=True):
+        for c in range(k):
+            picked = representatives(cluster, sims, source, c)
+            unit_hashes = [units["hash"][i] for i in picked]
+            # By text, not by unit key: a re-import renumbers messages and chats, and the same
+            # samples under new numbers must not be labelled again. Output language enters only
+            # when non-Portuguese so existing PT databases keep their hashes unchanged.
+            digest = _sample_hash(model, unit_hashes, out_lang)
+            fallback = None
+            if digest not in known:
+                for cand in (i18n.DEFAULT, *i18n.SUPPORTED):
+                    if cand == out_lang:
+                        continue
+                    other = _sample_hash(model, unit_hashes, cand)
+                    if other in known:
+                        fallback = (other, *known[other])
+                        break
+            label = noise = p_subject = used_model = label_lang = None
+            used_hash = digest
+            if digest in known:
+                label, noise, p_subject, used_model, label_lang = known[digest]
+                reused += 1
+            elif labels and picked:
+                ollama.mark_step_used()
+                texts = [unit_text(con, units["kind"][i], units["key"][i], units["message_id"][i], units["thread_id"][i])
+                         for i in picked]
+                prior_p = fallback[3] if fallback else None
+                try:
+                    label, p_subject = label_cluster(con, model, texts, lang=out_lang, p_subject=prior_p)
+                except SystemExit:
+                    raise
+                except Exception as exc:
+                    failed += 1
+                    if failed <= 3:
+                        print("  " + t("falha ao nomear um tema ({error}); seguindo", error=type(exc).__name__), flush=True)
+                    if fallback:
+                        used_hash, label, noise, p_subject, used_model, label_lang = fallback
+                else:
+                    noise, used_model, label_lang = int(p_subject < 0.5), model, out_lang
+                    con.execute(
+                        "INSERT OR REPLACE INTO topic_labels(sample_hash, label, is_noise, p_subject, model, label_lang)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (digest, label, noise, p_subject, model, label_lang),
+                    )
+                    known[digest] = (label, noise, p_subject, model, label_lang)
+                    con.commit()
+                    labelled += 1
+                    if labelled % 10 == 0:
+                        print("  " + t("{n} temas nomeados…", n=labelled), flush=True)
+            elif fallback:
+                # Never erase existing labels in another language when running without the model.
+                used_hash, label, noise, p_subject, used_model, label_lang = fallback
+            rows.append((c + 1, label, int((cluster == c).sum()), centroids[c].astype(np.float32).tobytes(),
+                         used_hash, noise, p_subject, used_model, label_lang))
+            if on_progress:
+                on_progress(c + 1, k)
     con.execute("DELETE FROM topic_clusters")
     con.executemany(
         "INSERT INTO topic_clusters(id, label, size, centroid, sample_hash, is_noise, p_subject, model, label_lang)"
@@ -677,10 +681,13 @@ def score_vector(data: dict, query: np.ndarray) -> tuple[np.ndarray, np.ndarray]
 def match(con, text: str, limit: int = 200) -> list[tuple[int, str, float, str | None]]:
     """People a new piece of writing fits, best first:
     [(person_id, uid, score 0-1, label of the subject that links them or None)]."""
+    from . import ollama
+
     data = _load(con)
     if not len(data["uid"]):
         return []
-    scores, link = score_vector(data, embed_text(text))
+    with ollama.logged_step("topics", con):
+        scores, link = score_vector(data, embed_text(text))
     person_id = dict(con.execute(f"SELECT p.uid, p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"))
     found = []
     for i in np.argsort(-scores):

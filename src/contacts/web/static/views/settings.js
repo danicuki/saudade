@@ -14,6 +14,7 @@ function shown(s, v) {
   }
   if (s.kind === "choice") return s.choices.find((c) => c.value === v)?.label || v;
   if (s.kind === "list") return v.length ? v.join(", ") : t("vazio");
+  if (s.kind === "text" && !v) return t("vazio");
   return String(v);
 }
 
@@ -41,7 +42,7 @@ function control(s, v) {
       return html`<label class="field"><span class="set-label">${s.label}</span><textarea id="${id}" data-key="${s.key}" rows="${Math.min(5, Math.max(2, v.length + 1))}"
         placeholder="${s.example ? t("uma por linha, ex.: {example}", { example: s.example }) : t("uma por linha")}">${v.join("\n")}</textarea></label>`;
     default:
-      return html`<label class="field"><span class="set-label">${s.label}</span><input type="text" id="${id}" data-key="${s.key}" value="${v}"></label>`;
+      return html`<label class="field"><span class="set-label">${s.label}</span><input type="text" id="${id}" data-key="${s.key}" value="${v}" ${s.example ? html`placeholder="${s.example}"` : ""}></label>`;
   }
 }
 

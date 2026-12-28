@@ -404,41 +404,45 @@ def classify(model: str = DEFAULT_MODEL, limit: int | None = None, min_messages:
     relations: Counter[str] = Counter()
     print(t("{n} pessoas a descrever com {model} (as de maior volume primeiro).",
             n=i18n.fmt_num(len(people)), model=model), flush=True)
-    for person_id, anchor in people:
-        prompt, n_snippets = build_prompt(con, person_id)
-        digest = hashlib.sha256(f"{PROMPT_VERSION}|{prompt}".encode()).hexdigest()[:16]
-        if known.get(anchor) == f"{digest}|{model}":
-            skipped += 1
-            continue
-        try:
-            r = ask(model, prompt)
-        except SystemExit:
-            raise
-        except Exception as exc:
-            failed += 1
-            if failed <= 3:
-                print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
-            continue
-        con.execute(
-            "INSERT OR REPLACE INTO profiles(anchor, model, input_hash, relation, roles, kinship, context, topics,"
-            " summary, evidence, closeness, tone, languages, place, confidence, n_snippets, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                anchor, model, digest, r["principal"], json.dumps(r["papeis"]), r.get("parentesco"),
-                r.get("contexto"), json.dumps(r.get("temas", []), ensure_ascii=False), r.get("resumo"),
-                r.get("evidencia"), r["proximidade"], r.get("tom"),
-                json.dumps(r.get("idiomas", []), ensure_ascii=False), r.get("local"), r.get("confianca"),
-                n_snippets, int(time.time()),
-            ),
-        )
-        con.commit()
-        done += 1
-        relations[r["principal"]] += 1
-        if done % 25 == 0:
-            rate = (time.monotonic() - started) / done
-            left = (len(people) - done - skipped - failed) * rate / 3600
-            print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
-                           done=i18n.fmt_num(done), rate=f"{rate:.1f}", left=f"{left:.1f}"), flush=True)
+    from . import ollama
+
+    with ollama.logged_step("classify", con, lazy=True):
+        for person_id, anchor in people:
+            prompt, n_snippets = build_prompt(con, person_id)
+            digest = hashlib.sha256(f"{PROMPT_VERSION}|{prompt}".encode()).hexdigest()[:16]
+            if known.get(anchor) == f"{digest}|{model}":
+                skipped += 1
+                continue
+            ollama.mark_step_used()
+            try:
+                r = ask(model, prompt)
+            except SystemExit:
+                raise
+            except Exception as exc:
+                failed += 1
+                if failed <= 3:
+                    print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
+                continue
+            con.execute(
+                "INSERT OR REPLACE INTO profiles(anchor, model, input_hash, relation, roles, kinship, context, topics,"
+                " summary, evidence, closeness, tone, languages, place, confidence, n_snippets, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    anchor, model, digest, r["principal"], json.dumps(r["papeis"]), r.get("parentesco"),
+                    r.get("contexto"), json.dumps(r.get("temas", []), ensure_ascii=False), r.get("resumo"),
+                    r.get("evidencia"), r["proximidade"], r.get("tom"),
+                    json.dumps(r.get("idiomas", []), ensure_ascii=False), r.get("local"), r.get("confianca"),
+                    n_snippets, int(time.time()),
+                ),
+            )
+            con.commit()
+            done += 1
+            relations[r["principal"]] += 1
+            if done % 25 == 0:
+                rate = (time.monotonic() - started) / done
+                left = (len(people) - done - skipped - failed) * rate / 3600
+                print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
+                               done=i18n.fmt_num(done), rate=f"{rate:.1f}", left=f"{left:.1f}"), flush=True)
     con.close()
     took = time.monotonic() - started
     print(t("Pronto: {done} descritas, {skipped} já estavam em dia, {failed} falhas, {mins} min.",

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import re
+import contextlib
 import time
 
 from . import classify, db, i18n, markers, settings, tags
@@ -289,18 +290,21 @@ def find_orgs(limit: int | None = 800, model: str = MODEL) -> None:
         print(t("{todo} contatos a examinar (de {total} que uma campanha pode escolher).",
                 todo=i18n.fmt_num(len(todo)), total=i18n.fmt_num(len(people))), flush=True)
     started = time.monotonic()
-    for done, (person_id, anchor) in enumerate(todo, start=1):
-        try:
-            p = noul(model, state_for(con, person_id), QUESTION, 24576)
-        except Exception:
-            continue
-        con.execute("INSERT OR REPLACE INTO person_org VALUES (?, ?, ?, ?)", (anchor, p, model, int(time.time())))
-        con.commit()
-        if done % 100 == 0:
-            rate = (time.monotonic() - started) / done
-            print("  " + t("{done} feitos, {rate}s cada, faltam ~{mins} min",
-                           done=i18n.fmt_num(done), rate=f"{rate:.1f}",
-                           mins=f"{(len(todo) - done) * rate / 60:.0f}"), flush=True)
+    from . import ollama
+
+    with (ollama.logged_step("orgs", con) if todo else contextlib.nullcontext()):
+        for done, (person_id, anchor) in enumerate(todo, start=1):
+            try:
+                p = noul(model, state_for(con, person_id), QUESTION, 24576)
+            except Exception:
+                continue
+            con.execute("INSERT OR REPLACE INTO person_org VALUES (?, ?, ?, ?)", (anchor, p, model, int(time.time())))
+            con.commit()
+            if done % 100 == 0:
+                rate = (time.monotonic() - started) / done
+                print("  " + t("{done} feitos, {rate}s cada, faltam ~{mins} min",
+                               done=i18n.fmt_num(done), rate=f"{rate:.1f}",
+                               mins=f"{(len(todo) - done) * rate / 60:.0f}"), flush=True)
     n_org = con.execute("SELECT COUNT(*) FROM person_org WHERE p >= ?", (THRESHOLD,)).fetchone()[0]
     n_doubt = con.execute("SELECT COUNT(*) FROM person_org WHERE p >= 0.3 AND p < ?", (THRESHOLD,)).fetchone()[0]
     total = con.execute("SELECT COUNT(*) FROM person_org").fetchone()[0]

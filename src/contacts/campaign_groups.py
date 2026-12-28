@@ -877,14 +877,17 @@ def draft_with_info(con, campaign_id: int, key: str, model: str = cmp.DRAFT_MODE
     system, prompt, language, link, fallback = _draft_input_full(
         con, campaign, key, json.loads(row[1] or "[]"), member_uids
     )
+    from . import ollama
+
     names = _member_names(con, member_uids)
-    answer = cmp._generate(model, system, prompt)   # refuses a model that runs off this machine
-    message = (answer.get("mensagem") or "").strip().strip('"')
-    if problem := _problem(message, names, language):
-        retry = (f"{prompt}\n\nATENÇÃO: reescreva; a versão anterior {problem}." if language == "pt"
-                 else f"{prompt}\n\nWARNING: rewrite; the previous version {problem}.")
-        answer = cmp._generate(model, system, retry, 0.7)
+    with ollama.logged_step("campanha: rascunhos", con):
+        answer = cmp._generate(model, system, prompt)   # refuses a model that runs off this machine
         message = (answer.get("mensagem") or "").strip().strip('"')
+        if problem := _problem(message, names, language):
+            retry = (f"{prompt}\n\nATENÇÃO: reescreva; a versão anterior {problem}." if language == "pt"
+                     else f"{prompt}\n\nWARNING: rewrite; the previous version {problem}.")
+            answer = cmp._generate(model, system, retry, 0.7)
+            message = (answer.get("mensagem") or "").strip().strip('"')
     message = cmp._with_link(message, link, campaign)
     digest = cmp._digest(model, system, prompt, language)
     con.execute("UPDATE campaign_groups SET draft = ?, language = ?, draft_hash = ?, draft_model = ?, edited = 0,"
@@ -908,21 +911,24 @@ def draft(con, campaign_id: int, key: str, model: str = cmp.DRAFT_MODEL) -> str:
 def draft_all(con, campaign_id: int, model: str = cmp.DRAFT_MODEL) -> dict:
     """Draft every suggested group without a draft of its own (the owner's are never touched)."""
     ensure_schema(con)
+    from . import ollama
+
     done = skipped = failed = 0
     fallbacks: Counter[tuple[str, str]] = Counter()
-    for (key,) in con.execute("SELECT thread_key FROM campaign_groups WHERE campaign_id = ? AND status = 'sugerido'"
-                              " AND edited = 0 AND draft IS NULL", (campaign_id,)).fetchall():
-        try:
-            _, fallback = draft_with_info(con, campaign_id, key, model)
-            if fallback:
-                fallbacks[(fallback["requested"], fallback["used"])] += 1
-            done += 1
-        except SystemExit:
-            raise
-        except ValueError:
-            skipped += 1
-        except Exception:
-            failed += 1
+    with ollama.logged_step("campanha: rascunhos", con, lazy=True):
+        for (key,) in con.execute("SELECT thread_key FROM campaign_groups WHERE campaign_id = ? AND status = 'sugerido'"
+                                  " AND edited = 0 AND draft IS NULL", (campaign_id,)).fetchall():
+            try:
+                _, fallback = draft_with_info(con, campaign_id, key, model)
+                if fallback:
+                    fallbacks[(fallback["requested"], fallback["used"])] += 1
+                done += 1
+            except SystemExit:
+                raise
+            except ValueError:
+                skipped += 1
+            except Exception:
+                failed += 1
     out: dict = {"done": done, "skipped": skipped, "failed": failed}
     if fallbacks:
         out["language_fallbacks"] = [

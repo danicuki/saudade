@@ -1,4 +1,11 @@
-"""Shared local-Ollama helpers: model safety, always-thinking detection, and non-empty replies.
+"""Shared Ollama helpers: host selection, private-network check, no-proxy HTTP, model safety,
+always-thinking detection, outbound logging for remote hosts, and non-empty replies.
+
+By default, Saudade talks only to `http://127.0.0.1:11434` on this computer. When the user
+explicitly accepts another machine on a private network (setting `ollama_host`), every request
+goes through `urlopen()`, which rewrites the `http://127.0.0.1:11434` prefix via `at()` and
+bypasses system HTTP proxies (`ProxyHandler({})`). Public internet addresses and `:cloud`
+model tags are always refused.
 
 Some local models always produce a reasoning trace and silently ignore `think: false`
 (`/api/show` lists thinking levels such as `low`, `medium`, `high` without `false`). With a
@@ -11,44 +18,449 @@ For models that accept `think: false`, requests stay byte-for-byte identical.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import ipaddress
 import json
+import os
 import re
+import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .i18n import t
 
-CHAT_URL = "http://127.0.0.1:11434/api/chat"
-SHOW_URL = "http://127.0.0.1:11434/api/show"
-LOADED_URL = "http://127.0.0.1:11434/api/ps"
-UNLOAD_URL = "http://127.0.0.1:11434/api/generate"
+LOCAL = "http://127.0.0.1:11434"
+DEFAULT_PORT = 11434
+CHAT_URL = f"{LOCAL}/api/chat"
+SHOW_URL = f"{LOCAL}/api/show"
+LOADED_URL = f"{LOCAL}/api/ps"
+UNLOAD_URL = f"{LOCAL}/api/generate"
+PULL_URL = f"{LOCAL}/api/pull"
 UNLOAD_WAIT = 60         # seconds: a model still answering another request leaves when it ends
 THINK_HEADROOM = 1024
+ENV_SHELL_TIMEOUT = 4
 
 _OFF_LEVELS = frozenset({"false", "none", "off", "0", "no"})
 _EOS_TOKENS = frozenset({
     "<|im_end|>", "<|eot_id|>", "<|end|>", "<|return|>",
     "<end_of_turn>", "</s>", "<|endoftext|>",
 })
+_UNSPECIFIED_HOSTS = frozenset({"0.0.0.0", "::", ""})
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_CTRL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
+_SHELL_MARKERS = re.compile(r"__S__(.*?)__E__", re.S)
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_DEFAULT_OPEN = _NO_PROXY_OPENER.open
+_open = _DEFAULT_OPEN    # tests replace `ollama._open` so no real network call happens
 
 _lock = threading.Lock()
 _think_cache: dict[str, bool | str] = {}
+_private_cache: set[tuple[str, int]] = set()
+_env_cached: bool = False
+_env_value: str | None = None
 
 
 class EmptyResponse(ValueError):
-    """Raised when a local model returns an empty reply or exhausts tokens while thinking."""
+    """Raised when a model returns an empty reply or exhausts tokens while thinking."""
+
+
+class HostError(ValueError):
+    """Raised when an Ollama host address is invalid, unresolvable, non-HTTP, or public."""
+
+    def __init__(self, message: str, code: str = "invalid_host"):
+        super().__init__(message)
+        self.code = code
+
+
+def _format_base(scheme: str, host: str, port: int) -> str:
+    host_l = host.lower()
+    if ":" in host_l and not host_l.startswith("["):
+        return f"{scheme}://[{host_l}]:{port}"
+    return f"{scheme}://{host_l}:{port}"
+
+
+def normalize_host(raw: str) -> str | None:
+    """Normalize a raw host string (`host`, `host:port`, `http://host:port`) to `scheme://host:port`,
+    or `None` when empty, malformed, or pointing at `0.0.0.0` / `::` (unspecified bind-all).
+    Explicit non-`http` schemes are preserved so `check_private()` can report `invalid_scheme`."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    while s.endswith("/"):
+        s = s[:-1]
+    if not s or _CTRL_OR_SPACE.search(s):
+        return None
+    if s.startswith(":") and s[1:].isdigit():
+        # Go/Ollama `:11434` shorthand means `0.0.0.0:11434` (bind on this computer).
+        return None
+
+    if "://" in s:
+        parts = urllib.parse.urlsplit(s)
+        scheme = parts.scheme.lower()
+        if not scheme or not parts.hostname or parts.username or parts.password:
+            return None
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            return None
+        try:
+            port = parts.port
+        except ValueError:
+            return None
+        if port is None:
+            port = 443 if scheme == "https" else DEFAULT_PORT
+        return _format_base(scheme, parts.hostname, port)
+
+    # Bare IPv6 address without brackets or port (e.g. `::1` or `fd00::1`).
+    if s.count(":") >= 2 and not s.startswith("["):
+        try:
+            ipaddress.IPv6Address(s.split("%")[0])
+            return _format_base("http", s.split("%")[0], DEFAULT_PORT)
+        except ValueError:
+            return None
+
+    parts = urllib.parse.urlsplit(f"http://{s}")
+    if not parts.hostname or parts.username or parts.password:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    return _format_base("http", parts.hostname, port or DEFAULT_PORT)
+
+
+def _points_to_this_computer(norm: str | None) -> bool:
+    """True when `norm` means Ollama on this computer (`0.0.0.0`, `::`, or loopback on 11434)."""
+    if not norm:
+        return True
+    parts = urllib.parse.urlsplit(norm)
+    host = (parts.hostname or "").lower()
+    if host in _UNSPECIFIED_HOSTS:
+        return True
+    try:
+        port = parts.port or DEFAULT_PORT
+    except ValueError:
+        return False
+    return parts.scheme.lower() == "http" and port == DEFAULT_PORT and host in _LOCAL_HOSTS
+
+
+def _probe_env_raw() -> str | None:
+    """Read `OLLAMA_HOST` text without touching DNS or the network:
+    1. `os.environ['OLLAMA_HOST']`
+    2. on macOS, `launchctl getenv OLLAMA_HOST`
+    3. on macOS and Linux inside the desktop window (`desktop_api.SHELL`), the user's login shell."""
+    direct = os.environ.get("OLLAMA_HOST")
+    if direct is not None and direct.strip():
+        return direct.strip()
+
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run(
+                ["launchctl", "getenv", "OLLAMA_HOST"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=ENV_SHELL_TIMEOUT,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout and proc.stdout.strip():
+                return proc.stdout.strip()
+
+    if sys.platform in ("darwin", "linux"):
+        from .web import desktop_api
+
+        if desktop_api.SHELL is not None:
+            shell = (os.environ.get("SHELL") or "").strip()
+            if shell:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    proc = subprocess.run(
+                        [shell, "-l", "-i", "-c", 'printf \'__S__%s__E__\' "$OLLAMA_HOST"'],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        errors="replace",
+                        timeout=ENV_SHELL_TIMEOUT,
+                        check=False,
+                        start_new_session=(os.name != "nt"),
+                    )
+                    matches = [m for m in _SHELL_MARKERS.findall(proc.stdout or "") if m != "%s"]
+                    if matches and matches[-1].strip():
+                        return matches[-1].strip()
+    return None
+
+
+def env_host() -> str | None:
+    """Normalized `http://host:port` when the computer's environment points `OLLAMA_HOST` at
+    another machine, or `None` when unset or pointing at this computer. Probed once per run."""
+    global _env_cached, _env_value
+    with _lock:
+        if _env_cached:
+            return _env_value
+    raw = _probe_env_raw()
+    norm = normalize_host(raw) if raw else None
+    result = None if _points_to_this_computer(norm) else norm
+    with _lock:
+        _env_cached = True
+        _env_value = result
+    return result
+
+
+def check_private(base_url: str) -> None:
+    """Verify that `base_url` is an `http://` URL whose hostname resolves exclusively to
+    non-global (private, loopback, link-local, Tailscale 100.64/10, ULA fc00::/7) addresses.
+    Successful checks are cached in memory per `(host, port)` for the rest of the process."""
+    if not isinstance(base_url, str) or not base_url.strip() or _CTRL_OR_SPACE.search(base_url.strip()):
+        raise HostError(t("Endereço do Ollama inválido: {address}.", address=str(base_url or "")), code="invalid_host")
+    cleaned = base_url.strip()
+    while cleaned.endswith("/"):
+        cleaned = cleaned[:-1]
+    parts = urllib.parse.urlsplit(cleaned)
+    scheme = parts.scheme.lower()
+    if scheme != "http":
+        raise HostError(
+            t("O endereço do Ollama precisa usar http:// ({address}).", address=cleaned),
+            code="invalid_scheme",
+        )
+    if (
+        not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise HostError(t("Endereço do Ollama inválido: {address}.", address=cleaned), code="invalid_host")
+    try:
+        port = parts.port or DEFAULT_PORT
+    except ValueError:
+        raise HostError(t("Endereço do Ollama inválido: {address}.", address=cleaned), code="invalid_host") from None
+    host = parts.hostname.lower()
+    if host in _UNSPECIFIED_HOSTS or not (1 <= port <= 65535):
+        raise HostError(t("Endereço do Ollama inválido: {address}.", address=cleaned), code="invalid_host")
+
+    cache_key = (host, port)
+    with _lock:
+        if cache_key in _private_cache:
+            return
+
+    try:
+        infos = socket.getaddrinfo(parts.hostname, None)
+    except (socket.gaierror, OSError):
+        raise HostError(
+            t("Não foi possível resolver o endereço '{host}'.", host=parts.hostname),
+            code="unresolvable_host",
+        ) from None
+    if not infos:
+        raise HostError(
+            t("Não foi possível resolver o endereço '{host}'.", host=parts.hostname),
+            code="unresolvable_host",
+        )
+
+    checked_any = False
+    for info in infos:
+        sockaddr = info[4] if len(info) > 4 else None
+        if not sockaddr:
+            continue
+        raw_ip = str(sockaddr[0]).split("%")[0]
+        try:
+            addr = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            raise HostError(t("Endereço do Ollama inválido: {address}.", address=cleaned), code="invalid_host") from None
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if addr.is_global or addr.is_multicast or addr.is_unspecified:
+            raise HostError(
+                t("O endereço '{host}' aponta para a internet pública; o Saudade só aceita máquinas da sua rede privada.",
+                  host=parts.hostname),
+                code="public_host",
+            )
+        checked_any = True
+
+    if not checked_any:
+        raise HostError(
+            t("Não foi possível resolver o endereço '{host}'.", host=parts.hostname),
+            code="unresolvable_host",
+        )
+    with _lock:
+        _private_cache.add(cache_key)
+
+
+def base() -> str:
+    """Active Ollama base URL: `LOCAL` by default, or the saved `ollama_host` setting when valid
+    and private. Never touches DNS or the network when `ollama_host` is empty."""
+    from . import settings
+
+    raw = settings.get("ollama_host")
+    if not isinstance(raw, str) or not raw.strip():
+        return LOCAL
+    norm = normalize_host(raw)
+    if not norm or norm == LOCAL:
+        return LOCAL
+    try:
+        check_private(norm)
+    except ValueError:
+        return LOCAL
+    return norm
+
+
+def is_remote() -> bool:
+    """True when the active Ollama base points somewhere other than `LOCAL`."""
+    return base() != LOCAL
+
+
+def address(target_base: str | None = None) -> str:
+    """Human-readable `host:port` without the leading `http://`."""
+    b = target_base or base()
+    return b[len("http://"):] if b.startswith("http://") else b
+
+
+def at(url: str) -> str:
+    """Rewrite `http://127.0.0.1:11434` prefix of `url` to `base()`; return `url` unchanged when local."""
+    b = base()
+    if b == LOCAL:
+        return url
+    if url == LOCAL:
+        return b
+    if url.startswith(LOCAL + "/"):
+        return b + url[len(LOCAL):]
+    return url
+
+
+# ---------------------------------------------------------------- outbound logging & HTTP
+
+
+class _StepLog:
+    """One `outbound_log` entry per remote-Ollama step/job execution."""
+
+    def __init__(self, step: str, target_base: str, con=None) -> None:
+        self.step = step
+        self.target_base = target_base
+        self.ext_con = con
+        self.row: int | None = None
+        self._lock = threading.Lock()
+
+    def _with_con(self, fn):
+        if self.ext_con is not None:
+            return fn(self.ext_con)
+        from . import db
+
+        own = db.connect()
+        try:
+            return fn(own)
+        finally:
+            own.close()
+
+    def ensure_logged(self) -> None:
+        with self._lock:
+            if self.row is not None:
+                return
+            from . import enrich
+
+            what = f"{self.step} ({self.target_base})"
+
+            def _insert(c):
+                enrich.ensure_schema(c)
+                return enrich.log_outbound(c, "ollama", what)
+
+            self.row = self._with_con(_insert)
+
+    def finish(self, status: str) -> None:
+        with self._lock:
+            row = self.row
+        if row is None:
+            return
+        from . import enrich
+
+        with contextlib.suppress(Exception):
+            self._with_con(lambda c: enrich.log_status(c, row, status))
+
+
+_step_ctx: contextvars.ContextVar[_StepLog | None] = contextvars.ContextVar("ollama_step_log", default=None)
+
+
+@contextlib.contextmanager
+def logged_step(step: str, con=None, *, lazy: bool = False):
+    """Record one `outbound_log` row (`provider='ollama'`) for this step/job when a remote
+    Ollama is active. Nested steps share the outer step's row; local runs record nothing."""
+    target_base = base()
+    if target_base == LOCAL or _step_ctx.get() is not None:
+        yield
+        return
+    state = _StepLog(step=step, target_base=target_base, con=con)
+    if not lazy:
+        state.ensure_logged()
+    token = _step_ctx.set(state)
+    status = "ok"
+    try:
+        yield
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            status = "erro: SystemExit"
+        raise
+    except BaseException as exc:
+        status = f"erro: {type(exc).__name__}"
+        raise
+    finally:
+        _step_ctx.reset(token)
+        state.finish(status)
+
+
+def mark_step_used() -> None:
+    """Ensure the active `logged_step(..., lazy=True)` records its `outbound_log` entry now."""
+    if (step_state := _step_ctx.get()) is not None:
+        step_state.ensure_logged()
+
+
+def urlopen(req_or_url: urllib.request.Request | str, timeout: float = 10, *, rewrite: bool = True):
+    """Single no-proxy HTTP entry point for every Ollama call, rewriting `LOCAL` via `at()`."""
+    if isinstance(req_or_url, str):
+        target: urllib.request.Request | str = at(req_or_url) if rewrite else req_or_url
+    else:
+        new_url = at(req_or_url.full_url) if rewrite else req_or_url.full_url
+        if new_url == req_or_url.full_url:
+            target = req_or_url
+        else:
+            cloned = urllib.request.Request(
+                new_url,
+                data=req_or_url.data,
+                headers=dict(req_or_url.headers),
+                origin_req_host=req_or_url.origin_req_host,
+                unverifiable=req_or_url.unverifiable,
+                method=getattr(req_or_url, "method", None),
+            )
+            for hk, hv in req_or_url.unredirected_hdrs.items():
+                cloned.add_unredirected_header(hk, hv)
+            target = cloned
+
+    if rewrite and (step_state := _step_ctx.get()) is not None:
+        step_state.ensure_logged()
+
+    if _open is not _DEFAULT_OPEN:
+        open_fn = _open
+    elif urllib.request.urlopen is not _STDLIB_URLOPEN:
+        open_fn = urllib.request.urlopen
+    else:
+        open_fn = _DEFAULT_OPEN
+    return open_fn(target, timeout=timeout)
 
 
 def check_local(model: str) -> None:
-    """Refuse any model tag routed outside this machine (`:cloud`)."""
+    """Refuse any model tag routed to cloud servers (`:cloud`)."""
     if "cloud" in model.lower():
         raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
 
 
 def _loaded() -> set[str]:
-    with urllib.request.urlopen(LOADED_URL, timeout=10) as response:
+    with urlopen(LOADED_URL, timeout=10) as response:
         return {m.get("model") or m.get("name") for m in json.load(response).get("models", [])} - {None}
 
 
@@ -66,7 +478,7 @@ def make_room(keep: str) -> bool:
         for model in leaving:
             body = json.dumps({"model": model, "keep_alive": 0}).encode()
             request = urllib.request.Request(UNLOAD_URL, body, {"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=UNLOAD_WAIT):
+            with urlopen(request, timeout=UNLOAD_WAIT):
                 pass
         deadline = time.monotonic() + UNLOAD_WAIT
         while leaving & _loaded() and time.monotonic() < deadline:
@@ -77,20 +489,24 @@ def make_room(keep: str) -> bool:
 
 
 def open_model(request: urllib.request.Request, timeout: float):
-    """`urlopen` for a request to a local model. Ollama answers 500 when a model does not fit beside
+    """`urlopen` for a request to a model. Ollama answers 500 when a model does not fit beside
     the ones already loaded (roles, notes and stories each have their own): make room, try once more."""
     try:
-        return urllib.request.urlopen(request, timeout=timeout)
+        return urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code != 500 or not make_room(json.loads(request.data)["model"]):
             raise
-        return urllib.request.urlopen(request, timeout=timeout)
+        return urlopen(request, timeout=timeout)
 
 
 def reset_cache() -> None:
-    """Clear cached `/api/show` capabilities (used by tests)."""
+    """Clear cached `/api/show` capabilities, private-host DNS checks, and `env_host()` probe."""
+    global _env_cached, _env_value
     with _lock:
         _think_cache.clear()
+        _private_cache.clear()
+        _env_cached = False
+        _env_value = None
 
 
 def _extract_levels(info: dict) -> list[str]:
@@ -119,13 +535,14 @@ def _extract_levels(info: dict) -> list[str]:
 def think_mode(model: str) -> bool | str:
     """`False` when `model` accepts `think: false`; `'low'` (or its lowest level) when
     `/api/show` lists thinking levels without `false`."""
+    cache_key = f"{base()}|{model}"
     with _lock:
-        if model in _think_cache:
-            return _think_cache[model]
+        if cache_key in _think_cache:
+            return _think_cache[cache_key]
     body = json.dumps({"model": model}).encode()
     request = urllib.request.Request(SHOW_URL, body, {"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urlopen(request, timeout=10) as response:
             info = json.load(response)
     except (OSError, ValueError):
         # Do not cache transient connection failures: `/api/chat` will report the error, and a
@@ -137,7 +554,7 @@ def think_mode(model: str) -> bool | str:
         if levels and not (_OFF_LEVELS & set(levels)):
             mode = "low" if "low" in levels else levels[0]
         with _lock:
-            _think_cache[model] = mode
+            _think_cache[cache_key] = mode
     return mode
 
 

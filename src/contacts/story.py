@@ -2074,102 +2074,104 @@ def write_stories(
     active_langs: set[str] = set()
     custom_writer = write is not _ORIG_WRITE
 
-    for _, uid in people:
-        row = con.execute("SELECT id FROM people WHERE uid = ?", (uid,)).fetchone()
-        if row is None:
-            from . import people as people_mod
-
-            live = people_mod.live_uid(con, uid)
-            row = con.execute("SELECT id FROM people WHERE uid = ?", (live,)).fetchone() if live else None
+    with ollama.logged_step("story", con, lazy=True):
+        for _, uid in people:
+            row = con.execute("SELECT id FROM people WHERE uid = ?", (uid,)).fetchone()
             if row is None:
+                from . import people as people_mod
+
+                live = people_mod.live_uid(con, uid)
+                row = con.execute("SELECT id FROM people WHERE uid = ?", (live,)).fetchone() if live else None
+                if row is None:
+                    continue
+                uid = live
+            person_id = row[0]
+
+            p_lang = out_lang
+            if lang is None and uid in known and has_safety_filters(known[uid][3]):
+                p_lang = known[uid][3]
+            active_langs.add(p_lang)
+            if p_lang not in abouts:
+                abouts[p_lang] = _owner_facts(p_lang)
+
+            core, written_chars, _last = freshness_state(
+                con, person_id, model=w_model, today=today_iso, about=abouts[p_lang], lang=p_lang,
+            )
+            token = format_freshness_token(core, written_chars)
+
+            if uid in known and (lang is None or known[uid][3] == p_lang) and is_story_fresh(known[uid][0], core, written_chars):
+                # Re-verify guarded claims against current roles/support without calling any model.
+                _s_txt, _t_txt, supported = roles(con, person_id, lang=known[uid][3])
+                prior_flags = list(known[uid][2])
+                carry = [f for f in prior_flags if isinstance(f, str) and f.startswith("pouco_apoio")]
+                found = problems(known[uid][1], supported, lang=known[uid][3], check_length=False) + carry
+                if found != prior_flags:
+                    con.execute("UPDATE person_story SET flags = ? WHERE uid = ?", (json.dumps(found), uid))
+                    con.commit()
+                    rechecked += 1
+                skipped += 1
                 continue
-            uid = live
-        person_id = row[0]
 
-        p_lang = out_lang
-        if lang is None and uid in known and has_safety_filters(known[uid][3]):
-            p_lang = known[uid][3]
-        active_langs.add(p_lang)
-        if p_lang not in abouts:
-            abouts[p_lang] = _owner_facts(p_lang)
+            began = time.monotonic()
+            prep = story_notes.prepare_person(con, person_id, today=today_iso)
+            if prep.capped:
+                capped_people += 1
+            active_note_hashes.update(b.digest(r_model, p_lang) for b in prep.blocks)
 
-        core, written_chars, _last = freshness_state(
-            con, person_id, model=w_model, today=today_iso, about=abouts[p_lang], lang=p_lang,
-        )
-        token = format_freshness_token(core, written_chars)
-
-        if uid in known and (lang is None or known[uid][3] == p_lang) and is_story_fresh(known[uid][0], core, written_chars):
-            # Re-verify guarded claims against current roles/support without calling any model.
-            _s_txt, _t_txt, supported = roles(con, person_id, lang=known[uid][3])
-            prior_flags = list(known[uid][2])
-            carry = [f for f in prior_flags if isinstance(f, str) and f.startswith("pouco_apoio")]
-            found = problems(known[uid][1], supported, lang=known[uid][3], check_length=False) + carry
-            if found != prior_flags:
-                con.execute("UPDATE person_story SET flags = ? WHERE uid = ?", (json.dumps(found), uid))
-                con.commit()
-                rechecked += 1
-            skipped += 1
-            continue
-
-        began = time.monotonic()
-        prep = story_notes.prepare_person(con, person_id, today=today_iso)
-        if prep.capped:
-            capped_people += 1
-        active_note_hashes.update(b.digest(r_model, p_lang) for b in prep.blocks)
-
-        header = f"HOJE: {today_iso}\n\n" if p_lang == "pt" else f"TODAY: {today_iso}\n\n"
-        try:
-            if custom_writer and chat is None:
-                # A test replaced `story.write` directly: build prompt without calling Ollama for notes.
-                notes_text = story_notes.cached_notes(con, prep, model=r_model, lang=p_lang)
-            else:
-                notes_text, prep, used_h = story_notes.read_person_notes(
-                    con, person_id, model=r_model, lang=p_lang, today=today_iso, chat=chat, prepared=prep,
+            ollama.mark_step_used()
+            header = f"HOJE: {today_iso}\n\n" if p_lang == "pt" else f"TODAY: {today_iso}\n\n"
+            try:
+                if custom_writer and chat is None:
+                    # A test replaced `story.write` directly: build prompt without calling Ollama for notes.
+                    notes_text = story_notes.cached_notes(con, prep, model=r_model, lang=p_lang)
+                else:
+                    notes_text, prep, used_h = story_notes.read_person_notes(
+                        con, person_id, model=r_model, lang=p_lang, today=today_iso, chat=chat, prepared=prep,
+                    )
+                    active_note_hashes.update(used_h)
+                prompt, _name, supported, _last_day = build_prompt(
+                    con, person_id, abouts[p_lang], lang=p_lang, notes=notes_text, prepared=prep, note_model=r_model,
                 )
-                active_note_hashes.update(used_h)
-            prompt, _name, supported, _last_day = build_prompt(
-                con, person_id, abouts[p_lang], lang=p_lang, notes=notes_text, prepared=prep, note_model=r_model,
-            )
-            parsed = _bounds_from_prompt(prompt)
-            eff_bounds = parsed[1] if parsed else (MIN_WORDS, MAX_WORDS)
-            text, found = _call_writer(
-                write, w_model, header + prompt, supported, p_lang,
-                bounds=eff_bounds, r_model=r_model, chat=chat, ask=ask,
-            )
-            if not text or not text.strip():
-                raise ollama.EmptyResponse("história vazia")
-        except SystemExit:
-            raise
-        except Exception as exc:
-            failed += 1
-            if failed <= 3:
-                print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
-            continue
+                parsed = _bounds_from_prompt(prompt)
+                eff_bounds = parsed[1] if parsed else (MIN_WORDS, MAX_WORDS)
+                text, found = _call_writer(
+                    write, w_model, header + prompt, supported, p_lang,
+                    bounds=eff_bounds, r_model=r_model, chat=chat, ask=ask,
+                )
+                if not text or not text.strip():
+                    raise ollama.EmptyResponse("história vazia")
+            except SystemExit:
+                raise
+            except Exception as exc:
+                failed += 1
+                if failed <= 3:
+                    print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
+                continue
 
-        con.execute(
-            "INSERT OR REPLACE INTO person_story (uid, text, model, input_hash, created_at, flags, lang)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (uid, text, w_model, token, int(time.time()), json.dumps(found), p_lang),
-        )
-        # Clean up any retired alias row only AFTER the merged live uid has its new story stored.
-        if _has(con, "uid_alias"):
             con.execute(
-                "DELETE FROM person_story WHERE uid IN (SELECT old_uid FROM uid_alias WHERE uid = ? AND old_uid != ?)",
-                (uid, uid),
+                "INSERT OR REPLACE INTO person_story (uid, text, model, input_hash, created_at, flags, lang)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (uid, text, w_model, token, int(time.time()), json.dumps(found), p_lang),
             )
-        done += 1
-        spent += time.monotonic() - began
-        if done >= 3:            # one or two say little: a single long correspondence would dominate
-            db.set_meta(con, "story_seconds", round(spent / done, 1))
-        con.commit()
-        flagged += bool(found)
-        words += len(text.split())
-        if done % 10 == 0:
-            rate = (time.monotonic() - started) / done
-            left = (len(people) - done - skipped - failed) * rate / 3600
-            print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
-                           done=i18n.fmt_num(done), rate=i18n.fmt_num(rate), left=i18n.fmt_num(left, 1)),
-                  flush=True)
+            # Clean up any retired alias row only AFTER the merged live uid has its new story stored.
+            if _has(con, "uid_alias"):
+                con.execute(
+                    "DELETE FROM person_story WHERE uid IN (SELECT old_uid FROM uid_alias WHERE uid = ? AND old_uid != ?)",
+                    (uid, uid),
+                )
+            done += 1
+            spent += time.monotonic() - began
+            if done >= 3:            # one or two say little: a single long correspondence would dominate
+                db.set_meta(con, "story_seconds", round(spent / done, 1))
+            con.commit()
+            flagged += bool(found)
+            words += len(text.split())
+            if done % 10 == 0:
+                rate = (time.monotonic() - started) / done
+                left = (len(people) - done - skipped - failed) * rate / 3600
+                print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
+                               done=i18n.fmt_num(done), rate=i18n.fmt_num(rate), left=i18n.fmt_num(left, 1)),
+                      flush=True)
 
     # Prune orphaned notes ONLY after a complete pass (not `uids`, not `outdated_only`, and zero failures).
     if uids is None and not outdated_only and failed == 0:

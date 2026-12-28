@@ -164,78 +164,82 @@ def tag_people(model: str = MODEL, limit: int = 300, today: str | None = None,
             n=i18n.fmt_num(len(people)), limit=i18n.fmt_num(limit), model=model,
         ), flush=True)
     started, done, refreshed, completed, skipped, failed = time.monotonic(), 0, 0, 0, 0, 0
-    for person_id, last_day in people:
-        anchor = own.get(person_id)
-        if anchor is None:
-            continue
-        state = state_for(con, person_id, about, surnames)
-        digest = hashlib.sha256(f"{VERSION}|{model}|{state}".encode()).hexdigest()[:16]
-        key = still_key(last_day, today)
-        stored = con.execute("SELECT tag, p, input_hash, created_at FROM person_tags WHERE anchor = ?",
-                             (anchor,)).fetchall()
-        stored_hash = min(r[2] for r in stored) if stored else ""
-        known = _stored_key(stored_hash, min(r[3] or 0 for r in stored), last_day) if stored else (None, None)
-        # A question added after this person's run (a new role) is asked alone, on the same
-        # evidence: the others' answers stand. Every question's answer is stored, so a tag
-        # missing from the run is a question never asked.
-        missing = [tag for tag in EVIDENCE_QUESTIONS if tag not in {r[0] for r in stored}] if known[0] == digest else []
-        # Earlier runs of this person sit under identities that were its anchor before a merge.
-        old = {r[0] for r in con.execute("SELECT identity_id FROM person_identities WHERE person_id = ?", (person_id,))}
-        old = [(a,) for a in old - anchors - shared - {anchor}]
-        if known == (digest, key) and not missing:
-            if old or stored_hash != f"{digest}/{key}":
-                con.executemany("DELETE FROM person_tags WHERE anchor = ?", old)
+    from . import ollama
+
+    with ollama.logged_step("tag", con, lazy=True):
+        for person_id, last_day in people:
+            anchor = own.get(person_id)
+            if anchor is None:
+                continue
+            state = state_for(con, person_id, about, surnames)
+            digest = hashlib.sha256(f"{VERSION}|{model}|{state}".encode()).hexdigest()[:16]
+            key = still_key(last_day, today)
+            stored = con.execute("SELECT tag, p, input_hash, created_at FROM person_tags WHERE anchor = ?",
+                                 (anchor,)).fetchall()
+            stored_hash = min(r[2] for r in stored) if stored else ""
+            known = _stored_key(stored_hash, min(r[3] or 0 for r in stored), last_day) if stored else (None, None)
+            # A question added after this person's run (a new role) is asked alone, on the same
+            # evidence: the others' answers stand. Every question's answer is stored, so a tag
+            # missing from the run is a question never asked.
+            missing = [tag for tag in EVIDENCE_QUESTIONS if tag not in {r[0] for r in stored}] if known[0] == digest else []
+            # Earlier runs of this person sit under identities that were its anchor before a merge.
+            old = {r[0] for r in con.execute("SELECT identity_id FROM person_identities WHERE person_id = ?", (person_id,))}
+            old = [(a,) for a in old - anchors - shared - {anchor}]
+            if known == (digest, key) and not missing:
+                if old or stored_hash != f"{digest}/{key}":
+                    con.executemany("DELETE FROM person_tags WHERE anchor = ?", old)
+                    con.execute("UPDATE person_tags SET input_hash = ? WHERE anchor = ?", (f"{digest}/{key}", anchor))
+                    con.commit()
+                skipped += 1
+                continue
+            ollama.mark_step_used()
+            try:
+                new: dict[str, float] = {}
+                if known[0] == digest:      # same evidence: only new questions, and "still true today?" if out of date
+                    probs = {tag: p for tag, p, _, _ in stored}
+                    new = {tag: noul(model, state, EVIDENCE_QUESTIONS[tag], CTX) for tag in missing}
+                    probs.update(new)
+                    again = known[1] != key
+                else:
+                    probs = {tag: noul(model, state, text, CTX) for tag, text in EVIDENCE_QUESTIONS.items()}
+                    again = True
+                current = {tag: still_true(model, state, tag, last_day, today) for tag, p in probs.items()
+                           if p >= 0.5 and (again or tag in new)}
+            except SystemExit:
+                raise
+            except Exception as exc:
+                failed += 1
+                if failed <= 3:
+                    print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
+                continue
+            # Only after a good answer: a failed call never loses the tags there are.
+            con.executemany("DELETE FROM person_tags WHERE anchor = ?", old)
+            if known[0] == digest:
+                if again:
+                    con.executemany("UPDATE person_tags SET p_current = ? WHERE anchor = ? AND tag = ?",
+                                    [(current.get(tag), anchor, tag) for tag in probs if tag not in new])
+                con.executemany("INSERT INTO person_tags VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                [(anchor, tag, p, current.get(tag), model, "", int(time.time())) for tag, p in new.items()])
                 con.execute("UPDATE person_tags SET input_hash = ? WHERE anchor = ?", (f"{digest}/{key}", anchor))
                 con.commit()
-            skipped += 1
-            continue
-        try:
-            new: dict[str, float] = {}
-            if known[0] == digest:      # same evidence: only new questions, and "still true today?" if out of date
-                probs = {tag: p for tag, p, _, _ in stored}
-                new = {tag: noul(model, state, EVIDENCE_QUESTIONS[tag], CTX) for tag in missing}
-                probs.update(new)
-                again = known[1] != key
+                if not new:
+                    refreshed += 1
+                    continue
+                completed += 1
             else:
-                probs = {tag: noul(model, state, text, CTX) for tag, text in EVIDENCE_QUESTIONS.items()}
-                again = True
-            current = {tag: still_true(model, state, tag, last_day, today) for tag, p in probs.items()
-                       if p >= 0.5 and (again or tag in new)}
-        except SystemExit:
-            raise
-        except Exception as exc:
-            failed += 1
-            if failed <= 3:
-                print("  " + t("falha ({error}); seguindo", error=type(exc).__name__), flush=True)
-            continue
-        # Only after a good answer: a failed call never loses the tags there are.
-        con.executemany("DELETE FROM person_tags WHERE anchor = ?", old)
-        if known[0] == digest:
-            if again:
-                con.executemany("UPDATE person_tags SET p_current = ? WHERE anchor = ? AND tag = ?",
-                                [(current.get(tag), anchor, tag) for tag in probs if tag not in new])
-            con.executemany("INSERT INTO person_tags VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            [(anchor, tag, p, current.get(tag), model, "", int(time.time())) for tag, p in new.items()])
-            con.execute("UPDATE person_tags SET input_hash = ? WHERE anchor = ?", (f"{digest}/{key}", anchor))
-            con.commit()
-            if not new:
-                refreshed += 1
-                continue
-            completed += 1
-        else:
-            con.execute("DELETE FROM person_tags WHERE anchor = ?", (anchor,))
-            con.executemany(
-                "INSERT INTO person_tags VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [(anchor, tag, p, current.get(tag), model, f"{digest}/{key}", int(time.time())) for tag, p in probs.items()],
-            )
-            con.commit()
-            done += 1
-        if (done + completed) % 10 == 0:    # whole runs and runs with only the new questions
-            rate = (time.monotonic() - started) / (done + completed)
-            left = (len(people) - done - completed - refreshed - skipped - failed) * rate / 3600
-            print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
-                           done=i18n.fmt_num(done + completed), rate=f"{rate:.0f}", left=f"{left:.1f}"),
-                  flush=True)
+                con.execute("DELETE FROM person_tags WHERE anchor = ?", (anchor,))
+                con.executemany(
+                    "INSERT INTO person_tags VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(anchor, tag, p, current.get(tag), model, f"{digest}/{key}", int(time.time())) for tag, p in probs.items()],
+                )
+                con.commit()
+                done += 1
+            if (done + completed) % 10 == 0:    # whole runs and runs with only the new questions
+                rate = (time.monotonic() - started) / (done + completed)
+                left = (len(people) - done - completed - refreshed - skipped - failed) * rate / 3600
+                print("  " + t("{done} feitas, {rate}s cada, faltam ~{left} h",
+                               done=i18n.fmt_num(done + completed), rate=f"{rate:.0f}", left=f"{left:.1f}"),
+                      flush=True)
     if uids is None:
         db.set_meta(con, "tags_built_at", int(time.time()))
         con.commit()

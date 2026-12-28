@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import db, i18n, markers
+from . import db, i18n, markers, ollama
 
 OLLAMA = "http://127.0.0.1:11434/api/embed"
 MODEL = "nomic-embed-text:latest"
@@ -106,7 +106,7 @@ def chat_units(con):
 def _embed(texts: list[str]) -> np.ndarray:
     body = json.dumps({"model": MODEL, "input": [PREFIX + t for t in texts], "truncate": True}).encode()
     request = urllib.request.Request(OLLAMA, body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with ollama.urlopen(request, timeout=900) as response:
         vectors = np.asarray(json.load(response)["embeddings"], dtype=np.float32)[:, :DIM]
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True) + 1e-9
     return vectors.astype(np.float16)
@@ -202,7 +202,7 @@ def embed(limit: int | None = None) -> None:
     done = 0
     batches = [todo[i : i + BATCH] for i in range(0, len(todo), BATCH)]
     next_report = 0.05
-    with ThreadPoolExecutor(WORKERS) as pool:
+    with ollama.logged_step("embed", con), ThreadPoolExecutor(WORKERS) as pool:
         for batch, vectors in zip(batches, pool.map(lambda b: _embed([u[8] for u in b]), batches)):
             con.executemany(UPSERT, [(*u[:8], v.tobytes()) for u, v in zip(batch, vectors)])
             con.commit()

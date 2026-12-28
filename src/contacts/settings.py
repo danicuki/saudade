@@ -101,6 +101,8 @@ GROUPS = (
     ("circulos", N_("Proximidade e círculos"),
      N_("Onde ficam as linhas entre perto, presente e passado (escala de 0 a 100).")),
     ("revisar", N_("Revisão de duplicatas"), N_("O que entra na fila de duplicatas e como o sistema usa suas decisões.")),
+    ("ia", N_("Inteligência local"),
+     N_("Onde rodam os modelos do Ollama usados pelas histórias, temas, papéis, empresas, rascunhos e perguntas.")),
     ("historias", N_("Histórias"),
      N_("Quantas relações ganham história escrita, quais modelos locais leem e escrevem, e quando atualizar.")),
     ("online", N_("Consultas online"),
@@ -270,6 +272,11 @@ SETTINGS: tuple[Setting, ...] = (
             N_("Precisão mínima para o sistema juntar sozinho (%)"),
             N_("Pares acima do ponto em que a validação cruzada acerta pelo menos esta porcentagem de mesma pessoa podem ser juntados sozinhos quando a opção acima estiver ligada."),
             apply="contacts matches", low=85, high=100),
+    # --- local AI
+    Setting("ollama_host", "text", "", "ia", N_("Endereço do Ollama"),
+            N_("Endereço do Ollama de outra máquina sua, numa rede privada (por exemplo http://meu-servidor:11434). "
+               "Vazio: o Ollama deste computador. O conteúdo das mensagens passa pela rede até essa máquina."),
+            example=N_("http://meu-servidor:11434")),
     # --- stories
     Setting("story_people", "int", 300, "historias", N_("Pessoas do topo com história"),
             N_("Quantas pessoas mais presentes (hoje ou no auge) ganham história escrita. Quem já tem história continua sendo atualizado."),
@@ -395,6 +402,16 @@ def validate(key: str, value):
         text = value.strip()
         if s.key == "default_region":
             text = text.upper()
+        if s.key == "ollama_host":
+            if not text:
+                return ""
+            from . import ollama
+
+            norm = ollama.normalize_host(text)
+            if norm is None:
+                raise ollama.HostError(t("Endereço do Ollama inválido: {address}.", address=text), code="invalid_host")
+            ollama.check_private(norm)
+            return "" if norm == ollama.LOCAL else norm
         if s.key in ("story_reader_model", "story_writer_model") and "cloud" in text.lower():
             raise ValueError(t("Modelo '{model}' roda fora desta máquina; recusado.", model=text))
         if s.kind == "choice" and text not in s.choices:
