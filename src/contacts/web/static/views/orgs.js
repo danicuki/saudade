@@ -7,7 +7,7 @@ const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
 const KIND_LABEL = vocab({
   email: N_("e-mail"), phone: N_("telefone"), whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram",
-  linkedin: "LinkedIn", facebook: "Facebook", twitter: "Twitter/X",
+  linkedin: "LinkedIn", facebook: "Facebook", instagram: "Instagram", twitter: "Twitter/X",
 });
 const KIND_TOAST = {
   pessoa: N_("Gravado: é uma pessoa. Volta para Pessoas e para as contagens."),

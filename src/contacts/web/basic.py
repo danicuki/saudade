@@ -17,7 +17,7 @@ from .. import settings
 from ..i18n import t
 from . import data
 
-TIMELINE_KEYS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq", "calls")
+TIMELINE_KEYS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "instagram", "icq", "calls")
 MUTUAL_MAX = 30   # a group with more members is an audience, not a circle (dossier.MUTUAL_MAX_RCPT)
 
 
@@ -41,6 +41,8 @@ def _link(kind: str, value: str) -> str | None:
         return f"https://www.linkedin.com/in/{quote(unquote(value), safe='')}"
     if kind == "twitter" and re.fullmatch(r"[A-Za-z0-9_]{1,15}", value):
         return f"https://x.com/{value}"
+    if kind == "instagram" and not value.startswith("name:") and re.fullmatch(r"[A-Za-z0-9._]{1,30}", value.lstrip("@")):
+        return f"https://www.instagram.com/{quote(value.lstrip('@'), safe='._')}/"
     return None
 
 

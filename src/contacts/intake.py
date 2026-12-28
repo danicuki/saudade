@@ -25,7 +25,18 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import db, i18n, identity, ollama, paths, settings, signal_backup, sources_twitter, whatsapp_export
+from . import (
+    db,
+    i18n,
+    identity,
+    ollama,
+    paths,
+    settings,
+    signal_backup,
+    sources_instagram,
+    sources_twitter,
+    whatsapp_export,
+)
 from .i18n import N_, t
 from .mbox import GMAIL_FROM
 
@@ -134,6 +145,28 @@ CATALOG: tuple[dict, ...] = (
             N_("Baixe todos os arquivos .zip gerados e arraste cada um para cá."),
         ),
         "note": N_("Se o Facebook dividir a exportação em vários arquivos .zip, baixe e arraste todos eles."),
+    },
+    {
+        "key": "instagram",
+        "db_key": "instagram",
+        "group": "main",
+        "coming_soon": False,
+        "can_wait": True,
+        "name": "Instagram",
+        "brings": N_("Quem você segue e quem segue você, conversas diretas, amigos próximos."),
+        "wait": N_("De horas a alguns dias"),
+        "url": "https://accountscenter.instagram.com/info_and_permissions/dyi/",
+        "extra_urls": (),
+        "expected_file": N_("instagram-…zip (em JSON; podem vir vários arquivos .zip)"),
+        "steps": (
+            N_("Abra a Central de Contas da Meta em \"Baixar ou transferir informações\"."),
+            N_("Selecione o seu perfil do Instagram e escolha \"Todas as informações disponíveis\"."),
+            N_("Escolha \"Baixar no dispositivo\"."),
+            N_("Defina período \"Desde o início\", formato \"JSON\" e qualidade de mídia \"Baixa\"."),
+            N_("Clique em \"Criar arquivos\" e aguarde o aviso quando estiverem prontos."),
+            N_("Baixe todos os arquivos .zip gerados e arraste cada um para cá."),
+        ),
+        "note": N_("Se o Instagram dividir a exportação em vários arquivos .zip, baixe e arraste todos eles."),
     },
     {
         "key": "twitter",
@@ -377,22 +410,68 @@ def check_disk_space(size: int, *, kind_hint: str | None = None, name: str | Non
 # ---------------------------------------------------------------- recognition
 
 
-_FB_HTML_RE = re.compile(
+_FB_STRONG_HTML_RE = re.compile(
     r"(?:^|/)(?:"
     r"personal_information/profile_information/profile_information\.html"
-    r"|logged_information/location/timezone\.html"
-    r"|connections/(?:friends|followers)/[^/]+\.html"
-    r"|your_facebook_activity/(?:comments_and_reactions|groups|other_activity|activity_you're_tagged_in)/[^/]+\.html"
-    r"|(?:your_facebook_activity/)?messages/(?:inbox|archived_threads|message_requests|filtered_threads|e2ee_cutover)/[^/]+/message_\d+\.html"
+    r"|connections/(?:friends/[^/]+|followers/(?:people_who_followed_you|who_you've_followed))\.html"
+    r"|your_facebook_activity/.+\.html"
     r")$"
 )
-_FB_JSON_RE = re.compile(
+_FB_STRONG_JSON_RE = re.compile(
     r"(?:^|/)(?:"
     r"personal_information/profile_information/profile_information\.json"
-    r"|connections/(?:friends|followers)/[^/]+\.json"
-    r"|(?:your_facebook_activity/)?messages/(?:inbox|archived_threads|message_requests|filtered_threads|e2ee_cutover)/[^/]+/message_\d+\.json"
+    r"|connections/(?:friends/[^/]+|followers/(?:people_who_followed_you|who_you've_followed))\.json"
+    r"|your_facebook_activity/.+\.json"
     r")$"
 )
+_META_TZ_HTML_RE = re.compile(r"(?:^|/)logged_information/location/timezone\.html$")
+_BARE_META_MSG_RE = re.compile(
+    r"(?:^|/)messages/(?:inbox|archived_threads|message_requests|filtered_threads|e2ee_cutover)/[^/]+/message_\d+\.(?P<ext>html|json)$"
+)
+
+
+def _verify_legacy_instagram_json(z: zipfile.ZipFile, legacy_infos: dict[str, zipfile.ZipInfo]) -> list[str]:
+    """Verify 2018-2020 root Instagram JSON files by inspecting their actual JSON keys."""
+    verified: list[str] = []
+    deferred: list[str] = []
+    for cpath, info in legacy_infos.items():
+        if info.file_size > 32 * 1024 * 1024:
+            continue
+        try:
+            with z.open(info) as fp:
+                obj = json.loads(fp.read().decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if cpath == "profile.json" and isinstance(obj, dict):
+            if isinstance(obj.get("username"), str) and (
+                {"name", "email", "date_joined", "gender", "private_account", "biography"} & set(obj)
+            ):
+                verified.append(cpath)
+        elif cpath == "connections.json" and isinstance(obj, dict):
+            if any(
+                isinstance(obj.get(k), dict)
+                for k in ("followers", "following", "close_friends", "blocked_users", "follow_requests_sent")
+            ):
+                verified.append(cpath)
+        elif cpath == "messages.json" and isinstance(obj, list):
+            if obj and isinstance(obj[0], dict) and isinstance(obj[0].get("participants"), list) and isinstance(obj[0].get("conversation"), list):
+                verified.append(cpath)
+            elif not obj:
+                deferred.append(cpath)
+        elif cpath == "likes.json" and isinstance(obj, dict):
+            if isinstance(obj.get("media_likes"), list) or isinstance(obj.get("comment_likes"), list):
+                verified.append(cpath)
+        elif cpath == "comments.json" and isinstance(obj, dict):
+            if isinstance(obj.get("media_comments"), list) or isinstance(obj.get("live_comments"), list):
+                verified.append(cpath)
+        elif cpath == "contacts.json" and isinstance(obj, list):
+            if obj and isinstance(obj[0], dict) and ({"first_name", "last_name", "contact"} & set(obj[0])):
+                verified.append(cpath)
+            elif not obj:
+                deferred.append(cpath)
+    if verified and deferred:
+        verified.extend(deferred)
+    return verified
 _TAKEOUT_MULTI_RE = re.compile(
     r"(?:-(?:00[2-9]|0[1-9]\d|[1-9]\d{2})|[-_ ]part[-_ ]?[2-9]|-\d+-of-(?:[2-9]|\d{2,})|\([2-9]\))\.zip$",
     re.I,
@@ -572,9 +651,83 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
                     "detail": {"parts": len(tw_infos)},
                 }
 
-        # 4. Facebook (HTML export; detect JSON export separately to guide the user).
-        fb_html = [norm for norm in names if _FB_HTML_RE.search(norm)]
-        if fb_html:
+        # 4. Meta exports: Instagram (JSON folders, legacy root JSON, HTML) vs Facebook (HTML vs JSON).
+        fb_strong_html = [norm for norm in names if _FB_STRONG_HTML_RE.search(norm)]
+        fb_strong_json = [norm for norm in names if _FB_STRONG_JSON_RE.search(norm)]
+        meta_tz_html = [norm for norm in names if _META_TZ_HTML_RE.search(norm)]
+        bare_msg_html: list[str] = []
+        bare_msg_json: list[str] = []
+        ig_strong: list[tuple[str, str]] = []
+        ig_legacy_candidates: dict[str, zipfile.ZipInfo] = {}
+
+        for norm, info in norm_map.items():
+            low_norm = norm.lower()
+            if "your_facebook_activity/" not in low_norm and "your_instagram_activity/" not in low_norm:
+                if bm := _BARE_META_MSG_RE.search(norm):
+                    if bm["ext"].lower() == "html":
+                        bare_msg_html.append(norm)
+                    else:
+                        bare_msg_json.append(norm)
+                    continue
+            cpath = sources_instagram.canonical_member_path(norm)
+            if cpath is None:
+                continue
+            lay = sources_instagram.is_recognized_canonical_path(cpath)
+            if lay == "json_legacy":
+                ig_legacy_candidates.setdefault(cpath, info)
+            elif lay is not None:
+                ig_strong.append((cpath, lay))
+
+        if ig_legacy_candidates:
+            for cpath in _verify_legacy_instagram_json(z, ig_legacy_candidates):
+                ig_strong.append((cpath, "json_legacy"))
+
+        # Bare `messages/inbox/...` (without `your_facebook_activity/` or `your_instagram_activity/`):
+        # assign to whichever side already has strong markers; if neither has any, peek inside the first file.
+        if (bare_msg_html or bare_msg_json) and not ig_strong and not fb_strong_html and not fb_strong_json:
+            probe_norm = (bare_msg_json or bare_msg_html)[0]
+            with z.open(norm_map[probe_norm]) as fp:
+                probe_text = fp.read(65536).decode("utf-8", "ignore").lower()
+            if "your_instagram_activity" in probe_text or (
+                "instagram.com" in probe_text and "facebook.com" not in probe_text
+            ):
+                for b in bare_msg_json:
+                    ig_strong.append((b, "json_folders"))
+                for b in bare_msg_html:
+                    ig_strong.append((b, "html_folders"))
+            else:
+                fb_strong_html.extend(bare_msg_html)
+                fb_strong_json.extend(bare_msg_json)
+        elif ig_strong and not (fb_strong_html or fb_strong_json):
+            for b in bare_msg_json:
+                ig_strong.append((b, "json_folders"))
+            for b in bare_msg_html:
+                ig_strong.append((b, "html_folders"))
+        else:
+            fb_strong_html.extend(bare_msg_html)
+            fb_strong_json.extend(bare_msg_json)
+
+        if meta_tz_html and not ig_strong:
+            fb_strong_html.extend(meta_tz_html)
+
+        ig_score = len(ig_strong)
+        fb_score = len(fb_strong_html) + len(fb_strong_json)
+
+        if ig_score > 0 and ig_score > fb_score:
+            layouts = sorted({lay for _, lay in ig_strong})
+            return {
+                "ok": True,
+                "kind": "instagram",
+                "reason": None,
+                "size": size,
+                "files": n_files,
+                "detail": {
+                    "layout": layouts[0] if len(layouts) == 1 else "mixed",
+                    "layouts": layouts,
+                    "recognized_files": ig_score,
+                },
+            }
+        if fb_strong_html and len(fb_strong_html) >= len(fb_strong_json):
             has_profile = any(norm.endswith("personal_information/profile_information/profile_information.html") for norm in names)
             return {
                 "ok": True,
@@ -582,9 +735,9 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
                 "reason": None,
                 "size": size,
                 "files": n_files,
-                "detail": {"pages": len(fb_html), "has_profile": has_profile},
+                "detail": {"pages": len(fb_strong_html), "has_profile": has_profile},
             }
-        if any(_FB_JSON_RE.search(norm) for norm in names):
+        if fb_strong_json:
             return {
                 "ok": False,
                 "kind": None,
@@ -1150,7 +1303,7 @@ def place(
         dest = _move_private(src, folder / safe)
         return {"kind": kind, "path": dest.name}
 
-    if kind in ("facebook", "twitter", "icq"):
+    if kind in ("facebook", "instagram", "twitter", "icq"):
         folder = sources / kind
         safe = sanitize_filename(name or src.name, default_stem=f"{kind}-{stamp}", suffix=".zip")
         dest = _move_private(src, _unique_dest(folder, safe))
@@ -1358,7 +1511,7 @@ def _inspect_source_disk(key: str) -> dict:
                 problem = "corrupt_file"
         return {"files": files, "problem": problem, "extra": {}}
 
-    if key in ("linkedin", "facebook", "twitter"):
+    if key in ("linkedin", "facebook", "instagram", "twitter"):
         folder = sources / key
         files = sorted(folder.glob("*.zip")) if folder.is_dir() else []
         problem = "corrupt_file" if any(not zipfile.is_zipfile(f) for f in files) else None

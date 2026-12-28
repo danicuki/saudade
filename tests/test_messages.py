@@ -272,6 +272,7 @@ def test_list_order_facets_and_personal_email_filter(msg_con):
         "facebook": 0,
         "linkedin": 0,
         "twitter": 0,
+        "instagram": 0,
         "icq": 140,
     }
     assert res["total_messages"] == 152

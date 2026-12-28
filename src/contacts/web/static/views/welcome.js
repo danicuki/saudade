@@ -12,6 +12,7 @@ const SOURCE_ICON = {
   contacts: "people",
   linkedin: "linkedin",
   facebook: "facebook",
+  instagram: "instagram",
   twitter: "twitter",
   telegram: "telegram",
   signal: "signal",

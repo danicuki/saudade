@@ -3,7 +3,7 @@
 import { CHANNEL_LABEL, date, esc, html, monthShort, monthYear, N_, num, raw, score, t, tn } from "./lib.js";
 
 // Stack order = palette order, so every pair of neighbours stays distinguishable.
-export const CHANNEL_ORDER = ["email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq", "calls"];
+export const CHANNEL_ORDER = ["email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "instagram", "icq", "calls"];
 
 function niceMax(v) {
   if (v <= 4) return 4;

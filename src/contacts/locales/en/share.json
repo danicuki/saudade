@@ -327,7 +327,7 @@
   "Passos rápidos": "Quick steps",
   "Modelo local · pede confirmação": "Local model · asks for confirmation",
   "Onde colocar novos arquivos exportados": "Where to put new exported files",
-  "Coloque novas exportações da agenda, WhatsApp, Signal, Telegram, LinkedIn, Facebook ou Twitter/X na pasta <code>sources/</code> e clique em <b>Atualizar tudo</b>. Para um novo arquivo do Gmail (Google Takeout), salve o zip em <code>data/takeout/</code>. Suas decisões e marcações sempre são preservadas.": "Put new exports from your address book, WhatsApp, Signal, Telegram, LinkedIn, Facebook, or Twitter/X in the <code>sources/</code> folder and click <b>Update all</b>. For a new Gmail archive (Google Takeout), save the zip in <code>data/takeout/</code>. Your decisions and marks are always preserved.",
+  "Coloque novas exportações da agenda, WhatsApp, Signal, Telegram, LinkedIn, Facebook, Instagram ou Twitter/X na pasta <code>sources/</code> e clique em <b>Atualizar tudo</b>. Para um novo arquivo do Gmail (Google Takeout), salve o zip em <code>data/takeout/</code>. Suas decisões e marcações sempre são preservadas.": "Put new exports from your address book, WhatsApp, Signal, Telegram, LinkedIn, Facebook, Instagram, or Twitter/X in the <code>sources/</code> folder and click <b>Update all</b>. For a new Gmail archive (Google Takeout), save the zip in <code>data/takeout/</code>. Your decisions and marks are always preserved.",
   "Fonte": "Source",
   "Importado": "Imported",
   "Mensagens": "Messages",
