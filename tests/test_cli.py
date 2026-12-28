@@ -403,7 +403,7 @@ def test_terminal_commands_speak_english_end_to_end(tmp_path, monkeypatch, capsy
     assert "PERSONAL EMAILS: 1" in out
     assert "wrote in the last 3 years" not in out or "by reason:" in out
     assert "by reason:" in out
-    assert "No comments. Use the Feedback button" in out
+    assert "No comments. Use the Comment button" in out
     for pt_only in ("RESUMO GERAL", "E-MAILS PESSOAIS", "por motivo:", "Nenhum comentário"):
         assert pt_only not in out
 
