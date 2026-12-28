@@ -788,15 +788,18 @@ class _Person:
 
     def _languages(self, owns: list[str]) -> list[tuple[str, float]]:
         """The languages of the exchange with their share: the one rule of `languages` once
-        it has run (no row there: too little text to say, so nothing is said here either);
+        it has run (no row there: no text that says it, so nothing is said here either; a
+        likely answer, from little text, is said with `LIKELY_CONFIDENCE`);
         before that, the stopwords of their own recent messages."""
         from . import languages
         from .text import strip_quotes
 
         if "person_language" in self.tables:
-            found = languages.of_person(self.con, self.id)
+            found = languages.of_person(self.con, self.id, likely=True)
             if not found:
                 return []
+            if not found["sure"]:
+                return [(found["lang"], languages.LIKELY_CONFIDENCE)]
             return [(lang, share) for lang, share in ((found["lang"], found["share"]),
                                                       (found["second"], found["second_share"]))
                     if lang and (share or 0) >= 0.15]

@@ -87,8 +87,7 @@ wave 3.
 - Adding phone numbers (and other non-email identities) by hand on a person's profile, reusing `owner_identities(kind, value, anchor, created_at)`.
 - Language filter on **People** (`views/people.js`, `web/data.py`): show the count next to
   each language and add a "not identified" choice, so it is plain that people with no
-  one-to-one text have no language. On the profile, say a likely language as such
-  (`languages.of_person(..., likely=True)`; today the profile only says a sure one).
+  one-to-one text have no language.
 - Automatically undo merges that joined a person with a company service address.
 - Completing communities (`people.py`, `resolve.py`): tune `CONTEXT_MIN_SHARED` and
   `CONTEXT_MIN_LIFT`; include `context` signals (including `context_name`) in
