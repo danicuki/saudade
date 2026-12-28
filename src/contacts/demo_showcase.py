@@ -427,7 +427,7 @@ TALK = {
              ["I did, it's from {hora} until noon.", "It's set for {dia} at {hora}, in the hall.",
               "He did, it starts next week.", "The manager said it's back by late afternoon."],
              ["I'll carry the shopping up before then.", "I need to ask for a copy of the minutes.",
-              "The quote came in a little above what we expected.", "I left a note at the front desk."],
+              "The estimate came in a little above what we expected.", "I left a note with the doorman."],
              ["Thanks for the heads-up!", "Sounds good, see you there.", "Nice, I'll tell you if anything changes.",
               "Perfect, let's hope it ends soon."]),
             (["Was the paper accepted at the workshop?", "Did you manage to run the experiment again?",
