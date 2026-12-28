@@ -88,6 +88,11 @@ wave 3.
 - Language filter on **People** (`views/people.js`, `web/data.py`): show the count next to
   each language and add a "not identified" choice, so it is plain that people with no
   one-to-one text have no language.
+- Language of the exchange (`languages.py`), the few people left without one: when the one or
+  two days there are disagree, let the day that holds far more text decide (today: no
+  answer); and count a lone typical word as a likely answer when it is of the language most
+  people of the archive talk in (measure first: a lone word of another language is often
+  wrong).
 - Automatically undo merges that joined a person with a company service address.
 - Completing communities (`people.py`, `resolve.py`): tune `CONTEXT_MIN_SHARED` and
   `CONTEXT_MIN_LIFT`; include `context` signals (including `context_name`) in
