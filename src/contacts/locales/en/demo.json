@@ -1,6 +1,7 @@
 {
   "  person_story não preenchida ({error})": "  person_story not filled ({error})",
   "nenhuma": "none",
+  "esta versão ainda não disfarça os seus dados": "this version does not disguise your data yet",
   "Base de demonstração em {out}: {people} pessoas ({ranked} no ranking), {emails} e-mails, {chat} mensagens de chat; tabelas opcionais: {optional}; {seconds} s.": "Demo database at {out}: {people} people ({ranked} ranked), {emails} emails, {chat} chat messages; optional tables: {optional}; {seconds} s.",
   "Montando dados de exemplo em {path}…": "Building sample data in {path}…",
 

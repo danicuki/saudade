@@ -52,7 +52,10 @@ def post_demo_build(con, query, body):
                 t("ainda não há dados seus para disfarçar: use os dados de exemplo"),
                 code="no_real_data",
             )
-        from .. import shape as shape_mod  # Part 2
+        try:
+            from .. import shape as shape_mod
+        except ImportError:   # this build has the example data only
+            raise actions.BadRequest(t("esta versão ainda não disfarça os seus dados"), code="not_available") from None
 
         real_root = Path(paths.REAL_ROOT).resolve()
         real_db = Path(paths.DB).resolve()

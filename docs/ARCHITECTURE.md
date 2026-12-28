@@ -571,7 +571,7 @@ language).
 
 `contacts web` runs an HTTP server bound strictly to `127.0.0.1` with zero external assets (no
 CDN fonts or scripts). An access key is generated next to the database
-(`data/contacts.db.web.key`, mode `0600`; the demo database uses its own key) and printed in
+(`data/contacts.db.web.key`, mode `0600`; the demonstration base uses its own key) and printed in
 the startup URL; requests without it are rejected. Restarting the server preserves open browser
 sessions; deleting the key file rotates the token. Every screen has a **Comment** button
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
@@ -945,7 +945,24 @@ defaults; an invalid value in the file falls back to its default and surfaces in
 `settings.problems()` and in the UI. Saving validates every value up front (any error aborts
 the write), preserves extra keys (`"me"`, API keys under `"online"`, etc.), and atomically
 replaces the file with mode `0600`. `CONTACTS_CONFIG` overrides the file path (tests use an
-isolated file; `contacts web --demo` uses `data/demo.config.json`).
+isolated file; the demonstration base has preferences of its own, see below).
+
+**Demonstration mode** (`demo_mode.py`, `web/demo_api.py`, `views/demo_card.js`). The program
+can be opened on **example data** without touching the person's own: a button on the welcome
+screen and in Preferences (or `contacts web --demo`) builds a showcase base
+(`demo.generate(..., showcase=True)`, in a child process) inside `<home>/demo/` and restarts
+the program into that folder (`paths.activate_root`; the desktop app reopens with `--demo`,
+the terminal server replaces itself on the same port). It is a whole home of its own:
+database, preferences (fresh: no keys, no other addresses, no Ollama on another machine),
+search index, and an access key and a cookie name of its own, so the example base's key never
+opens the real base and the real key is never read while the examples are open. While it is
+open nothing is imported, no campaign is marked as sent or exported, no online lookup runs
+(`enrich.http_fetch`, `deliverability.check_domains` and `article.read` refuse), and the
+server answers this machine only. Every screen carries the mark "example data" with **Back to
+my data**; `GET /api/meta` reports `demo` as `false` or `{active, kind, can_switch}`. A base
+the person keeps elsewhere (`CONTACTS_DB` and the like) is carried through the switch and
+restored on the way back. "Erase everything and start over" removes the demonstration folder
+too.
 
 The **Preferences** screen (`#/preferences`; `GET`/`POST /api/preferences` in
 `web/settings_api.py`) shows each setting with its explanation, current value, default, and a
@@ -1031,9 +1048,11 @@ pipeline.
 - CLI plugins expose `register(sub)` and `run(args)` and are listed in `cli.py` (`PLUGINS`).
 - Console output prints aggregate numbers only, except commands explicitly intended for the
   user (`--show`, `top`, `profile`, `tags`, `memory ask`).
-- Tests use synthetic data only (`tests/`); `tests/demo.py` builds a synthetic demo database
-  (`data/demo.db`) for UI development and screenshots (`--lang en` builds an English-language
-  demo archive).
+- Tests use synthetic data only (`tests/`). The generator of the synthetic archive lives in
+  the program (`src/contacts/demo.py`; `tests/demo.py` is a thin wrapper kept for the tests
+  and for `uv run python tests/demo.py`, and `--lang en` builds an English-language archive):
+  the default profile is the fixed base the tests and screenshots use, and the showcase
+  profile (`demo_showcase.py`) is the example data a person can open from the screen.
 - Language-specific words matched by rules (quotes, footers, kinship, bounces, month names)
   live in `src/contacts/lexicon/` (one table per language), never inline in feature modules;
   internal prompt protocol markers (`EU`, `CONTATO`, `(assunto:`) live in `markers.py`. See

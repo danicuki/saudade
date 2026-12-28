@@ -9,8 +9,9 @@ backup (`data/backups/`).
 - On the machine running Saudade: `uv run contacts web`. From another computer, use
   the SSH tunnel described in `README.md`. The access key is stored in
   `data/contacts.db.web.key` and stays the same across server restarts.
-- To explore safely on synthetic data first, run `uv run python tests/demo.py` and then
-  `uv run contacts web --demo`. Nothing you do there touches your real database.
+- To explore safely on example data first, click **Preferences › Demonstration › Open with
+  example data** (or run `uv run contacts web --demo`). Nothing you do there touches your real
+  database, and **Back to my data** returns to it.
 - In **Preferences** (saved in `data/config.json`), review and toggle personal rules: keeping
   former partners out of suggestions, treating blocked accounts as "do not contact", campaign
   channels, apps you no longer use, and online lookups.
