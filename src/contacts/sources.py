@@ -1075,6 +1075,7 @@ def import_linkedin(con) -> bool | None:
             rows.append((cur.lastrowid, ts, None if from_me else ids.get(slug), from_me,
                          "text" if text else "other", text, int(bool(r.get("ATTACHMENTS"))), 0))
     recent_counts = _linkedin_recent(con, recent, cards, person, rows) if has_recent else None
+    contact_counts = _linkedin_contact_info(con, recent, cards)
     con.executemany(
         "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1101,6 +1102,12 @@ def import_linkedin(con) -> bool | None:
             connections=i18n.fmt_num(recent_counts["conexões"]),
             messages=i18n.fmt_num(recent_counts["mensagens"]),
             repeated=i18n.fmt_num(recent_counts["repetidas"]),
+        )
+    if contact_counts["emails"]:
+        li_msg += " " + t(
+            "Da janela de contato dos perfis: {emails} e-mails de {profiles} conexões.",
+            emails=i18n.fmt_num(contact_counts["emails"]),
+            profiles=i18n.fmt_num(contact_counts["profiles"]),
         )
     print(li_msg)
     return True
@@ -1167,6 +1174,37 @@ def _linkedin_recent(con, folder, cards: dict, person, rows: list) -> Counter:
         text = (r.get("text") or "").strip() or None
         rows.append((tid, ts, sender, from_me, "text" if text else "other", text, 0, 0))
         counts["mensagens"] += 1
+    return counts
+
+
+# The `cards.source` of an entry that holds what a profile lists in its own contact window.
+CONTACT_INFO_SOURCE = "contact_info"
+
+
+def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
+    """The addresses a profile shows in its own contact window
+    (sources/linkedin/recentes/contact_info.jsonl: slug, emails [...]): what a connection chose
+    to show, like the "Email Address" column of the export, which most people leave empty.
+    Only for a profile already known here. A desk or machine address (contato@, noreply@) says
+    who nobody is and stays out. The visits themselves are the owner's own tool."""
+    from . import identity, orgs
+
+    counts: Counter[str] = Counter()
+    by_slug: dict[str, dict[str, str]] = {}
+    for r in _jsonl(folder / "contact_info.jsonl"):
+        slug = r.get("slug")
+        slug = slug.strip().lower() if isinstance(slug, str) else ""
+        if slug not in cards:
+            continue
+        for raw in r.get("emails") or []:
+            email = _email(raw) if isinstance(raw, str) else None
+            if email and not orgs.desk_address(email.split("@")[0]) and not identity.is_machine(email):
+                by_slug.setdefault(slug, {}).setdefault(email, raw)
+    for slug, emails in by_slug.items():
+        db.add_card(con, "linkedin", CONTACT_INFO_SOURCE,
+                    [("linkedin", slug, "", ""), *(("email", email, "linkedin", raw) for email, raw in emails.items())])
+        counts["profiles"] += 1
+        counts["emails"] += len(emails)
     return counts
 
 

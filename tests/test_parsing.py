@@ -860,3 +860,51 @@ def test_linkedin_daily_visits_add_to_the_export(tmp_path, monkeypatch):
     (folder / "export.zip").unlink()
     assert sources.import_linkedin(con) is True
     assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 3
+
+
+def test_linkedin_contact_info_adds_the_addresses_a_profile_shows(tmp_path, monkeypatch, capsys):
+    """What a profile shows in its own contact window (sources/linkedin/recentes/contact_info.jsonl)
+    joins that connection: not a desk address, and not a profile nobody knows here."""
+    import json
+    import sqlite3
+    import zipfile
+
+    from contacts import db, sources
+
+    folder = tmp_path / "linkedin"
+    (folder / "recentes").mkdir(parents=True)
+    with zipfile.ZipFile(folder / "export.zip", "w") as z:
+        z.writestr("Connections.csv", "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+                                      "Ana,Souza,https://www.linkedin.com/in/ana-souza,,Acme,CTO,01 Mar 2015\n"
+                                      "Eva,Lins,https://www.linkedin.com/in/eva-lins,eva@trabalho.example,Acme,CEO,02 Mar 2015\n")
+    (folder / "recentes" / "contact_info.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"slug": "ana-souza", "emails": ["Ana.Pessoal@webmail.example", "contato@acme.example"], "seen": "2026-12-08"},
+        {"slug": "ana-souza", "emails": ["ana.pessoal@webmail.example"], "seen": "2026-12-20"},   # seen again: once
+        {"slug": "eva-lins", "emails": ["eva@trabalho.example", "eva.casa@webmail.example"]},
+        {"slug": "desconhecida-daqui", "emails": ["outra@webmail.example"]},
+        {"slug": "eva-lins", "emails": "nao-e-lista"}, {"emails": ["sem@slug.example"]},
+    ]) + "\n{cortada")
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = sqlite3.connect(":memory:")
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA)
+    assert sources.import_linkedin(con) is True
+    assert "3 e-mails de 2 conexões" in capsys.readouterr().out
+    sources.import_linkedin(con)  # idempotent
+
+    def emails_of(slug: str) -> set[str]:
+        return {v for (v,) in con.execute(
+            "SELECT DISTINCT e.value FROM identities e JOIN card_identities ce ON ce.identity_id = e.id"
+            " JOIN card_identities cl ON cl.card_id = ce.card_id JOIN identities l ON l.id = cl.identity_id"
+            " WHERE e.kind = 'email' AND l.kind = 'linkedin' AND l.value = ?", (slug,))}
+
+    assert emails_of("ana-souza") == {"ana.pessoal@webmail.example"}
+    assert emails_of("eva-lins") == {"eva@trabalho.example", "eva.casa@webmail.example"}
+    assert con.execute("SELECT COUNT(*) FROM cards WHERE source = 'contact_info'").fetchone()[0] == 2
+    known = {v for (v,) in con.execute("SELECT value FROM identities")}
+    assert not known & {"contato@acme.example", "outra@webmail.example", "desconhecida-daqui", "sem@slug.example"}
+    # No file, no line about it.
+    (folder / "recentes" / "contact_info.jsonl").unlink()
+    capsys.readouterr()
+    sources.import_linkedin(con)
+    assert "janela de contato" not in capsys.readouterr().out
+    assert emails_of("ana-souza") == set()
