@@ -39,11 +39,14 @@ STATE_FILE = "app.json"
 # "Erase everything and start over" (Preferences): the page leaves this note in the app's
 # folder, and the app erases its own parts of the folder as it closes (or as it next opens).
 START_OVER = "start-over.json"
-OWN_PARTS = ("data", "sources", "webview", "logs")   # all the app keeps; nothing else is touched
+SWITCH_MODE = "switch-mode.json"   # switch between the user's own base and `<home>/demo`
+OWN_PARTS = ("data", "sources", "webview", "logs", "demo")   # all the app keeps; nothing else is touched
 BUNDLE_ID = "org.saudade.app"   # the Mac app's name for the system (as in packaging/saudade.spec)
 # The folder is the app's own (the system's place, $SAUDADE_HOME or --home). False on a
 # developer's checkout, whose `data/` and `sources/` the app must never offer to erase.
 OWN_HOME = False
+REAL_HOME: Path | None = None
+DEMO_ACTIVE = False
 SERVED = False   # this process opened the app itself (it did not hand over to one already open)
 _LOG = None      # the log file of an installed app, while it is open
 IDLE_QUIT = 300        # browser mode: seconds without a sign of the page before the app leaves
@@ -73,27 +76,39 @@ def home_dir(platform: str | None = None, env=None, user_home: Path | str | None
     return (Path(data) if data else base / ".local" / "share") / APP.lower()
 
 
-def prepare(home: Path | str | None = None) -> Path:
-    """Point the whole program at the app's folder, before any module reads `paths`.
-    A CONTACTS_ROOT already set (a developer's own checkout) is kept."""
-    global OWN_HOME
+def prepare(home: Path | str | None = None, *, demo: bool = False) -> Path:
+    """Point the whole program at the app's folder (or `<home>/demo` when `demo=True`),
+    before any module reads `paths`. A CONTACTS_ROOT already set (a developer's own checkout)
+    is kept."""
+    global OWN_HOME, REAL_HOME, DEMO_ACTIVE
     own = True
-    if home is None and os.environ.get("CONTACTS_ROOT"):
+    if home is None and os.environ.get("CONTACTS_REAL_ROOT"):
+        home = os.environ["CONTACTS_REAL_ROOT"]
+        own = not bool(os.environ.get("CONTACTS_FROM_CHECKOUT"))
+    elif home is None and os.environ.get("CONTACTS_ROOT"):
         home, own = os.environ["CONTACTS_ROOT"], False
-    home = Path(home) if home is not None else home_dir()
-    home = home.expanduser().resolve()
+    real_home = (Path(home) if home is not None else home_dir()).expanduser().resolve()
     # A folder that holds the program's source is somebody's working copy, however it was
     # given: its `data/` and `sources/` are never the app's to erase.
-    if (home / ".git").exists() or (home / "pyproject.toml").is_file():
+    if (real_home / ".git").exists() or (real_home / "pyproject.toml").is_file():
         own = False
+    active_home = (real_home / "demo") if demo else real_home
     loaded = sys.modules.get("contacts.paths")
-    if loaded is not None and Path(loaded.ROOT).resolve() != home:
+    if loaded is not None and Path(loaded.ROOT).resolve() != active_home:
         raise RuntimeError("contacts.paths was imported before the app's folder was chosen")
-    os.environ["CONTACTS_ROOT"] = str(home)
-    OWN_HOME = own
-    (home / "data").mkdir(parents=True, exist_ok=True)
-    (home / "sources").mkdir(parents=True, exist_ok=True)
-    return home
+    os.environ["CONTACTS_ROOT"] = str(active_home)
+    if demo:
+        os.environ["CONTACTS_REAL_ROOT"] = str(real_home)
+        os.environ["CONTACTS_DEMO"] = "1"
+    else:
+        os.environ.pop("CONTACTS_REAL_ROOT", None)
+        os.environ.pop("CONTACTS_DEMO", None)
+    OWN_HOME = False if demo else own
+    REAL_HOME = real_home
+    DEMO_ACTIVE = bool(demo)
+    (active_home / "data").mkdir(parents=True, exist_ok=True)
+    (active_home / "sources").mkdir(parents=True, exist_ok=True)
+    return active_home
 
 
 # ------------------------------------------------------------------ erase everything, start over
@@ -183,22 +198,55 @@ def _stop_logging() -> None:
         stream.close()
 
 
-def _open_again(home: Path) -> None:
-    """Start the installed app again, on the folder it has just emptied (named outright, so
-    that it does not depend on the environment this start had). The program is started
-    directly, the same way on every system. Best effort: the person can always open the app
-    by its icon."""
-    if not frozen():
+def ask_switch(real_home: Path, target: str) -> None:
+    """Leave a note in `real_home` asking the closing app to reopen on `demo` or `real`."""
+    if target not in ("demo", "real"):
+        raise ValueError(target)
+    real_home = Path(real_home)
+    real_home.mkdir(parents=True, exist_ok=True)
+    (real_home / SWITCH_MODE).write_text(
+        json.dumps({"target": target, "asked": int(time.time())}),
+        encoding="utf-8",
+    )
+
+
+def consume_switch(real_home: Path) -> str | None:
+    """Read and remove `switch-mode.json` from `real_home`, returning 'demo', 'real', or None."""
+    note = Path(real_home) / SWITCH_MODE
+    if not note.is_file():
+        return None
+    target = None
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        data = json.loads(note.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("target") in ("demo", "real"):
+            target = data["target"]
+    with contextlib.suppress(OSError):
+        note.unlink()
+    return target
+
+
+def _open_again(home: Path, *, demo: bool = False, browser: bool = False, allow_unfrozen: bool = False) -> None:
+    """Start the app again on `home` (or `<home>/demo` when `demo=True`)."""
+    if not frozen() and not allow_unfrozen:
         return
     import subprocess
 
-    env = {k: v for k, v in os.environ.items() if k != "CONTACTS_ROOT"}   # ours, not the person's
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # a new start, not a part of this one
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO", "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB")}
+    if frozen():
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        cmd = [sys.executable, "--home", str(home)]
+    else:
+        cmd = [sys.executable, "-m", "contacts.desktop", "--home", str(home)]
+    if demo:
+        cmd.append("--demo")
+    if browser:
+        cmd.append("--browser")
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     with contextlib.suppress(Exception):
-        subprocess.Popen([sys.executable, "--home", str(home)], env=env, close_fds=True, creationflags=flags,
+        subprocess.Popen(cmd, env=env, close_fds=True, creationflags=flags,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=sys.platform != "win32")
 
@@ -427,6 +475,17 @@ def window_size(screen) -> tuple[int, int]:
     return tuple(max(least, min(wanted, fits)) for wanted, fits, least in zip(WINDOW, room, MIN_WINDOW))
 
 
+def _window_title() -> str:
+    if not DEMO_ACTIVE:
+        return APP
+    from . import demo_mode
+    from .i18n import t
+
+    mark = (t("seus dados disfarçados · nomes e textos inventados")
+            if demo_mode.current_kind() == "disguised" else t("dados de exemplo"))
+    return f"{APP} — {mark}"
+
+
 def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
     import webview
 
@@ -434,6 +493,7 @@ def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
 
     with i18n.using(i18n.preferred()):
         texts = _texts()
+        title = _window_title()
     webview.settings["ALLOW_DOWNLOADS"] = True
     try:
         screen = main_screen(webview.screens)
@@ -444,7 +504,7 @@ def _open_window(shell: Shell, url: str, home: Path, jobs, hold=None) -> None:
     # window is centred on the main screen by name. macOS and Linux centre it by themselves.
     placed = {"screen": screen} if sys.platform == "win32" and screen is not None else {}
     window = webview.create_window(
-        APP, url, width=width, height=height, min_size=MIN_WINDOW,
+        title, url, width=width, height=height, min_size=MIN_WINDOW,
         text_select=True, zoomable=True, background_color="#FAF6EF", localization=texts, **placed)
     shell.window = window
     stop = threading.Event()
@@ -633,6 +693,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="saudade", description="Saudade, in a window of its own.")
     parser.add_argument("--browser", action="store_true", help="open in the default browser instead of a window")
     parser.add_argument("--home", help=f"the folder that keeps the data (default: ${HOME_ENV} or the system's place)")
+    parser.add_argument("--demo", action="store_true", help="open on the demonstration folder (<home>/demo)")
     parser.add_argument("--version", action="store_true", help="print the version and leave")
     parser.add_argument("--smoke", action="store_true", help="self-test in a throwaway folder and leave")
     parser.add_argument("--window", action="store_true", help="with --smoke: also open the window and check the page drew")
@@ -652,10 +713,18 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(desktop_smoke.run(window=args.window, hold=args.hold, report=args.report))
     home = None
     try:
-        home = prepare(args.home)
+        home = prepare(args.home, demo=True) if args.demo else prepare(args.home)
+        real_home = REAL_HOME or home
+        if args.demo and not (home / "data" / "contacts.db").is_file():
+            from . import demo_mode
+
+            lang, _ = system_locale()
+            demo_mode.build_sample(real_home, lang="en" if lang == "en" else "pt")
+            (home / "data").mkdir(parents=True, exist_ok=True)
+            (home / "sources").mkdir(parents=True, exist_ok=True)
         # Asked last time, and a part could not be removed then. An app still open on this
         # folder erases it as it closes: this start only brings its window forward.
-        if start_over_asked(home) and _open_now(home) is None:
+        if not args.demo and start_over_asked(home) and _open_now(home) is None:
             left = erase(home, patience=10.0)
             if left:
                 raise OSError(f"could not erase: {', '.join(left)}")
@@ -663,7 +732,11 @@ def main(argv: list[str] | None = None) -> None:
         if frozen():
             log_to_file(home)
         code = run(home, browser=args.browser)
-        if SERVED and start_over_asked(home):   # the person asked to erase everything: now, closed
+        switched = consume_switch(real_home) if SERVED else None
+        if switched in ("demo", "real"):
+            _stop_logging()
+            _open_again(real_home, demo=(switched == "demo"), browser=args.browser, allow_unfrozen=True)
+        elif SERVED and not args.demo and start_over_asked(home):   # the person asked to erase everything: now, closed
             _stop_logging()
             if not erase(home, patience=10.0):
                 _open_again(home)

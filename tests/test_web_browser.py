@@ -383,7 +383,7 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Rewind", "Circles", "Lists", "Ties", "Companies", "Review",
                                    "Outreach", "Ask", "Sources", "Preferences"]
     foot = browser.run("document.querySelector('#side-foot').textContent")
-    assert "Comment" in foot and "demo database" in foot and "Comentar" not in foot
+    assert "Comment" in foot and "nothing leaves this machine" in foot and "Comentar" not in foot
     assert browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').getAttribute('aria-pressed')") == "true"
     assert browser.run("document.querySelector('.brand strong').textContent") == "Saudade"
     assert browser.run("document.title") == "People · Saudade" and browser.run("location.hash") == "#/people"

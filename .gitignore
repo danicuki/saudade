@@ -22,6 +22,10 @@ node_modules/
 # Google OAuth client files downloaded for the Gmail relay
 client_secret*.json
 
+# The demonstration base of a checkout (example data, or the person's own data in disguise)
+/demo/
+/demo.building/
+
 # Desktop app builds (packaging/saudade.spec)
 /build/
 /dist/

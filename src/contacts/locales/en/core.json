@@ -128,8 +128,6 @@
 
   "Língua da interface": "Interface language",
   "A língua mudou só nesta visita: não consegui gravar a preferência ({error}).": "The language changed for this visit only: I couldn't save the preference ({error}).",
-  "dados inventados por tests/demo.py": "data made up by tests/demo.py",
-  "base de demonstração": "demo database",
   "servidor em 127.0.0.1, sem recursos externos": "server on 127.0.0.1, no outside resources",
   "nada sai desta máquina": "nothing leaves this machine",
 

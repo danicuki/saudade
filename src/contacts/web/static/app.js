@@ -24,6 +24,7 @@ import * as sources from "./views/sources.js";
 import * as welcome from "./views/welcome.js";
 import * as ask from "./views/ask.js";
 import * as prefs from "./views/settings.js";
+import { demoMarkText, demoScaledText, switchBase } from "./views/demo_card.js";
 
 function report(message, where) {
   fetch("/api/client-log", {
@@ -101,9 +102,14 @@ window.addEventListener("badge", (e) => {
   drawNav();
 });
 
+function titleWithDemo(base) {
+  const mark = demoMarkText(ctx.meta?.demo);
+  return mark ? `${base} — ${mark}` : base;
+}
+
 /** The page's fixed text (index.html holds it in Portuguese until the script runs). */
 function drawStatic() {
-  if (!started || locked) document.title = BRAND;
+  if (!started || locked) document.title = titleWithDemo(BRAND);
   const brand = $(".brand strong");
   if (brand) brand.textContent = BRAND;
   const tagline = $(".brand small");
@@ -216,7 +222,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
     // On a short window the list scrolls: the section just opened comes into sight. Here and
     // not in drawNav, which also runs for a badge or a language while the owner may be scrolling.
     $("#nav a.active")?.scrollIntoView({ block: "nearest" });
-    document.title = section === "home" ? BRAND : pageTitle(SCREEN_LABEL[section] || "");
+    document.title = titleWithDemo(section === "home" ? BRAND : pageTitle(SCREEN_LABEL[section] || ""));
     if (!keepScroll) window.scrollTo(0, 0);
     mount(root, html`<div class="loading">${t("Carregando…")}</div>`);
     try {
@@ -239,7 +245,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
     return;
   }
   pendingTyped = null;
-  document.title = BRAND;
+  document.title = titleWithDemo(BRAND);
   mount(root, html`<div class="empty"><p>${t("Página não encontrada.")}</p><p><a href="#/">${t("Voltar ao início")}</a></p></div>`);
 }
 
@@ -358,13 +364,43 @@ function langSwitch() {
 }
 
 function drawFoot() {
-  const tag = ctx.meta?.demo
-    ? html`<span class="demo-tag" title="${t("dados inventados por tests/demo.py")}">${icon("sparkle")}<span class="label">${t("base de demonstração")}</span></span>`
+  const demo = ctx.meta?.demo;
+  const mark = demoMarkText(demo);
+  const scaled = demoScaledText(demo);
+  const tag = demo
+    ? html`<div class="demo-foot">
+        <span class="demo-tag" title="${mark}">${icon("sparkle")}<span class="label">${mark}</span></span>
+        ${scaled ? html`<span class="demo-scaled label">${scaled}</span>` : ""}
+        <button class="btn sm demo-return-btn" type="button" data-demo-return>${t("Voltar aos meus dados")}</button>
+      </div>`
     : html`<span class="local-tag" title="${t("servidor em 127.0.0.1, sem recursos externos")}">${icon("lock")}<span class="label">${t("nada sai desta máquina")}</span></span>`;
   mount($("#side-foot"), html`<button class="btn ghost sm comment-btn" type="button" id="comment-open" title="${t("comentar: erro, ideia, dado errado")}">
     ${icon("comment")}<span class="label">${t("Comentar")}</span></button>${langSwitch()}${tag}`);
+
+  const bar = $("#demo-bar");
+  if (bar) {
+    if (!demo) {
+      bar.hidden = true;
+      mount(bar, "");
+    } else {
+      bar.hidden = false;
+      mount(bar, html`<span class="demo-bar-mark">${icon("sparkle")}<span>${mark}</span></span>
+        <button class="btn sm" type="button" data-demo-return>${t("Voltar aos meus dados")}</button>
+        ${scaled ? html`<span class="demo-bar-scaled">${scaled}</span>` : ""}`);
+    }
+  }
 }
-document.addEventListener("click", (e) => { if (e.target.closest("#comment-open")) openComment(); });
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#comment-open")) openComment();
+  const ret = e.target.closest("[data-demo-return]");
+  if (ret && !ret.disabled) {
+    ret.disabled = true;
+    switchBase("real").catch((err) => {
+      ret.disabled = false;
+      toast(err.message, "bad");
+    });
+  }
+});
 
 /** Everything on screen in the language just chosen, without a reload: the fixed text, the
  *  navigation, the footer and the current screen (where it was scrolled, with what the owner

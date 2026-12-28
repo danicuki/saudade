@@ -262,7 +262,6 @@
   "hoje {today} · auge {peak} em {year} · último contato {last_day}": "today {today} · peak {peak} in {year} · last contact {last_day}",
   "sem papel definido (amizade ou contato pessoal)": "no specific role (friendship or personal contact)",
   "sua nota: {note}": "your note: {note}",
-  "Base de demonstração não encontrada: rode `uv run python tests/demo.py` antes.": "Demo database not found: run `uv run python tests/demo.py` first.",
   "envia ao Gravatar (api.gravatar.com) o SHA-256 de cada e-mail da pessoa (até 3, os mais usados), nunca o e-mail em si. O Gravatar fica sabendo, pelo seu IP, que alguém procurou aquele hash; cada pedido leva um User-Agent que identifica este programa (saudade).": "sends Gravatar (api.gravatar.com) the SHA-256 hash of each of the person's email addresses (up to 3, most used first), never the email itself. Gravatar learns, from your IP, that someone looked up that hash; each request carries a User-Agent identifying this program (saudade).",
   "o perfil público que a pessoa criou no Gravatar, se existir: nome, cidade, 'sobre', cargo, empresa, contas ligadas e o endereço da foto.": "the public profile the person created on Gravatar, if any: name, city, 'about', title, company, linked accounts, and photo URL.",
   "\"gravatar_api_key\": \"…\" (opcional, chave da API do Gravatar: 1.000 consultas por hora em vez de 100, e mais campos)": "\"gravatar_api_key\": \"…\" (optional Gravatar API key: 1,000 lookups per hour instead of 100, and more fields)",

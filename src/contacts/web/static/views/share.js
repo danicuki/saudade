@@ -621,8 +621,14 @@ async function detail(el, cid) {
       if (ev.target.closest("[data-draft]")) { await settle(); return startJob({ uid }); }
       const send = ev.target.closest("[data-send]");
       if (send) {
-        // Save an edit still in the field first, so the link carries the text on screen.
         ev.preventDefault();
+        if (demoState) {
+          toast(demoState.kind === "disguised"
+            ? t("Estes são seus dados disfarçados: o envio de mensagens e a exportação de campanhas ficam desligados na demonstração.")
+            : t("Isto são dados de exemplo: o envio de mensagens e a exportação de campanhas ficam desligados na demonstração."), "bad");
+          return;
+        }
+        // Save an edit still in the field first, so the link carries the text on screen.
         await settle();
         e = data.people.find((x) => x.uid === uid);
         if (e.recent && !e.exempt && !DONE.has(e.status) && !confirm(restQuestion(e))) return;
@@ -721,7 +727,15 @@ async function detail(el, cid) {
     if (ev.target.closest("[data-group-draft]")) { await settle(); return startJob({ group: key }); }
     if (ev.target.closest("[data-group-copy], [data-group-send]")) {
       const send = ev.target.closest("[data-group-send]");
-      if (send) ev.preventDefault();
+      if (send) {
+        ev.preventDefault();
+        if (demoState) {
+          toast(demoState.kind === "disguised"
+            ? t("Estes são seus dados disfarçados: o envio de mensagens e a exportação de campanhas ficam desligados na demonstração.")
+            : t("Isto são dados de exemplo: o envio de mensagens e a exportação de campanhas ficam desligados na demonstração."), "bad");
+          return;
+        }
+      }
       await settle();
       await saveGroup(card, g, true);
       await copyText(card.querySelector(".draft").value);
@@ -783,7 +797,10 @@ async function detail(el, cid) {
   return () => { alive = false; };
 }
 
-export async function render(el, [id]) {
+let demoState = null;
+
+export async function render(el, [id], ctx) {
+  demoState = ctx?.meta?.demo || null;
   if (id === "new") return form(el);
   if (id) return detail(el, Number(id));
   return list(el);

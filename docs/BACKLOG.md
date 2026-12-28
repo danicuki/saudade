@@ -128,6 +128,20 @@ wave 3.
   Twitter/X): a browser that unzips downloads leaves a folder, and today the guide asks for the
   `.zip` again (only Gmail's unzipped `.mbox` is taken as it is).
 
+### Demonstration stream (`demo_mode.py`, `demo.py`, `web/demo_api.py`, `views/demo_card.js`)
+
+- **My own data in disguise.** A second kind of demonstration base, for showing the program
+  with the true shape of a real archive and nobody's data: a read-only pass over the person's
+  base writes `shape.json` (numbers and closed codes only: how many people, contact per year
+  and channel, sizes of circles, shares of roles), a check refuses anything outside those
+  closed sets, and the generator builds an invented base from that file alone. Guarantees,
+  each with a test: no name, address or text crosses (a scan of the built folder for strings
+  of the real base), the real base is byte for byte the same afterwards, and the person can
+  open the file that was read. The card in Preferences already has the place for it
+  (`allowDisguised`), and `POST /api/demo/build` answers `not_available` until it exists.
+- The example base has no voice messages and no Instagram yet: add them when those streams
+  land, in the showcase profile only (the default profile is the tests' fixed base).
+
 ### Voice messages stream (importers, `web/messages`, a new transcription job)
 
 Voice messages are lost today: every importer files them as `media` with no text, and no audio
