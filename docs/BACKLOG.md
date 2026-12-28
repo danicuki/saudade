@@ -139,10 +139,10 @@ file is brought in. Two steps, in this order:
   player, found by search, and read by stories and Ask like any other message. Engine: Ollama
   documents `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs
   no new runtime; measure it on Portuguese and English voice notes before settling, and keep
-  the engine behind one function so a Whisper runtime can replace it. Either way the app needs
-  a decoder for Opus/OGG and AAC/M4A (the formats the apps record in). Rules: `:cloud` models
-  refused, another machine only by the same consent as the other steps, one `outbound_log`
-  line per run when remote, nothing transcribed without the person asking.
+  the engine behind one function so a Whisper runtime can replace it. Either way the app must
+  read Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
+  models refused, another machine only by the same consent as the other steps, one
+  `outbound_log` line per run when remote, nothing transcribed without the person asking.
 
 ### Live sync (second step)
 
