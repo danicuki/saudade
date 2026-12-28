@@ -1467,7 +1467,7 @@ def test_context_scoring_math_completing_lift_candidates_in_group_and_existing_r
         (34, "helena.a@comunidade.example", "Helena Corvelo"),
         (35, "helena.b@comunidade.example", "Helena Duarte"),
         (36, "helena.c@comunidade.example", "Helena Siqueira"),
-        (37, "marcos.1@comunidade.example", "Marcos Silva"),
+        (37, "marcos.1@comunidade.example", "Marcos Quintela"),
         (38, "marcos.2@comunidade.example", "Marcos Souza"),
         (39, "marcos.3@comunidade.example", "Marcos Lima"),
         (40, "marcos.4@comunidade.example", "Marcos Carvalhal"),
