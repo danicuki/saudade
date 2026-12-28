@@ -114,8 +114,7 @@ wave 3.
 - Read `ChatStorage.sqlite` directly from a local unencrypted iPhone backup (Finder / Apple
   Devices) by locating the file through `Manifest.db`, for people who use Windows with an iPhone.
 - Choose from the UI which installed local models each step uses, with smaller profiles per
-  computer (Apple Silicon Mac, Windows with and without a dedicated GPU) and optional downloading
-  from the UI; awaits owner decision.
+  computer (Apple Silicon Mac, Windows with and without a dedicated GPU); awaits owner decision.
 - Read large archives in place without copying them into `data/` or `sources/` (via the desktop
   app's native file picker).
 - "Explore with sample data" mode on first run before bringing in personal archives.
@@ -164,11 +163,6 @@ wave 3.
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
-- **Bypass system HTTP proxies on every local Ollama call.** `intake.ai_status()` uses a dedicated
-  `urllib.request.ProxyHandler({})` opener so macOS and Windows system proxies never intercept
-  `127.0.0.1:11434`; apply the same no-proxy opener to all other local Ollama requests
-  (`pipeline.py`, `embed.py`, `topics.py`, `resolve.py`, `orgs.py`, `circles.py`, `tags.py`,
-  `story.py`, `relations.py`, `memoria.py`).
 - **No screen sends the person to a terminal.** The Ask screen builds its search index with a
   button, and the page's own notices no longer name a command. What is left: messages written
   for the terminal that a failed job shows on a screen as they are (`pipeline.py`,

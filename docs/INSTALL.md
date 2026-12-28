@@ -132,16 +132,24 @@ Removing the app never deletes your data. To delete that too, remove the folder 
 
 Finding people, closeness, the map, circles, Rewind, messages and review all work without any
 AI. Some extras (the written story of each relationship, roles, topics, **Ask**) use language
-models that run on your own computer through [Ollama](https://ollama.com/download) on
-`127.0.0.1:11434` (a remote `OLLAMA_HOST` is never used, so your messages never leave your
-machine).
+models running on your own [Ollama](https://ollama.com/download):
+
+- **On this computer by default** (`127.0.0.1:11434`), so your messages never leave your machine.
+- **On another machine of yours over a private network** (such as your home LAN or Tailscale),
+  only after you explicitly accept it on the screen (or set **Ollama address** in
+  **Preferences**). If your computer's `OLLAMA_HOST` environment variable points to another
+  machine, Saudade shows an alert inside the card and waits for your choice before making any
+  remote connection; once accepted, each AI step logs its destination beforehand in
+  `outbound_log`.
+- **Never in the cloud:** `:cloud` models and public internet addresses are always refused.
 
 On a Mac with Apple silicon, local models use the computer's own unified memory; on Windows and
 Linux without a dedicated graphics card, they run very slowly. On an ordinary laptop, leave this
-part off; everything else works. At the end of the welcome guide, the local-AI card checks Ollama
-directly without going through system proxies, lists any models already installed on your computer
-alongside the models Saudade uses today, and shows step-by-step instructions for macOS and
-Windows.
+part off; everything else works. At the end of the welcome guide, the local-AI card talks to
+Ollama directly without going through system HTTP proxies, lists the models already installed,
+and lets you download any missing required model with a single button click (no terminal
+needed; `ollama pull` commands remain available under a collapsed *Prefer the terminal?*
+section).
 
 ## If something goes wrong
 

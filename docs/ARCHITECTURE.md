@@ -7,10 +7,13 @@ one personal message at a time.
 
 ## Principles
 
-1. **Local and sovereign.** All processing runs on this machine (SQLite + Ollama on the local
-   GPU). Nothing leaves the machine without explicit permission *per provider*, and every
-   outbound request is logged beforehand (`outbound_log`). The system never sends a message on
-   its own: it prepares drafts, and the user approves and sends them.
+1. **Local and sovereign.** All data lives in local SQLite on this machine, and AI models run on
+   the user's own Ollama: on this computer (`127.0.0.1:11434`) by default, or on another machine
+   of theirs over a private network only after explicit acceptance on screen (`ollama_host`),
+   while `:cloud` models and public internet addresses are always refused. Nothing leaves the
+   machine without explicit permission *per provider*, and every outbound request is logged
+   beforehand (`outbound_log`). The system never sends a message on its own: it prepares drafts,
+   and the user approves and sends them.
 2. **The user is the authority.** Every user correction (same person / different people, role,
    note, "do not contact") is stored separately, anchored to stable identities (email, phone,
    social profile), and survives every rebuild.
@@ -579,9 +582,13 @@ lets non-technical users bring in archives without touching a terminal.
   the `.mbox` is extracted) → `FAST_CHAIN`, streaming byte and message progress from
   `extract.extract` and `ingest.ingest` (`multiprocessing` `spawn`-safe). `POST /api/intake/me`
   saves or confirms owner email addresses (`identity.pending_me`, `identity.curate_me`), and
-  `GET /api/intake/ai` reports local Ollama readiness (`pipeline.OLLAMA_TAGS`,
-  `pipeline.gpu_models()`, and stdlib physical RAM detection) without downloading models or running
-  inference.
+  `GET /api/intake/ai` reports active and local Ollama readiness (`ollama.urlopen` bypassing
+  system HTTP proxies, `ollama.env_host()` environment detection without pre-acceptance DNS or
+  network probes, `pipeline.gpu_models()`, and stdlib physical RAM detection). `POST /api/intake/ai-host`
+  records the user's explicit host choice (validating private-network addresses via
+  `ollama.check_private` and remembering dismissed `OLLAMA_HOST` prompts in `meta`), and
+  `POST /api/intake/ai-pull` downloads required models in `JOBS` by streaming Ollama's
+  `POST /api/pull` progress.
 
 **What's new** (`#/news`, `web/news_api.py`): people who appeared and conversations that
 moved over a chosen window (`visita` — since `meta["news:last_seen"]`, defaulting to 30 days on
@@ -828,8 +835,18 @@ edges by `uid`.
 | Ask: passage reading and cited answers (pilot) | `gemma4:26b-a4b-it-q8_0` | structured JSON loop (search again, answer with citations, or not found), up to 3 steps |
 | Ask: query planner fallback (only when rules leave unused tokens or match no rule) | `gemma4:26b-a4b-it-q8_0` | schema-constrained JSON (`memoria.PLAN_SCHEMA`) seeing only the question, today's date, and filter menu; validated in code; 1–2 s |
 
-Only one heavy GPU job runs at a time against local Ollama (`127.0.0.1:11434`). `:cloud` model
-tags are rejected in code. `contacts update` verifies required Ollama models up front (including
+Only one heavy GPU job runs at a time against the user's Ollama (`http://127.0.0.1:11434` by
+default, or `settings.get("ollama_host")` after explicit user acceptance of a private-network
+address; `OLLAMA_HOST` in the environment is surfaced as an opt-in prompt and never activates
+remote calls on its own). Every Ollama request passes through `ollama.urlopen()`, which rewrites
+the base URL via `ollama.at()` at call time and uses a dedicated `ProxyHandler({})` opener so
+system HTTP proxies never intercept local or private-LAN calls. `ollama.check_private()` resolves
+the host once per process execution and requires all resolved IPs to be non-global (`10/8`,
+`172.16/12`, `192.168/16`, `127/8`, link-local, Tailscale `100.64/10`, IPv6 `::1` and `fc00::/7`);
+public internet addresses, non-`http` schemes, and `:cloud` model tags are always rejected in
+code. When a remote private host is active, each model step or job logs one row beforehand in
+`outbound_log` (`provider = "ollama"`, step name and host address only, never names or message
+content). `contacts update` verifies required Ollama models up front (including
 both `story_reader_model` and `story_writer_model`) and prints the exact `ollama pull` commands
 if any are missing. Local models that always produce a reasoning trace (`/api/show` lists
 thinking levels such as `low`, `medium`, `high` without `false`) are detected once per process
@@ -940,6 +957,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `closeness_present` | `8` | Closeness and circles: Today's closeness threshold for "Present" (must be below `closeness_close`). | restart web UI (`uv run contacts web`) |
 | `closeness_past_peak` | `12` | Closeness and circles: Peak closeness threshold for "Were close once" among people below "Present" today. | restart web UI (`uv run contacts web`) |
 | `circle_min_members` | `8` | Closeness and circles: Minimum core members required to form a circle. | `contacts circles` |
+| `ollama_host` | `""` | Local AI: Address of Ollama on another machine of yours on a private network (e.g., `http://my-server:11434`). Blank uses Ollama on this computer (`http://127.0.0.1:11434`). Public internet addresses and non-`http` URLs are rejected; remote steps log to `outbound_log`. | immediate (next model step) |
 | `story_people` | `300` | Stories: Number of top-ranked people (today or peak) who receive a written relationship story (anyone who already has a story continues to be updated). | `contacts story` |
 | `story_reader_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that reads correspondence blocks into dated notes and checks each written sentence (`:cloud` rejected). | `contacts story` |
 | `story_writer_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that writes the relationship story from notes and profile cards (`:cloud` rejected). | `contacts story` |

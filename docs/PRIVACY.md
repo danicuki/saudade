@@ -15,7 +15,10 @@ read-only `gmail.readonly` permission. It never sends, changes, or deletes email
 
 - Everything is stored and processed on your own computer, or on a server you control.
 - Nothing is sent to the authors of Saudade or to any third party.
-- AI features use local models only (Ollama on your own machine). Cloud models are refused.
+- AI features run on your own Ollama: on this computer by default (`127.0.0.1:11434`), or on
+  another machine of yours on a private network (such as your local network or Tailscale) only
+  after you explicitly accept it on screen, with each step logged beforehand in `outbound_log`.
+  Cloud models (`:cloud`) and public internet addresses are always refused.
 - Online lookups (DNS, Gravatar, GitHub, personal websites) are off by default. You can turn
   them on provider by provider, and every request is logged before it goes out.
 
