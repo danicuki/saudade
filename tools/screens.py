@@ -37,6 +37,8 @@ def main() -> None:
                         help="a língua da interface (padrão: a da preferência, português)")
     parser.add_argument("--theme", choices=("light", "dark"), default=None,
                         help="esquema de cores forçado (light ou dark)")
+    parser.add_argument("--showcase", action="store_true",
+                        help="usa o perfil vitrine (dados de exemplo completos, na língua escolhida)")
     args = parser.parse_args()
     out = args.out.resolve()
     width = args.width
@@ -46,13 +48,20 @@ def main() -> None:
     # Before anything imports contacts.paths: preferences and index next to the demo, never data/.
     os.environ["CONTACTS_CONFIG"] = str(out / "config.json")
     os.environ["CONTACTS_MEMORIA_DB"] = str(out / "demo.memoria.db")
+    if args.showcase:
+        os.environ["CONTACTS_ROOT"] = str(out)
+        os.environ["CONTACTS_DEMO"] = "1"
     sys.path.insert(0, str(ROOT / "tests"))
     import cdp
     import demo
 
     if not cdp.chromium():
         raise SystemExit("sem Chromium nesta máquina")
-    demo.generate(out / "demo.db", n_people=160, quiet=True)
+    demo_lang = "en" if (args.showcase and args.lang == "en") else "pt"
+    if args.showcase:
+        demo.generate(out / "demo.db", quiet=True, lang=demo_lang, showcase=True)
+    else:
+        demo.generate(out / "demo.db", n_people=160, quiet=True)
     from contacts import circles, db, identity, intake, lists, pipeline, settings
     from contacts.web import server
 
@@ -63,24 +72,28 @@ def main() -> None:
     # The demo's own preferences say the language (a run before may have left another one).
     settings.save({"interface_language": args.lang or "auto"})
     con = db.connect()
-    circles.build(con, name_with_model=False)
-    # One list of the owner's, with a few people in and suggestions left to answer.
-    made = lists.create(con, "Vôlei e viagens", ["vôlei", "viagem"])
-    for item in lists.suggestions(con, made["id"])["items"][:3]:
-        lists.set_member(con, made["id"], item["pid"], True)
-    # ... and an imported file of names and addresses: two are known, the others belong to
-    # people of the demo under another address, or to nobody.
-    known = con.execute(
-        "SELECT p.name, MIN(i.value) FROM people p JOIN person_identities pi ON pi.person_id = p.id"
-        " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
-        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name LIKE '% %' GROUP BY p.id ORDER BY p.id LIMIT 6").fetchall()
-    lines = ["Name,Email"] + [f"{name},{email}" for name, email in known[:2]]
-    for n, (name, _) in enumerate(known[2:]):
-        words = [w for w in identity.norm_name(name).split() if len(w) > 2]
-        local = (".".join(words[:2]), "".join(words[:2]), words[0][0] + words[-1], words[0] + "77")[n]
-        lines.append(f"{name if n != 1 else ''},{local}@assinantes.example")
-    lines += ["Leitora Nova,leitora.nova@boletim.example", ",contato@boletim.example"]
-    lists.import_addresses(con, made["id"], "\n".join(lines))
+    if args.showcase:
+        first_list = lists.listing(con)[0]["id"]
+        made = {"id": first_list}
+    else:
+        circles.build(con, name_with_model=False)
+        # One list of the owner's, with a few people in and suggestions left to answer.
+        made = lists.create(con, "Vôlei e viagens", ["vôlei", "viagem"])
+        for item in lists.suggestions(con, made["id"])["items"][:3]:
+            lists.set_member(con, made["id"], item["pid"], True)
+        # ... and an imported file of names and addresses: two are known, the others belong to
+        # people of the demo under another address, or to nobody.
+        known = con.execute(
+            "SELECT p.name, MIN(i.value) FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+            " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name LIKE '% %' GROUP BY p.id ORDER BY p.id LIMIT 6").fetchall()
+        lines = ["Name,Email"] + [f"{name},{email}" for name, email in known[:2]]
+        for n, (name, _) in enumerate(known[2:]):
+            words = [w for w in identity.norm_name(name).split() if len(w) > 2]
+            local = (".".join(words[:2]), "".join(words[:2]), words[0][0] + words[-1], words[0] + "77")[n]
+            lines.append(f"{name if n != 1 else ''},{local}@assinantes.example")
+        lines += ["Leitora Nova,leitora.nova@boletim.example", ",contato@boletim.example"]
+        lists.import_addresses(con, made["id"], "\n".join(lines))
     con.close()
 
     srv = server.make_server(0)
@@ -95,15 +108,16 @@ def main() -> None:
         browser.wait("document.querySelector('#view .page')")
         uid = browser.run("fetch('/api/people?size=1&circle=ranking').then(r => r.json()).then(j => j.rows[0].uid)")
         circle = browser.run("fetch('/api/circles').then(r => r.json()).then(j => (j.circles || [])[0]?.key || '')")
+        search_word = "floppy" if demo_lang == "en" else "disquete"
         icq_tid = browser.run("fetch('/api/messages/threads?source=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
-        hit_tid = browser.run("fetch('/api/messages/threads?q=disquete&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
+        hit_tid = browser.run(f"fetch('/api/messages/threads?q={search_word}&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hashes = {"inicio": "#/",
                   "boas-vindas": "#/welcome?step=1", "boas-vindas-dados": "#/welcome?step=2",
                   "boas-vindas-montar": "#/welcome?step=3", "boas-vindas-pronto": "#/welcome?step=4",
                   "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
                   "mensagens": "#/messages",
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
-                  "msg-busca": f"#/messages?q=disquete&thread={hit_tid}",
+                  "msg-busca": f"#/messages?q={search_word}&thread={hit_tid}",
                   "msg-pessoa": f"#/messages?person={uid}",
                   "mapa": "#/map", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
                   # The cover is pinned to the day the demo tells its yearly conversations on.
