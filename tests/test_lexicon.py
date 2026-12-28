@@ -576,7 +576,8 @@ def test_the_language_detection_words_are_the_same():
 # the rules read changes these: check the change, then update them.
 GOLDEN = {
     "people": "18eaade2be8c9c6a", "identities": "77c5d42a2366ad13", "person_org": "baf623de74a2cc85",
-    "person_language": "9f74bd08da7c52a5", "relations": "7421c4a89f635fe4", "roles": "100e7423c3553d87",
+    "person_language": "9f74bd08da7c52a5", "person_language_likely": "1d287c7a983e8d30",
+    "relations": "7421c4a89f635fe4", "roles": "100e7423c3553d87",
     "message_flags": "7ac0b4a181034f10", "closeness": "1b6a87a578fb41eb",
 }
 FROZEN = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
@@ -618,8 +619,12 @@ def fingerprint(con) -> dict[str, str]:
         "identities": h(rows("SELECT p.uid, i.kind, i.value FROM person_identities pi JOIN people p ON p.id = pi.person_id"
                              " JOIN identities i ON i.id = pi.identity_id")),
         "person_org": h(rows("SELECT i.kind, i.value, g.p, g.model FROM person_org g JOIN identities i ON i.id = g.anchor")),
+        # The sure answers, as before there was a likely one (languages.MIN_VOTES), and the likely ones apart.
         "person_language": h(rows("SELECT p.uid, l.lang, l.share, l.n_words, l.n_votes, l.second, l.second_share,"
-                                  " l.recent FROM person_language l JOIN people p ON p.id = l.person_id")),
+                                  " l.recent FROM person_language l JOIN people p ON p.id = l.person_id"
+                                  " WHERE l.n_votes >= 3")),
+        "person_language_likely": h(rows("SELECT p.uid, l.lang, l.n_words, l.n_votes FROM person_language l"
+                                         " JOIN people p ON p.id = l.person_id WHERE l.n_votes < 3")),
         "relations": h(rows("SELECT uid_a, uid_b, relation, p, source, reason FROM person_relations")),
         "roles": h(rows("SELECT uid, tag, p, \"when\", source, reason, model_version FROM role_estimates")),
         "message_flags": h(rows("SELECT * FROM message_flags ORDER BY message_id")),

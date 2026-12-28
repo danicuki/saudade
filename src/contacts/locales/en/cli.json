@@ -221,7 +221,7 @@
   "erro {kind}: {n}": "error {kind}: {n}",
   "Interações: {total} mensagens e ligações com {people} pessoas ({calls} ligações), em {sec} s.": "Interactions: {total} messages and calls with {people} people ({calls} calls), in {sec} s.",
   "por canal: {channels}": "by channel: {channels}",
-  "Línguas: {n} pessoas com a língua da conversa ({said}); {few} com pouco texto para dizer; em {sec} s.": "Languages: {n} people with conversation language ({said}); {few} with too little text to tell; in {sec} s.",
+  "Línguas: {n} pessoas com a língua da conversa ({said}), {likely} delas só provável (um ou dois dias de texto); {few} com pouco texto para dizer; em {sec} s.": "Languages: {n} people with conversation language ({said}), {likely} of them only likely (one or two days of text); {few} with too little text to tell; in {sec} s.",
   "Empresas pelo nome ou pelo e-mail (sem modelo): {n}.": "Companies by name or email (without model): {n}.",
   "{todo} contatos a examinar (de {total} no topo do ranking).": "{todo} contacts to inspect (of {total} at the top of the ranking).",
   "{todo} contatos a examinar (de {total} que uma campanha pode escolher).": "{todo} contacts to inspect (of {total} a campaign could pick).",

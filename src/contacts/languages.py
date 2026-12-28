@@ -27,9 +27,16 @@ votes of all the years do.
 
 Stored per person: lang (the winner), share (its fraction of the deciding votes, 0..1),
 n_words (the words read in the days that voted), the number of votes, the runner-up and its
-share, and whether the recent years decided. No row when fewer than MIN_VOTES days voted:
-the language is never guessed. The owner has no row; organisations may have one (every
-reader keeps people only).
+share, and whether the recent years decided. The owner has no row; organisations may have one
+(every reader keeps people only).
+
+Two strengths of answer. With MIN_VOTES days or more the language is sure: it is what the
+profile, the drafts, the groups and "Perguntar" say about one person (`of_person`). With one
+or two days that all agree it is likely (`n_votes` below MIN_VOTES): most people of a long
+archive wrote once or twice, and on people with a sure answer one day alone gives the same
+language nearly every time. A likely answer only serves to find people, in the People filter
+and in questions like "who do I talk to in English" (`people_query`). No row when no day
+voted or the two days disagree: the language is never guessed.
 
 `people.id` changes on every build of people, so the table is rebuilt in full with them
 (`people.build_people` drops it with the old people and calls `build`); `ensure` rebuilds
@@ -47,11 +54,11 @@ from itertools import repeat
 
 from . import db, i18n, interactions, lexicon
 
-VERSION = "2"            # bump when the rows change meaning, so the table is redone
+VERSION = "3"            # bump when the rows change meaning, so the table is redone
 LANGS = ("pt", "en", "it", "es", "fr", "de")    # the codes people_query.LANGUAGES accepts
 MIN_HITS = 2             # words of a language a day needs to vote for it...
 CLEAR = 2.0              # ...and how many times the runner-up's
-MIN_VOTES = 3            # fewer days with a clear language than this: no row
+MIN_VOTES = 3            # days with a clear language for a sure answer; fewer, all agreeing: likely
 RECENT_YEARS = 3         # these years alone decide when they hold MIN_VOTES votes
 MAIL_CHARS = 4000        # what is read of each e-mail: the newly written text comes first
 CHAT_CHARS = 1000
@@ -427,10 +434,11 @@ def _units(con, params: dict, *, boilerplate: set[int] | frozenset[int] | None =
 
 def decide(votes: list[tuple[int, int, int]], since: int) -> tuple | None:
     """One person's votes [(language index, ts, words)] -> (lang, share, n_words, n_votes,
-    second, second_share, recent), or None when too few days voted."""
+    second, second_share, recent), or None when no day voted or the one or two days there are
+    disagree. Fewer than MIN_VOTES votes in the answer: a likely language, not a sure one."""
     recent = [v for v in votes if v[1] >= since]
     chosen, is_recent = (recent, 1) if len(recent) >= MIN_VOTES else (votes, 0)
-    if len(chosen) < MIN_VOTES:
+    if not chosen or (len(chosen) < MIN_VOTES and len({lang for lang, _, _ in chosen}) > 1):
         return None
     count: Counter[int] = Counter(lang for lang, _, _ in chosen)
     last: dict[int, int] = {}
@@ -536,9 +544,11 @@ def build(con, quiet: bool = False, now: int | None = None) -> dict[str, int]:
     if not quiet:
         said = ", ".join(f"{lang} {i18n.fmt_num(n)}" for lang, n in by_lang.items()) or i18n.t("nenhuma")
         print(i18n.t(
-            "Línguas: {n} pessoas com a língua da conversa ({said}); {few} com pouco texto para dizer; em {sec} s.",
+            "Línguas: {n} pessoas com a língua da conversa ({said}), {likely} delas só provável (um ou dois dias "
+            "de texto); {few} com pouco texto para dizer; em {sec} s.",
             n=i18n.fmt_num(len(rows)),
             said=said,
+            likely=i18n.fmt_num(sum(1 for row in rows if (row[4] or 0) < MIN_VOTES)),
             few=i18n.fmt_num(max(0, considered - len(rows))),
             sec=f"{time.monotonic() - started:.1f}",
         ))
@@ -553,16 +563,17 @@ def ensure(con) -> bool:
     return True
 
 
-def of_person(con, person_id: int) -> dict | None:
-    """{lang, share, n_words, n_votes, second, second_share, recent} of one person, or None."""
+def of_person(con, person_id: int, likely: bool = False) -> dict | None:
+    """{lang, share, n_words, n_votes, second, second_share, recent, sure} of one person, or
+    None. Only a sure answer, unless `likely` asks for the weaker one too (one or two days)."""
     if not _has(con, "person_language"):
         return None
     row = con.execute("SELECT lang, share, n_words, n_votes, second, second_share, recent FROM person_language"
                       " WHERE person_id = ?", (person_id,)).fetchone()
-    if row is None:
+    if row is None or (not likely and (row[3] or 0) < MIN_VOTES):
         return None
     keys = ("lang", "share", "n_words", "n_votes", "second", "second_share", "recent")
-    return {**dict(zip(keys, row)), "recent": bool(row[6])}
+    return {**dict(zip(keys, row)), "recent": bool(row[6]), "sure": (row[3] or 0) >= MIN_VOTES}
 
 
 # --- command line ------------------------------------------------------------------
