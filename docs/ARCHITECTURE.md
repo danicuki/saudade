@@ -545,8 +545,10 @@ CDN fonts or scripts). An access key is generated next to the database
 the startup URL; requests without it are rejected. Restarting the server preserves open browser
 sessions; deleting the key file rotates the token. Every screen has a **Comment** button
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
-(`owner_feedback`, keyed by item hash rather than raw text). `contacts feedback` lists
-comments; `contacts feedback --stats` and **Review** > **Quality** show aggregate counts.
+(`owner_feedback`, keyed by item hash rather than raw text). A comment is the person's own
+note: it stays in the local database and is sent to nobody. **Review** > **Quality** lists the
+comments, where they are copied, marked as resolved and erased (with Undo); `contacts feedback`
+lists them in the terminal, and `contacts feedback --stats` prints aggregate counts.
 Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 

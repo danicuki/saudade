@@ -75,8 +75,10 @@ across rebuilds.
   or bot classification, split, merge, same/different person, and right/wrong marks on facts,
   topics, and stories. This is the highest-value feedback: the system uses it right away and
   on every future run.
-- **Comment button** (on every screen): log a bug, idea, wrong datum, or free-text note. Stored
-  on your machine only; read comments with `uv run contacts feedback`.
+- **Comment button** (on every screen): note a bug, idea, wrong datum, or anything else. The
+  note stays on your machine and is sent to nobody. Read your comments again on **Review** >
+  **Quality**, where you can copy them (to paste into an issue or a message), mark them as
+  resolved or erase them; `uv run contacts feedback` lists them in the terminal.
 - **When filing an issue** (for example, on GitHub): name the screen, what you expected, and
   what happened. Screenshots help as long as they contain no real names, addresses, or
   messages (use `--demo` to reproduce); a person's `uid` (`#/p/<uid>`) is only meaningful on

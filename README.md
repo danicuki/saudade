@@ -137,8 +137,9 @@ In the web interface:
   spouse, she is your spouse's mother) for one-click confirmation, and also runs automatically
   after each answer. `uv run contacts relations` recomputes (counts only); `--show` lists pairs
   with names.
-- **Comment** (on every screen): record a bug, idea, or wrong datum locally; read comments with
-  `uv run contacts feedback`.
+- **Comment** (on every screen): note a bug, idea, or wrong datum. It stays on your machine and
+  is sent to nobody; read, copy and erase your comments on **Review** > **Quality** (or with
+  `uv run contacts feedback`).
 - **Outreach**: paste an article or link (plus an optional version in another language); the
   system suggests who should receive it, why, and on which channel (email, WhatsApp, Signal,
   Telegram, LinkedIn; SMS only for close contacts with no other channel), drafts a personal

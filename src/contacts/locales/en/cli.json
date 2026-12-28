@@ -295,7 +295,7 @@
   "{area}: {ok} certos, {wrong} errados": "{area}: {ok} right, {wrong} wrong",
   "Comentários: {total} (por tipo: {kinds}; por estado: {states})": "Comments: {total} (by kind: {kinds}; by status: {states})",
   "Suas decisões: {merged} pares de identidades juntados e {split} separados; papéis: de {confirmed} pessoas você confirmou o palpite do modelo, de {changed} você mudou": "Your decisions: {merged} identity pairs merged and {split} split; roles: for {confirmed} people you confirmed the model's guess, for {changed} you changed it",
-  "Nenhum comentário. Use o botão Comentar na interface (contacts web).": "No comments. Use the Feedback button in the web interface (contacts web).",
+  "Nenhum comentário. Use o botão Comentar na interface (contacts web).": "No comments. Use the Comment button in the web interface (contacts web).",
   "#{id}  {when}  [{kind} · {status}]  tela: {where} · pessoa {uid}": "#{id}  {when}  [{kind} · {status}]  screen: {where} · person {uid}",
   "#{id}  {when}  [{kind} · {status}]  tela: {where}": "#{id}  {when}  [{kind} · {status}]  screen: {where}",
   "Não deu: {error}": "Failed: {error}",

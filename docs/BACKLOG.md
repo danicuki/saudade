@@ -238,6 +238,12 @@ Remaining ideas:
   them (one person keeping bases for different people). Until then, another user account of
   the computer is another base.
 
+- **Sending a comment to the project.** The Comment button keeps a note on the computer and
+  sends it to nobody; the person copies it from **Review** > **Quality** when they want to tell
+  someone. A way to send a comment to the people who maintain the program would be a new
+  outbound path: opt-in, logged beforehand, the text shown before it leaves, and an address that
+  is a setting (the code names no project address). Waits for a decision.
+
 - **Signed installers.** macOS needs a paid Developer ID certificate from Apple (sign with the hardened runtime
   and notarize); Windows needs a code-signing certificate or a signing service. Without them
   each system asks the user once before opening the app ([INSTALL.md](INSTALL.md) says what to
