@@ -2301,6 +2301,28 @@ def test_merged_review_clues_circles_org_band_and_english_facts(app):
     assert "o que você salvou na agenda" in judge_pt
     assert "parece troca de número" in judge_pt
 
+    # Two bands clicked one after the other: the list under the chosen band is that band's own,
+    # even when the answer for the band clicked first arrives last.
+    browser.run("""(() => {
+        const real = window.fetch;
+        window.__slowJudge = real;
+        window.fetch = (url, ...rest) => String(url).includes('evidence=judge')
+            ? new Promise((done) => setTimeout(() => done(real(url, ...rest)), 700)) : real(url, ...rest);
+    })()""")
+    click(browser, '[data-band=""]')
+    browser.wait("document.querySelector('[data-band=\"\"]').classList.contains('on')")
+    click(browser, '[data-band="judge"]')
+    click(browser, '[data-band="org"]')
+    browser.wait("document.querySelector('[data-band=\"org\"]').classList.contains('on') && "
+                 "document.querySelector('.merged-card')?.textContent.includes('clinica-modelo.example')")
+    browser.run("new Promise((done) => setTimeout(done, 1100))")
+    assert browser.run("document.querySelector('[data-band=\"org\"]').classList.contains('on')") is True
+    assert "clinica-modelo.example" in browser.run("document.querySelector('.merged-card').textContent")
+    browser.run("window.fetch = window.__slowJudge")
+    click(browser, '[data-band=""]')
+    browser.wait("document.querySelector('[data-band=\"\"]').classList.contains('on') && "
+                 "document.querySelector('[data-orgs-left-out]')")
+
     # Clicking 'com empresa' shows the left-out desk-address merge and hides the main-list notice.
     click(browser, '[data-band="org"]')
     # Wait for the new band's own card: the card of the band before stays until the list redraws.
@@ -5514,5 +5536,175 @@ def test_browser_ollama_host_alert_manual_private_host_and_model_pull(tmp_path, 
         srv.shutdown()
         srv.server_close()
         ollama.reset_cache()
+        settings.reset_cache()
+        db.invalidate_init_cache()
+
+
+def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path, monkeypatch):
+    """Browser E2E covering Frente 23:
+    Instagram card in the welcome guide in Portuguese and English, uploading an invented zip,
+    building the map, seeing 'Importado'/'Imported' with counts, verifying the Instagram channel
+    on Messages and Dossier, and checking 390 px width without horizontal scroll."""
+    if not cdp.chromium():
+        pytest.skip("sem Chromium nesta máquina")
+
+    from contacts import (
+        db,
+        intake,
+        paths,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_instagram as ig,
+        sources_twitter as tw,
+    )
+    from contacts.web import server
+    from test_instagram import MEDIA_ONLY, layout_a_files, write_zip
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", data_dir / "takeout")
+    monkeypatch.setattr(paths, "MBOX", data_dir / "takeout" / "all-mail.mbox")
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, ig, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(
+        intake,
+        "_fetch_ollama_tags",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ConnectionRefusedError("offline")),
+    )
+
+    ig_zip = write_zip(tmp_path / "incoming" / "instagram-teste.zip", layout_a_files())
+    media_zip = write_zip(tmp_path / "incoming" / "download-so-midia.zip", MEDIA_ONLY)
+
+    def send(path):
+        wb.call("DOM.enable")
+        root = wb.call("DOM.getDocument")["root"]["nodeId"]
+        node = wb.call("DOM.querySelector", nodeId=root, selector='input[data-intake-input="instagram"]')["nodeId"]
+        wb.call("DOM.setFileInputFiles", nodeId=node, files=[str(path)])
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    try:
+        wb.go(f"{base}/?t={srv.key}#/welcome?step=2")
+        wb.wait('document.querySelector(\'[data-toggle-card="instagram"]\')')
+
+        # 1. Open Instagram card in Portuguese
+        click(wb, '[data-toggle-card="instagram"]')
+        wb.wait('document.querySelector(\'[data-source-card="instagram"].is-open\')')
+        ig_pt = wb.run('document.querySelector(\'[data-source-card="instagram"]\').textContent')
+        assert "Quem você segue e quem segue você, conversas diretas, amigos próximos." in ig_pt
+        assert "JSON" in ig_pt and "vários arquivos .zip" in ig_pt
+
+        # Switch to English on Step 1, return to Step 2, verify English Instagram card & 390 px layout
+        click(wb, '[data-go-step="1"]')
+        wb.wait('document.querySelector(\'.welcome-hero .lang-switch [data-lang="en"]\')')
+        click(wb, '.welcome-hero .lang-switch [data-lang="en"]')
+        wb.wait("document.documentElement.lang === 'en' && document.querySelector('#welcome-start') && document.querySelector('#view h1')?.textContent === 'Welcome to Saudade'")
+        click(wb, "#welcome-start")
+        wb.wait('document.querySelector(\'[data-toggle-card="instagram"]\')')
+        if not wb.run('document.querySelector(\'[data-source-card="instagram"]\').classList.contains("is-open")'):
+            click(wb, '[data-toggle-card="instagram"]')
+            wb.wait('document.querySelector(\'[data-source-card="instagram"].is-open\')')
+        ig_en = wb.run('document.querySelector(\'[data-source-card="instagram"]\').textContent')
+        assert "Who you follow and who follows you, direct messages, and close friends." in ig_en
+        assert "JSON" in ig_en and "multiple .zip files" in ig_en
+
+        # A download with media only is named as such, with what to do next, and is not kept.
+        send(media_zip)
+        wb.wait("document.querySelector('.intake-alert-row')")
+        alert_en = wb.run("document.querySelector('.intake-alert-row').textContent")
+        assert "holds media only (8 photos, videos and voice clips)" in alert_en
+        assert "another .zip file of the same download" in alert_en and '"All time"' in alert_en
+        assert not list((sources_dir / "instagram").glob("*.zip"))
+
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        wb.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        wb.wait("window.innerWidth === 1280")
+
+        # Switch back to Portuguese, upload invented Instagram zip, build map, and verify "Importado" + counts
+        click(wb, '[data-go-step="1"]')
+        wb.wait('document.querySelector(\'.welcome-hero .lang-switch [data-lang="pt"]\')')
+        click(wb, '.welcome-hero .lang-switch [data-lang="pt"]')
+        wb.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#welcome-start') && document.querySelector('#view h1')?.textContent === 'Bem-vindo ao Saudade'")
+        click(wb, "#welcome-start")
+        wb.wait('document.querySelector(\'[data-toggle-card="instagram"]\')')
+        if not wb.run('document.querySelector(\'[data-source-card="instagram"]\').classList.contains("is-open")'):
+            click(wb, '[data-toggle-card="instagram"]')
+            wb.wait('document.querySelector(\'[data-source-card="instagram"].is-open\')')
+
+        send(media_zip)
+        wb.wait("document.querySelector('.intake-alert-row')?.textContent.includes('só traz mídia')")
+        alert_pt = wb.run("document.querySelector('.intake-alert-row').textContent")
+        assert "só traz mídia (8 fotos, vídeos e áudios)" in alert_pt and "outro arquivo .zip do mesmo download" in alert_pt
+        assert not wb.run("!!document.querySelector('.intake-recognized')")
+        click(wb, "[data-dismiss-alert]")
+        wb.wait("!document.querySelector('.intake-alert-row')")
+        assert not list((sources_dir / "instagram").glob("*.zip"))
+
+        send(ig_zip)
+
+        wb.wait("document.querySelector('.intake-recognized')")
+        rec_text = wb.run("document.querySelector('.intake-recognized').textContent")
+        assert "Instagram" in rec_text
+        click(wb, ".intake-recognized [data-accept-upload]")
+        wb.wait('document.querySelector(\'[data-source-card="instagram"].st-received\')')
+
+        click(wb, "#welcome-go-build")
+        wb.wait("document.querySelector('#intake-build-btn')")
+        click(wb, "#intake-build-btn")
+        wb.wait("document.querySelector('#welcome-open-app')", timeout=30.0)
+
+        # Go back to Step 2 ("Adicionar mais dados"): Instagram card shows "Importado" and message/people counts
+        click(wb, '[data-go-step="2"]')
+        wb.wait('document.querySelector(\'[data-source-card="instagram"].st-imported\')')
+        imp_text = wb.run('document.querySelector(\'[data-source-card="instagram"]\').textContent')
+        assert "Importado" in imp_text and "6 mensagens" in imp_text
+
+        # Messages screen filters Instagram conversations cleanly, with no horizontal overflow at 390 px
+        wb.run("location.hash = '#/messages?source=instagram'")
+        wb.wait("document.querySelector('#msg-list-pane .msg-thr-list') && !document.querySelector('#msg-list-pane .loading')")
+        assert "Ana Exemplo" in wb.run("document.querySelector('#msg-list-pane').textContent")
+
+        # Person dossier renders Instagram handle/link and activity without overflow at 390 px
+        ana_uid = wb.run(
+            "fetch('/api/people').then(r => r.json()).then(j => j.rows.find(r => r.name === 'Ana Exemplo')?.uid || '')"
+        )
+        assert ana_uid
+        wb.run(f"location.hash = '#/p/{ana_uid}'")
+        wb.wait("location.hash.startsWith('#/p/') && document.querySelector('#view .page') && !document.querySelector('#view .loading')")
+        person_text = wb.run("document.querySelector('#view').textContent")
+        assert "@ana.exemplo" in person_text and "Instagram" in person_text
+
+        wb.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        wb.wait("window.innerWidth === 390")
+        assert not wb.run("document.documentElement.scrollWidth > window.innerWidth")
+        assert [e for e in wb.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()

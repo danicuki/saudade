@@ -83,7 +83,8 @@ def test_a_comment_stays_here_and_is_read_marked_erased_and_put_back_on_the_scre
     assert "Tela: Pessoas" in form
     browser.run("document.querySelector('#comment').close('cancel')")
 
-    # Saved: the notice says where, and its button leads to the list.
+    # Saved: the notice says where, and its button leads to the list. The form was cancelled a
+    # moment ago: its close must not make this comment be saved twice.
     write(browser, "Uma busca por cidade.")
     assert browser.run("document.querySelector('#toast button').textContent") == "Ver comentários"
     click(browser, "#toast button")
@@ -127,6 +128,23 @@ def test_a_comment_stays_here_and_is_read_marked_erased_and_put_back_on_the_scre
     copied = browser.run("window.__copied")
     assert "A foto não abriu." in copied and "Uma busca por cidade." in copied and "Pessoas · ideia" in copied
     assert browser.run("window.__errors") == []
+
+
+def test_two_close_events_save_one_comment(app):
+    """The close of an earlier opening can arrive when the form was already sent: one save only."""
+    browser = app
+    count = "fetch('/api/feedback/comments').then(r => r.json()).then(j => j.items.filter(c => c.text === 'Só uma vez.').length)"
+    click(browser, "#comment-open")
+    browser.wait("document.querySelector('#comment[open] #comment-text')")
+    browser.run("""(() => {
+        const dialog = document.querySelector('#comment');
+        document.querySelector('#comment-text').value = 'Só uma vez.';
+        dialog.close('send');                       // the real close event is now on its way
+        dialog.dispatchEvent(new Event('close'));   // and another one lands first
+    })()""")
+    browser.wait(f"{count}.then(n => n >= 1)")
+    browser.run("new Promise(r => setTimeout(r, 400))")
+    assert browser.run(count) == 1
 
 
 def test_the_comment_form_and_list_in_english_and_on_a_narrow_screen(app):

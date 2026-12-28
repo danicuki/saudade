@@ -10,7 +10,7 @@
 
 Saudade is a private, local-first personal relationship manager (PRM). It builds a map of the
 people in your life from years of email, address-book contacts, Signal, WhatsApp, Telegram,
-LinkedIn, Facebook, and Twitter/X archives, and even the old ICQ: who you were close to, who you drifted away from,
+LinkedIn, Facebook, Instagram, and Twitter/X archives, and even the old ICQ: who you were close to, who you drifted away from,
 and how to reach them today, so you can reconnect on purpose. Everything runs on your machine,
 with local models; nothing leaves it unless you turn it on, provider by provider.
 
@@ -243,10 +243,11 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | LinkedIn | `sources/linkedin/*.zip` |
 | LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
 | Facebook (HTML/JSON export) | `sources/facebook/*.zip` |
+| Instagram (JSON/HTML export) | `sources/instagram/*.zip` |
 | Twitter/X | `sources/twitter/*.zip` |
 | Twitter/X public profiles | `sources/twitter/recentes/profiles.jsonl` (see `docs/ARCHITECTURE.md`): names the accounts the archive knows only by number |
 | ICQ 99a–2003a | `sources/icq/`: the version folders from the old ICQ install (`2001a/`, `2002a/`, `2003a/`…, each with `<number>.idx` and `<number>.dat`), as folders or in a `.zip`. Every copy is read and each message counts once; a copy that is someone else's database adds only their conversation with you. |
-| Photos by identity | `sources/fotos/<kind>/<name>.jpg` (`.jpg`, `.jpeg`, `.png`, or `.webp`; `<kind>` is `linkedin`, `twitter`, `email`, `phone`, … and `<name>` is the identity value with characters outside letters, digits, `_`, `.`, `-` replaced by `_`). Address-book photos are read directly from `.vcf` files, and WhatsApp profile photos arrive in `Profile/` from the relay (or alongside `ChatStorage.sqlite` in `sources/whatsapp/`). |
+| Photos by identity | `sources/fotos/<kind>/<name>.jpg` (`.jpg`, `.jpeg`, `.png`, or `.webp`; `<kind>` is `linkedin`, `twitter`, `instagram`, `email`, `phone`, … and `<name>` is the identity value with characters outside letters, digits, `_`, `.`, `-` replaced by `_`). Address-book photos are read directly from `.vcf` files, and WhatsApp profile photos arrive in `Profile/` from the relay (or alongside `ChatStorage.sqlite` in `sources/whatsapp/`). |
 
 For address book, WhatsApp SQLite databases, and LinkedIn, replace the old export file with the
 new one (for WhatsApp SQLite files, copy any `-wal` and `-shm` files at the exact same moment).

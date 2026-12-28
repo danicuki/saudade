@@ -74,7 +74,7 @@ numbers without a country code from the computer's region. Both can be changed i
 **Preferences**. It starts empty and walks you through bringing your own archives in:
 
 1. **Ask each service for a copy of your data.** The app shows, for each one (Gmail, your
-   address book, WhatsApp, LinkedIn, Facebook, Twitter/X, Telegram, Signal…), where to click and
+   address book, WhatsApp, LinkedIn, Facebook, Instagram, Twitter/X, Telegram, Signal…), where to click and
    which options to pick. Some services send the file in minutes, others take a day or two.
    - **WhatsApp from your phone (iPhone and Android):** export conversations one at a time in
      WhatsApp (*Export chat → Without media*) and drag the `.zip` or `.txt` files straight in

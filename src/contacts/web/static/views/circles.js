@@ -11,7 +11,7 @@ import { copyEmails, downloadCsv } from "./ask.js";
 const KIND = {
   whatsapp: [N_("grupo de WhatsApp"), "whatsapp"], telegram: [N_("grupo de Telegram"), "telegram"], signal: [N_("grupo de Signal"), "signal"],
   facebook: [N_("grupo do Facebook"), "facebook"], linkedin: [N_("conversa no LinkedIn"), "linkedin"], twitter: [N_("grupo no Twitter/X"), "twitter"],
-  instagram: [N_("grupo do Instagram"), "group"], list: [N_("lista de e-mail"), "list"], domain: [N_("domínio de e-mail"), "at"],
+  instagram: [N_("grupo do Instagram"), "instagram"], list: [N_("lista de e-mail"), "list"], domain: [N_("domínio de e-mail"), "at"],
   org: [N_("empresa nas fichas"), "building"],
 };
 const SORTS = [

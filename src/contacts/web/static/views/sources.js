@@ -11,7 +11,7 @@ const KIND_LABEL = vocab({
 const ICON = { gmail: "email", agenda: "people" };
 const MSG_SOURCE = {
   gmail: "email", email: "email", whatsapp: "whatsapp", signal: "signal", telegram: "telegram",
-  facebook: "facebook", linkedin: "linkedin", twitter: "twitter", icq: "icq",
+  facebook: "facebook", instagram: "instagram", linkedin: "linkedin", twitter: "twitter", icq: "icq",
 };
 const msgFilter = (s) => ((s.kind === "email" || s.kind === "chat" || s.messages > 0) ? MSG_SOURCE[s.key] || "" : "");
 
@@ -122,7 +122,7 @@ export async function render(el) {
         </div>
         <details class="src-how">
           <summary>${t("Onde colocar novos arquivos exportados")}</summary>
-          <p class="tag-note">${tHtml("Coloque novas exportações da agenda, WhatsApp, Signal, Telegram, LinkedIn, Facebook ou Twitter/X na pasta <code>sources/</code> e clique em <b>Atualizar tudo</b>. Para um novo arquivo do Gmail (Google Takeout), salve o zip em <code>data/takeout/</code>. Suas decisões e marcações sempre são preservadas.")}</p>
+          <p class="tag-note">${tHtml("Coloque novas exportações da agenda, WhatsApp, Signal, Telegram, LinkedIn, Facebook, Instagram ou Twitter/X na pasta <code>sources/</code> e clique em <b>Atualizar tudo</b>. Para um novo arquivo do Gmail (Google Takeout), salve o zip em <code>data/takeout/</code>. Suas decisões e marcações sempre são preservadas.")}</p>
         </details>
       </section>
 

@@ -2860,3 +2860,110 @@ def test_intake_whatsapp_routes_multiple_owner_emails_and_ai_states(tmp_path, mo
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_intake_instagram_card_pt_en_upload_accept_and_build(tmp_path, monkeypatch):
+    import http.client
+    from urllib.parse import urlencode, urlsplit
+
+    from contacts import (
+        db,
+        paths,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_instagram as ig,
+        sources_twitter as tw,
+    )
+    from test_instagram import layout_a_files, write_zip
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", data_dir / "takeout")
+    monkeypatch.setattr(paths, "MBOX", data_dir / "takeout" / "all-mail.mbox")
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, ig, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv, url = start_server()
+    try:
+        # 1. Card in Portuguese and English
+        st_pt = get(url, "/api/intake")
+        ig_pt = next(s for s in st_pt["sources"] if s["key"] == "instagram")
+        assert "Quem você segue e quem segue você, conversas diretas, amigos próximos." in ig_pt["brings"]
+        assert any("JSON" in step for step in ig_pt["steps"])
+        assert "vários arquivos .zip" in (ig_pt["note"] or "")
+
+        u = urlsplit(url)
+        port = u.port
+        cookie = f"contatos_{port}={KEYS[url]}"
+        conn = http.client.HTTPConnection(u.hostname, port, timeout=15)
+        try:
+            conn.request("GET", "/api/intake", headers={"Cookie": cookie, "X-Contatos-Lang": "en"})
+            st_en = json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+        ig_en = next(s for s in st_en["sources"] if s["key"] == "instagram")
+        assert "Who you follow and who follows you, direct messages, and close friends." in ig_en["brings"]
+        assert any("JSON" in step for step in ig_en["steps"])
+        assert "multiple .zip files" in (ig_en["note"] or "")
+
+        # 2. Upload, accept, and build map
+        zpath = write_zip(tmp_path / "instagram-inventado.zip", layout_a_files())
+        raw = zpath.read_bytes()
+        conn = http.client.HTTPConnection(u.hostname, port, timeout=15)
+        try:
+            conn.request(
+                "PUT",
+                f"/api/intake/upload?{urlencode({'name': 'instagram-inventado.zip'})}",
+                body=raw,
+                headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": url,
+                    "Cookie": cookie,
+                    "Content-Length": str(len(raw)),
+                },
+            )
+            up = json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+        assert up["ok"] is True and up["kind"] == "instagram"
+
+        st_acc, _, acc = call(url, "/api/intake/accept", {"id": up["id"], "kind": "instagram"})
+        assert st_acc == 200
+        ig_rec = next(s for s in acc["state"]["sources"] if s["key"] == "instagram")
+        assert ig_rec["status"] == "received"
+
+        st_b, _, started = call(url, "/api/intake/build", {})
+        assert st_b == 200 and started["job"]
+        done = wait(url, started["job"])
+        assert done["status"] == "done", done
+
+        final_state = get(url, "/api/intake")
+        ig_imp = next(s for s in final_state["sources"] if s["key"] == "instagram")
+        assert ig_imp["status"] == "imported"
+        assert ig_imp["imported"]["messages"] == 6
+        assert ig_imp["imported"]["people"] >= 6
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()

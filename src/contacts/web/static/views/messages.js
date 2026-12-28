@@ -8,7 +8,7 @@ import {
   icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tn, toast, vocab,
 } from "../lib.js";
 
-const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "icq"];
+const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq"];
 const SOURCE_SET = new Set(SOURCES);
 const DIRS = new Set(["", "enviadas", "recebidas"]);
 const GROUPS = new Set(["", "incluir", "excluir", "so"]);

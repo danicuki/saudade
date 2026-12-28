@@ -29,7 +29,7 @@ send every message.
 ## What the system does
 
 1. **Merges each person into one record**, whether they appear in email, WhatsApp, Signal,
-   Telegram, LinkedIn, Facebook, or Twitter, and shows why it merged them. When unsure, it
+   Telegram, LinkedIn, Facebook, Instagram, or Twitter, and shows why it merged them. When unsure, it
    asks you.
 2. **Builds a profile for each person**: who they are (where they work, where they live, what
    language they write in, what they share), what their relationship with you is (roles with
@@ -58,7 +58,7 @@ developer, and is the only one that receives data from the relay.
 | **Home** | Real counts of your network in layers that add up (talked with, one-way only, shared groups only, saved contacts only; companies and mailing lists kept separate), plus what needs your attention today: duplicates to review, active campaigns, people to reconnect with. On an empty database, invites you directly to bring in your data. |
 | **What's new** | People who appeared since your last visit (or in the last 7, 30, or 90 days) — distinguishing a first-ever conversation from a newly imported contact — and conversations that moved, closest first, with long-silence badges ("after 3 years") and active group chats folded on their own line. |
 | **People** | People only. Search and filters (circle, role, channel, working email, conversation text, in or not in one of your lists), sorted by closeness today or at peak, with page navigation and batch actions. |
-| **Messages** | Browse and read your conversations across personal email and every imported messenger (WhatsApp, Signal, Telegram, ICQ, LinkedIn, Facebook, Twitter/X), filtered by source (with per-source message facets), person (direct chats, shared groups, and email), text search with match navigation, date range, direction, and groups. |
+| **Messages** | Browse and read your conversations across personal email and every imported messenger (WhatsApp, Signal, Telegram, ICQ, LinkedIn, Facebook, Instagram, Twitter/X), filtered by source (with per-source message facets), person (direct chats, shared groups, and email), text search with match navigation, date range, direction, and groups. |
 | **Lists** | User-curated groups (`#/lists`), built from conversation/circle suggestions, manual picks, or a pasted/uploaded list of email addresses (such as existing newsletter subscribers, so **People** can show everyone not subscribed yet). Imported addresses that match nobody are listed on the list's page with the name that came with them and the people they may belong to; one click links an address to its person (who then joins the list), a search finds anyone the guess missed, and addresses of strangers can be set aside. |
 | **Companies** | Companies, shops, banks, institutions, and services, kept apart with their own counts: message history, which of your people work there, "It's a person", and "Do not contact". |
 | **Profile** | Everything known about one person, with the source of each fact; edit roles, write notes, add or remove manual email addresses, or mark "Do not contact". |

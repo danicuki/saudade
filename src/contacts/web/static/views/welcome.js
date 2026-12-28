@@ -13,6 +13,7 @@ const SOURCE_ICON = {
   contacts: "people",
   linkedin: "linkedin",
   facebook: "facebook",
+  instagram: "instagram",
   twitter: "twitter",
   telegram: "telegram",
   signal: "signal",
@@ -30,6 +31,16 @@ const REASON_HELP = {
   empty: N_("Este arquivo está vazio (0 bytes)."),
   unknown: N_("Não foi possível reconhecer de qual serviço é este arquivo. Abra o guia da fonte desejada para conferir qual arquivo baixar."),
 };
+
+// Why a file was not taken, as a whole sentence; some reasons carry numbers.
+function refusalText(p) {
+  if (p.reason === "instagram_media_only") {
+    return tn(p.detail?.media_files || 0,
+      "Este arquivo é do Instagram, mas só traz mídia ({n} foto, vídeo ou áudio): as conversas e as listas de seguidores não estão nele, e por isso ele não é usado. Elas vêm em outro arquivo .zip do mesmo download: envie esse. Se o download veio num arquivo só, peça de novo escolhendo \"Todas as informações disponíveis\", período \"Desde o início\" e formato \"JSON\".",
+      "Este arquivo é do Instagram, mas só traz mídia ({n} fotos, vídeos e áudios): as conversas e as listas de seguidores não estão nele, e por isso ele não é usado. Elas vêm em outro arquivo .zip do mesmo download: envie esse. Se o download veio num arquivo só, peça de novo escolhendo \"Todas as informações disponíveis\", período \"Desde o início\" e formato \"JSON\".");
+  }
+  return t(REASON_HELP[p.reason] || REASON_HELP.unknown);
+}
 
 const WA_LOCAL_ERRORS = {
   whatsapp_no_permission: N_("O macOS não deixou o Saudade ler o WhatsApp deste Mac. Quando o macOS perguntar se o Saudade pode acessar dados de outros apps, clique em Permitir. Se você recusou, feche o Saudade, abra de novo e tente outra vez."),
@@ -303,8 +314,7 @@ export async function render(el, _params, ctx) {
 
     const p = res.payload;
     if (!p.ok || !p.kind) {
-      const key = REASON_HELP[p.reason] || REASON_HELP.unknown;
-      uploadAlerts.push({ name: p.name || next.file.name || "arquivo", text: t(key) });
+      uploadAlerts.push({ name: p.name || next.file.name || "arquivo", text: refusalText(p) });
     } else {
       const onlyOpen = openCards.size === 1 ? [...openCards][0] : "";
       const expected = next.hint || onlyOpen;

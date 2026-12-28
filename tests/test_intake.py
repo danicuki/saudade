@@ -1072,3 +1072,136 @@ def test_whatsapp_desktop_mac_availability_backup_copy_photos_and_errors(workspa
     assert exc_perm.value.code == "whatsapp_no_permission"
 
 
+# ---------------------------------------------------------------- Instagram (Frente 23)
+
+
+def test_instagram_recognize_three_layouts_facebook_disambiguation_mixed_signals_and_place(workspace, tmp_path):
+    from contacts import sources_instagram as ig
+    from test_instagram import layout_a_files, layout_b_files, layout_c_files, write_zip
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    # 1. Layout A (JSON folders), including a split zip holding only `your_instagram_activity/messages/...`
+    za = write_zip(staging / "ig_a.zip", layout_a_files(prefix="instagram-export"))
+    ra = intake.recognize(za)
+    assert ra["ok"] and ra["kind"] == "instagram" and ra["detail"]["layout"] == "json_folders"
+
+    za_msgs_only = write_zip(
+        staging / "ig_a_msgs.zip",
+        {k: v for k, v in layout_a_files().items() if "/messages/" in k},
+    )
+    ra_msgs = intake.recognize(za_msgs_only)
+    assert ra_msgs["ok"] and ra_msgs["kind"] == "instagram"
+
+    # 2. Layout B (legacy root JSON) vs unrelated zip containing a generic `profile.json`
+    zb = write_zip(staging / "ig_b.zip", layout_b_files())
+    rb = intake.recognize(zb)
+    assert rb["ok"] and rb["kind"] == "instagram" and rb["detail"]["layout"] == "json_legacy"
+
+    not_ig = write_zip(staging / "other_app.zip", {"profile.json": '{"theme": "dark", "version": 2}'})
+    assert intake.recognize(not_ig)["kind"] is None
+
+    # 3. Layout C (HTML folders, even when Meta's shared `logged_information/location/timezone.html` is present)
+    zc = write_zip(staging / "ig_c.zip", layout_c_files())
+    rc = intake.recognize(zc)
+    assert rc["ok"] and rc["kind"] == "instagram" and rc["detail"]["layout"] == "html_folders"
+
+    # 4. Pure Facebook HTML and Facebook JSON remain Facebook
+    fb_html = make_facebook_zip(staging / "fb.zip")
+    assert intake.recognize(fb_html)["kind"] == "facebook"
+    fb_json = write_zip(
+        staging / "fb_json.zip",
+        {
+            "personal_information/profile_information/profile_information.json": '{"profile_v2": {}}',
+            "your_facebook_activity/messages/inbox/clara_1/message_1.json": '{"messages": []}',
+        },
+    )
+    res_fb_j = intake.recognize(fb_json)
+    assert not res_fb_j["ok"] and res_fb_j["reason"] == "facebook_json"
+
+    # 5. Mixed-signal zips: dominant source wins
+    ig_dominant = dict(layout_a_files())
+    ig_dominant["personal_information/profile_information/profile_information.json"] = '{"profile_v2": {}}'
+    z_ig_dom = write_zip(staging / "mixed_ig.zip", ig_dominant)
+    assert intake.recognize(z_ig_dom)["kind"] == "instagram"
+
+    fb_dominant = {
+        "personal_information/profile_information/profile_information.html": "<html><body>Nome</body></html>",
+        "connections/friends/your_friends.html": "<html><body>Clara</body></html>",
+        "your_facebook_activity/messages/inbox/clara_1/message_1.html": "<html><body>oi</body></html>",
+        "connections/followers_and_following/followers_1.json": "[]",
+    }
+    z_fb_dom = write_zip(staging / "mixed_fb.zip", fb_dominant)
+    assert intake.recognize(z_fb_dom)["kind"] == "facebook"
+
+    # 6. Placement in `sources/instagram/`, multi-zip coexistence, and state transitions
+    p1 = write_zip(staging / "p1.part", layout_a_files())
+    p2 = write_zip(staging / "p2.part", layout_a_files())
+    intake.place(p1, "instagram", name="../../instagram.zip")
+    intake.place(p2, "instagram", name="../../instagram.zip")
+    placed = sorted(p.name for p in (workspace / "sources" / "instagram").glob("*.zip"))
+    assert placed == ["instagram-2.zip", "instagram.zip"]
+
+    con = db.connect()
+    try:
+        st_before = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert st_before["status"] == "received" and st_before["files_count"] == 2
+
+        ig.import_instagram(con)
+        intake.mark_imported_fingerprints(con)
+        st_after = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert st_after["status"] == "imported" and not st_after["has_new_files"]
+        assert st_after["imported"]["messages"] == 6
+    finally:
+        con.close()
+
+
+def test_an_instagram_download_with_media_only_is_refused_with_its_own_reason_and_counts(workspace, tmp_path):
+    from test_instagram import MEDIA_ONLY, MEDIA_ONLY_COUNTS, layout_a_files, write_zip
+
+    media = write_zip(tmp_path / "meta-2026.zip", MEDIA_ONLY)   # the name says nothing: the content decides
+    seen = intake.recognize(media)
+    assert (seen["ok"], seen["kind"], seen["reason"]) == (False, None, "instagram_media_only")
+    assert seen["detail"] == MEDIA_ONLY_COUNTS
+    with pytest.raises(intake.IntakeError) as refused:
+        intake.place(media, "instagram")
+    assert refused.value.code == "instagram_media_only"
+    assert not list((workspace / "sources").glob("instagram/*.zip"))
+
+    # Any folder of photos stays unknown, and Facebook's media is not taken for Instagram's.
+    photos = write_zip(tmp_path / "fotos.zip", {"media/posts/a.jpg": b"x", "media/b.jpg": b"x"})
+    assert intake.recognize(photos)["reason"] == "unknown"
+    facebook = write_zip(tmp_path / "fb.zip", {
+        "your_facebook_activity/messages/inbox/alguem_1/photos/1.jpg": b"x",
+        "media/reels/a.mp4": b"x", "media/stories/b.jpg": b"x"})
+    assert intake.recognize(facebook)["reason"] != "instagram_media_only"
+
+    # The same media beside the data files is an ordinary download.
+    whole = write_zip(tmp_path / "inteiro.zip", {**layout_a_files(), **MEDIA_ONLY})
+    assert intake.recognize(whole)["kind"] == "instagram"
+
+
+def test_a_media_only_instagram_file_copied_into_the_folder_shows_as_a_problem_not_as_ready(workspace, tmp_path):
+    from contacts import i18n
+    from test_instagram import MEDIA_ONLY, layout_a_files, write_zip
+
+    folder = workspace / "sources" / "instagram"
+    folder.mkdir(parents=True)
+    write_zip(folder / "copiado-a-mao.zip", MEDIA_ONLY)
+    con = db.connect()
+    try:
+        card = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert (card["status"], card["problem"]) == ("problem", "instagram_media_only")
+        assert "só traz fotos e vídeos" in card["problem_text"]
+        with i18n.using("en"):
+            english = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert "holds photos and videos only" in english["problem_text"]
+
+        # With the data part of the same download beside it, the card is ready to import.
+        write_zip(folder / "copiado-a-mao-dados.zip", layout_a_files())
+        ready = next(s for s in intake.state(con)["sources"] if s["key"] == "instagram")
+        assert (ready["status"], ready["problem"]) == ("received", None)
+    finally:
+        con.close()
+

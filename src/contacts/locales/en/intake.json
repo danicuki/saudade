@@ -11,6 +11,7 @@
   "Um arquivo desta fonte parece incompleto ou corrompido; envie novamente.": "A file for this source looks incomplete or damaged; please upload it again.",
   "Há mais de um arquivo .zip na mesma pasta de conta do Gmail.": "There is more than one .zip file in the same Gmail account folder.",
   "A leitura do e-mail parou no meio.": "Email indexing stopped halfway.",
+  "O arquivo do Instagram nesta pasta só traz fotos e vídeos: as conversas e as listas de seguidores não vieram nele. Envie o outro arquivo .zip do mesmo download, ou peça de novo escolhendo \"Todas as informações disponíveis\", período \"Desde o início\" e formato \"JSON\".": "The Instagram file in this folder holds photos and videos only: your conversations and follower lists are not in it. Send the other .zip file of the same download, or request it again choosing \"All available information\", date range \"All time\" and format \"JSON\".",
   "facebook-…zip (em HTML; podem vir vários arquivos .zip)": "facebook-…zip (in HTML format; may arrive as several .zip files)",
   "Abra a Central de Contas da Meta em \"Baixar ou transferir informações\".": "Open Meta's central account page (Accounts Center) under \"Download or transfer information\".",
   "Selecione o seu perfil do Facebook e escolha \"Todas as informações disponíveis\".": "Select your Facebook profile and choose \"All available information\".",
@@ -19,6 +20,11 @@
   "Clique em \"Criar arquivos\" e aguarde o aviso quando estiverem prontos.": "Click \"Create files\" and wait for the notification when they are ready.",
   "Baixe todos os arquivos .zip gerados e arraste cada um para cá.": "Download all generated .zip files and drag each one here.",
   "Se o Facebook dividir a exportação em vários arquivos .zip, baixe e arraste todos eles.": "If Facebook splits your export across multiple .zip files, download and drag all of them.",
+  "Quem você segue e quem segue você, conversas diretas, amigos próximos.": "Who you follow and who follows you, direct messages, and close friends.",
+  "instagram-…zip (em JSON; podem vir vários arquivos .zip)": "instagram-…zip (in JSON format; may arrive as several .zip files)",
+  "Selecione o seu perfil do Instagram e escolha \"Todas as informações disponíveis\".": "Select your Instagram profile and choose \"All available information\".",
+  "Defina período \"Desde o início\", formato \"JSON\" e qualidade de mídia \"Baixa\".": "Set date range to \"All time\", format to \"JSON\", and media quality to \"Low\".",
+  "Se o Instagram dividir a exportação em vários arquivos .zip, baixe e arraste todos eles.": "If Instagram splits your export across multiple .zip files, download and drag all of them.",
   "Quem você segue e quem segue você, mensagens diretas e menções.": "Who you follow and who follows you, direct messages and mentions.",
   "Cerca de 24 horas": "About 24 hours",
   "twitter-…zip": "twitter-…zip",
@@ -337,6 +343,10 @@
   "Este arquivo .zip do WhatsApp traz apenas arquivos de mídia e não contém o arquivo .txt da conversa. No WhatsApp, toque em \"Exportar conversa\" e escolha \"Sem mídia\".": "This WhatsApp .zip file contains only media attachments and no conversation .txt file. In WhatsApp, tap \"Export chat\" and choose \"Without media\".",
   "O macOS não deixou o Saudade ler o WhatsApp deste Mac. Quando o macOS perguntar se o Saudade pode acessar dados de outros apps, clique em Permitir. Se você recusou, feche o Saudade, abra de novo e tente outra vez.": "macOS did not let Saudade read WhatsApp on this Mac. When macOS asks whether Saudade may access data from other apps, click Allow. If you clicked Don't Allow, quit Saudade, open it again, and retry.",
   "O WhatsApp para Mac não foi encontrado neste computador. Use o passo a passo acima para exportar as conversas pelo celular.": "WhatsApp for Mac was not found on this computer. Follow the steps above to export your chats from your phone.",
+  "Este arquivo é do Instagram, mas só traz mídia ({n} foto, vídeo ou áudio): as conversas e as listas de seguidores não estão nele, e por isso ele não é usado. Elas vêm em outro arquivo .zip do mesmo download: envie esse. Se o download veio num arquivo só, peça de novo escolhendo \"Todas as informações disponíveis\", período \"Desde o início\" e formato \"JSON\".|Este arquivo é do Instagram, mas só traz mídia ({n} fotos, vídeos e áudios): as conversas e as listas de seguidores não estão nele, e por isso ele não é usado. Elas vêm em outro arquivo .zip do mesmo download: envie esse. Se o download veio num arquivo só, peça de novo escolhendo \"Todas as informações disponíveis\", período \"Desde o início\" e formato \"JSON\".": {
+    "one": "This file is from Instagram, but it holds media only ({n} photo, video or voice clip): your conversations and follower lists are not in it, so it is not used. They come in another .zip file of the same download: send that one. If the download came as a single file, request it again choosing \"All available information\", date range \"All time\" and format \"JSON\".",
+    "other": "This file is from Instagram, but it holds media only ({n} photos, videos and voice clips): your conversations and follower lists are not in it, so it is not used. They come in another .zip file of the same download: send that one. If the download came as a single file, request it again choosing \"All available information\", date range \"All time\" and format \"JSON\"."
+  },
   "{n} conversa exportada recebida|{n} conversas exportadas recebidas": {
     "one": "{n} exported chat received",
     "other": "{n} exported chats received"
