@@ -21,8 +21,10 @@ const forget = (uid, key) => {
   if (!Object.keys(p).length) unsaved.delete(uid);
 };
 const SOCIAL_KIND = vocab({
-  friend: N_("amizade"), follow: N_("você segue"), follower: N_("segue você"), like: N_("curtidas"),
-  comment: N_("comentários"), mention: N_("menções"), reply: N_("respostas"), retweet: N_("retweets"),
+  friend: N_("amizade"), follow: N_("você segue"), follower: N_("segue você"), close_friend: N_("amigos próximos"),
+  follow_request: N_("pedidos para seguir"), unfollow: N_("deixou de seguir"), restrict: N_("perfis restritos"),
+  unfriend: N_("desfez amizade"), friend_request: N_("pedidos de amizade"), friend_rejected: N_("pedidos recusados"),
+  like: N_("curtidas"), comment: N_("comentários"), mention: N_("menções"), reply: N_("respostas"), retweet: N_("retweets"),
   tag: N_("marcações em fotos"), event: N_("eventos"), poke: N_("cutucadas"), endorsement: N_("recomendações"),
   block: N_("você bloqueou"), mute: N_("você silenciou"), not_registered: N_("saiu do Signal"),
 });
@@ -295,6 +297,7 @@ export function shownValue(i) {
   if (i.kind === "signal" && !v.startsWith("+")) return t("conta no Signal (número escondido: procure pelo nome no app)");
   if (i.kind === "telegram" && /^\d+$/.test(v)) return t("conta no Telegram (pelo telefone)");
   if (i.kind === "twitter" && /^\d+$/.test(v)) return i.handle ? `@${i.handle}` : t("conta no Twitter/X");
+  if (i.kind === "instagram") return v.startsWith("name:") ? v.slice(5) : `@${v.replace(/^@/, "")}`;
   if (i.kind === "whatsapp" && v.startsWith("lid:")) return t("conta no WhatsApp (pelo telefone)");
   return v;
 }
@@ -330,6 +333,10 @@ export function identLink(i, all) {
       return `https://www.linkedin.com/in/${encodeURIComponent(slug)}`; }
     case "twitter": return /^\d+$/.test(v) ? `https://x.com/i/user/${v}` : `https://x.com/${v.replace(/^@/, "")}`;
     case "facebook": return /^\d+$/.test(v) ? `https://www.facebook.com/profile.php?id=${v}` : null;
+    case "instagram": {
+      const h = v.replace(/^@/, "");
+      return !v.startsWith("name:") && /^[A-Za-z0-9._]{1,30}$/.test(h) ? `https://www.instagram.com/${h}/` : null;
+    }
     default: return null;
   }
 }

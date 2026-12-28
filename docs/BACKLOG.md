@@ -52,8 +52,8 @@ workstream ships a complete `locales/en/<area>.json` catalog and screenshots in 
 
 ### Wave 4
 
-- **D3, non-English app exports:** `sources.py` and `sources_facebook.py` (requires real
-  format samples per language).
+- **D3, non-English app exports:** `sources.py`, `sources_facebook.py`, and HTML exports in
+  `sources_instagram.py` (requires real format samples per language).
 - **Complete `it` and `es` UI catalogs.**
 
 ## After languages
@@ -124,9 +124,9 @@ wave 3.
   app's native file picker).
 - "Explore with sample data" mode on first run before bringing in personal archives.
 - Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
-- Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Twitter/X): a
-  browser that unzips downloads leaves a folder, and today the guide asks for the `.zip` again
-  (only Gmail's unzipped `.mbox` is taken as it is).
+- Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Instagram,
+  Twitter/X): a browser that unzips downloads leaves a folder, and today the guide asks for the
+  `.zip` again (only Gmail's unzipped `.mbox` is taken as it is).
 
 ### Voice messages stream (importers, `web/messages`, a new transcription job)
 

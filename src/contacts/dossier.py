@@ -33,7 +33,7 @@ from .i18n import N_, t, tn, tx
 from .identity import norm_name
 from .people import own_text, person_name
 
-CHANNELS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "icq")
+CHANNELS = ("email", "whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "instagram", "icq")
 CHARS_PER_WORD = 6
 MESSAGE_CAP_CHARS = 6000      # a pasted document is not 6,000 words of conversation
 HALF_LIFE_DAYS = 730          # as in closeness: a channel unused for two years is worth half
@@ -412,6 +412,8 @@ def _social_link(kind: str, value: str) -> str | None:
         return f"https://x.com/i/user/{value}" if value.isdigit() else f"https://x.com/{quote(value.lstrip('@'), safe='')}"
     if kind == "facebook" and value.isdigit():
         return f"https://www.facebook.com/profile.php?id={value}"
+    if kind == "instagram" and not value.startswith("name:") and re.fullmatch(r"[A-Za-z0-9._]{1,30}", value.lstrip("@")):
+        return f"https://www.instagram.com/{quote(value.lstrip('@'), safe='._')}/"
     # A Facebook identity from the export is a display name: no link leads to that one person
     # (a name search finds anyone with the name), so none is offered.
     return None
@@ -1249,9 +1251,19 @@ class _Person:
                     value = by_kind["telegram"][0][1]
                     handle = value.lstrip("@")
                     link = f"tg://user?id={handle}" if handle.isdigit() else f"https://t.me/{quote(handle, safe='')}"
-            elif channel in ("linkedin", "facebook", "twitter") and by_kind[channel]:
-                value = by_kind[channel][0][1]
-                link = _social_link(channel, value)
+            elif channel in ("linkedin", "facebook", "twitter", "instagram") and by_kind[channel]:
+                if channel == "instagram":
+                    handle_val = next((v for _i, v in by_kind[channel] if not v.startswith("name:")), None)
+                    if handle_val:
+                        value = f"@{handle_val.lstrip('@')}"
+                        link = _social_link("instagram", handle_val)
+                    else:
+                        raw_v = by_kind[channel][0][1]
+                        value = self.name or raw_v.removeprefix("name:")
+                        link = None
+                else:
+                    value = by_kind[channel][0][1]
+                    link = _social_link(channel, value)
             score = 0.95 * (0.25 + 0.75 * _recency(last, self.now))
             if channel == "linkedin":
                 score *= 0.6  # read late, and feels like work
@@ -1287,11 +1299,15 @@ class _Person:
             ("linkedin", 0.2, N_("conexão no LinkedIn"), N_("conexão no LinkedIn; último sinal em {day}")),
             ("facebook", 0.05, N_("perfil no Facebook"), N_("perfil no Facebook; último sinal em {day}")),
             ("twitter", 0.05, N_("perfil no Twitter"), N_("perfil no Twitter; último sinal em {day}")),
+            ("instagram", 0.05, N_("perfil no Instagram"), N_("perfil no Instagram; último sinal em {day}")),
         ):
             for _, value in by_kind[kind][:1]:
+                if kind == "instagram" and value.startswith("name:"):
+                    continue
+                shown = f"@{value.lstrip('@')}" if kind == "instagram" else value
                 last = social_last.get(kind)
                 why = t(dated, day=_day(last)) if last else t(plain)
-                offer(kind, value, base + 0.15 * _recency(last, self.now), why, _social_link(kind, value))
+                offer(kind, shown, base + 0.15 * _recency(last, self.now), why, _social_link(kind, value))
         return sorted(out.values(), key=lambda r: -r["score"])
 
 

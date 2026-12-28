@@ -7,7 +7,7 @@ import { avatar } from "./views/people.js";
 
 const GROUP_LABEL = vocab({ list: N_("lista de e-mail") });
 const PROFILE_LABEL = vocab({
-  linkedin: "LinkedIn", twitter: "Twitter/X", facebook: "Facebook",
+  linkedin: "LinkedIn", twitter: "Twitter/X", facebook: "Facebook", instagram: "Instagram",
   github: "GitHub", gravatar: "Gravatar", website: N_("Site"),
 });
 
@@ -47,7 +47,7 @@ export function workLines(ctx, opts = {}) {
 export function profileLinks(ctx, opts = {}) {
   const list = ctx?.profiles || [];
   if (!list.length) return "";
-  const iconOf = (k) => (k === "linkedin" || k === "twitter" || k === "facebook" ? k : "external");
+  const iconOf = (k) => (k === "linkedin" || k === "twitter" || k === "facebook" || k === "instagram" ? k : "external");
   return html`<div class="chips ctx-profiles">${list.slice(0, opts.max || 6).map((p) => html`<a class="chip ctx-prof" href="${p.url}" target="_blank" rel="noreferrer noopener"${opts.noTab ? html` tabindex="-1"` : ""} title="${p.value}">${icon(iconOf(p.kind))}${PROFILE_LABEL[p.kind] || p.kind}</a>`)}</div>`;
 }
 

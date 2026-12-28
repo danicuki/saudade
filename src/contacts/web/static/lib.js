@@ -253,7 +253,7 @@ export const SOURCE_LABEL = vocab({
   linkedin: "LinkedIn", agenda: N_("agenda"), signature: N_("assinatura"), phone: N_("telefone"), model: N_("modelo"),
   facebook: "Facebook", twitter: "Twitter", owner: N_("você"), messages: N_("mensagens"), email: N_("e-mail"),
   whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram", gmail: "Gmail", domain: N_("domínio"),
-  github: "GitHub", website: N_("site"), gravatar: "Gravatar", icq: "ICQ",
+  github: "GitHub", website: N_("site"), gravatar: "Gravatar", instagram: "Instagram", icq: "ICQ",
 });
 
 const DOMAINS = {
@@ -305,6 +305,7 @@ const PATHS = {
   telegram: '<path d="m21 4-18 7.5 6 2L19 7l-8 8.5 7 5Z"/>',
   linkedin: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10v7"/><path d="M8 7v.01"/><path d="M12 17v-4a2 2 0 0 1 4 0v4"/><path d="M12 10v7"/>',
   facebook: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M15.5 8H14a2 2 0 0 0-2 2v11"/><path d="M9.5 13h5"/>',
+  instagram: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/>',
   twitter: '<path d="M4 4l16 16"/><path d="M20 4 4 20"/>',
   icq: '<circle cx="12" cy="12" r="2.2"/><circle cx="12" cy="5.8" r="2.6"/><circle cx="17.9" cy="10.1" r="2.6"/><circle cx="15.6" cy="17" r="2.6"/><circle cx="8.4" cy="17" r="2.6"/><circle cx="6.1" cy="10.1" r="2.6"/>',
   calls: '<path d="M5 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L14 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 3 5a2 2 0 0 1 2-2Z"/>',

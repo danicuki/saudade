@@ -54,8 +54,38 @@ one personal message at a time.
 ### 1. Sources
 
 One importer per platform (`sources.py` for address book / Signal / WhatsApp / LinkedIn /
-Telegram, `sources_facebook.py`, `sources_twitter.py`, `sources_icq.py`, and `ingest.py` for Gmail). Each
+Telegram, `sources_facebook.py`, `sources_instagram.py`, `sources_twitter.py`, `sources_icq.py`, and `ingest.py` for Gmail). Each
 importer **deletes and rewrites only its own rows** (idempotent) into the shared tables:
+
+Instagram (`sources_instagram.py`, `contacts instagram`) reads the official Meta download
+(`sources/instagram/*.zip`) across three formats: current Meta Accounts Center JSON folders
+(`your_instagram_activity/`, `connections/`, `personal_information/`), legacy 2018–2020
+root-JSON files (`profile.json`, `messages.json`, `connections.json`), and HTML exports
+(reusing `parse_html` from `sources_facebook.py`), repairing UTF-8-as-Latin-1 mojibake.
+Numbered parts of the same download (within 7 days, ignoring browser duplicates) merge in one
+run; if a partial re-export omits `messages/` or `connections/`, previously imported
+conversations or social connections stay intact rather than being wiped, and every zip is
+parsed in full before opening a single SQLite transaction. Direct and group chats (`inbox`,
+`message_requests`, `archived_threads`, `secret_conversations`) drop reaction/bookkeeping
+lines, record unsent messages (`deleted`) and calls (`call`, missed calls as `other`), and
+identify the owner from the profile or, when absent, by cross-thread recurrence. Because
+current JSON/HTML DMs list display names while legacy DMs and connection lists carry
+`@username`, a DM participant links to `("instagram", username)` only when their name or a
+1-to-1 thread folder slug safely names that `@username`, and otherwise gets
+`("instagram", "name:" + key)` with the display name on its card so `people.py` joins by rare
+name without guessing handles. Followers, following, close friends, follow requests, and
+blocked accounts populate `social_events` (weak signals such as likes, comments, unfollows,
+and restrictions attach only to accounts already known from chats or connections so viral posts
+never create strangers), and uploaded contacts (`synced_contacts`) create phone/email cards.
+`tools/measure_instagram.py` inspects any archive zip read-only and prints aggregate counts
+and unknown schema keys only; a key name is printed only when it reads like a label, comes
+back in more than one entry, and has few neighbours, so a value used as a key is counted and
+never shown. A download that holds photos, videos and voice clips but none of the files read
+here (Meta splits large downloads into several zips, and a request can leave messages and
+follower lists out) is told apart by its folders (`media_only_summary`): the upload screen
+refuses it with the reason `instagram_media_only` and its counts, says to send the other zip
+or to request again, and does not keep the file; beside the data part it is read without
+changing anything.
 
 ICQ (`sources_icq.py`) reads the databases of the classic client, ICQ 99a to 2003a: each
 `<number>.idx` + `<number>.dat` pair under `sources/icq/`, as folders or inside zips. The
@@ -165,7 +195,7 @@ newly added or label-merged messages, without renumbering existing messages. A l
 
 | Table | Purpose |
 |---|---|
-| `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `twitter`, `icq`. Never deleted: IDs stay stable. |
+| `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `instagram`, `twitter`, `icq`. Never deleted: IDs stay stable. |
 | `cards` + `card_identities` | A contact card from a source: identities that the source itself groups as one person, with name, company, job title, city, birthday. `origin` = source name. |
 | `chat_threads`, `chat_members`, `chat_messages` | Messenger and social threads in one common schema. `source` = platform. |
 | `messages` & related tables | Email (Gmail), indexed from mbox files. Full `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end (`meta.ingest_state` = `running`/`done`); relay arrivals append new messages in one transaction via `ingest.ingest_incremental`. |
@@ -175,7 +205,7 @@ newly added or label-merged messages, without renumbering existing messages. A l
 ```sql
 CREATE TABLE IF NOT EXISTS social_events (
     id INTEGER PRIMARY KEY,
-    source TEXT NOT NULL,        -- facebook | twitter | linkedin | signal | whatsapp ...
+    source TEXT NOT NULL,        -- facebook | instagram | twitter | linkedin | signal | whatsapp ...
     kind TEXT NOT NULL,          -- friend | follow | follower | like | comment | mention | reply |
                                  -- retweet | tag | event | poke | endorsement |
                                  -- block | mute (user → person) | not_registered (left Signal)
@@ -932,7 +962,7 @@ also take effect across CLI runs and after restarting `contacts web`.
 | `shared_language` | `"en"` | You: Language for people who don't speak yours. Recipients who talk with you in another language get a piece's version in this language when available. | next action |
 | `interface_language` | `"auto"` | You: Interface language (`auto`, `pt`, `en`; `auto` follows `language`). Controls screens, notices, terminal output, and model-generated summaries. | immediately |
 | `data_languages` | `["pt", "en"]` | You: Languages in your archive (`pt`, `en`, `it`, `es`). Vocabulary enabled when parsing messages, headers, bounces, and kinship. | `contacts update` |
-| `blocked_as_do_not_contact` | `true` | Who stays out of suggestions: Blocked and muted people count as "do not contact" (Twitter/X, Signal, WhatsApp) — excluded from suggestions, groups, newsletter exports, and online lookups. | next action |
+| `blocked_as_do_not_contact` | `true` | Who stays out of suggestions: Blocked and muted people count as "do not contact" (Twitter/X, Instagram, Signal, WhatsApp) — excluded from suggestions, groups, newsletter exports, and online lookups. | next action |
 | `exclude_past_romance` | `true` | Who stays out of suggestions: Keep former partners (confirmed, likely, or uncertain model guesses) out of campaigns, groups, and online lookups unless added manually. | next action |
 | `rewind_show_kept_out` | `false` | Who stays out of suggestions: Show people you left out in Rewind. Off: people marked "do not contact" and, following the two settings above, blocked people and former partners count in Rewind's numbers but are not shown by name. On: they appear in each year's story, and still never under "Missed" or "Around this time of year". | next action |
 | `exclude_never_replied` | `true` | Who stays out of suggestions: Leave out people who received messages from you and never wrote back, unless you labeled their role or closeness. | next action |

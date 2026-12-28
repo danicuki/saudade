@@ -22,8 +22,8 @@ from ..i18n import t
 from ..people import own_text
 from . import actions, context, data
 
-SOURCES = ("email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "icq")
-CHAT_SOURCES = ("whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "icq")
+SOURCES = ("email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq")
+CHAT_SOURCES = ("whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq")
 DIRS = ("", "enviadas", "recebidas")
 GROUPS = ("", "incluir", "excluir", "so")
 
