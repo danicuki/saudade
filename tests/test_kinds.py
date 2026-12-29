@@ -181,9 +181,11 @@ def test_organisations_leave_every_screen_about_people(con):
     from contacts.web import actions, data
 
     pid, uid, name, email = _org(con)
-    total, rows = data.people_list(con, limit=1000)
-    assert uid not in {r["uid"] for r in rows}
+    total_known, rows_known = data.people_list(con, limit=1000)
+    total, rows = data.people_list(con, limit=1000, scope="all")
+    assert uid not in {r["uid"] for r in rows} and uid not in {r["uid"] for r in rows_known}
     assert total == con.execute("SELECT COUNT(*) FROM people WHERE is_me = 0 AND kind = 'pessoa'").fetchone()[0]
+    assert total_known == kinds.layers(con)["conhecidas"] < total
     assert data.people_list(con, q=name)[0] == 0 and data.people_list(con, q=email)[0] == 0   # search too
     for circle in ("ranking", "proximos", "presentes", "passado", "distantes", "fora"):
         assert uid not in {r["uid"] for r in data.people_list(con, circle_key=circle, limit=1000)[1]}
@@ -220,9 +222,12 @@ def test_the_home_layers_add_up(con):
     assert n["conversou"] > 0 and n["empresas"] > 0
     home = data.home(con)
     assert sum(layer["n"] for layer in home["layers"]) == home["people"]["total"] == n["pessoas"]
+    assert home["people"]["known"] == n["conhecidas"] and home["people"]["stored"] == n["guardadas"]
     assert all(layer["hint"] for layer in home["layers"])
-    # Each layer is a filter of the people list, and the filters add up to the list.
-    assert sum(data.people_list(con, layer=key)[0] for key, *_ in kinds.LAYERS) == data.people_list(con)[0]
+    # Each layer is a filter of the people list, and the filters add up to everyone (scope=all),
+    # while the default People list opens on known people only.
+    assert sum(data.people_list(con, layer=key)[0] for key, *_ in kinds.LAYERS) == data.people_list(con, scope="all")[0]
+    assert data.people_list(con)[0] == n["conhecidas"]
     assert "empresas" in kinds.summary(con)
 
 

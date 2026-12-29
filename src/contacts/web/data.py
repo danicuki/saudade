@@ -430,12 +430,14 @@ def person_langs(con) -> list[str]:
 def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
                 sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                 layer: str = "", view: str = "", lang: str = "", word: str = "",
-                lst: str = "", list_out: bool = False, gender: str = "") -> tuple[int, list[dict]]:
+                lst: str = "", list_out: bool = False, gender: str = "",
+                scope: str = "known") -> tuple[int, list[dict]]:
     """One page of people (never organisations: PERSON_ONLY), with the filters of the page -> (total, rows)."""
-    total, rows, _genders = people_list_page(
+    total, rows, _genders, _scope_info = people_list_page(
         con, q=q, role=role, channel=channel, circle_key=circle_key, email=email, sort=sort,
         desc=desc, limit=limit, offset=offset, layer=layer, view=view, lang=lang, word=word,
-        lst=lst, list_out=list_out, gender=gender, include_genders=False,
+        lst=lst, list_out=list_out, gender=gender, scope=scope,
+        include_genders=False, include_scope=False,
     )
     return total, rows
 
@@ -444,18 +446,27 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
                      sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                      layer: str = "", view: str = "", lang: str = "", word: str = "",
                      lst: str = "", list_out: bool = False, gender: str = "",
-                     include_genders: bool = True) -> tuple[int, list[dict], dict[str, int] | None]:
-    """One page of people (never organisations: PERSON_ONLY), with the filters of the page, plus
-    facet counts `{'f': int, 'm': int, 'none': int}` over all non-gender filters when
-    `include_genders` and `estimate_gender` are enabled (or `None` when disabled)."""
+                     scope: str = "known", include_genders: bool = True,
+                     include_scope: bool = True) -> tuple[int, list[dict], dict[str, int] | None, dict]:
+    """One page of people (never organisations: PERSON_ONLY), with the filters of the page,
+    facet counts `{'f': int, 'm': int, 'none': int}` over all non-gender filters (within the
+    same scope) when `include_genders` and `estimate_gender` are enabled, and `scope_info`
+    `{'scope': 'known'|'all', 'stored_out': int, 'stored_in': int, 'everyone_pref': bool}`."""
     import contextlib
     import sqlite3
 
     from .. import people_query
 
+    pref_everyone = bool(settings.get("people_list_everyone"))
+    has_layer = layer in LAYER_KEYS
+    has_q = bool(q.strip())
+    known_only = (scope != "all") and (not pref_everyone) and (not has_layer) and (not has_q)
+    effective_scope = "known" if known_only else "all"
+
     have = tables(con)
     if "people" not in have:  # `contacts people` has not run yet
-        return 0, [], None
+        return 0, [], None, None
+    kinds.ensure(con)
     gender_on = bool(settings.get("estimate_gender"))
     if gender_on and "person_gender" not in have:
         gender_mod = optional("gender")
@@ -466,80 +477,84 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     has_closeness = "closeness" in have
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"
-    where, args = ["p.is_me = 0", PERSON_ONLY], []
+    other_where, other_args = ["p.is_me = 0", PERSON_ONLY], []
     con.create_function("plain", 1, lambda s: plain(s or ""), deterministic=True)
-    if q.strip():
+    if has_q:
         clause, found = search_clause(q.strip())
-        where.append(clause)
-        args += found
+        other_where.append(clause)
+        other_args += found
     circles_map = closeness.circles_sql()
     if circle_key in circles_map:
-        where.append(circles_map[circle_key])
+        other_where.append(circles_map[circle_key])
     elif circle_key == "ranking":
-        where.append("c.person_id IS NOT NULL")
+        other_where.append("c.person_id IS NOT NULL")
     elif circle_key == "fora":
-        where.append("c.person_id IS NULL")
-    if layer in LAYER_KEYS:
-        where.append(kinds.layer_condition(layer))
+        other_where.append("c.person_id IS NULL")
+    if has_layer:
+        other_where.append(kinds.layer_condition(layer))
     if lang:
         if "person_language" in have and re.fullmatch(r"[a-z]{2}", lang):
-            where.append("p.id IN (SELECT person_id FROM person_language WHERE lang = ?)")
-            args.append(lang)
+            other_where.append("p.id IN (SELECT person_id FROM person_language WHERE lang = ?)")
+            other_args.append(lang)
         else:
-            where.append("0")
+            other_where.append("0")
     if lst:
         from .. import lists
         if not str(lst).isdigit() or not lists.exists(con, int(lst)):
-            where.append("0")
+            other_where.append("0")
         else:
             op = "NOT IN" if list_out else "IN"
-            where.append(f"p.id {op} (SELECT value FROM json_each(?))")
-            args.append(_ids(lists.member_ids(con, int(lst))))
+            other_where.append(f"p.id {op} (SELECT value FROM json_each(?))")
+            other_args.append(_ids(lists.member_ids(con, int(lst))))
     if word.strip():
         terms = people_query.normalize({"mentions": word.split()})["mentions"]
-        where.append("p.id IN (SELECT value FROM json_each(?))")
-        args.append(_ids(people_query.mentioners(con, terms) if terms else {}))
+        other_where.append("p.id IN (SELECT value FROM json_each(?))")
+        other_args.append(_ids(people_query.mentioners(con, terms) if terms else {}))
     used = "interaction_channels" in have  # where they actually talked; else the kinds of identity they have
     if channel in CHANNELS:
         if used and channel != "phone":
-            where.append("p.id IN (SELECT person_id FROM interaction_channels WHERE channel = ?)")
+            other_where.append("p.id IN (SELECT person_id FROM interaction_channels WHERE channel = ?)")
         else:
-            where.append("EXISTS (SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-                         " WHERE pi.person_id = p.id AND i.kind = ?)")
-        args.append(channel)
+            other_where.append("EXISTS (SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+                               " WHERE pi.person_id = p.id AND i.kind = ?)")
+        other_args.append(channel)
     roles_all = None
     if role:
         roles_all = roles_by_person(con)
         if role == "sem_papel":   # the owner's "none of these roles" is an answer: not listed here
-            where.append("p.id NOT IN (SELECT value FROM json_each(?))")
-            args.append(_ids(set(roles_all) | said_none(con, roles=roles_all)))
+            other_where.append("p.id NOT IN (SELECT value FROM json_each(?))")
+            other_args.append(_ids(set(roles_all) | said_none(con, roles=roles_all)))
         else:
             holders = [pid for pid, roles in roles_all.items() if any(role_name(r["tag"]) == role for r in roles)]
-            where.append("p.id IN (SELECT value FROM json_each(?))")
-            args.append(_ids(holders))
+            other_where.append("p.id IN (SELECT value FROM json_each(?))")
+            other_args.append(_ids(holders))
     best = best_status_sql(con)
     if email == "none":
-        where.append(f"{best} IS NULL")
+        other_where.append(f"{best} IS NULL")
     elif email in STATUS_ORDER:
-        where.append(f"{best} = ?")
-        args.append(STATUS_ORDER.index(email))
+        other_where.append(f"{best} = ?")
+        other_args.append(STATUS_ORDER.index(email))
     dups: dict[int, dict] | None = None
     if view == "esfriaram":
         if has_closeness:
-            where.append("c.peak >= 12 AND COALESCE(c.today, 0) < c.peak * 0.4")
+            other_where.append("c.peak >= 12 AND COALESCE(c.today, 0) < c.peak * 0.4")
         else:
-            where.append("0")
+            other_where.append("0")
     elif view == "sem_papel":
         if roles_all is None:
             roles_all = roles_by_person(con)
-        where.append("p.id NOT IN (SELECT value FROM json_each(?))")
-        args.append(_ids(set(roles_all) | said_none(con, roles=roles_all)))
+        other_where.append("p.id NOT IN (SELECT value FROM json_each(?))")
+        other_args.append(_ids(set(roles_all) | said_none(con, roles=roles_all)))
     elif view == "sem_email_ok":
-        where.append(f"({best} IS NULL OR {best} >= 2)")
+        other_where.append(f"({best} IS NULL OR {best} >= 2)")
     elif view == "duplicatas":
         dups = _pending_duplicates(con)
-        where.append("p.id IN (SELECT value FROM json_each(?))")
-        args.append(_ids(dups))
+        other_where.append("p.id IN (SELECT value FROM json_each(?))")
+        other_args.append(_ids(dups))
+
+    known_sql, known_args = kinds.known_where(con, "p") if (known_only or include_scope) else ("1", [])
+    where = [*other_where, known_sql] if known_only else list(other_where)
+    args = [*other_args, *known_args] if known_only else list(other_args)
 
     genders: dict[str, int] | None = None
     if include_genders and gender_on:
@@ -563,8 +578,27 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
             g_sql, g_args = people_query.gender_sql(gender, alias="p")
             where.append(g_sql)
             args += g_args
+            other_where.append(g_sql)
+            other_args += g_args
         else:
             where.append("0")
+            other_where.append("0")
+
+    stored_count = 0
+    if include_scope:
+        other_sql_where = " AND ".join(other_where)
+        stored_count = int(
+            con.execute(
+                f"SELECT COUNT(*) FROM people p {join} WHERE {other_sql_where} AND NOT ({known_sql})",
+                [*other_args, *known_args],
+            ).fetchone()[0]
+        )
+    scope_info = {
+        "scope": effective_scope,
+        "stored_out": stored_count if known_only else 0,
+        "stored_in": 0 if known_only else stored_count,
+        "everyone_pref": pref_everyone,
+    }
 
     last = ("COALESCE(c.last_day, date(NULLIF(MAX(COALESCE(p.last_ts, 0), COALESCE(p.chat_last_ts, 0)), 0), 'unixepoch'))")
     if view == "esfriaram" and sort == "rank":
@@ -625,7 +659,7 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
         if dups is not None:
             item["duplicate"] = dups.get(pid)
         out.append(item)
-    return total, out, genders
+    return total, out, genders, scope_info
 
 
 def org_people(con, ids) -> set[int]:
@@ -822,7 +856,14 @@ def home(con) -> dict:
                 f" WHERE p.is_me = 0 AND {PERSON_ONLY} AND {cond}").fetchone()[0]
         ranked = sum(circles.values())
     return {
-        "people": {"total": layers["pessoas"], "ranked": ranked, **circles},
+        "people": {
+            "total": layers["pessoas"],
+            "known": layers["conhecidas"],
+            "stored": layers["guardadas"],
+            "everyone_pref": bool(settings.get("people_list_everyone")),
+            "ranked": ranked,
+            **circles,
+        },
         "layers": [{"key": key, "label": t(label), "hint": t(hint), "n": layers[key]} for key, label, hint in kinds.LAYERS],
         "orgs": layers["empresas"], "lists": layers["listas"],
         "sources": sources(con)["sources"] if "people" in have else [],

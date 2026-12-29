@@ -435,7 +435,7 @@ def test_closeness_circles_and_academic_domains_apply_live_without_restart():
 
     con = sqlite3.connect(":memory:")
     db.ddl(con, db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA + db.PEOPLE_SCHEMA + closeness.SCHEMA)
-    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (1, 'p1', 'Ana', 0, 'pessoa')")
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind, n_in_personal, n_out) VALUES (1, 'p1', 'Ana', 0, 'pessoa', 5, 5)")
     con.execute("INSERT INTO closeness VALUES (1, 15.0, 15.0, '2025-01', '2026-01', '2025-01-01', '2026-01-01', 10)")
     assert server.get_meta(con, {}, {})["circles"] == {"close": 14, "present": 5, "past_peak": 10}
     assert data.map_points(con)["circles"] == {"close": 14, "present": 5, "past_peak": 10}
