@@ -75,6 +75,26 @@ TABLES = {
     ],
     "names.titles": ["dr", "prof", "dott", "dottssa", "profssa", "ssa", "ing", "avv", "arch", "sig", "sigra", "geom", "rag"],
     "names.suffix": {"jr": "m", "junior": "m"},
+    "gender.title": {
+        "dottssa": "f", "profssa": "f", "sigra": "f", "signora": "f", "gentma": "f",
+        "signor": "m", "egregio": "m", "gentmo": "m",
+    },
+    "gender.greeting": {
+        "cara": "f", "caro": "m", "carissima": "f", "carissimo": "m",
+        "gentilissima": "f", "gentilissimo": "m", "egregio": "m",
+        "gentile sigra": "f", "gentile signora": "f", "gentile dottssa": "f", "gentile profssa": "f",
+        "gentile signor": "m", "sigra": "f", "dottssa": "f", "profssa": "f",
+    },
+    "gender.self": {
+        "sono contenta": ("f", "strong"), "sono contento": ("m", "strong"),
+        "sono pronta": ("f", "strong"), "sono pronto": ("m", "strong"),
+        "sono stanca": ("f", "strong"), "sono stanco": ("m", "strong"),
+        "sono interessata": ("f", "strong"), "sono interessato": ("m", "strong"),
+        "sono riuscita": ("f", "strong"), "sono riuscito": ("m", "strong"),
+        "sono arrivata": ("f", "strong"), "sono arrivato": ("m", "strong"),
+        "sono tornata": ("f", "strong"), "sono tornato": ("m", "strong"),
+        "io stessa": ("f", "strong"), "io stesso": ("m", "strong"),
+    },
     # --- kinship and couples (accent-free, lowercase)
     "group.family_title": [
         r"famiglia", r"famiglie", r"parenti", r"cugini", r"cugine", r"zii\b", r"zie\b",

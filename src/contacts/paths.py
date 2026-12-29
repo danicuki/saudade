@@ -79,7 +79,8 @@ def activate_root(new_root: Path | str, *, demo: bool = False, real_root: Path |
         ("contacts.sources", {"SOURCES": SOURCES}),
         ("contacts.sources_facebook", {"SOURCES": SOURCES}),
         ("contacts.sources_icq", {"SOURCES": SOURCES}),
-        ("contacts.sources_instagram", {"SOURCES": SOURCES}),
+        # Its default moves too: the module reads `paths.SOURCES` while its own copy is the default.
+        ("contacts.sources_instagram", {"SOURCES": SOURCES, "_DEFAULT_SOURCES": SOURCES}),
         ("contacts.sources_twitter", {"SOURCES": SOURCES}),
     ):
         mod = sys.modules.get(mod_name)

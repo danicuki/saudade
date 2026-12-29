@@ -1342,6 +1342,9 @@ def generate_showcase(out: Path, n_people: int = SHOWCASE_PEOPLE, seed: int = 7,
         circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
         roles_estimate.build(con, quiet=True)
         relations.build(con, quiet=True)
+        from . import gender
+
+        gender.build(con, quiet=True)
 
     # Owner lists (in the archive's language) so `#/lists` is populated out of the box.
     list_specs = (
@@ -1394,7 +1397,7 @@ def generate_showcase(out: Path, n_people: int = SHOWCASE_PEOPLE, seed: int = 7,
 def _write_showcase_understanding(con, people: list[dict], index: dict, rnd: random.Random, lang: str) -> None:
     """Populate `person_org`, `person_tags`, and `profile_overrides` so >=75% of the top 150
     present people have clear roles, and ONLY genuine companies are marked as organisations."""
-    from . import classify, closeness, tags
+    from . import classify, closeness, gender, identity, tags
 
     now_ts = int(time.time())
     con.executescript(
@@ -1455,39 +1458,96 @@ def _write_showcase_understanding(con, people: list[dict], index: dict, rnd: ran
     classify.ensure_schema(con)
     notes_by_arch = (
         {
-            "familia": ({"familia": "atual"}, [
-                "Irmã mais nova; mora em Lisboa desde 2019.",
-                "Primo; crescemos juntos e nos falamos toda semana.",
-                "Tia querida; organiza os almoços de domingo.",
-                "",
-            ]),
-            "romance": ({"romance": "atual"}, ["Companheira desde 2014."]),
-            "socio": ({"socio": "passado", "amigo": "atual"}, ["Fundamos a Aurora juntos em 2008; seguimos grandes amigos."]),
-            "amigo": ({"amigo": "atual"}, [
-                "Amigo desde os tempos da faculdade.",
-                "Companheira do grupo de vôlei e viagens.",
-                "Amiga do clube de leitura.",
-                "",
-            ]),
+            "familia": (
+                {"familia": "atual"},
+                {
+                    "f": [
+                        "Irmã mais nova; mora em Lisboa desde 2019.",
+                        "Prima; crescemos juntos e nos falamos toda semana.",
+                        "Tia querida; organiza os almoços de domingo.",
+                        "",
+                    ],
+                    "m": [
+                        "Irmão mais novo; mora em Lisboa desde 2019.",
+                        "Primo; crescemos juntos e nos falamos toda semana.",
+                        "Tio querido; organiza os almoços de domingo.",
+                        "",
+                    ],
+                },
+            ),
+            "romance": ({"romance": "atual"}, {"f": ["Companheira desde 2014."], "m": ["Companheiro desde 2014."]}),
+            "socio": (
+                {"socio": "passado", "amigo": "atual"},
+                {
+                    "f": ["Fundamos a Aurora juntos em 2008; seguimos grandes amigos."],
+                    "m": ["Fundamos a Aurora juntos em 2008; seguimos grandes amigos."],
+                },
+            ),
+            "amigo": (
+                {"amigo": "atual"},
+                {
+                    "f": [
+                        "Amiga desde os tempos da faculdade.",
+                        "Companheira do grupo de vôlei e viagens.",
+                        "Amiga do clube de leitura.",
+                        "",
+                    ],
+                    "m": [
+                        "Amigo desde os tempos da faculdade.",
+                        "Companheiro do grupo de vôlei e viagens.",
+                        "Amigo do clube de leitura.",
+                        "",
+                    ],
+                },
+            ),
         }
         if lang == "pt"
         else {
-            "familia": ({"familia": "atual"}, [
-                "Younger sister; living in Edinburgh since 2019.",
-                "Cousin; we grew up together and speak every week.",
-                "Aunt; hosts the family Sunday lunches.",
-                "",
-            ]),
-            "romance": ({"romance": "atual"}, ["Partner since 2014."]),
-            "socio": ({"socio": "passado", "amigo": "atual"}, ["Co-founded Aurora together in 2008; still close friends."]),
-            "amigo": ({"amigo": "atual"}, [
-                "Close friend since university.",
-                "Sunday volleyball regular and travel friend.",
-                "Friend from the book club.",
-                "",
-            ]),
+            "familia": (
+                {"familia": "atual"},
+                {
+                    "f": [
+                        "Younger sister; living in Edinburgh since 2019.",
+                        "Cousin; we grew up together and speak every week.",
+                        "Aunt; hosts the family Sunday lunches.",
+                        "",
+                    ],
+                    "m": [
+                        "Younger brother; living in Edinburgh since 2019.",
+                        "Cousin; we grew up together and speak every week.",
+                        "Uncle; hosts the family Sunday lunches.",
+                        "",
+                    ],
+                },
+            ),
+            "romance": ({"romance": "atual"}, {"f": ["Partner since 2014."], "m": ["Partner since 2014."]}),
+            "socio": (
+                {"socio": "passado", "amigo": "atual"},
+                {
+                    "f": ["Co-founded Aurora together in 2008; still close friends."],
+                    "m": ["Co-founded Aurora together in 2008; still close friends."],
+                },
+            ),
+            "amigo": (
+                {"amigo": "atual"},
+                {
+                    "f": [
+                        "Close friend since university.",
+                        "Sunday volleyball regular and travel friend.",
+                        "Friend from the book club.",
+                        "",
+                    ],
+                    "m": [
+                        "Close friend since university.",
+                        "Sunday volleyball regular and travel friend.",
+                        "Friend from the book club.",
+                        "",
+                    ],
+                },
+            ),
         }
     )
+    cc_tier = (("BR" if lang == "pt" else "GB",),)
     for rank_idx, pid in enumerate(ranked[:180]):
         p = by_pid.get(pid)
         if not p or p["arch"] not in notes_by_arch:
@@ -1495,13 +1555,20 @@ def _write_showcase_understanding(con, people: list[dict], index: dict, rnd: ran
         # Ensure nearly all close friends & family in top 150 have a confirmed role!
         if p["arch"] == "amigo" and rank_idx >= 40 and rank_idx % 5 == 0:
             continue
-        roles, notes = notes_by_arch[p["arch"]]
+        roles, notes_by_g = notes_by_arch[p["arch"]]
+        _, nev = gender.lookup_name(identity.norm_name(p["first"]), cc_tier)
+        pg = nev.gender if nev else "f"
+        notes = notes_by_g[pg]
         if p["arch"] == "romance" and p["periods"][0][0] < 2010:
             roles = {"romance": "passado", "amigo": "atual"}
             note = "Namoro antigo dos anos 2000." if lang == "pt" else "Former partner from the early 2000s."
         elif p["arch"] == "socio" and rank_idx % 2 == 0:
             roles = {"socio": "atual"}
-            note = "Sócio nos projetos novos desde 2020." if lang == "pt" else "Business partner on new ventures since 2020."
+            note = (
+                ("Sócia nos projetos novos desde 2020." if pg == "f" else "Sócio nos projetos novos desde 2020.")
+                if lang == "pt"
+                else "Business partner on new ventures since 2020."
+            )
         else:
             note = notes[rank_idx % len(notes)] or None
         con.execute(

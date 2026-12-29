@@ -293,6 +293,34 @@
   "Seções das preferências": "Preference sections",
   "Nenhuma preferência encontrada com esse filtro.": "No preferences match this filter.",
   "Mostrar todas": "Show all",
+  "informado por você": "you told us",
+  "achado nas suas mensagens enviadas": "found in your sent mail",
+  "tem o seu nome": "carries your name",
+  "marcado por você numa ficha": "marked by you on a person's page",
+  "{n} mensagem enviada|{n} mensagens enviadas": {
+    "one": "{n} message sent",
+    "other": "{n} messages sent"
+  },
+  "ainda não conta como seu": "does not count as yours yet",
+  "É meu": "It's mine",
+  "A conferir": "To check",
+  "O sistema achou estes endereços. Diga se são seus.": "The system found these addresses. Say whether they are yours.",
+  "{n} endereço que você disse que não é seu|{n} endereços que você disse que não são seus": {
+    "one": "{n} address you said is not yours",
+    "other": "{n} addresses you said are not yours"
+  },
+  "Outro endereço seu": "Another address of yours",
+  "outro endereço seu, ex.: {example}": "another address of yours, e.g. {example}",
+  "outro endereço seu": "another address of yours",
+  "Pode colar vários de uma vez, separados por vírgula ou espaço.": "You can paste several at once, separated by commas or spaces.",
+  "As mudanças passam a valer quando as pessoas forem refeitas.": "The changes take effect when people are rebuilt.",
+  "Endereço adicionado.|{n} endereços adicionados.": {
+    "one": "Address added.",
+    "other": "{n} addresses added."
+  },
+  "Estes endereços já estavam na sua lista.": "These addresses were already on your list.",
+  "Gravado: este endereço é seu.": "Saved: this address is yours.",
+  "Gravado: este endereço não é seu.": "Saved: this address is not yours.",
   "Mudanças aplicadas.": "Changes applied.",
   "Nada mudou.": "Nothing changed.",
   "Preferência salva.|{n} preferências salvas.": {

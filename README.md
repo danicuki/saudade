@@ -251,7 +251,7 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | WhatsApp Desktop, Signal Desktop & Gmail (incremental) | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
 | Telegram (JSON export) | `sources/telegram/*.zip` |
 | LinkedIn | `sources/linkedin/*.zip` |
-| LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl` and `messages.jsonl` (see `docs/ARCHITECTURE.md`) |
+| LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl`, `messages.jsonl` and `contact_info.jsonl` (see `docs/ARCHITECTURE.md`) |
 | Facebook (HTML/JSON export) | `sources/facebook/*.zip` |
 | Instagram (JSON/HTML export) | `sources/instagram/*.zip` |
 | Twitter/X | `sources/twitter/*.zip` |
@@ -275,7 +275,7 @@ uv run contacts backup       # back up beforehand
 uv run contacts extract      # extract the mbox from the Takeout zip
 uv run contacts ingest       # index the mbox into local SQLite
 uv run contacts identify     # detect your own addresses and per-contact counts
-uv run contacts me --review  # only if identify asks: confirm which addresses are yours
+uv run contacts me --review  # only if identify asks: confirm which addresses are yours (or use Preferences → You)
 uv run contacts update       # run the rest of the pipeline in order
 ```
 

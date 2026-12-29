@@ -348,7 +348,7 @@ label.field, div.field { display: flex; flex-direction: column; gap: 4px; font-s
 
 .empty { padding: 32px 20px; text-align: center; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; align-items: center; }
 .empty[hidden] { display: none; }
-#src-job:empty, #set-status:empty { display: none; }
+#src-job:empty, #set-status:empty, #facts-wrap:empty { display: none; }
 .empty .icon { width: 22px; height: 22px; color: var(--muted); }
 .empty-actions { margin-top: 8px; }
 /* The big grey icon is the empty state's own; a button or a job bar inside keeps its usual icon. */
@@ -680,6 +680,7 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 dl.facts { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 8px 12px; margin: 0; }
 dl.facts dt { color: var(--muted); font-size: 12.5px; }
 dl.facts dd { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gender-edit { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
 .list-plain { list-style: none; margin: 0; padding: 0; }
 .list-plain li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--border); }
@@ -1392,11 +1393,14 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 }
 .people-controls { display: flex; flex-direction: column; gap: 10px; }
 .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.filter-chips[hidden] { display: none; }
 .filter-chip {
   font: inherit; font-size: 12.5px; font-weight: 500; height: 28px; padding: 0 11px; border-radius: 14px;
   border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2);
   cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
 }
+.filter-chip .chip-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.filter-chip.on .chip-count { color: currentColor; opacity: .82; }
 .view-chip { border-radius: 7px; }
 .filter-chip:hover { border-color: var(--text-2); color: var(--text); }
 .filter-chip.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }
@@ -2135,6 +2139,23 @@ a.rewind-came-back:hover { border-color: var(--accent); text-decoration: none; }
   .intake-pull-btn { margin-left: 0; }
   .intake-pull-cmd { margin-left: 0; width: 100%; }
 }
+
+/* Preferences → You: the owner's own addresses, each with where it came from and his word on it */
+.own-addr { display: flex; flex-direction: column; gap: var(--sp-2); }
+.own-addr > .set-label { font-size: 12px; color: var(--text-2); font-weight: 500; }
+.own-addr .section-title, .own-addr p { margin: 0; }
+.own-addr .section-title { margin-top: var(--sp-2); }
+.own-addr-list { list-style: none; margin: 0; padding: 0; max-width: 640px; }
+.own-addr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-3); padding: 6px 0; border-bottom: 1px solid var(--border); }
+.own-addr-row:last-child { border-bottom: 0; }
+.own-addr-mail { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.own-addr-row .tag-note { flex: 1 1 14em; }
+.own-addr-actions { display: flex; gap: var(--sp-1); margin-left: auto; }
+.own-addr-not > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.own-addr-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-1); }
+.set-item .own-addr-add input[type=text] { flex: 1 1 14em; max-width: 340px; width: auto; }
+.own-addr-apply { align-items: center; flex-wrap: wrap; max-width: 640px; }
+.own-addr-apply .btn { margin-left: auto; }
 
 /* Preferences, in the desktop app: where the data is kept, and "erase everything and start over" */
 .own-data p { margin: var(--sp-2) 0; }

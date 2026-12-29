@@ -1559,6 +1559,7 @@ _TEXT_KEYS = {
     "language": N_("Com {name} você conversa em {lang} (em {share}% dos dias em que vocês escreveram)."),
     "language_not": N_("Com {name} você conversa em {lang}, não em {asked} (em {share}% dos dias em que vocês escreveram)."),
     "language_second": N_("Às vezes em {lang}."),
+    "language_likely": N_("Com {name} você parece conversar em {lang}: há pouco texto entre vocês, mas todo nessa língua."),
     "language_none": N_("Ainda não sei a língua da conversa com {name}: há pouco texto entre vocês para dizer."),
     "city": N_("Pelo cartão de contato, {name} mora em {place}."),
     "city_none": N_("O cartão de contato de {name} não diz onde mora."),
@@ -1967,10 +1968,14 @@ def _card_fact(memoria: Memoria, intent: str, question: str, lang: str, match: d
         pid = live[0] if live else None
         data = {"intent": intent, "uid": match["uid"]}
         if intent == "language":
-            found = languages.of_person(con, pid) if pid else None
+            found = languages.of_person(con, pid, likely=True) if pid else None
             if not found:
                 return _result(question, lang, **base, found=False, steps=["find_person", "person_language"], data=data,
                                answer=t(_TEXT_KEYS["language_none"], name=name))
+            if not found["sure"]:
+                data.update(lang=found["lang"], likely=True)
+                return _result(question, lang, **base, steps=["find_person", "person_language"], data=data,
+                               answer=t(_TEXT_KEYS["language_likely"], name=name, lang=label("language", found["lang"])))
             asked = people_query.parse(question, memoria.now)["filters"]["language"]
             asked_code = asked[0] if isinstance(asked, list) else asked
             key = "language_not" if asked_code and asked_code != found["lang"] else "language"

@@ -221,7 +221,7 @@
   "erro {kind}: {n}": "error {kind}: {n}",
   "Interações: {total} mensagens e ligações com {people} pessoas ({calls} ligações), em {sec} s.": "Interactions: {total} messages and calls with {people} people ({calls} calls), in {sec} s.",
   "por canal: {channels}": "by channel: {channels}",
-  "Línguas: {n} pessoas com a língua da conversa ({said}); {few} com pouco texto para dizer; em {sec} s.": "Languages: {n} people with conversation language ({said}); {few} with too little text to tell; in {sec} s.",
+  "Línguas: {n} pessoas com a língua da conversa ({said}), {likely} delas só provável (pouco texto, em um ou dois dias); {few} sem texto que diga a língua; em {sec} s.": "Languages: {n} people with conversation language ({said}), {likely} of them only likely (little text, on one or two days); {few} with no text that tells the language; in {sec} s.",
   "Empresas pelo nome ou pelo e-mail (sem modelo): {n}.": "Companies by name or email (without model): {n}.",
   "{todo} contatos a examinar (de {total} no topo do ranking).": "{todo} contacts to inspect (of {total} at the top of the ranking).",
   "{todo} contatos a examinar (de {total} que uma campanha pode escolher).": "{todo} contacts to inspect (of {total} a campaign could pick).",
@@ -363,6 +363,7 @@
   "LinkedIn: o zip não abre (download incompleto?); mantendo o que já foi importado": "LinkedIn: zip cannot be opened (incomplete download?); keeping what was already imported",
   "LinkedIn: {connections} conexões ({with_email} com e-mail), {direct} conversas individuais, {groups} em grupo, {mine} mensagens suas e {received} recebidas.": "LinkedIn: {connections} connections ({with_email} with email), {direct} direct chats, {groups} group chats, {mine} sent and {received} received messages.",
   "Das visitas de todo dia: {connections} conexões e {messages} mensagens a mais ({repeated} já estavam no export).": "From daily snapshots: {connections} extra connections and {messages} extra messages ({repeated} already in export).",
+  "Da janela de contato dos perfis: {emails} e-mails de {profiles} conexões.": "From the profiles' contact info: {emails} e-mail addresses of {profiles} connections.",
   "Telegram: o export não abre (download incompleto?); mantendo o que já foi importado": "Telegram: export cannot be opened (incomplete download?); keeping what was already imported",
   "Telegram: nenhum result.json (nem zip com ele) em sources/telegram/": "Telegram: no result.json (or zip containing it) in sources/telegram/",
   "Telegram: {contacts} contatos com telefone, {direct} conversas individuais ({with_phone} ligadas a um telefone pelo nome), {mine} mensagens suas, {received} recebidas e {calls} ligações.": "Telegram: {contacts} contacts with phone, {direct} direct chats ({with_phone} linked to a phone by name), {mine} sent messages, {received} received, and {calls} calls.",
@@ -632,5 +633,8 @@
   "histórias atrasadas ou que faltam (story_auto)": "outdated or missing stories (story_auto)",
   "WhatsApp: um arquivo exportado não pôde ser lido; mantendo o que já foi importado.": "WhatsApp: an exported chat file could not be read; keeping previously imported data.",
   "WhatsApp: não foi possível identificar qual remetente é você nas conversas exportadas; confirme na tela ou em whatsapp_my_names.": "WhatsApp: could not determine which sender is you in the exported chats; confirm on screen or in whatsapp_my_names.",
-  "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).": "{exports} exported chats read ({repeated} duplicate messages skipped)."
+  "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).": "{exports} exported chats read ({repeated} duplicate messages skipped).",
+  "estima o gênero de cada pessoa pelo prenome e pelas conversas (só números)": "estimate each person's gender from their first name and conversations (counts only)",
+  "Gênero: estimativa desligada nas preferências.": "Gender: estimation turned off in preferences.",
+  "Gênero: {n} pessoas identificadas ({women} mulheres, {men} homens; {likely} só provável); {unknown} não identificadas; em {sec} s.": "Gender: {n} people identified ({women} women, {men} men; {likely} likely only); {unknown} not identified; in {sec} s."
 }

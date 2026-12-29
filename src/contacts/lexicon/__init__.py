@@ -90,6 +90,10 @@ KEYS: dict[str, Key] = {
     "names.titles": Key("words", "all", "titles written with a name ('dr', 'prof', 'mr')"),
     "names.suffix": Key("map", "all", "generational suffixes -> the gender they carry ('filho' m, 'filha' f)"),
     "names.numeral": Key("words", "all", "generational numerals ('ii', 'iii')"),
+    # --- gender cues in cards, salutations and first-person messages (gender.py)
+    "gender.title": Key("map", "all", "gendered honorific titles written with a name ('dra' f, 'mr' m)"),
+    "gender.greeting": Key("map", "archive", "opening 1-to-1 salutations from the owner -> 'f' | 'm'"),
+    "gender.self": Key("map", "archive", "first-person words the sender writes of themself -> ('f'|'m', 'strong'|'weak')"),
     # --- kinship and couples (relations.py, roles_estimate.py)
     "group.family_title": Key("re", "archive", "a group chat's title saying it is a family's (prefixes)"),
     "group.household_title": Key("re", "archive", "a group chat's title saying it is a couple's or a home's"),

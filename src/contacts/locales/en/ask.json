@@ -62,6 +62,7 @@
   "Com {name} você conversa em {lang} (em {share}% dos dias em que vocês escreveram).": "You talk with {name} in {lang} ({share}% of the days you wrote to each other).",
   "Com {name} você conversa em {lang}, não em {asked} (em {share}% dos dias em que vocês escreveram).": "You talk with {name} in {lang}, not in {asked} ({share}% of the days you wrote to each other).",
   "Às vezes em {lang}.": "Sometimes in {lang}.",
+  "Com {name} você parece conversar em {lang}: há pouco texto entre vocês, mas todo nessa língua.": "You seem to talk with {name} in {lang}: there is little text between you, but all of it in that language.",
   "Ainda não sei a língua da conversa com {name}: há pouco texto entre vocês para dizer.": "I do not know the language you use with {name} yet: there is too little text.",
   "Pelo cartão de contato, {name} mora em {place}.": "By the contact card, {name} lives in {place}.",
   "O cartão de contato de {name} não diz onde mora.": "{name}'s contact card does not say where they live.",
@@ -299,5 +300,11 @@
   "vetores: sim ou não": "vectors: yes or no",
   "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). A busca por significado precisa do Ollama com o modelo {model}.": "The words index is ready, but the local model did not answer ({error}). Search by meaning needs Ollama with the model {model}.",
   "índice de busca com significado": "search index with meaning",
-  "índice de busca": "search index"
+  "índice de busca": "search index",
+  "o gênero": "the gender",
+  "mulheres": "women",
+  "homens": "men",
+  "sem gênero identificado": "gender not identified",
+  "A estimativa de gênero está desligada nas preferências.": "Gender estimation is turned off in Preferences.",
+  "Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's gender yet: update people (Sources → Update) and ask again."
 }

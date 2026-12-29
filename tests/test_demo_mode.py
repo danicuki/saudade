@@ -593,3 +593,54 @@ def test_showcase_conversations_are_varied_whole_and_the_same_on_every_run():
         assert not any("{" in line or "}" in line for line in lines)
         assert demo_showcase._talks(lang) == demo_showcase._talks(lang)
     assert demo_showcase.TALK["pt"]["slots"].keys() == demo_showcase.TALK["en"]["slots"].keys()
+
+
+def test_after_a_switch_of_folder_the_instagram_importer_follows_the_active_one(tmp_path, monkeypatch, isolated_paths):
+    """The importer keeps a copy of the sources folder and a default to tell a test's own
+    folder apart: a switch moves both, or the importer would stay on the folder of the
+    switch whatever `paths.SOURCES` says later."""
+    from contacts import sources_instagram as ig
+
+    paths.activate_root(tmp_path / "another", demo=False)
+    assert ig._sources_dir() == paths.SOURCES == (tmp_path / "another").resolve() / "sources"
+    monkeypatch.setattr(paths, "SOURCES", tmp_path / "elsewhere")
+    assert ig._sources_dir() == tmp_path / "elsewhere"
+
+
+def test_sample_demo_populates_coherent_genders_matching_invented_names(tmp_path, isolated_paths):
+    from contacts import gender, identity
+
+    real_root = tmp_path / "gender_demo_home"
+    demo_mode.build_sample(real_root, lang="pt", n_people=120, in_subprocess=False)
+    demo_dir = real_root / "demo"
+    paths.activate_root(demo_dir, demo=True, real_root=real_root)
+    con = db.connect()
+    try:
+        # Organisations and owner never receive a person_gender row
+        bad = con.execute(
+            "SELECT COUNT(*) FROM person_gender pg JOIN people p ON p.id = pg.person_id"
+            " WHERE p.is_me = 1 OR p.kind != 'pessoa'"
+        ).fetchone()[0]
+        assert bad == 0
+
+        rows = con.execute(
+            "SELECT p.name, pg.gender, pg.sure, pg.source"
+            " FROM people p LEFT JOIN person_gender pg ON pg.person_id = p.id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa'"
+        ).fetchall()
+        assert len(rows) >= 80
+        f_count = sum(1 for _, g, *_ in rows if g == "f")
+        m_count = sum(1 for _, g, *_ in rows if g == "m")
+        assert f_count >= 30 and m_count >= 30
+
+        # Every named person's gender in the showcase agrees with the embedded Brazilian name table
+        for name, g, _sure, _src in rows:
+            first = (identity.norm_name(name or "").split() or [""])[0]
+            if not first:
+                continue
+            _, nev = gender.lookup_name(first, (("BR",),))
+            if nev is not None:
+                assert g == nev.gender, (name, g, nev)
+    finally:
+        con.close()
+

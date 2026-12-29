@@ -243,6 +243,7 @@ def get_meta(con, query, body):
             "demo": demo_mode.meta_state(in_desktop=desktop_api.SHELL is not None),
             "lang": i18n.current(), "langs": _langs(),
             "desktop": desktop_api.state(),
+            "gender_enabled": bool(settings.get("estimate_gender")),
             "person_langs": data.person_langs(con), "setup": {"first_run": intake.first_run(con)}}
 
 
@@ -256,13 +257,16 @@ def get_people(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
     list_out = query.get("list_out", "") in ("1", "true")
-    total, rows = data.people_list(
+    total, rows, genders = data.people_list_page(
         con, q=query.get("q", ""), role=query.get("role", ""), channel=query.get("channel", ""),
         circle_key=query.get("circle", ""), email=query.get("email", ""), sort=query.get("sort", "rank"),
         desc=query.get("dir", "desc") != "asc", limit=size, offset=(page - 1) * size, layer=query.get("layer", ""),
         view=query.get("view", ""), lang=query.get("lang", ""), word=query.get("word", "")[:80],
-        lst=query.get("list", ""), list_out=list_out)
-    return {"total": total, "page": page, "size": size, "rows": rows}
+        lst=query.get("list", ""), list_out=list_out, gender=query.get("gender", ""))
+    out = {"total": total, "page": page, "size": size, "rows": rows}
+    if genders is not None:
+        out["genders"] = genders
+    return out
 
 
 @route("GET", "/api/map")
@@ -470,6 +474,13 @@ def post_not_person(con, query, body, uid):
     return actions.set_not_person(con, uid, bool(body.get("value")))
 
 
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/gender")
+def post_gender(con, query, body, uid):
+    if "gender" not in body:
+        raise actions.BadRequest(t("gênero deve ser f, m, none ou nulo"), code="invalid_gender")
+    return actions.set_gender(con, uid, body.get("gender"))
+
+
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/join")
 def post_join(con, query, body, uid):
     return actions.join_people(con, uid, body.get("other"))
@@ -581,7 +592,9 @@ def post_this_is_me(con, query, body, uid):
 
 
 def _me_needs_identify(con) -> bool:
-    """True when `me` has confirmed addresses not yet reflected in `message_flags`/`address_stats`."""
+    """True when what `me` says is not yet reflected in `message_flags`/`address_stats`: an
+    address of the owner whose messages do not count as his yet, or an address he said is
+    not his whose messages still do."""
     tables = data.tables(con)
     if not {"messages", "addresses", "message_addresses", "me"} <= tables:
         return False
@@ -589,13 +602,26 @@ def _me_needs_identify(con) -> bool:
         return True
     from .. import identity
 
-    return bool(con.execute(
+    if con.execute(
         "SELECT 1 FROM addresses ad JOIN me ON me.email = ad.email"
         f" WHERE {identity.MINE} AND ("
         "   EXISTS (SELECT 1 FROM address_stats s WHERE s.address_id = ad.id)"
         "   OR EXISTS (SELECT 1 FROM message_addresses ma JOIN message_flags f ON f.message_id = ma.message_id"
         "              WHERE ma.address_id = ad.id AND ma.role = 'from' AND f.from_me = 0)"
         " ) LIMIT 1"
+    ).fetchone():
+        return True
+    # A message with two senders stays his while the other sender is one of his addresses.
+    other_is_mine = identity.MINE.replace("me.", "om.")
+    return bool(con.execute(
+        "SELECT 1 FROM me JOIN addresses ad ON ad.email = me.email"
+        " JOIN message_addresses ma ON ma.address_id = ad.id AND ma.role = 'from'"
+        " JOIN message_flags f ON f.message_id = ma.message_id AND f.from_me = 1"
+        " WHERE (me.confirmed = 0 OR (me.confirmed IS NULL AND me.source = 'name'))"
+        " AND NOT EXISTS (SELECT 1 FROM message_addresses o JOIN addresses oa ON oa.id = o.address_id"
+        "                 JOIN me om ON om.email = oa.email"
+        f"                 WHERE o.message_id = ma.message_id AND o.role = 'from' AND {other_is_mine})"
+        " LIMIT 1"
     ).fetchone())
 
 

@@ -222,6 +222,129 @@ def test_the_routes_show_and_save_settings():
     assert "contacts " not in settings_js and "uv run" not in settings_js and "reinicie" not in settings_js.lower()
 
 
+def _base_with_mail(tmp_path, monkeypatch):
+    """A small base: the owner wrote from two addresses, a third one carries his name, and a
+    friend wrote once. -> (con, {address: id})"""
+    from contacts import db
+
+    db_path = tmp_path / "own.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    monkeypatch.setattr(paths, "DB", db_path)
+    con = sqlite3.connect(db_path)
+    con.executescript(db.RAW_SCHEMA + db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA + db.PEOPLE_SCHEMA
+                      + identity._DERIVED_SCHEMA)
+    ids = {}
+    for n, email in enumerate(("dono@correio.example", "dono.antigo@provedor.example", "d.exemplo@trabalho.example",
+                               "amiga@correio.example"), start=1):
+        con.execute("INSERT INTO addresses(id, email, domain) VALUES (?, ?, ?)", (n, email, email.split("@")[1]))
+        ids[email] = n
+    for mid, sender in enumerate(("dono@correio.example", "dono.antigo@provedor.example", "d.exemplo@trabalho.example",
+                                  "amiga@correio.example"), start=1):
+        con.execute("INSERT INTO messages(id, ts, subject, body) VALUES (?, ?, 's', 'b')", (mid, 1700000000 + mid))
+        con.execute("INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, 'from', 'x')",
+                    (mid, ids[sender]))
+    con.executemany("INSERT INTO me(email, source, n_sent, confirmed) VALUES (?, ?, ?, ?)", [
+        ("dono@correio.example", "seed", 40, 1), ("dono.antigo@provedor.example", "sent", 12, None),
+        ("d.exemplo@trabalho.example", "name", 3, None)])
+    con.commit()
+    settings.save({"me": ["dono@correio.example"]})
+    identity._derive(con)
+    con.commit()
+    return con, ids
+
+
+def test_the_owner_sees_and_changes_his_own_addresses_on_the_preferences_screen(tmp_path, monkeypatch):
+    from contacts.web import server
+
+    con, _ids = _base_with_mail(tmp_path, monkeypatch)
+    page = settings_api.get_own_addresses(con, {}, {})
+    assert [(a["email"], a["state"], a["origin"], a["counts"]) for a in page["addresses"]] == [
+        ("dono@correio.example", "mine", "seed", True),
+        ("dono.antigo@provedor.example", "review", "sent", True),      # found in Sent: his until he says no
+        ("d.exemplo@trabalho.example", "review", "name", False)]       # only his name: not his until he says yes
+    assert page["seeds"] == ["dono@correio.example"] and page["needs_apply"] is False
+
+    # Several at once, however they are separated; a wrong one writes nothing and is named.
+    with pytest.raises(actions.BadRequest) as bad:
+        settings_api.post_own_addresses(con, {}, {"action": "add", "emails": "novo@casa.example, nao-e-endereco"})
+    assert bad.value.code == "invalid_email" and bad.value.extra["invalid"] == ["nao-e-endereco"]
+    assert settings.get("me") == ["dono@correio.example"]
+    added = settings_api.post_own_addresses(
+        con, {}, {"action": "add", "emails": "Novo@Casa.example, amiga@correio.example\noutro@casa.example"})
+    assert added["seeds"] == ["dono@correio.example", "novo@casa.example", "amiga@correio.example", "outro@casa.example"]
+    assert {a["email"] for a in added["addresses"] if a["state"] == "mine"} == {
+        "dono@correio.example", "novo@casa.example", "amiga@correio.example", "outro@casa.example"}
+    assert added["needs_apply"] is True          # the friend's message does not count as his yet
+
+    # "It's mine" on one that waited; "Not mine" on one that counted: both ask for the rebuild.
+    yes = settings_api.post_own_addresses(con, {}, {"action": "mine", "email": "d.exemplo@trabalho.example"})
+    assert next(a for a in yes["addresses"] if a["email"] == "d.exemplo@trabalho.example")["state"] == "mine"
+    identity._derive(con)
+    assert server._me_needs_identify(con) is False
+    no = settings_api.post_own_addresses(con, {}, {"action": "not_mine", "email": "amiga@correio.example"})
+    assert next(a for a in no["addresses"] if a["email"] == "amiga@correio.example")["state"] == "not_mine"
+    assert "amiga@correio.example" not in settings.get("me")       # or the next identify would take it back
+    assert no["needs_apply"] is True             # her message still counts as written by him
+    identity._derive(con)
+    assert server._me_needs_identify(con) is False
+    assert con.execute("SELECT from_me FROM message_flags WHERE message_id = 4").fetchone()[0] == 0
+
+    # One typed by mistake, in no message, is simply forgotten.
+    gone = settings_api.post_own_addresses(con, {}, {"action": "not_mine", "email": "outro@casa.example"})
+    assert "outro@casa.example" not in {a["email"] for a in gone["addresses"]}
+    assert con.execute("SELECT COUNT(*) FROM me WHERE email = 'outro@casa.example'").fetchone()[0] == 0
+
+    with pytest.raises(actions.BadRequest) as unknown:
+        settings_api.post_own_addresses(con, {}, {"action": "mine", "email": "ninguem@lugar.example"})
+    assert unknown.value.code == "unknown_address"
+    with pytest.raises(actions.BadRequest):
+        settings_api.post_own_addresses(con, {}, {"action": "apagar", "email": "dono@correio.example"})
+    assert {(verb, pattern.pattern) for verb, pattern, _ in server.ROUTES} >= {
+        ("GET", "^/api/preferences/me$"), ("POST", "^/api/preferences/me$")}
+    con.close()
+
+
+def test_the_last_address_of_the_owner_cannot_go_and_the_typed_list_never_empties(tmp_path, monkeypatch):
+    con, _ids = _base_with_mail(tmp_path, monkeypatch)
+    # The typed one goes: the address found in Sent takes its place in the typed list.
+    settings_api.post_own_addresses(con, {}, {"action": "not_mine", "email": "dono@correio.example"})
+    assert settings.get("me") == ["dono.antigo@provedor.example"]
+    # Now only one address counts as his (the third only carries his name): it stays.
+    with pytest.raises(actions.BadRequest) as last:
+        settings_api.post_own_addresses(con, {}, {"action": "not_mine", "email": "dono.antigo@provedor.example"})
+    assert last.value.code == "last_address"
+    assert settings.get("me") == ["dono.antigo@provedor.example"]
+    assert con.execute("SELECT confirmed FROM me WHERE email = 'dono.antigo@provedor.example'").fetchone()[0] is None
+    con.close()
+
+
+def test_saying_an_address_is_his_forgets_an_earlier_different_person(tmp_path, monkeypatch):
+    from contacts import db
+
+    con, _ids = _base_with_mail(tmp_path, monkeypatch)
+    mine = db.identity_id(con, "email", "dono@correio.example")
+    hers = db.identity_id(con, "email", "amiga@correio.example")
+    other = db.identity_id(con, "email", "terceiro@correio.example")
+    con.execute("INSERT INTO people(id, uid, name, is_me) VALUES (1, 'me', 'Dono Exemplo', 1), (2, 'u2', 'Amiga Exemplo', 0)")
+    con.executemany("INSERT INTO person_identities VALUES (?, ?)", [(1, mine), (2, hers)])
+    for a, b in ((mine, hers), (hers, other)):
+        con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 0)", (min(a, b), max(a, b)))
+    con.commit()
+    settings_api.post_own_addresses(con, {}, {"action": "add", "emails": ["amiga@correio.example"]})
+    left = con.execute("SELECT a, b FROM link_decisions").fetchall()
+    assert left == [(min(hers, other), max(hers, other))]       # only the one about the owner goes
+    con.close()
+
+
+def test_the_preferences_screen_draws_the_owners_addresses_with_its_own_editor():
+    static = ROOT / "src" / "contacts" / "web" / "static"
+    settings_js = (static / "views" / "settings.js").read_text()
+    editor = (static / "views" / "own_addresses.js").read_text()
+    assert 's.key === "me"' in settings_js and "mountOwnAddresses" in settings_js
+    assert "/api/preferences/me" in editor and '"/api/people/rebuild", { identify: true }' in settings_js
+    assert "contacts " not in editor and "uv run" not in editor
+
+
 # --- each rule follows its switch (campaigns: see test_campaigns.py) ------------------------
 
 def test_online_lookups_follow_the_same_switches():

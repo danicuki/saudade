@@ -1,6 +1,7 @@
 // Preferences: compact, searchable, collapsible user rules (settings.py) with live apply.
 import { $, $$, api, html, icon, mount, num, renderMsg, t, tn, toast, waitJob } from "../lib.js";
 import { mountDemoCard } from "./demo_card.js";
+import { mountOwnAddresses } from "./own_addresses.js";
 import { mountOwnData } from "./own_data.js";
 
 const YES_NO = (v) => (v ? t("ligado") : t("desligado"));
@@ -143,6 +144,9 @@ export async function render(el) {
   openGroups = defaultOpen();
 
   function itemMarkup(s) {
+    if (s.key === "me") {   // its own editor (own_addresses.js), drawn once and kept across redraws
+      return html`<div class="set-item" data-item="${s.key}" data-group="${s.group}"><div id="set-own-addresses-slot"></div></div>`;
+    }
     const v = currentVal(s);
     const changed = !same(v, s.default);
     const applyHint = s.apply_label ? t("aplica ao {action}", { action: renderMsg(s.apply_label) }) : t("vale na hora");
@@ -251,6 +255,21 @@ export async function render(el) {
   mountDemoCard(demoCard, ac.signal, { allowDisguised: true });
   const ownData = document.createElement("div");
   mountOwnData(ownData, ac.signal);
+  // The owner's own addresses: written at once, outside the "Salvar" of the other preferences.
+  const ownAddresses = document.createElement("div");
+  const meSetting = d.settings.find((s) => s.key === "me");
+  const ownAddressesCtl = mountOwnAddresses(ownAddresses, ac.signal, {
+    help: meSetting?.help || "",
+    example: meSetting?.example || "",
+    onSeeds: (seeds) => {
+      const s = d.settings.find((x) => x.key === "me");
+      if (!s) return;
+      s.value = seeds;
+      draft.set("me", seeds);
+      syncCountsAndFilters();
+    },
+    onApply: applyOwnAddresses,
+  });
 
   function draw() {
     const changedTotal = d.settings.filter(isChanged).length;
@@ -320,6 +339,7 @@ export async function render(el) {
     </div>`);
     $("#set-demo-slot", el).replaceWith(demoCard);
     $("#set-own-data-slot", el).replaceWith(ownData);   // drawn once, kept across redraws
+    $("#set-own-addresses-slot", el)?.replaceWith(ownAddresses);
     syncCountsAndFilters();
   }
 
@@ -335,6 +355,7 @@ export async function render(el) {
       if (ac.signal.aborted || !finished) return;
       activeJob = null;
       if (finished.status === "done") {
+        ownAddressesCtl.refresh({ applied: true });
         applySteps = null;
         notice = { bad: false, text: renderMsg(finished.result?.message) || t("Mudanças aplicadas.") };
         toast(t("Mudanças aplicadas."));
@@ -374,6 +395,20 @@ export async function render(el) {
       if (r.changed.includes("interface_language") || (r.changed.includes("language") && iface === "auto")) {
         window.dispatchEvent(new CustomEvent("set-locale"));
       }
+    } catch (err) {
+      toast(err.message, "bad");
+    }
+  }
+
+  async function applyOwnAddresses() {
+    notice = null;
+    try {
+      const { job } = await api.post("/api/people/rebuild", { identify: true });
+      const applying = t("Aplicando mudanças…");
+      activeJob = { id: job, label: applying, detail: applying, status: "running", done: 0, total: 0 };
+      updateStatus();
+      $("#set-status", el)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      follow(job);
     } catch (err) {
       toast(err.message, "bad");
     }

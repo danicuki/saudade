@@ -27,9 +27,23 @@ votes of all the years do.
 
 Stored per person: lang (the winner), share (its fraction of the deciding votes, 0..1),
 n_words (the words read in the days that voted), the number of votes, the runner-up and its
-share, and whether the recent years decided. No row when fewer than MIN_VOTES days voted:
-the language is never guessed. The owner has no row; organisations may have one (every
-reader keeps people only).
+share, and whether the recent years decided. The owner has no row; organisations may have one
+(every reader keeps people only).
+
+Two strengths of answer. The language is sure with MIN_VOTES days or more, and also with one
+or two days that all agree and hold real text (SURE_WORDS words or more): a long conversation
+held in one afternoon says its language as well as three short ones do. With one or two
+agreeing days of little text ("Oi, tudo bem?") it is likely: on people with a sure answer one
+day alone gives the same language nearly every time. `is_sure` is the one rule. Both strengths
+find people (the People filter, questions like "who do I talk to in English": `people_query`)
+and both are said on the profile and in "Perguntar", a likely one as likely
+(`of_person(..., likely=True)`, confidence LIKELY_CONFIDENCE); drafts and groups write in a
+language only when it is sure. No row when the one or two days disagree: the language is
+never guessed.
+
+People whose days are all too short to vote ("Obrigado!", "ok, combinado") get one more
+chance: the words of all their days are counted together and vote once, as a day does. That
+answer is always a likely one, stored with `n_votes` 0 (no day voted alone).
 
 `people.id` changes on every build of people, so the table is rebuilt in full with them
 (`people.build_people` drops it with the old people and calls `build`); `ensure` rebuilds
@@ -47,12 +61,14 @@ from itertools import repeat
 
 from . import db, i18n, interactions, lexicon
 
-VERSION = "2"            # bump when the rows change meaning, so the table is redone
+VERSION = "4"            # bump when the rows change meaning, so the table is redone
 LANGS = ("pt", "en", "it", "es", "fr", "de")    # the codes people_query.LANGUAGES accepts
 MIN_HITS = 2             # words of a language a day needs to vote for it...
 CLEAR = 2.0              # ...and how many times the runner-up's
-MIN_VOTES = 3            # fewer days with a clear language than this: no row
+MIN_VOTES = 3            # days with a clear language for a sure answer, whatever the amount of text
+SURE_WORDS = 40          # one or two agreeing days are sure too when they hold this many words; less: likely
 RECENT_YEARS = 3         # these years alone decide when they hold MIN_VOTES votes
+LIKELY_CONFIDENCE = 0.9  # what readers say of a likely answer (a sure one says its share of the days)
 MAIL_CHARS = 4000        # what is read of each e-mail: the newly written text comes first
 CHAT_CHARS = 1000
 BOILER_WORDS = 6         # a paragraph this long...
@@ -229,7 +245,7 @@ CREATE TABLE person_language (
     lang TEXT NOT NULL,              -- the main language of the exchange: pt | en | it | es | fr | de
     share REAL,                      -- its share of the votes that decided, 0..1
     n_words INTEGER,                 -- words read in the days that voted (the evidence)
-    n_votes INTEGER,                 -- days with a clear language that decided
+    n_votes INTEGER,                 -- days with a clear language that decided (0: all the days together)
     second TEXT,                     -- the runner-up, when some day voted for another language
     second_share REAL,
     recent INTEGER NOT NULL          -- 1: the last RECENT_YEARS decided; 0: all the years did
@@ -425,12 +441,55 @@ def _units(con, params: dict, *, boilerplate: set[int] | frozenset[int] | None =
     return units
 
 
+def _votes(units: dict) -> tuple[defaultdict[int, list], set[int]]:
+    """(each person's votes [(language index, ts, words)], a day at a time; the people whose
+    one vote is all their days together). A person with no day that voted alone gets one vote
+    from the words of all the days, when together they vote as a day does."""
+    votes: defaultdict[int, list] = defaultdict(list)
+    loose: dict[int, list] = {}
+    for (person_id, _, _), (ts, words, *hits) in units.items():
+        lang = vote(hits)
+        if lang is not None:
+            votes[person_id].append((lang, ts, words))
+        elif any(hits):
+            kept = loose.setdefault(person_id, [0, 0, [0] * len(LANGS)])
+            kept[0] = max(kept[0], ts)
+            kept[1] += words
+            for index, n in enumerate(hits):
+                kept[2][index] += n
+    together: set[int] = set()
+    for person_id, (ts, words, hits) in loose.items():
+        if person_id not in votes and (lang := vote(hits)) is not None:
+            votes[person_id].append((lang, ts, words))
+            together.add(person_id)
+    return votes, together
+
+
+def is_sure(n_votes: int | None, n_words: int | None) -> bool:
+    """Whether a stored answer is sure: MIN_VOTES days, or fewer agreeing days with real text.
+    All the days together (`n_votes` 0) are never more than likely."""
+    n_votes = n_votes or 0
+    return n_votes >= MIN_VOTES or (n_votes >= 1 and (n_words or 0) >= SURE_WORDS)
+
+
+def _answers(units: dict, since: int) -> dict[int, tuple]:
+    """Each person's `decide` row, for everyone the text read says something about."""
+    votes, together = _votes(units)
+    out: dict[int, tuple] = {}
+    for person_id, own in votes.items():
+        decided = decide(own, since)
+        if decided is not None:
+            out[person_id] = (*decided[:3], 0, *decided[4:]) if person_id in together else decided
+    return out
+
+
 def decide(votes: list[tuple[int, int, int]], since: int) -> tuple | None:
     """One person's votes [(language index, ts, words)] -> (lang, share, n_words, n_votes,
-    second, second_share, recent), or None when too few days voted."""
+    second, second_share, recent), or None when no day voted or the one or two days there are
+    disagree. `is_sure` says, from the votes and the words, how strong the answer is."""
     recent = [v for v in votes if v[1] >= since]
     chosen, is_recent = (recent, 1) if len(recent) >= MIN_VOTES else (votes, 0)
-    if len(chosen) < MIN_VOTES:
+    if not chosen or (len(chosen) < MIN_VOTES and len({lang for lang, _, _ in chosen}) > 1):
         return None
     count: Counter[int] = Counter(lang for lang, _, _ in chosen)
     last: dict[int, int] = {}
@@ -480,13 +539,9 @@ def build(con, quiet: bool = False, now: int | None = None) -> dict[str, int]:
             missing = {pid for pid, sig in sigs.items() if sig not in cached}
             if missing:
                 boilerplate = {k for (k,) in con.execute("SELECT key FROM person_language_boiler")}
-                votes: defaultdict[int, list] = defaultdict(list)
-                for (person_id, _, _), (ts, words, *hits) in _units(con, params, boilerplate=boilerplate, only=missing).items():
-                    lang = vote(hits)
-                    if lang is not None:
-                        votes[person_id].append((lang, ts, words))
+                answers = _answers(_units(con, params, boilerplate=boilerplate, only=missing), since)
                 for pid in missing:
-                    decided = decide(votes.get(pid, []), since)
+                    decided = answers.get(pid)
                     val = decided if decided is not None else (None, None, None, None, None, None, 0)
                     cached[sigs[pid]] = val
                     new_cache.append((sigs[pid], *val))
@@ -496,14 +551,10 @@ def build(con, quiet: bool = False, now: int | None = None) -> dict[str, int]:
                     rows.append((pid, *val))
         else:
             boilerplate = _find_boilerplate(con, params)
-            votes = defaultdict(list)
-            for (person_id, _, _), (ts, words, *hits) in _units(con, params, boilerplate=boilerplate).items():
-                lang = vote(hits)
-                if lang is not None:
-                    votes[person_id].append((lang, ts, words))
+            answers = _answers(_units(con, params, boilerplate=boilerplate), since)
             seen_sigs: set[str] = set()
-            for pid in set(sigs) | set(votes):
-                decided = decide(votes.get(pid, []), since)
+            for pid in set(sigs) | set(answers):
+                decided = answers.get(pid)
                 if decided is not None:
                     rows.append((pid, *decided))
                 if pid in sigs and sigs[pid] not in seen_sigs:
@@ -536,9 +587,11 @@ def build(con, quiet: bool = False, now: int | None = None) -> dict[str, int]:
     if not quiet:
         said = ", ".join(f"{lang} {i18n.fmt_num(n)}" for lang, n in by_lang.items()) or i18n.t("nenhuma")
         print(i18n.t(
-            "Línguas: {n} pessoas com a língua da conversa ({said}); {few} com pouco texto para dizer; em {sec} s.",
+            "Línguas: {n} pessoas com a língua da conversa ({said}), {likely} delas só provável (pouco texto, "
+            "em um ou dois dias); {few} sem texto que diga a língua; em {sec} s.",
             n=i18n.fmt_num(len(rows)),
             said=said,
+            likely=i18n.fmt_num(sum(1 for row in rows if not is_sure(row[4], row[3]))),
             few=i18n.fmt_num(max(0, considered - len(rows))),
             sec=f"{time.monotonic() - started:.1f}",
         ))
@@ -553,16 +606,18 @@ def ensure(con) -> bool:
     return True
 
 
-def of_person(con, person_id: int) -> dict | None:
-    """{lang, share, n_words, n_votes, second, second_share, recent} of one person, or None."""
+def of_person(con, person_id: int, likely: bool = False) -> dict | None:
+    """{lang, share, n_words, n_votes, second, second_share, recent, sure} of one person, or
+    None. Only a sure answer (`is_sure`), unless `likely` asks for the weaker one too."""
     if not _has(con, "person_language"):
         return None
     row = con.execute("SELECT lang, share, n_words, n_votes, second, second_share, recent FROM person_language"
                       " WHERE person_id = ?", (person_id,)).fetchone()
-    if row is None:
+    sure = row is not None and is_sure(row[3], row[2])
+    if row is None or not (sure or likely):
         return None
     keys = ("lang", "share", "n_words", "n_votes", "second", "second_share", "recent")
-    return {**dict(zip(keys, row)), "recent": bool(row[6])}
+    return {**dict(zip(keys, row)), "recent": bool(row[6]), "sure": sure}
 
 
 # --- command line ------------------------------------------------------------------

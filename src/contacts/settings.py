@@ -211,6 +211,11 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("person_name_guard_min", "int", 8, "nomes", N_("Quantas pessoas com o primeiro nome para ser comum"),
             N_("Um primeiro nome é comum quando pelo menos este número de contatos o tem."),
             apply="contacts orgs", low=2, high=1000),
+    Setting("estimate_gender", "bool", True, "nomes",
+            N_("Estimar o gênero das pessoas pelo nome e pelas mensagens"),
+            N_("Usa uma tabela pública de prenomes e pistas gramaticais nas conversas, saudações e fichas para mostrar "
+               "mulher ou homem no perfil e filtrar na lista de pessoas. Desligado, o filtro e a linha do perfil somem; "
+               "as correções feitas à mão continuam guardadas.")),
     Setting("mailing_list_domains", "list", [], "nomes", N_("Domínios de listas de e-mail"),
             N_("Domínios que só mandam listas e grupos (somam aos conhecidos, como googlegroups.com)."),
             apply="contacts identify", pattern=r"[a-z0-9.-]+\.[a-z]{2,}", example=N_("listas.exemplo.org")),

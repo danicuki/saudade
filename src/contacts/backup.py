@@ -58,6 +58,7 @@ OWNER_TABLES = {
     "circle_member_overrides": ("anchor",),
     "owner_relations": ("ident_a", "ident_b", "holder"),
     "owner_kind": ("identity_id",),
+    "owner_gender": ("identity_id",),
     "owner_lists": (),
     "owner_list_members": ("anchor",),
     "owner_list_addresses": (),

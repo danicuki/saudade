@@ -344,16 +344,26 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
     with it. The current people cannot be used: once the owner says "same person", the two
     sides are one person and cannot be told apart, and a side measured at merge time is
     smaller than a whole person, which would teach the model that small means "same". The
-    anchor's entry is the same for a decided pair and a pending one."""
+    anchor's entry is the same for a decided pair and a pending one.
+
+    An address a profile only lists in its own contact window (`sources.CONTACT_INFO_SOURCE`)
+    is not part of a side: it is one more address of that profile, not a second correspondent,
+    and counting it would turn "a profile and an address" into "two people with two addresses",
+    a kind of pair the owner's decisions say much less about."""
     out: dict[int, list[float]] = {}
     if not records or not _has(con, "identities"):
         return out
     from . import resolve
+    from .sources import CONTACT_INFO_SOURCE
 
     card_of: dict[int, set[int]] = {}
     members: dict[int, set[int]] = {}
     if _has(con, "card_identities"):
+        listed = {cid for (cid,) in con.execute("SELECT id FROM cards WHERE source = ?", (CONTACT_INFO_SOURCE,))} \
+            if _has(con, "cards") else set()
         for cid, iid in con.execute("SELECT card_id, identity_id FROM card_identities"):
+            if cid in listed:
+                continue
             card_of.setdefault(iid, set()).add(cid)
             members.setdefault(cid, set()).add(iid)
 
