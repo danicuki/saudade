@@ -28,7 +28,7 @@ import json
 import re
 import time
 
-from .. import i18n, kinds, sources_twitter
+from .. import i18n, kinds, settings, sources_twitter
 from ..i18n import N_, t, tn
 from . import basic, context, data
 
@@ -250,6 +250,53 @@ def set_kind(con, uid: str, kind) -> dict:
     return {**owner_view(con, pid), "kind": row[0], "kind_by": row[1]}
 
 
+def _gender_of(con, pid: int, *, is_me: bool, kind: str) -> dict | None:
+    """Gender state for the person dossier (`None` for the owner, organisations, or when
+    `estimate_gender` is switched off in Preferences)."""
+    import contextlib
+    import sqlite3
+
+    if is_me or kind != kinds.PESSOA or not settings.get("estimate_gender"):
+        return None
+    gender_mod = data.optional("gender")
+    if gender_mod is None:
+        return None
+    have = data.tables(con)
+    if "person_gender" not in have and "people" in have and hasattr(gender_mod, "ensure"):
+        with contextlib.suppress(sqlite3.OperationalError):
+            gender_mod.ensure(con)
+    cur = gender_mod.of_person(con, pid, likely=True)
+    owner_said = gender_mod.said(con, pid)
+    auto = gender_mod.automatic_of_person(con, pid)
+    return {
+        "gender": cur["gender"] if cur else None,
+        "sure": cur["sure"] if cur else None,
+        "confidence": round(cur["confidence"], 2) if cur else None,
+        "source": cur["source"] if cur else ("owner" if owner_said == "none" else None),
+        "owner_said": owner_said,
+        "has_auto": auto is not None,
+    }
+
+
+def set_gender(con, uid: str, value) -> dict:
+    """Record the owner's word on this person's gender: `'f'` (woman), `'m'` (man),
+    `'none'` (clear / keep unidentified across rebuilds), or `None` (return to automatic)."""
+    gender_mod = need("gender", "set_said", "said", "of_person", "automatic_of_person")
+    if value is not None and value not in ("f", "m", "none"):
+        raise BadRequest(t("gênero deve ser f, m, none ou nulo"), code="invalid_gender")
+    pid = _pid(con, uid)
+    row = con.execute("SELECT is_me, kind FROM people WHERE id = ?", (pid,)).fetchone()
+    if row and row[0]:
+        raise BadRequest(t("esta é você"), code="is_owner")
+    if row and row[1] != kinds.PESSOA:
+        raise BadRequest(t("empresas e outros não recebem gênero"), code="not_person")
+    previous = gender_mod.said(con, pid)
+    anchor, _others, _raw = _owner_rows(con, pid)
+    gender_mod.set_said(con, pid, anchor, value)
+    con.commit()
+    return {"previous": previous, "gender": _gender_of(con, pid, is_me=False, kind=kinds.PESSOA)}
+
+
 def set_note(con, uid: str, note) -> dict:
     """The person's note becomes exactly this text (other rows of the person lose theirs:
     the page showed them merged, and the owner just rewrote the whole). The story was
@@ -346,6 +393,7 @@ def dossier(con, uid: str) -> dict:
         "circles": _circles_of(con, pid),
         "lists": _lists_of(con, pid),
         "relations": _relations_of(con, pid, found),
+        "gender": _gender_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
         "context": pctx,
         "has_photo": has_photo,
     }
@@ -421,6 +469,9 @@ def set_kin(con, uid: str, kind) -> dict:
             roles["familia"] = "atual"
         _write_roles(con, pid, roles)
     relations.deduce(con)
+    if (gmod := data.optional("gender")) and hasattr(gmod, "refresh_people"):
+        gmod.refresh_people(con, [pid])
+        con.commit()
     return {**owner_view(con, pid), "kin": relations_api.localize_relation(relations.kin_view(con, me, pid))}
 
 

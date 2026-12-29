@@ -1191,7 +1191,8 @@ def build(
 
         rows, considered = _compute_rows(con, scans=scans, table=table)
 
-    con.execute("BEGIN IMMEDIATE")
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
     try:
         con.execute("DROP TABLE IF EXISTS person_gender")
         db.ddl(con, SCHEMA)

@@ -63,7 +63,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timezone
 
-from . import closeness, i18n, interactions, kinds, lexicon
+from . import closeness, i18n, interactions, kinds, lexicon, settings
 from .closeness import circle
 from .i18n import N_, NX_, fmt_num, label, msg, msgn, render, t, tn
 
@@ -80,11 +80,13 @@ CHANNELS = ("todos", "email", "conversas", *MESSENGERS)
 ROLES = ("familia", "amigo", "romance", "socio", "equipe", "colega", "academico", "negocios", "prestador", "conhecido")
 # The main language of the exchange with each person (table `person_language`, languages.py).
 LANGUAGES = ("pt", "en", "it", "es", "fr", "de")
+GENDERS = ("f", "m", "none")
 COUNT_KEYS = ("min_sent", "max_sent", "min_received", "max_received", "min_total", "max_total")
 TS_KEYS = ("start", "end", "last_before", "last_after", "first_after", "first_before")
 DEFAULTS = {**{k: None for k in COUNT_KEYS}, "channel": "todos", "calls": False, "since_year": None, "until_year": None,
             "start": None, "end": None, "circle": None, "named_circle": None, "role": None, "exclude_role": None,
-            "language": None, "exclude_language": None, "last_before": None, "last_after": None, "first_after": None,
+            "language": None, "exclude_language": None, "gender": None, "last_before": None, "last_after": None,
+            "first_after": None,
             "first_before": None, "org": None, "place": None, "title": None, "birthday_from": None, "birthday_to": None,
             "has_email": False, "limit": DEFAULT_LIMIT, "order": "proximidade", "direction": None,
             "emails": None, "exclude_emails": None, "mentions": None, "subject_circles": False}
@@ -93,7 +95,8 @@ DEFAULTS = {**{k: None for k in COUNT_KEYS}, "channel": "todos", "calls": False,
 GROUPS = {**{k: (k,) for k in COUNT_KEYS},
           "period": ("start", "end", "since_year", "until_year", "period_label", "period_label_en", "period_msg"),
           "last": ("last_before", "last_after"), "first": ("first_after", "first_before"),
-          "language": ("language",), "exclude_language": ("exclude_language",), "channel": ("channel",),
+          "language": ("language",), "exclude_language": ("exclude_language",), "gender": ("gender",),
+          "channel": ("channel",),
           "calls": ("calls",), "circle": ("circle",), "named_circle": ("named_circle",),
           "role": ("role",), "exclude_role": ("exclude_role",), "has_email": ("has_email",),
           "limit": ("limit",), "order": ("order", "direction"), "org": ("org",), "place": ("place",),
@@ -103,7 +106,7 @@ GROUPS = {**{k: (k,) for k in COUNT_KEYS},
                        "birthday_month")}
 # What narrows who is listed (a count, a period, a language...), as opposed to how the list is
 # shown (order, limit, e-mails): a list with none of these is a list of everyone.
-NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_language", "circle", "named_circle",
+NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_language", "gender", "circle", "named_circle",
              "role", "exclude_role", "org", "place", "title", "birthday", "channel", "calls", "emails",
              "exclude_emails", "mentions")
 
@@ -289,6 +292,7 @@ def normalize(raw: dict | None) -> dict:
     if out["language"] and out["exclude_language"]:
         kept = [c for c in _as_list(out["exclude_language"]) if c not in _as_list(out["language"])]
         out["exclude_language"] = kept[0] if len(kept) == 1 else (kept or None)
+    out["gender"] = _multi(raw.get("gender"), GENDERS)
     out["org"] = _org_text(raw.get("org"))
     out["place"] = _org_text(raw.get("place"))
     out["title"] = _org_text(raw.get("title"))
@@ -351,6 +355,23 @@ def _span(f: dict) -> tuple[int | None, int | None]:
     return start, end
 
 
+def gender_sql(value: str | list[str] | tuple[str, ...], alias: str = "p") -> tuple[str, list[str]]:
+    """SQL condition and bound parameters for `gender` (`'f'`, `'m'`, `'none'`, or a list of them)
+    over `person_gender`."""
+    codes = [g for g in _as_list(value) if g in GENDERS]
+    if not codes:
+        return "0", []
+    known = [g for g in codes if g in ("f", "m")]
+    parts: list[str] = []
+    args: list[str] = []
+    if known:
+        parts.append(f"{alias}.id IN (SELECT person_id FROM person_gender WHERE gender IN ({','.join('?' * len(known))}))")
+        args.extend(known)
+    if "none" in codes:
+        parts.append(f"{alias}.id NOT IN (SELECT person_id FROM person_gender)")
+    return ("(" + " OR ".join(parts) + ")" if len(parts) > 1 else parts[0]), args
+
+
 def _channel_sql(channel: str) -> tuple[str, list]:
     if channel == "email":
         return "channel = 'email'", []
@@ -396,6 +417,8 @@ def find(con, filters: dict | None = None) -> dict:
     missing = []
     if (f["language"] or f["exclude_language"]) and not _has(con, "person_language"):
         missing.append("language")
+    if f["gender"] and (not settings.get("estimate_gender") or not _has(con, "person_gender")):
+        missing.append("gender")
     if f["named_circle"] and not (_has(con, "circles") and _has(con, "circle_members")):
         missing.append("circles")
     empty = {"filters": f, "total": 0, "rows": [], "flagged": 0, "missing": missing}
@@ -459,6 +482,10 @@ def find(con, filters: dict | None = None) -> dict:
     if ex_langs := _as_list(f["exclude_language"]):
         having.append(f"c.id IN (SELECT person_id FROM person_language WHERE lang NOT IN ({','.join('?' * len(ex_langs))}))")
         args.extend(ex_langs)
+    if f["gender"]:
+        g_sql, g_args = gender_sql(f["gender"], alias="c")
+        having.append(g_sql)
+        args.extend(g_args)
     if f["org"]:
         having.append("c.id IN (SELECT value FROM json_each(?))")
         args.append(json.dumps(sorted(org_people(con, f["org"]))))
@@ -2072,7 +2099,7 @@ _CHANNEL_KEYS = {
     "conversas": N_("só conversas"),
 }
 _GROUP_KEYS = {
-    "language": N_("a língua"), "exclude_language": N_("a língua"), "period": N_("o período"),
+    "language": N_("a língua"), "exclude_language": N_("a língua"), "gender": N_("o gênero"), "period": N_("o período"),
     "limit": N_("quantas"), "order": N_("a ordem"), "role": N_("o papel"), "exclude_role": N_("o papel"),
     "circle": N_("o círculo"), "named_circle": N_("o círculo"), "has_email": N_("os e-mails"),
     "last": N_("o último contato"), "first": N_("quando conheceu"), "org": N_("a empresa"),
@@ -2231,6 +2258,9 @@ def _clauses(f: dict, lang: str | None = None) -> list[str]:
             else:
                 out.append(t("com quem você conversa em outra língua que não {langs}",
                              langs=i18n.join([label("language", c) for c in ex_langs], last="or")))
+        if genders := _as_list(f.get("gender")):
+            g_words = {"f": t("mulheres"), "m": t("homens"), "none": t("sem gênero identificado")}
+            out.append(i18n.join([g_words[g] for g in genders if g in g_words], last="or"))
         if words := f.get("mentions"):
             said = i18n.join([f"“{w}”" for w in words])
             if f.get("n_subject_circles"):
@@ -2469,6 +2499,10 @@ def describe(found: dict, lang: str | None = None, by_model=False, unused: list[
         if lead:
             head += " " + lead
         if found.get("missing"):
+            if "gender" in found["missing"] and "language" not in found["missing"] and "circles" not in found["missing"]:
+                if not settings.get("estimate_gender"):
+                    return head + " " + t("A estimativa de gênero está desligada nas preferências.")
+                return head + " " + t("Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")
             if "circles" in found["missing"] and "language" not in found["missing"]:
                 return head + " " + t("Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.")
             return head + " " + t("Ainda não sei a língua de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")

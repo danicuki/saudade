@@ -348,7 +348,7 @@ label.field, div.field { display: flex; flex-direction: column; gap: 4px; font-s
 
 .empty { padding: 32px 20px; text-align: center; color: var(--text-2); display: flex; flex-direction: column; gap: 6px; align-items: center; }
 .empty[hidden] { display: none; }
-#src-job:empty, #set-status:empty { display: none; }
+#src-job:empty, #set-status:empty, #facts-wrap:empty { display: none; }
 .empty .icon { width: 22px; height: 22px; color: var(--muted); }
 .empty-actions { margin-top: 8px; }
 /* The big grey icon is the empty state's own; a button or a job bar inside keeps its usual icon. */
@@ -680,6 +680,7 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 dl.facts { display: grid; grid-template-columns: minmax(110px, auto) minmax(0, 1fr); gap: 8px 12px; margin: 0; }
 dl.facts dt { color: var(--muted); font-size: 12.5px; }
 dl.facts dd { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.gender-edit { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
 .list-plain { list-style: none; margin: 0; padding: 0; }
 .list-plain li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--border); }
@@ -1392,11 +1393,14 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 }
 .people-controls { display: flex; flex-direction: column; gap: 10px; }
 .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.filter-chips[hidden] { display: none; }
 .filter-chip {
   font: inherit; font-size: 12.5px; font-weight: 500; height: 28px; padding: 0 11px; border-radius: 14px;
   border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2);
   cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
 }
+.filter-chip .chip-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.filter-chip.on .chip-count { color: currentColor; opacity: .82; }
 .view-chip { border-radius: 7px; }
 .filter-chip:hover { border-color: var(--text-2); color: var(--text); }
 .filter-chip.on { background: var(--accent-weak); border-color: var(--accent); color: var(--accent); }

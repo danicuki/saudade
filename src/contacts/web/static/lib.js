@@ -247,13 +247,15 @@ export const STATUS = {
 
 export const FIELD_LABEL = vocab({
   org: N_("Organização"), title: N_("Cargo"), location: N_("Lugar"), birthday: N_("Aniversário"), language: N_("Idioma"),
-  website: N_("Site"), education: N_("Formação"), bio: N_("Sobre"), name: N_("Nome"), account: N_("Conta"), photo: N_("Foto"),
+  gender: N_("Gênero"), website: N_("Site"), education: N_("Formação"), bio: N_("Sobre"), name: N_("Nome"),
+  account: N_("Conta"), photo: N_("Foto"),
 });
 export const SOURCE_LABEL = vocab({
   linkedin: "LinkedIn", agenda: N_("agenda"), signature: N_("assinatura"), phone: N_("telefone"), model: N_("modelo"),
   facebook: "Facebook", twitter: "Twitter", owner: N_("você"), messages: N_("mensagens"), email: N_("e-mail"),
   whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram", gmail: "Gmail", domain: N_("domínio"),
   github: "GitHub", website: N_("site"), gravatar: "Gravatar", instagram: "Instagram", icq: "ICQ",
+  name: N_("nome"), name_ending: N_("terminação do nome"), greeting: N_("saudação"), kinship: N_("parentesco"),
 });
 
 const DOMAINS = {

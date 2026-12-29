@@ -430,16 +430,39 @@ def person_langs(con) -> list[str]:
 def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
                 sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                 layer: str = "", view: str = "", lang: str = "", word: str = "",
-                lst: str = "", list_out: bool = False) -> tuple[int, list[dict]]:
-    """One page of people (never organisations: PERSON_ONLY), with the filters of the page;
-    `layer` is one of kinds.LAYERS (conversed, one way only, only in groups, only in contacts);
-    `view` is one of SAVED_VIEWS (esfriaram, sem_papel, sem_email_ok, duplicatas); `lang`, the
-    language you talk in with them (person_language); `word`, words said in your conversations
-    with them (people_query.mentioners: every word, accents and case aside); `lst`, one of your
-    lists (lists.py), by its id (`list_out=True` returns everyone not in that list)."""
+                lst: str = "", list_out: bool = False, gender: str = "") -> tuple[int, list[dict]]:
+    """One page of people (never organisations: PERSON_ONLY), with the filters of the page -> (total, rows)."""
+    total, rows, _genders = people_list_page(
+        con, q=q, role=role, channel=channel, circle_key=circle_key, email=email, sort=sort,
+        desc=desc, limit=limit, offset=offset, layer=layer, view=view, lang=lang, word=word,
+        lst=lst, list_out=list_out, gender=gender, include_genders=False,
+    )
+    return total, rows
+
+
+def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
+                     sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
+                     layer: str = "", view: str = "", lang: str = "", word: str = "",
+                     lst: str = "", list_out: bool = False, gender: str = "",
+                     include_genders: bool = True) -> tuple[int, list[dict], dict[str, int] | None]:
+    """One page of people (never organisations: PERSON_ONLY), with the filters of the page, plus
+    facet counts `{'f': int, 'm': int, 'none': int}` over all non-gender filters when
+    `include_genders` and `estimate_gender` are enabled (or `None` when disabled)."""
+    import contextlib
+    import sqlite3
+
+    from .. import people_query
+
     have = tables(con)
     if "people" not in have:  # `contacts people` has not run yet
-        return 0, []
+        return 0, [], None
+    gender_on = bool(settings.get("estimate_gender"))
+    if gender_on and "person_gender" not in have:
+        gender_mod = optional("gender")
+        if gender_mod is not None and hasattr(gender_mod, "ensure"):
+            with contextlib.suppress(sqlite3.OperationalError):
+                gender_mod.ensure(con)
+                have = tables(con)
     has_closeness = "closeness" in have
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"
@@ -473,7 +496,6 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
             where.append(f"p.id {op} (SELECT value FROM json_each(?))")
             args.append(_ids(lists.member_ids(con, int(lst))))
     if word.strip():
-        from .. import people_query
         terms = people_query.normalize({"mentions": word.split()})["mentions"]
         where.append("p.id IN (SELECT value FROM json_each(?))")
         args.append(_ids(people_query.mentioners(con, terms) if terms else {}))
@@ -518,6 +540,32 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
         dups = _pending_duplicates(con)
         where.append("p.id IN (SELECT value FROM json_each(?))")
         args.append(_ids(dups))
+
+    genders: dict[str, int] | None = None
+    if include_genders and gender_on:
+        g_counts = {"f": 0, "m": 0, "none": 0}
+        base_where = " AND ".join(where)
+        if "person_gender" in have:
+            for g_val, cnt in con.execute(
+                f"SELECT COALESCE(pg.gender, 'none'), COUNT(*)"
+                f" FROM people p {join} LEFT JOIN person_gender pg ON pg.person_id = p.id"
+                f" WHERE {base_where} GROUP BY COALESCE(pg.gender, 'none')",
+                args,
+            ):
+                if g_val in g_counts:
+                    g_counts[g_val] = int(cnt)
+        else:
+            g_counts["none"] = int(con.execute(f"SELECT COUNT(*) FROM people p {join} WHERE {base_where}", args).fetchone()[0])
+        genders = g_counts
+
+    if gender:
+        if gender_on and "person_gender" in have and gender in people_query.GENDERS:
+            g_sql, g_args = people_query.gender_sql(gender, alias="p")
+            where.append(g_sql)
+            args += g_args
+        else:
+            where.append("0")
+
     last = ("COALESCE(c.last_day, date(NULLIF(MAX(COALESCE(p.last_ts, 0), COALESCE(p.chat_last_ts, 0)), 0), 'unixepoch'))")
     if view == "esfriaram" and sort == "rank":
         order = "(COALESCE(c.peak, 0) - COALESCE(c.today, 0))"
@@ -577,7 +625,7 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
         if dups is not None:
             item["duplicate"] = dups.get(pid)
         out.append(item)
-    return total, out
+    return total, out, genders
 
 
 def org_people(con, ids) -> set[int]:

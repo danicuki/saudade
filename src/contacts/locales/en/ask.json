@@ -300,5 +300,11 @@
   "vetores: sim ou não": "vectors: yes or no",
   "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). A busca por significado precisa do Ollama com o modelo {model}.": "The words index is ready, but the local model did not answer ({error}). Search by meaning needs Ollama with the model {model}.",
   "índice de busca com significado": "search index with meaning",
-  "índice de busca": "search index"
+  "índice de busca": "search index",
+  "o gênero": "the gender",
+  "mulheres": "women",
+  "homens": "men",
+  "sem gênero identificado": "gender not identified",
+  "A estimativa de gênero está desligada nas preferências.": "Gender estimation is turned off in Preferences.",
+  "Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's gender yet: update people (Sources → Update) and ask again."
 }
