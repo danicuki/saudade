@@ -142,7 +142,7 @@ def main() -> None:
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
             if name in ("pessoas", "pessoas-todas"):   # one view for both scopes: wait for the scope asked for
-                browser.wait("document.querySelector('#table')?.dataset.scope === '%s'" % ("all" if name == "pessoas-todas" else "known"))
+                browser.wait("document.querySelector('#table')?.dataset.loadedScope === '%s'" % ("all" if name == "pessoas-todas" else "known"))
             if name.startswith("boas-vindas"):
                 want_step = {"boas-vindas": "1", "boas-vindas-dados": "2", "boas-vindas-montar": "3", "boas-vindas-pronto": "4"}[name]
                 browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")

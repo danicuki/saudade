@@ -5855,29 +5855,29 @@ def test_people_known_default_scope_toggle_search_home_and_preference(app):
         assert "na lista de pessoas" in home_sub and "sem conversa direta" in home_sub
 
         # 2. People opens on known scope; #scope-note offers `mostrar todas` -> #/people?scope=all.
-        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-scope=\"all\"]')")
+        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-set-scope=\"all\"]')")
         assert browser.run("document.querySelector('#count').textContent") == f"{home_data['known']} pessoas"
         note_pt = browser.run("document.querySelector('#scope-note').textContent")
         assert "Mostrando quem já trocou mensagem direta com você." in note_pt
         assert str(home_data["stored"]) in note_pt and "mostrar todas" in note_pt
         assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "Com mensagem direta (padrão)"
 
-        click(browser, '#scope-note [data-scope="all"]')
-        browser.wait("location.hash === '#/people?scope=all' && document.querySelector('#scope-note [data-scope=\"\"]')")
+        click(browser, '#scope-note [data-set-scope="all"]')
+        browser.wait("location.hash === '#/people?scope=all' && document.querySelector('#scope-note [data-set-scope=\"\"]')")
         assert browser.run("document.querySelector('#count').textContent") == f"{home_data['total']} pessoas"
         note_all_pt = browser.run("document.querySelector('#scope-note').textContent")
         assert "Incluindo" in note_all_pt and "mostrar só quem trocou mensagem" in note_all_pt
         assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "Todas as camadas"
 
         # Way back button returns to #/people (known scope).
-        click(browser, '#scope-note [data-scope=""]')
-        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-scope=\"all\"]')")
+        click(browser, '#scope-note [data-set-scope=""]')
+        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-set-scope=\"all\"]')")
         assert browser.run("document.querySelector('#count').textContent") == f"{home_data['known']} pessoas"
 
         # Clear filters from scope=all + circle=fora returns to default known scope.
         show(browser, "#/people?scope=all&circle=none", "document.querySelector('#clear')")
         click(browser, "#clear")
-        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-scope=\"all\"]')")
+        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-set-scope=\"all\"]')")
 
         # 3. Search finds a stored person even in default scope, and states how many stored people matched.
         browser.run(f"""(() => {{
@@ -5896,7 +5896,7 @@ def test_people_known_default_scope_toggle_search_home_and_preference(app):
         # 5. English translation and 390 px mobile fit.
         click(browser, '.lang-switch [data-lang="en"]')
         browser.wait("document.documentElement.lang === 'en'")
-        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-scope=\"all\"]')")
+        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-set-scope=\"all\"]')")
         note_en = browser.run("document.querySelector('#scope-note').textContent")
         assert "Showing people who exchanged direct messages with you." in note_en and "show all" in note_en
         assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "With direct messages (default)"

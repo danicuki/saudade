@@ -543,7 +543,7 @@ export async function render(el, _params, ctx) {
           "Incluindo {n} pessoas guardadas sem conversa:",
         )
         : t("Mostrando todas as pessoas da base:");
-      mount(note, html`${lead} <button type="button" class="link-btn" data-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
+      mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
       return;
     }
     if (storedOut > 0) {
@@ -552,7 +552,7 @@ export async function render(el, _params, ctx) {
         storedOut,
         "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
         "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
-      )} <button type="button" class="link-btn" data-scope="all">${t("mostrar todas")}</button>`);
+      )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
       return;
     }
     note.hidden = true;
@@ -561,7 +561,7 @@ export async function render(el, _params, ctx) {
 
   function drawTable() {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
-    $("#table", el).dataset.scope = state.scope === "all" ? "all" : "known";
+    $("#table", el).dataset.loadedScope = state.scope === "all" ? "all" : "known";
     drawScopeNote();
     const head = COLUMNS.map(([key, label]) => {
       const on = state.sort === key;
@@ -763,9 +763,9 @@ export async function render(el, _params, ctx) {
       reload();
       return;
     }
-    const scopeBtn = e.target.closest("[data-scope]");
+    const scopeBtn = e.target.closest("[data-set-scope]");
     if (scopeBtn) {
-      state.scope = scopeBtn.dataset.scope === "all" ? "all" : "";
+      state.scope = scopeBtn.dataset.setScope === "all" ? "all" : "";
       reload();
       return;
     }
