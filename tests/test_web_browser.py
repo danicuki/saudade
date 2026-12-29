@@ -493,6 +493,52 @@ def test_formats_say_in_portuguese_what_they_always_said_and_follow_english(app)
     assert got["back"] == "1.234"
 
 
+def test_tn_and_t_keep_plain_strings_plain_and_embed_raw_elements_safely(app):
+    """Plain parameters in t() and tn() return plain strings without HTML-escaping, while a Raw
+    element parameter (html``) produces safe Raw markup with surrounding text and sibling plain
+    parameters escaped, in both Portuguese and English."""
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    got = browser.run("""import('/static/lib.js').then(async (L) => {
+      const btn = (label) => L.html`<button type="button" class="link-btn">${label}</button>`;
+      const check = () => {
+        const plainT = L.t('Gravado: {label}', { label: 'A & <B>' });
+        const plainTn = L.tn(2, '{n} mensagem', '{n} mensagens');
+        const oneRaw = L.tn(
+          1,
+          '{n} mensagem desta conversa é com outras pessoas: {action}',
+          '{n} mensagens desta conversa são com outras pessoas: {action}',
+          { action: btn(L.t('mostrar')) },
+        );
+        const manyRaw = L.tn(
+          2,
+          '{n} mensagem desta conversa é com outras pessoas: {action}',
+          '{n} mensagens desta conversa são com outras pessoas: {action}',
+          { action: btn('<x>') },
+        );
+        return {
+          plainTypes: [typeof plainT, typeof plainTn],
+          plainVals: [plainT, plainTn],
+          oneHtml: String(L.html`<p>${oneRaw}</p>`),
+          manyHtml: String(L.html`<p>${manyRaw}</p>`),
+        };
+      };
+      const pt = check();
+      await L.setLocale('en', { remember: false });
+      const en = check();
+      await L.setLocale('pt', { remember: false });
+      return { pt, en };
+    })""")
+    assert got["pt"]["plainTypes"] == ["string", "string"]
+    assert got["pt"]["plainVals"] == ["Gravado: A & <B>", "2 mensagens"]
+    assert got["pt"]["oneHtml"] == '<p>1 mensagem desta conversa é com outras pessoas: <button type="button" class="link-btn">mostrar</button></p>'
+    assert got["pt"]["manyHtml"] == '<p>2 mensagens desta conversa são com outras pessoas: <button type="button" class="link-btn">&lt;x&gt;</button></p>'
+    assert got["en"]["plainTypes"] == ["string", "string"]
+    assert got["en"]["plainVals"] == ["Saved: A & <B>", "2 messages"]
+    assert got["en"]["oneHtml"] == '<p>1 message in this conversation is with other people: <button type="button" class="link-btn">show</button></p>'
+    assert got["en"]["manyHtml"] == '<p>2 messages in this conversation are with other people: <button type="button" class="link-btn">&lt;x&gt;</button></p>'
+
+
 def _campaign_row(browser, **want):
     cid = next(c["id"] for c in api(browser, "/api/campaigns")["items"] if c["kind"] == "artigo")
     people = api(browser, f"/api/campaigns/{cid}")["people"]
@@ -3496,6 +3542,160 @@ def test_messages_screen_filters_search_highlight_and_mobile_back(app):
         assert browser.run("getComputedStyle(document.querySelector('#msg-reader-pane')).display === 'none'")
     finally:
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_messages_person_filter_hides_other_people_in_shared_email_thread_and_toggles_all(app):
+    """On #/messages?person=<uid>, an email thread shared with separate exchanges to another
+    person shows only the filtered person's messages with a discreet notice, toggles to show
+    all (`all=1`) and back in Portuguese and English, and fits 390 px without overflow."""
+    from contacts import db, text_index
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    con = db.connect()
+    people_rows = con.execute(
+        "SELECT p.uid, p.name, MIN(ad.id)"
+        " FROM people p"
+        " JOIN person_identities pi ON pi.person_id = p.id"
+        " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+        " JOIN addresses ad ON ad.email = i.value"
+        " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name IS NOT NULL AND p.name != ''"
+        " GROUP BY p.id ORDER BY p.id LIMIT 2"
+    ).fetchall()
+    assert len(people_rows) == 2
+    (uid_a, name_a, aid_a), (_uid_b, name_b, aid_b) = people_rows
+    me_aid = con.execute(
+        "SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email WHERE me.confirmed = 1 LIMIT 1"
+    ).fetchone()[0]
+    base_mid = (con.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]) + 100
+    inserted_mids = [base_mid + k for k in range(5)]
+    base_ts = 1796000000  # late 2026 so it sits at the top of email threads
+    gm_key = "gm_browser_shared_ab"
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, internal_ts, subject,"
+        " body, body_new, body_kind, n_att, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'plain', 0, 420)",
+        [
+            (inserted_mids[0], f"gb{inserted_mids[0]}", gm_key, f"<{inserted_mids[0]}@test.example>", base_ts, base_ts,
+             "Encontro de fim de ano", "Texto exclusivo com A 1", "Texto exclusivo com A 1"),
+            (inserted_mids[1], f"gb{inserted_mids[1]}", gm_key, f"<{inserted_mids[1]}@test.example>", base_ts + 600, base_ts + 600,
+             "Encontro de fim de ano", "Texto separado trocado so com B 1", "Texto separado trocado so com B 1"),
+            (inserted_mids[2], f"gb{inserted_mids[2]}", gm_key, f"<{inserted_mids[2]}@test.example>", base_ts + 1200, base_ts + 1200,
+             "Re: Encontro de fim de ano", "Texto separado trocado so com B 2", "Texto separado trocado so com B 2"),
+            (inserted_mids[3], f"gb{inserted_mids[3]}", gm_key, f"<{inserted_mids[3]}@test.example>", base_ts + 1800, base_ts + 1800,
+             "Re: Encontro de fim de ano", "Texto exclusivo com A 2", "Texto exclusivo com A 2"),
+            (inserted_mids[4], f"gb{inserted_mids[4]}", gm_key, f"<{inserted_mids[4]}@test.example>", base_ts + 2400, base_ts + 2400,
+             "Re: Encontro de fim de ano", "Texto exclusivo com A 3", "Texto exclusivo com A 3"),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_flags VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?)",
+        [
+            (inserted_mids[0], 1, 1, 1),
+            (inserted_mids[1], 1, 1, 1),
+            (inserted_mids[2], 0, 0, 0),
+            (inserted_mids[3], 0, 0, 0),
+            (inserted_mids[4], 1, 1, 1),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, ?, ?)",
+        [
+            (inserted_mids[0], me_aid, "from", "Alex Prado"),
+            (inserted_mids[0], aid_a, "to", name_a),
+            (inserted_mids[1], me_aid, "from", "Alex Prado"),
+            (inserted_mids[1], aid_b, "to", name_b),
+            (inserted_mids[2], aid_b, "from", name_b),
+            (inserted_mids[2], me_aid, "to", "Alex Prado"),
+            (inserted_mids[3], aid_a, "from", name_a),
+            (inserted_mids[3], me_aid, "to", "Alex Prado"),
+            (inserted_mids[4], me_aid, "from", "Alex Prado"),
+            (inserted_mids[4], aid_a, "to", name_a),
+        ],
+    )
+    con.commit()
+
+    tid = f"email:{gm_key}"
+    try:
+        show(
+            browser,
+            f"#/messages?person={uid_a}&source=email&thread={tid}",
+            "!document.querySelector('#msg-list-pane .loading, #msg-reader-pane .loading')"
+            " && document.querySelector('#msg-scope-note #msg-show-all')"
+            " && document.querySelectorAll('#msg-stream .msg-email').length === 3",
+        )
+        # List item shows only person A (never person B or +1)
+        list_row_text = browser.run(
+            f"document.querySelector('[data-open-thread={json.dumps(tid)}] .msg-thr-name').textContent"
+        )
+        assert name_a in list_row_text and name_b not in list_row_text and "+1" not in list_row_text
+
+        # Reader shows 3 messages, hides person B's text and header name, and displays the discreet Portuguese notice
+        head_pt = browser.run("document.querySelector('.msg-reader-head').textContent")
+        assert "3 mensagens" in head_pt and name_b not in head_pt
+        note_pt = browser.run("document.querySelector('#msg-scope-note').textContent.trim()")
+        assert note_pt == "2 mensagens desta conversa são com outras pessoas: mostrar"
+        assert "Texto separado trocado so com B" not in browser.run("document.querySelector('#msg-stream').textContent")
+
+        # Click "mostrar" -> reloads with all=1 (all 5 messages visible) and offers way back
+        click(browser, "#msg-show-all")
+        browser.wait(
+            "!document.querySelector('#msg-reader-pane .loading')"
+            " && document.querySelectorAll('#msg-stream .msg-email').length === 5"
+            " && document.querySelector('#msg-scope-note #msg-show-person')"
+        )
+        head_all_pt = browser.run("document.querySelector('.msg-reader-head').textContent")
+        assert "5 mensagens" in head_all_pt and name_b in head_all_pt
+        assert "Texto separado trocado so com B 1" in browser.run("document.querySelector('#msg-stream').textContent")
+        back_pt = browser.run("document.querySelector('#msg-scope-note').textContent.trim()")
+        assert back_pt == f"Mostrando toda a conversa: mostrar só as mensagens com {name_a}"
+
+        # Click way back -> returns to 3 messages of person A
+        click(browser, "#msg-show-person")
+        browser.wait(
+            "!document.querySelector('#msg-reader-pane .loading')"
+            " && document.querySelectorAll('#msg-stream .msg-email').length === 3"
+            " && document.querySelector('#msg-scope-note #msg-show-all')"
+        )
+        assert "3 mensagens" in browser.run("document.querySelector('.msg-reader-head').textContent")
+
+        # English UI catalog check + 390 px overflow check
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait(
+            "document.documentElement.lang === 'en'"
+            " && !document.querySelector('#msg-reader-pane .loading')"
+            " && document.querySelector('#msg-scope-note #msg-show-all')"
+        )
+        note_en = browser.run("document.querySelector('#msg-scope-note').textContent.trim()")
+        assert note_en == "2 messages in this conversation are with other people: show"
+        click(browser, "#msg-show-all")
+        browser.wait(
+            "!document.querySelector('#msg-reader-pane .loading')"
+            " && document.querySelector('#msg-scope-note #msg-show-person')"
+        )
+        back_en = browser.run("document.querySelector('#msg-scope-note').textContent.trim()")
+        assert back_en == f"Showing the whole conversation: show only messages with {name_a}"
+
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+    finally:
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+            browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+        marks = ",".join("?" * len(inserted_mids))
+        con.execute(f"DELETE FROM message_addresses WHERE message_id IN ({marks})", inserted_mids)
+        con.execute(f"DELETE FROM message_flags WHERE message_id IN ({marks})", inserted_mids)
+        con.execute(f"DELETE FROM messages WHERE id IN ({marks})", inserted_mids)
+        con.commit()
+        text_index.sync(con)
+        con.commit()
+        con.close()
 
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
 

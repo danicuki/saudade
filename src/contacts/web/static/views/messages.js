@@ -5,7 +5,7 @@
 import { personAvatar } from "../context.js";
 import {
   $, $$, api, bindPager, CHANNEL_LABEL, currentTag, date, debounce, empty, hashQuery, html,
-  icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tn, toast, vocab,
+  icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast, vocab,
 } from "../lib.js";
 
 const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq"];
@@ -369,7 +369,7 @@ function addrPersonHtml(addr) {
   return labelText;
 }
 
-function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expandedEmails }) {
+function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expandedEmails, personUid, personName, showAllPeople, hadOtherPeople }) {
   const backBtn = html`<button type="button" class="btn sm msg-back-btn" id="msg-back">
     ${icon("arrowLeft")}${t("Voltar para a lista")}
   </button>`;
@@ -467,6 +467,29 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
     }
   });
 
+  const hiddenOther = Number(thread.hidden_other_people || 0);
+  let scopeNote = "";
+  if (personUid && hiddenOther > 0) {
+    const showBtn = html`<button type="button" class="link-btn" id="msg-show-all">${t("mostrar")}</button>`;
+    scopeNote = html`<p class="msg-scope-note" id="msg-scope-note">${tn(
+      hiddenOther,
+      "{n} mensagem desta conversa é com outras pessoas: {action}",
+      "{n} mensagens desta conversa são com outras pessoas: {action}",
+      { action: showBtn },
+    )}</p>`;
+  } else if (personUid && showAllPeople && hadOtherPeople) {
+    const matchedParticipant = thread.participants?.find((p) => p.uid === personUid);
+    const filteredName = personName
+      || (thread.person?.uid === personUid ? thread.person.name : "")
+      || matchedParticipant?.name
+      || t("(sem nome)");
+    const onlyBtn = html`<button type="button" class="link-btn" id="msg-show-person">${t(
+      "mostrar só as mensagens com {name}",
+      { name: filteredName },
+    )}</button>`;
+    scopeNote = html`<p class="msg-scope-note" id="msg-scope-note">${tHtml("Mostrando toda a conversa: {action}", { action: onlyBtn })}</p>`;
+  }
+
   return html`<header class="msg-reader-head">
     <div class="msg-reader-top">
       ${backBtn}
@@ -494,6 +517,7 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
       </div>` : ""}
     </div>` : ""}
   </header>
+  ${scopeNote}
 
   <div class="msg-stream" id="msg-stream">
     ${thread.has_before && thread.prev_cursor ? html`<div class="msg-cursor-row">
@@ -539,6 +563,9 @@ export async function render(el) {
   let lastListKey = "";
   let threadsData = null;
   let openThreadId = "";
+  let openPersonUid = "";
+  let showAllPeople = false;
+  let hadOtherPeople = false;
   let currentThread = null;
   let loadingThread = false;
   let errThread = "";
@@ -635,6 +662,10 @@ export async function render(el) {
       q: state.q,
       hitIndex,
       expandedEmails,
+      personUid: state.pessoa,
+      personName: threadsData?.person?.name || "",
+      showAllPeople,
+      hadOtherPeople,
     }));
     hydrateReaderText(pane, currentThread, state.q, expandedEmails);
 
@@ -670,6 +701,9 @@ export async function render(el) {
     if (!tid) {
       threadAc?.abort();
       openThreadId = "";
+      openPersonUid = "";
+      showAllPeople = false;
+      hadOtherPeople = false;
       currentThread = null;
       loadingThread = false;
       errThread = "";
@@ -680,11 +714,17 @@ export async function render(el) {
     threadAc?.abort();
     const ac = new AbortController();
     threadAc = ac;
-    const switchingThread = tid !== openThreadId;
+    const activePersonUid = state.pessoa || "";
+    const switchingThread = tid !== openThreadId || activePersonUid !== openPersonUid;
     openThreadId = tid;
+    openPersonUid = activePersonUid;
     if (switchingThread) {
       expandedEmails.clear();
       hitIndex = 0;
+      showAllPeople = false;
+      hadOtherPeople = false;
+    } else if (opts.showAll !== undefined) {
+      showAllPeople = Boolean(opts.showAll);
     }
     shownAt = opts.scrollTs ? String(opts.scrollTs) : "";
     loadingThread = true;
@@ -696,6 +736,8 @@ export async function render(el) {
       const params = {
         id: tid,
         limit: THREAD_WINDOW,
+        person: activePersonUid,
+        all: activePersonUid && showAllPeople ? "1" : "",
         q: state.q || "",
         before: opts.before || "",
         after: opts.after || "",
@@ -705,6 +747,9 @@ export async function render(el) {
       const res = await api.get("/api/messages/thread", params, { signal: ac.signal });
       if (!alive || ac.signal.aborted) return;
       currentThread = res;
+      if (Number(res.hidden_other_people || 0) > 0) {
+        hadOtherPeople = true;
+      }
       loadingThread = false;
       if (opts.hitIndex != null) {
         hitIndex = opts.hitIndex;
@@ -955,6 +1000,14 @@ export async function render(el) {
     }
     if (e.target.closest("#msg-back")) {
       navigate({ ...state, conversa: "" }, false);
+      return;
+    }
+    if (e.target.closest("#msg-show-all") && openThreadId) {
+      loadThread(openThreadId, { showAll: true });
+      return;
+    }
+    if (e.target.closest("#msg-show-person") && openThreadId) {
+      loadThread(openThreadId, { showAll: false });
       return;
     }
     if (e.target.closest("#msg-load-before") && currentThread?.prev_cursor) {
