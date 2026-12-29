@@ -219,6 +219,9 @@ def test_the_home_layers_add_up(con):
 
     n = kinds.layers(con)
     assert sum(n[key] for key, *_ in kinds.LAYERS) == n["pessoas"] > 0
+    assert all(n[key] > 0 for key, *_ in kinds.LAYERS)
+    assert n["conhecidas"] > sum(n[key] for key in kinds.KNOWN_LAYERS)
+    assert n["guardadas"] > 0 and n["conhecidas"] + n["guardadas"] == n["pessoas"]
     assert n["conversou"] > 0 and n["empresas"] > 0
     home = data.home(con)
     assert sum(layer["n"] for layer in home["layers"]) == home["people"]["total"] == n["pessoas"]

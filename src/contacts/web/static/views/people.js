@@ -561,6 +561,7 @@ export async function render(el, _params, ctx) {
 
   function drawTable() {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
+    $("#table", el).dataset.scope = state.scope === "all" ? "all" : "known";
     drawScopeNote();
     const head = COLUMNS.map(([key, label]) => {
       const on = state.sort === key;
