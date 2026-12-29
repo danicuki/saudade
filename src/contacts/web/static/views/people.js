@@ -303,6 +303,7 @@ function row(p, isSelected) {
 function listParams(state) {
   return {
     q: state.q,
+    scope: state.scope === "all" ? "all" : "",
     view: state.view,
     circle: state.circle,
     gender: state.gender,
@@ -334,10 +335,10 @@ function stripDrawerParam(hash) {
   return `#/people${qs ? "?" + qs : ""}`;
 }
 
-export async function render(el, _params, ctx) {
-  const q = hashQuery();
-  const state = {
+function readState(q) {
+  return {
     q: q.get("q") || "",
+    scope: q.get("scope") === "all" ? "all" : "",
     view: q.get("view") || "",
     circle: q.get("circle") || "",
     gender: q.get("gender") || "",
@@ -353,6 +354,10 @@ export async function render(el, _params, ctx) {
     dir: q.get("dir") || "",
     page: Number(q.get("page") || 1),
   };
+}
+
+export async function render(el, _params, ctx) {
+  const state = readState(hashQuery());
   const layers = (ctx.meta?.layers || []).map((l) => [l.key, t(l.label)]);
   const channels = (ctx.meta?.channels || []).map((c) => [c, CHANNEL_LABEL[c] || c]);
   const roles = [...ROLES.filter((r) => r !== "nao_pessoa").map((r) => [r, ROLE_LABEL[r]]), ["sem_papel", t("sem papel definido")]];
@@ -368,9 +373,18 @@ export async function render(el, _params, ctx) {
   };
   let moreOpen = false;
   let listModeOut = Boolean(state.list_out);
+  let everyonePref = Boolean(ctx.meta?.people_list_everyone);
+  let storedOut = 0;
+  let storedIn = 0;
+
+  const defaultLayerLabel = () => (
+    everyonePref || state.scope === "all" || state.q.trim()
+      ? t("Todas as camadas")
+      : t("Com mensagem direta (padrão)")
+  );
 
   mount(el, html`<div class="page">
-    <div class="page-head"><div><h1>${t("Pessoas")}</h1><p class="sub" id="count">&nbsp;</p></div>
+    <div class="page-head"><div><h1>${t("Pessoas")}</h1><p class="sub" id="count">&nbsp;</p><p class="tag-note people-scope" id="scope-note" hidden></p></div>
       <div class="actions"><a class="btn ghost sm" href="#/companies" title="${t("empresas, lojas e serviços ficam fora desta lista")}">${icon("orgs")}${t("Empresas")}</a></div></div>
     <div class="saved-views" id="saved-views" role="group" aria-label="${t("Visões prontas")}"></div>
     <div class="people-controls">
@@ -384,7 +398,7 @@ export async function render(el, _params, ctx) {
         <label class="field">${t("Papel")}<select id="role" aria-label="${t("Papel")}">${options([["", t("Qualquer papel")], ...roles], state.role)}</select></label>
         <label class="field">${t("Canal")}<select id="channel" aria-label="${t("Canal")}">${options([["", t("Qualquer canal")], ...channels], state.channel)}</select></label>
         <label class="field">${t("E-mail")}<select id="email" aria-label="${t("E-mail")}">${options([["", t("Qualquer e-mail")], ...statuses], state.email)}</select></label>
-        ${layers.length ? html`<label class="field">${t("Conversa")}<select id="layer" aria-label="${t("Conversa")}">${options([["", t("Qualquer conversa")], ...layers], state.layer)}</select></label>` : ""}
+        ${layers.length ? html`<label class="field">${t("Conversa")}<select id="layer" aria-label="${t("Conversa")}">${options([["", defaultLayerLabel()], ...layers], state.layer)}</select></label>` : ""}
         ${langs.length ? html`<label class="field">${t("Língua")}<select id="lang" aria-label="${t("Língua em que vocês conversam")}">${options([["", t("Qualquer língua")], ...langs], state.lang)}</select></label>` : ""}
         <div class="field list-filter-field" id="list-field" hidden>
           <label for="list">${t("Lista")}</label>
@@ -467,6 +481,8 @@ export async function render(el, _params, ctx) {
     }
     const panel = $("#more-filters-panel", el);
     if (panel) panel.hidden = !moreOpen;
+    const layerFirstOpt = $("#layer option[value='']", el);
+    if (layerFirstOpt) layerFirstOpt.textContent = defaultLayerLabel();
 
     const anyActive = Boolean(state.q || state.view || state.circle || state.gender || secondary.length);
     mount($("#active-chips", el), secondary.length || anyActive ? html`
@@ -496,8 +512,57 @@ export async function render(el, _params, ctx) {
     drawBatchBar();
   }
 
+  function drawScopeNote() {
+    const note = $("#scope-note", el);
+    if (!note) return;
+    if (everyonePref || state.layer) {
+      note.hidden = true;
+      mount(note, "");
+      return;
+    }
+    if (state.q.trim()) {
+      if (storedIn > 0) {
+        note.hidden = false;
+        mount(note, html`${tn(
+          storedIn,
+          "Inclui {n} pessoa guardada sem conversa direta.",
+          "Inclui {n} pessoas guardadas sem conversa direta.",
+        )}`);
+      } else {
+        note.hidden = true;
+        mount(note, "");
+      }
+      return;
+    }
+    if (state.scope === "all") {
+      note.hidden = false;
+      const lead = storedIn > 0
+        ? tn(
+          storedIn,
+          "Incluindo {n} pessoa guardada sem conversa:",
+          "Incluindo {n} pessoas guardadas sem conversa:",
+        )
+        : t("Mostrando todas as pessoas da base:");
+      mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
+      return;
+    }
+    if (storedOut > 0) {
+      note.hidden = false;
+      mount(note, html`${tn(
+        storedOut,
+        "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
+        "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
+      )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
+      return;
+    }
+    note.hidden = true;
+    mount(note, "");
+  }
+
   function drawTable() {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
+    $("#table", el).dataset.loadedScope = state.scope === "all" ? "all" : "known";
+    drawScopeNote();
     const head = COLUMNS.map(([key, label]) => {
       const on = state.sort === key;
       const arrow = on ? ((state.dir || (key === "name" ? "asc" : "desc")) === "asc" ? "▲" : "▼") : "";
@@ -519,12 +584,24 @@ export async function render(el, _params, ctx) {
     const p = activeDrawerUid() || hashQuery().get("p") || "";
     setHashQuery("/people", { ...listParams(state), p });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const data = await api.get("/api/people", { ...state, list_out: state.list && state.list_out ? "1" : "", dir, size: SIZE });
+    const data = await api.get("/api/people", {
+      ...state,
+      scope: state.scope === "all" ? "all" : "",
+      list_out: state.list && state.list_out ? "1" : "",
+      dir,
+      size: SIZE,
+    });
     if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
     rows = data.rows;
     total = data.total;
+    storedOut = Number(data.stored_out || 0);
+    storedIn = Number(data.stored_in || 0);
+    everyonePref = Boolean(data.everyone_pref);
     genderCounts = data.genders ?? null;
-    if (ctx.meta) ctx.meta.gender_enabled = genderCounts !== null;
+    if (ctx.meta) {
+      ctx.meta.gender_enabled = genderCounts !== null;
+      ctx.meta.people_list_everyone = everyonePref;
+    }
     selected.clear();
     lastCheckedIdx = null;
     drawFilterControls();
@@ -686,8 +763,14 @@ export async function render(el, _params, ctx) {
       reload();
       return;
     }
+    const scopeBtn = e.target.closest("[data-set-scope]");
+    if (scopeBtn) {
+      state.scope = scopeBtn.dataset.setScope === "all" ? "all" : "";
+      reload();
+      return;
+    }
     if (e.target.closest("#clear")) {
-      Object.assign(state, { q: "", view: "", circle: "", gender: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
+      Object.assign(state, { q: "", scope: "", view: "", circle: "", gender: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
       listModeOut = false;
       for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) { const f = $(`#${id}`, el); if (f) f.value = ""; }
       reload();
@@ -874,6 +957,20 @@ export async function render(el, _params, ctx) {
     if (det.email_changed || det.gender !== undefined) { load(); return; }
     drawTable();
   };
+  const onHashChange = () => {
+    const path = (location.hash.slice(1) || "").split("?")[0];
+    if (path !== "/people") return;
+    const next = readState(hashQuery());
+    if (listHash(next) === listHash(state)) return;
+    Object.assign(state, next);
+    listModeOut = Boolean(state.list_out);
+    for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) {
+      const f = $(`#${id}`, el);
+      if (f) f.value = state[id];
+    }
+    load();
+  };
+  window.addEventListener("hashchange", onHashChange);
   window.addEventListener("person-changed", onPersonChanged);
   return () => {
     saveScroll();
@@ -882,6 +979,7 @@ export async function render(el, _params, ctx) {
     document.removeEventListener("keydown", onKey);
     window.removeEventListener("scroll", debouncedSaveScroll);
     window.removeEventListener("pagehide", saveScroll);
+    window.removeEventListener("hashchange", onHashChange);
     window.removeEventListener("person-changed", onPersonChanged);
   };
 }

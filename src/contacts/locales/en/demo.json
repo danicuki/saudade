@@ -1,8 +1,8 @@
 {
   "  person_story não preenchida ({error})": "  person_story not filled ({error})",
   "nenhuma": "none",
-  "esta versão ainda não disfarça os seus dados": "this version does not disguise your data yet",
   "Base de demonstração em {out}: {people} pessoas ({ranked} no ranking), {emails} e-mails, {chat} mensagens de chat; tabelas opcionais: {optional}; {seconds} s.": "Demo database at {out}: {people} people ({ranked} ranked), {emails} emails, {chat} chat messages; optional tables: {optional}; {seconds} s.",
+  "Formato extraído e conferido em {seconds} s: {people} pessoas ({detailed} detalhadas, {with_contact} com conversa), {orgs} empresas, {lists} listas, {groups} grupos, {circles} círculos, {messages} mensagens ({years}), {kb} KB.": "Shape extracted and verified in {seconds} s: {people} people ({detailed} detailed, {with_contact} with conversations), {orgs} companies, {lists} lists, {groups} groups, {circles} circles, {messages} messages ({years}), {kb} KB.",
   "Montando dados de exemplo em {path}…": "Building sample data in {path}…",
 
   "Gerando pessoas e círculos inventados…": "Generating invented people and circles…",
@@ -28,6 +28,7 @@
   "Abrir": "Open",
   "Montar e abrir": "Build and open",
   "Meus dados disfarçados: o mesmo formato dos seus dados (quantas pessoas, quanto contato por ano, os círculos), com todos os nomes, endereços e textos trocados por inventados.": "My data disguised: the same shape as your data (how many people, contact per year, your circles), with every name, address and text replaced by invented ones.",
+  "Quem assistir vê quantas pessoas existem, em que anos houve mais contato, que papéis e que círculos existem; só não vê quem é quem nem o que foi dito.": "Anyone watching sees how many people exist, which years had the most contact, and which roles and circles exist; they just do not see who is who or what was said.",
   "Ver o que foi lido dos meus dados": "See what was read from my data",
   "Arquivo do formato salvo em {file}": "Shape file saved at {file}",
   "montada: dados de exemplo": "built: sample data",
@@ -45,6 +46,11 @@
   "volte aos seus dados antes de montar outra base de demonstração": "return to your own data before building another demonstration database",
   "tipo de demonstração inválido": "invalid demonstration kind",
   "ainda não há dados seus para disfarçar: use os dados de exemplo": "there is no data of your own to disguise yet: use the sample data",
+  "sua base tem poucas pessoas com conversa ({count}; o mínimo para disfarçar o formato é {minimum}): use os dados de exemplo": "your database has too few people with conversations ({count}; the minimum to disguise its shape is {minimum}): use the sample data",
+  "a verificação final encontrou {n} ocorrência da base de origem; a pasta gerada foi apagada|a verificação final encontrou {n} ocorrências da base de origem; a pasta gerada foi apagada": {
+    "one": "the final privacy check found {n} occurrence from your source database; the generated folder was deleted",
+    "other": "the final privacy check found {n} occurrences from your source database; the generated folder was deleted"
+  },
   "Há um trabalho rodando ({label}). Espere terminar antes de trocar de base.": "A job is running ({label}). Wait for it to finish before switching databases.",
   "No Windows, a troca automática entre bases é feita pelo aplicativo Saudade.": "On Windows, automatic switching between databases runs inside the Saudade app.",
   "a base de demonstração ainda não foi montada": "the demonstration database has not been built yet",
@@ -57,5 +63,17 @@
   "Isto são dados de exemplo: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.": "This is sample data: importing files is turned off in demonstration mode. Return to your own data to bring in files.",
   "Estes são seus dados disfarçados: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.": "This is your disguised data: importing files is turned off in demonstration mode. Return to your own data to bring in files.",
   "Isto são dados de exemplo: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is sample data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode.",
-  "Estes são seus dados disfarçados: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is your disguised data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode."
+  "Estes são seus dados disfarçados: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is your disguised data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode.",
+
+  "Não foi possível sortear um nome de pessoa inventado sem colisão.": "Could not draw a collision-free invented person name.",
+  "Não foi possível sortear uma organização inventada sem colisão.": "Could not draw a collision-free invented organization.",
+  "Não foi possível sortear um endereço de e-mail inventado sem colisão.": "Could not draw a collision-free invented email address.",
+  "Não foi possível sortear um telefone inventado sem colisão.": "Could not draw a collision-free invented phone number.",
+  "Não foi possível sortear um identificador inventado sem colisão.": "Could not draw a collision-free invented handle.",
+  "Não foi possível sortear um grupo inventado sem colisão.": "Could not draw a collision-free invented group.",
+  "Não foi possível sortear uma lista inventada sem colisão.": "Could not draw a collision-free invented list.",
+  "Não foi possível sortear uma mensagem inventada sem colisão.": "Could not draw a collision-free invented message.",
+  "Não foi possível sortear uma história inventada sem colisão.": "Could not draw a collision-free invented story.",
+  "Não foi possível sortear uma campanha inventada sem colisão.": "Could not draw a collision-free invented campaign.",
+  "Não foi possível sortear um tema inventado sem colisão.": "Could not draw a collision-free invented topic."
 }

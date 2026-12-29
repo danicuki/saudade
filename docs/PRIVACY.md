@@ -38,6 +38,64 @@ When you connect Gmail with your own Google OAuth client:
   access at <https://myaccount.google.com/permissions>. Deleting the `data/` folder removes
   everything Saudade stored.
 
+## Demonstration mode
+
+To show Saudade to other people without opening your real database, **Preferences ›
+Demonstration** offers two separate demonstration databases, stored in a folder of their own
+(`<home>/demo/`) with their own preferences, keyword search index, access key, and cookie:
+
+1. **Sample data**: an invented archive built from fixed lists (`demo.py`, `demo_showcase.py`).
+   Nothing from your own database or preferences is read.
+2. **My data disguised**: an invented archive generated from the numerical and categorical
+   shape of your database (`demo/shape.json`), which you can open and inspect at any time from
+   the **See what was read from my data** button.
+
+What **My data disguised** reads and what crosses into `demo/shape.json`:
+
+- The builder opens your database **read-only** (`mode=ro`) in a separate child process, runs
+  aggregate queries (`contacts.shape.extract`), writes `demo/shape.json`, and closes your
+  database before generating the demonstration files. Your real database and preferences stay
+  byte-for-byte unchanged.
+- `shape.json` carries **only** bounded non-negative integers, booleans, dates coarsened to a
+  year (`YYYY`) or to the first of a month (`YYYY-MM-01`), and words from small closed sets
+  declared in code (language, region, channel, source, role, layer, and entity kind codes).
+  People, companies, groups, and circles become positional indices (`0..N-1`), never database
+  IDs or `uid`s. `contacts.shape.check` rejects free text, unknown keys, or out-of-range
+  values at any depth before anything is generated.
+- Personal rules and secrets never cross, even as numbers or codes: excluded contacts,
+  blocked or "do not contact" lists, bot rules, review answers, comments, API keys,
+  `ollama_host`, `web_hosts`, your interface language choice, and your own addresses are left
+  behind; the demonstration folder starts with brand-new default preferences.
+- To prevent an invented name, handle, phone, company, or title from matching someone in your
+  real database by chance, the child process builds an in-memory set of salted cryptographic
+  hashes (`HMAC-SHA256` with a fresh random 32-byte salt per run, never storing plaintext on
+  disk or in logs) and draws another invented value whenever a candidate collides.
+- Before the new demonstration folder replaces `<home>/demo/`, `contacts.shape.leaks` scans
+  the raw bytes of **every** generated file (SQLite databases, `-wal`/`-shm`, search index,
+  preferences, `shape.json`, photos, keys, logs) and, for the databases, every value stored in
+  their tables, for full names, emails, phones, handles (`@`), companies,
+  group/circle/list/campaign titles, preference secrets, and subjects or sentences of 25
+  characters or more from your source database. If even one occurrence is found, or a file
+  cannot be read, the staging folder is deleted immediately and the previous demonstration
+  folder is kept intact. The job then draws a whole new invented base and checks it again, up
+  to three times; a draw that fails the check is never kept. A single everyday word does not
+  count (a group called "Family" does not make the word "family" a leak, with or without a
+  sign after it): only words written in the program's own code are let through, so an unusual
+  one-word name, nickname or company is still checked. A phone number counts where it stands
+  as a number, not as a row of digits inside a longer code of letters and digits. Inside data that
+  is not text (pictures, search indexes, packed numbers), where a few bytes can spell a short
+  word by chance, the check looks for what cannot appear by chance: addresses, links, names of
+  two words or more and long sentences.
+- The invented people and texts are written in the language most of your conversations are
+  in; that language crosses as a two-letter code.
+- **What viewers can still see:** the overall shape is yours — anyone watching sees how many
+  people exist, which years had the most contact, and which roles and circles exist; they just
+  do not see who is who or what was said.
+- **Isolation while running:** a server in demonstration mode never opens your real database
+  or reads your real access key, uses a separate cookie name so switching back never leaks or
+  overwrites keys, and turns off file imports, campaign sends/exports, external lookups, and
+  remote network/model settings.
+
 ## Contact
 
 Questions about this policy: open an issue in the project's GitHub repository.

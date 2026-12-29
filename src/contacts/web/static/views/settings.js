@@ -250,9 +250,9 @@ export async function render(el) {
     void groupsBy;
   }
 
-  // Demonstration mode (sample archive) and, inside the desktop app, where the data is kept.
+  // Demonstration mode (sample or disguised archive) and, inside the desktop app, where the data is kept.
   const demoCard = document.createElement("div");
-  mountDemoCard(demoCard, ac.signal, { allowDisguised: false });
+  mountDemoCard(demoCard, ac.signal, { allowDisguised: true });
   const ownData = document.createElement("div");
   mountOwnData(ownData, ac.signal);
   // The owner's own addresses: written at once, outside the "Salvar" of the other preferences.

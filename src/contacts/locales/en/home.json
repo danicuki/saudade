@@ -2,6 +2,12 @@
   "Agenda": "Address book",
   "Nenhuma fonte com datas.": "No sources with dates.",
   "Quem é esta pessoa|Quem são as {n} pessoas": {"one": "Who this person is", "other": "Who these {n} people are"},
+  "{known} · {stored}": "{known} · {stored}",
+  "{n} na lista de pessoas|{n} na lista de pessoas": {"one": "{n} in the people list", "other": "{n} in the people list"},
+  "{n} guardada sem conversa direta|{n} guardadas sem conversa direta": {
+    "one": "{n} stored without direct conversation",
+    "other": "{n} stored without direct conversation"
+  },
   "as camadas somam o total; cada pessoa está em uma só": "the layers add up to the total; each person is in only one",
   "empresas e serviços": "companies and services",
   "bancos, lojas, instituições, atendimento, robôs: não contam como pessoas": "banks, shops, institutions, support desks, bots: not counted as people",

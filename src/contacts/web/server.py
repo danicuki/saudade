@@ -244,6 +244,7 @@ def get_meta(con, query, body):
             "lang": i18n.current(), "langs": _langs(),
             "desktop": desktop_api.state(),
             "gender_enabled": bool(settings.get("estimate_gender")),
+            "people_list_everyone": bool(settings.get("people_list_everyone")),
             "person_langs": data.person_langs(con), "setup": {"first_run": intake.first_run(con)}}
 
 
@@ -257,13 +258,16 @@ def get_people(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
     list_out = query.get("list_out", "") in ("1", "true")
-    total, rows, genders = data.people_list_page(
+    total, rows, genders, scope_info = data.people_list_page(
         con, q=query.get("q", ""), role=query.get("role", ""), channel=query.get("channel", ""),
         circle_key=query.get("circle", ""), email=query.get("email", ""), sort=query.get("sort", "rank"),
         desc=query.get("dir", "desc") != "asc", limit=size, offset=(page - 1) * size, layer=query.get("layer", ""),
         view=query.get("view", ""), lang=query.get("lang", ""), word=query.get("word", "")[:80],
-        lst=query.get("list", ""), list_out=list_out, gender=query.get("gender", ""))
+        lst=query.get("list", ""), list_out=list_out, gender=query.get("gender", ""),
+        scope=query.get("scope", "known"))
     out = {"total": total, "page": page, "size": size, "rows": rows}
+    if scope_info is not None:
+        out.update(scope_info)
     if genders is not None:
         out["genders"] = genders
     return out

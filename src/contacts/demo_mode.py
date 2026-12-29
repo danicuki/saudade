@@ -18,8 +18,10 @@ import contextlib
 import json
 import multiprocessing
 import os
+import secrets
 import shutil
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -48,6 +50,8 @@ def active() -> bool:
 
 
 def demo_folder(real_root: Path | None = None) -> Path:
+    if real_root is None and active():
+        return Path(paths.ROOT).resolve()
     base = Path(real_root).resolve() if real_root is not None else Path(paths.REAL_ROOT).resolve()
     return base / "demo"
 
@@ -249,11 +253,324 @@ def build_sample(real_root: Path | None = None, *, lang: str | None = None,
                 raise RuntimeError(err_msg or f"demo build failed (exit {proc.exitcode})")
         else:
             # In-process fallback (only for isolated tests that restore `paths` themselves).
+            from . import db, settings
+
             prev_root, prev_real, prev_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+            prev_db, prev_cfg = Path(paths.DB), Path(paths.CONFIG)
+            prev_own_env = {f"CONTACTS_{n}": os.environ.get(f"CONTACTS_{n}") for n in paths.OWN_BASE_NAMES}
             try:
                 _sample_worker(str(staging), chosen_lang, n_people, None)
             finally:
                 paths.activate_root(prev_root, demo=prev_demo, real_root=prev_real)
+                for env_k, env_v in prev_own_env.items():
+                    if env_v is not None:
+                        os.environ[env_k] = env_v
+                    else:
+                        os.environ.pop(env_k, None)
+                paths.DB = db.DB = prev_db
+                paths.CONFIG = prev_cfg
+                settings._PATH_CACHE.clear()
+            result_meta = json.loads((staging / META_FILE).read_text(encoding="utf-8"))
+
+        _swap_staging_into_demo(staging, target)
+        return result_meta
+    except BaseException:
+        remove_tree(staging)
+        raise
+
+
+# How many times a disguised base is drawn before giving up. Every draw is checked in full; a
+# draw that fails the check is deleted, never kept, and the next one starts from nothing.
+DRAWS = 3
+
+
+def _compact_generated(staging: Path) -> None:
+    """Rewrite every generated database without the pages freed along the way and without a
+    pending journal, so that what the final check reads value by value is all the file holds."""
+    import sqlite3
+
+    for path in sorted(staging.rglob("*.db")):
+        con = sqlite3.connect(path, isolation_level=None)
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            con.execute("VACUUM")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            con.close()
+
+
+def _verify_zero_leaks(real_db: Path, real_cfg: Path | None, staging: Path) -> None:
+    """Re-open `real_db` read-only and verify zero byte-level leaks across `staging`."""
+    from . import db, shape as shape_mod
+
+    ro_check = db.read_only(real_db)
+    try:
+        n_leaks = shape_mod.leaks(ro_check, staging, config_path=real_cfg)
+    finally:
+        ro_check.close()
+    if n_leaks > 0:
+        remove_tree(staging)
+        raise shape_mod.ShapeLeakError(n_leaks)
+
+
+def _disguised_worker(
+    real_db_str: str,
+    real_cfg_str: str,
+    staging_str: str,
+    seed: int,
+    max_people: int,
+    max_messages: int,
+    queue,
+    local_progress=None,
+) -> None:
+    """Child process entry point: extracts `shape.json` + salted `avoid` read-only, closes the
+    real database, generates the invented base inside `staging_str`, and scans every file byte
+    for leaks before succeeding."""
+    from . import db, demo, relations, shape as shape_mod
+
+    def _emit_prog(done: int, total: int, code: str) -> None:
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                queue.put(("progress", done, total, code))
+        elif local_progress is not None:
+            label_key = STEP_LABELS.get(code, STEP_LABELS["people"])
+            local_progress(done, total, t(label_key))
+
+    staging = Path(staging_str).resolve()
+    real_db = Path(real_db_str).resolve()
+    real_cfg = Path(real_cfg_str).resolve() if real_cfg_str else None
+    try:
+        _emit_prog(0, 8, "extract_shape")
+        if not real_db.is_file():
+            raise shape_mod.ShapeTooSmallError(0, shape_mod.MIN_PEOPLE)
+
+        (staging / "data").mkdir(parents=True, exist_ok=True)
+        (staging / "sources").mkdir(parents=True, exist_ok=True)
+        shape_path = staging / SHAPE_FILE
+
+        # 1. Open real DB strictly read-only, extract shape, write & re-read shape.json, build salted `avoid`, then CLOSE!
+        ro_con = db.read_only(real_db)
+        try:
+            if not shape_mod.has_real_data(ro_con):
+                raise shape_mod.ShapeTooSmallError(0, shape_mod.MIN_PEOPLE)
+            extracted = shape_mod.extract(ro_con, max_people=max_people, config_path=real_cfg)
+            shape_path.write_text(json.dumps(extracted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            checked = shape_mod.check(json.loads(shape_path.read_text(encoding="utf-8")))
+            avoid = shape_mod.build_avoid(ro_con, config_path=real_cfg)
+        finally:
+            ro_con.close()
+
+        # 2. Switch process paths strictly into `staging` before generating anything.
+        paths.activate_root(staging, demo=True, real_root=staging.parent)
+        shape_text = shape_path.read_text(encoding="utf-8")
+
+        def _gen_prog(step_idx: int, _step_tot: int, code: str) -> None:
+            if code != "done":
+                _emit_prog(min(6, 1 + int(step_idx)), 8, code)
+
+        meta: dict = {}
+        for draw in range(DRAWS):
+            if draw:
+                # The base just drawn was thrown away (something in it looked like something
+                # real, or no free name was left): start from an empty folder and draw again.
+                remove_tree(staging)
+                (staging / "data").mkdir(parents=True, exist_ok=True)
+                (staging / "sources").mkdir(parents=True, exist_ok=True)
+                shape_path.write_text(shape_text, encoding="utf-8")
+            relations._READY.clear()
+            try:
+                stats = demo.generate_from_shape(
+                    staging / "data" / "contacts.db",
+                    checked,
+                    seed=seed + draw * 7919,
+                    avoid=avoid,
+                    max_people=max_people,
+                    max_messages=max_messages,
+                    quiet=True,
+                    on_progress=None if draw else _gen_prog,
+                )
+                _write_fresh_demo_config(staging, stats["lang"], stats["region"])
+                meta = {
+                    "kind": "disguised",
+                    "lang": stats["lang"],
+                    "built_at": int(time.time()),
+                    "people": stats["people"],
+                    "messages": stats["messages"],
+                    "scaled": stats["scaled"],
+                }
+                (staging / META_FILE).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+                # 3. Re-open real DB read-only ONLY for the final leak scan over `staging`.
+                _emit_prog(7, 8, "check_leaks")
+                _compact_generated(staging)
+                _verify_zero_leaks(real_db, real_cfg, staging)
+                break
+            except (shape_mod.ShapeLeakError, shape_mod.ShapeExhaustedError):
+                if draw == DRAWS - 1:
+                    raise
+
+        _emit_prog(8, 8, "done")
+        if queue is not None:
+            queue.put(("done", meta))
+    except shape_mod.ShapeTooSmallError as exc:
+        remove_tree(staging)
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                queue.put(("too_small", exc.n_people, exc.minimum))
+            sys.exit(2)
+        raise
+    except shape_mod.ShapeLeakError as exc:
+        remove_tree(staging)
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                queue.put(("leak", exc.count))
+            sys.exit(2)
+        raise
+    except shape_mod.ShapeExhaustedError as exc:
+        remove_tree(staging)
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                queue.put(("exhausted", exc.kind))
+            sys.exit(2)
+        raise
+    except BaseException as exc:
+        remove_tree(staging)
+        if queue is not None:
+            with contextlib.suppress(Exception):
+                queue.put(("error", type(exc).__name__))
+        raise
+
+
+def resolve_real_base(
+    real_root: Path | None = None,
+    *,
+    real_db: Path | None = None,
+    real_config: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Return `(real_root, real_db, real_config)` honoring custom `CONTACTS_DB` / `CONTACTS_CONFIG`."""
+    from . import db
+
+    base = Path(real_root).resolve() if real_root is not None else Path(paths.REAL_ROOT).resolve()
+    if real_db is not None:
+        src_db = Path(real_db).resolve()
+    elif not active() and (
+        os.environ.get("CONTACTS_DB")
+        or real_root is None
+        or Path(paths.REAL_ROOT).resolve() == base
+    ):
+        src_db = Path(db.DB).resolve()
+    elif active() and os.environ.get("CONTACTS_REAL_DB"):
+        src_db = Path(os.environ["CONTACTS_REAL_DB"]).resolve()
+    else:
+        src_db = (base / "data" / "contacts.db").resolve()
+
+    if real_config is not None:
+        src_cfg = Path(real_config).resolve()
+    elif not active() and os.environ.get("CONTACTS_CONFIG"):
+        src_cfg = Path(os.environ["CONTACTS_CONFIG"]).resolve()
+    elif active() and os.environ.get("CONTACTS_REAL_CONFIG"):
+        src_cfg = Path(os.environ["CONTACTS_REAL_CONFIG"]).resolve()
+    elif not active() and Path(db.DB).resolve() == src_db:
+        src_cfg = Path(paths.CONFIG).resolve()
+    else:
+        src_cfg = paths.config_for(src_db).resolve()
+
+    return base, src_db, src_cfg
+
+
+def build_disguised(
+    real_root: Path | None = None,
+    *,
+    real_db: Path | None = None,
+    real_config: Path | None = None,
+    seed: int | None = None,
+    max_people: int | None = None,
+    max_messages: int | None = None,
+    on_progress=None,
+    in_subprocess: bool = True,
+) -> dict:
+    """Build `<real_root>/demo/` from the numeric `shape.json` of the active real database."""
+    from . import db, settings, shape as shape_mod
+
+    base, src_db, src_cfg = resolve_real_base(real_root, real_db=real_db, real_config=real_config)
+    base.mkdir(parents=True, exist_ok=True)
+    chosen_seed = int(seed) if seed is not None else (secrets.randbelow(1_000_000) + 1)
+    cap_people = int(max_people) if max_people is not None else shape_mod.DEFAULT_MAX_PEOPLE
+    cap_messages = int(max_messages) if max_messages is not None else shape_mod.DEFAULT_MAX_MESSAGES
+
+    target = base / "demo"
+    staging = base / "demo.building"
+    remove_tree(staging)
+
+    try:
+        if in_subprocess:
+            ctx = multiprocessing.get_context("spawn")
+            queue = ctx.Queue()
+            proc = ctx.Process(
+                target=_disguised_worker,
+                args=(
+                    str(src_db),
+                    str(src_cfg) if src_cfg else "",
+                    str(staging),
+                    chosen_seed,
+                    cap_people,
+                    cap_messages,
+                    queue,
+                ),
+            )
+            proc.start()
+            result_meta: dict | None = None
+            err_item: tuple | None = None
+            while proc.is_alive() or not queue.empty():
+                try:
+                    item = queue.get(timeout=0.15)
+                except Exception:
+                    continue
+                if item[0] == "progress" and on_progress is not None:
+                    _, done, total, code = item
+                    label_key = STEP_LABELS.get(code, STEP_LABELS["people"])
+                    on_progress(done, total, t(label_key))
+                elif item[0] == "done":
+                    result_meta = item[1]
+                elif item[0] in ("too_small", "leak", "exhausted", "error"):
+                    err_item = item
+            proc.join()
+            queue.close()
+            if err_item is not None:
+                if err_item[0] == "too_small":
+                    raise shape_mod.ShapeTooSmallError(err_item[1], err_item[2])
+                if err_item[0] == "leak":
+                    raise shape_mod.ShapeLeakError(err_item[1])
+                if err_item[0] == "exhausted":
+                    raise shape_mod.ShapeExhaustedError(err_item[1])
+                raise RuntimeError(f"disguised demo build failed ({err_item[1]})")
+            if proc.exitcode != 0 or result_meta is None:
+                raise RuntimeError(f"disguised demo build failed (exit {proc.exitcode})")
+        else:
+            prev_root, prev_real, prev_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+            prev_db, prev_cfg = Path(paths.DB), Path(paths.CONFIG)
+            prev_own_env = {f"CONTACTS_{n}": os.environ.get(f"CONTACTS_{n}") for n in paths.OWN_BASE_NAMES}
+            try:
+                _disguised_worker(
+                    str(src_db),
+                    str(src_cfg) if src_cfg else "",
+                    str(staging),
+                    chosen_seed,
+                    cap_people,
+                    cap_messages,
+                    None,
+                    local_progress=on_progress,
+                )
+            finally:
+                paths.activate_root(prev_root, demo=prev_demo, real_root=prev_real)
+                for env_k, env_v in prev_own_env.items():
+                    if env_v is not None:
+                        os.environ[env_k] = env_v
+                    else:
+                        os.environ.pop(env_k, None)
+                paths.DB = db.DB = prev_db
+                paths.CONFIG = prev_cfg
+                settings._PATH_CACHE.clear()
             result_meta = json.loads((staging / META_FILE).read_text(encoding="utf-8"))
 
         _swap_staging_into_demo(staging, target)

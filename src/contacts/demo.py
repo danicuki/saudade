@@ -1114,6 +1114,32 @@ def write_optional(con, people: list[dict], index: dict, rnd: random.Random) -> 
                     status, rule = "unknown", "no_history"
                 rows.append((email, status, rule, m.RULES.get(rule, rule), last_in, None, None, now))
         con.executemany("INSERT OR REPLACE INTO email_status VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        # Mark one imported contact without direct messages (`so_contatos`) as kept by the owner
+        # (confirmed email + personal note, with no role or kin word so derived tables stay unchanged).
+        kept_email = (
+            "marina.vasconcelos@instituto.example"
+            if HOME == "pt"
+            else "marina.crawford@institute.example"
+        )
+        kept_note = (
+            "Conhecemos no simpósio de redes."
+            if HOME == "pt"
+            else "Met at the networks symposium."
+        )
+        kept_anchor = con.execute(
+            "SELECT MIN(pi.identity_id) FROM identities i"
+            " JOIN person_identities pi ON pi.identity_id = i.id"
+            " WHERE i.kind = 'email' AND i.value = ?",
+            (kept_email,),
+        ).fetchone()
+        if kept_anchor and kept_anchor[0] is not None:
+            m.set_owner_verdict(con, kept_email, "ok")
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'profile_overrides'").fetchone():
+                con.execute(
+                    "INSERT INTO profile_overrides(anchor, note) VALUES (?, ?)"
+                    " ON CONFLICT(anchor) DO UPDATE SET note = excluded.note",
+                    (kept_anchor[0], kept_note),
+                )
         filled.append("email_status")
     if (m := module("topics")) and hasattr(m, "ensure_schema"):
         m.ensure_schema(con)
@@ -1768,6 +1794,14 @@ def generate(out: Path, n_people: int = 600, seed: int = 7, quiet: bool = False,
         return _generate(out, n_people, seed, quiet)
     finally:
         HOME = "pt"
+
+
+def generate_from_shape(out: Path, shape: dict, seed: int = 7, avoid=None, **kwargs) -> dict:
+    """Build a synthetic archive at `out` strictly from a validated `shape.json` dict (and
+    optional salted `avoid(str) -> bool` collision filter), with zero model calls."""
+    from .demo_shape import generate_from_shape as _gen_shape
+
+    return _gen_shape(out, shape, seed=seed, avoid=avoid, **kwargs)
 
 
 def _generate(out: Path, n_people: int, seed: int, quiet: bool) -> dict:

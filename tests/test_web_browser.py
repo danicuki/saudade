@@ -6022,3 +6022,103 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
             click(browser, '.lang-switch [data-lang="pt"]')
             browser.wait("document.documentElement.lang === 'pt-BR'")
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
+
+def test_people_known_default_scope_toggle_search_home_and_preference(app):
+    """People opens on known contacts with a discreet scope note + toggle to scope=all and back,
+    search finds stored contacts and states how many, Clear filters returns to default scope,
+    Home's layer card states both counts with matching links, and Preferences toggles everyone."""
+    from contacts import db, kinds
+
+    browser, _, _ = app
+    con = db.connect()
+    try:
+        kept = kinds.owner_kept(con)
+        stored_rows = con.execute(
+            f"SELECT p.id, p.uid, p.name, i.value FROM people p"
+            f" JOIN person_identities pi ON pi.person_id = p.id"
+            f" JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+            f" WHERE p.is_me = 0 AND {kinds.PERSON_ONLY} AND NOT ({kinds.known_condition('p')})"
+            f" GROUP BY p.id ORDER BY p.id"
+        ).fetchall()
+        _, stored_uid, _, stored_email = next(r for r in stored_rows if r[0] not in kept)
+    finally:
+        con.close()
+
+    try:
+        # 1. Home layers card shows both counts with links to #/people and #/people?scope=all.
+        home_data = api(browser, "/api/home")["people"]
+        assert home_data["known"] > 0 and home_data["stored"] > 0
+        assert home_data["known"] + home_data["stored"] == home_data["total"]
+        show(browser, "#/", "document.querySelector('#home-layers .card-sub a[href=\"#/people?scope=all\"]')")
+        home_sub = browser.run("document.querySelector('#home-layers .card-sub').textContent")
+        assert "na lista de pessoas" in home_sub and "sem conversa direta" in home_sub
+
+        # 2. People opens on known scope; #scope-note offers `mostrar todas` -> #/people?scope=all.
+        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-set-scope=\"all\"]')")
+        assert browser.run("document.querySelector('#count').textContent") == f"{home_data['known']} pessoas"
+        note_pt = browser.run("document.querySelector('#scope-note').textContent")
+        assert "Mostrando quem já trocou mensagem direta com você." in note_pt
+        assert str(home_data["stored"]) in note_pt and "mostrar todas" in note_pt
+        assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "Com mensagem direta (padrão)"
+
+        click(browser, '#scope-note [data-set-scope="all"]')
+        browser.wait("location.hash === '#/people?scope=all' && document.querySelector('#scope-note [data-set-scope=\"\"]')")
+        assert browser.run("document.querySelector('#count').textContent") == f"{home_data['total']} pessoas"
+        note_all_pt = browser.run("document.querySelector('#scope-note').textContent")
+        assert "Incluindo" in note_all_pt and "mostrar só quem trocou mensagem" in note_all_pt
+        assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "Todas as camadas"
+
+        # Way back button returns to #/people (known scope).
+        click(browser, '#scope-note [data-set-scope=""]')
+        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-set-scope=\"all\"]')")
+        assert browser.run("document.querySelector('#count').textContent") == f"{home_data['known']} pessoas"
+
+        # Clear filters from scope=all + circle=fora returns to default known scope.
+        show(browser, "#/people?scope=all&circle=none", "document.querySelector('#clear')")
+        click(browser, "#clear")
+        browser.wait("location.hash === '#/people' && document.querySelector('#scope-note [data-set-scope=\"all\"]')")
+
+        # 3. Search finds a stored person even in default scope, and states how many stored people matched.
+        browser.run(f"""(() => {{
+            const q = document.querySelector('#q');
+            q.value = {json.dumps(stored_email)};
+            q.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        }})()""")
+        browser.wait(f"document.querySelector('table.data tbody tr[data-uid=\"{stored_uid}\"]')"
+                     " && document.querySelector('#scope-note:not([hidden])')?.textContent.includes('Inclui')")
+        assert "sem conversa direta" in browser.run("document.querySelector('#scope-note').textContent")
+
+        # 4. Stored person's profile still opens normally by direct link.
+        show(browser, f"#/p/{stored_uid}", "document.querySelector('.dossier-head h1')")
+        assert not browser.run("!!document.querySelector('.error-box')")
+
+        # 5. English translation and 390 px mobile fit.
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        show(browser, "#/people", "document.querySelector('#scope-note:not([hidden]) [data-set-scope=\"all\"]')")
+        note_en = browser.run("document.querySelector('#scope-note').textContent")
+        assert "Showing people who exchanged direct messages with you." in note_en and "show all" in note_en
+        assert browser.run("document.querySelector('#layer option[value=\"\"]').textContent") == "With direct messages (default)"
+
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+
+        # 6. Turning `people_list_everyone` on in Preferences hides Home's split and People's #scope-note.
+        api(browser, "/api/preferences", {"values": {"people_list_everyone": True}})
+        show(browser, "#/", "document.querySelector('#home-layers')")
+        assert not browser.run("!!document.querySelector('#home-layers .card-sub')")
+        show(browser, "#/people", "document.querySelector('table.data tbody tr')")
+        assert browser.run("document.querySelector('#scope-note').hidden") is True
+        assert browser.run("document.querySelector('#count').textContent") == f"{home_data['total']} people"
+
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, "/api/preferences", {"values": {"people_list_everyone": False}})
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)

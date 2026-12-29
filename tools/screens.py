@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 SCREENS = ("inicio", "boas-vindas", "boas-vindas-dados", "boas-vindas-montar", "boas-vindas-pronto",
-           "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
+           "novidades", "pessoas", "pessoas-todas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
            "mapa", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
            "rev-lote", "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
@@ -39,6 +39,8 @@ def main() -> None:
                         help="esquema de cores forçado (light ou dark)")
     parser.add_argument("--showcase", action="store_true",
                         help="usa o perfil vitrine (dados de exemplo completos, na língua escolhida)")
+    parser.add_argument("--disguised", action="store_true",
+                        help="monta e abre uma base disfarçada a partir do formato numérico de uma base sintética")
     args = parser.parse_args()
     out = args.out.resolve()
     width = args.width
@@ -48,7 +50,7 @@ def main() -> None:
     # Before anything imports contacts.paths: preferences and index next to the demo, never data/.
     os.environ["CONTACTS_CONFIG"] = str(out / "config.json")
     os.environ["CONTACTS_MEMORIA_DB"] = str(out / "demo.memoria.db")
-    if args.showcase:
+    if args.showcase and not args.disguised:
         os.environ["CONTACTS_ROOT"] = str(out)
         os.environ["CONTACTS_DEMO"] = "1"
     sys.path.insert(0, str(ROOT / "tests"))
@@ -57,8 +59,17 @@ def main() -> None:
 
     if not cdp.chromium():
         raise SystemExit("sem Chromium nesta máquina")
-    demo_lang = "en" if (args.showcase and args.lang == "en") else "pt"
-    if args.showcase:
+    demo_lang = "en" if ((args.showcase or args.disguised) and args.lang == "en") else "pt"
+    if args.disguised:
+        from contacts import demo_mode, paths
+
+        syn_home = out / "_disg_home"
+        (syn_home / "data").mkdir(parents=True, exist_ok=True)
+        paths.activate_root(syn_home, demo=False)
+        demo.generate(syn_home / "data" / "contacts.db", n_people=170, quiet=True, lang=demo_lang, showcase=True)
+        demo_mode.build_disguised(syn_home, seed=19, in_subprocess=True)
+        paths.activate_root(syn_home / "demo", demo=True, real_root=syn_home)
+    elif args.showcase:
         demo.generate(out / "demo.db", quiet=True, lang=demo_lang, showcase=True)
     else:
         demo.generate(out / "demo.db", n_people=160, quiet=True)
@@ -72,9 +83,9 @@ def main() -> None:
     # The demo's own preferences say the language (a run before may have left another one).
     settings.save({"interface_language": args.lang or "auto"})
     con = db.connect()
-    if args.showcase:
-        first_list = lists.listing(con)[0]["id"]
-        made = {"id": first_list}
+    if args.showcase or args.disguised:
+        existing_lists = lists.listing(con)
+        made = {"id": existing_lists[0]["id"] if existing_lists else 1}
     else:
         circles.build(con, name_with_model=False)
         # One list of the owner's, with a few people in and suggestions left to answer.
@@ -121,7 +132,8 @@ def main() -> None:
         hashes = {"inicio": "#/",
                   "boas-vindas": "#/welcome?step=1", "boas-vindas-dados": "#/welcome?step=2",
                   "boas-vindas-montar": "#/welcome?step=3", "boas-vindas-pronto": "#/welcome?step=4",
-                  "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
+                  "novidades": "#/news", "pessoas": "#/people", "pessoas-todas": "#/people?scope=all",
+                  "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
                   "mensagens": "#/messages",
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
                   "msg-busca": f"#/messages?q={search_word}&thread={hit_tid}",
@@ -141,6 +153,8 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name in ("pessoas", "pessoas-todas"):   # one view for both scopes: wait for the scope asked for
+                browser.wait("document.querySelector('#table')?.dataset.loadedScope === '%s'" % ("all" if name == "pessoas-todas" else "known"))
             if name.startswith("boas-vindas"):
                 want_step = {"boas-vindas": "1", "boas-vindas-dados": "2", "boas-vindas-montar": "3", "boas-vindas-pronto": "4"}[name]
                 browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")

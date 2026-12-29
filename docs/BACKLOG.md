@@ -84,6 +84,12 @@ wave 3.
 
 ### People stream (`people.py`, `resolve.py`)
 
+- Product decision on stored contacts (no direct messages and no user annotation) across other
+  screens: **People** now opens on `scope=known` by default, whereas **What's new** (`#/news`,
+  newly imported address-book/social contacts), **Companies** (`#/companies/<uid>`, "Your people
+  there"), **Lists** (`#/lists/<id>`, zero-closeness group/circle suggestions at the bottom),
+  **Review > Auto-merged** (`#/review/merged`, zero-closeness name merges), and **Ask**
+  (`people_query.find`) still include stored contacts by default.
 - Adding phone numbers (and other non-email identities) by hand on a person's profile, reusing `owner_identities(kind, value, anchor, created_at)`.
 - Language filter on **People** (`views/people.js`, `web/data.py`): show the count next to
   each language and add a "not identified" choice, so it is plain that people with no
@@ -157,20 +163,16 @@ wave 3.
 
 ### Demonstration stream (`demo_mode.py`, `demo.py`, `web/demo_api.py`, `views/demo_card.js`)
 
-- **My own data in disguise.** A second kind of demonstration base, for showing the program
-  with the true shape of a real archive and nobody's data: a read-only pass over the person's
-  base writes `shape.json` (numbers and closed codes only: how many people, contact per year
-  and channel, sizes of circles, shares of roles), a check refuses anything outside those
-  closed sets, and the generator builds an invented base from that file alone. Guarantees,
-  each with a test: no name, address or text crosses (a scan of the built folder for strings
-  of the real base), the real base is byte for byte the same afterwards, and the person can
-  open the file that was read. The card in Preferences already has the place for it
-  (`allowDisguised`), and `POST /api/demo/build` answers `not_available` until it exists.
 - The example base has no voice messages and no Instagram yet: add them when those streams
   land, in the showcase profile only (the default profile is the tests' fixed base).
 - A server started with `contacts web --demo` shows **Back to my data**, but the browser has
   no key for that base: either hand the way back a one-time pass (as the desktop app does) or
   say on the button's screen where the address with the key is printed.
+- "My data disguised" reads the source's names, addresses and sentences twice, once to build
+  the filter that steers the invented values and once for the final check: read them once and
+  feed both, to cut the wait on a large archive.
+- When a draw of the disguised base fails its final check the job draws again, and the screen
+  shows the same step for longer: say "drawing again" on the progress line.
 
 ### Voice messages stream (importers, `web/messages`, a new transcription job)
 

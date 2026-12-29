@@ -135,7 +135,9 @@ def test_read_endpoints(base):
     points = get(base, "/api/map")["points"]
     assert len(points) == home["people"]["ranked"] - len([1 for p in points if p[5] == "nao_pessoa"])
     page = get(base, "/api/people?size=10")
-    assert page["total"] == home["people"]["total"] and len(page["rows"]) == 10
+    assert page["total"] == home["people"]["known"] and len(page["rows"]) == 10
+    assert page["total"] + page["stored_out"] == home["people"]["total"]
+    assert get(base, "/api/people?scope=all&size=10")["total"] == home["people"]["total"]
     row = page["rows"][0]
     assert set(row) >= {"uid", "name", "today", "peak", "peak_year", "last", "roles", "channels", "email_status", "circle"}
     for query in ("q=a", "role=familia", "role=sem_papel", "channel=signal", "email=dead", "email=none", "sort=name&dir=asc",
@@ -3051,3 +3053,103 @@ def test_people_gender_filter_counts_overrides_rebuild_and_preference(base):
         settings.save({"estimate_gender": True})
         call(base, f"/api/person/{target_uid}/gender", {"gender": None})
         assert get(base, f"/api/person/{target_uid}")["web"]["gender"]["gender"] == "f"
+
+
+def test_people_list_page_and_route_known_vs_stored_scope(base):
+    from urllib.parse import quote
+
+    from contacts import db, kinds, settings
+    from contacts.web import data
+
+    con = db.connect()
+    try:
+        summary = kinds.layers(con)
+        assert summary["conhecidas"] > 0 and summary["guardadas"] > 0
+        assert summary["conhecidas"] + summary["guardadas"] == summary["pessoas"]
+
+        # Pick a stored person (no direct messages and not yet marked by the owner) with an email.
+        kept = kinds.owner_kept(con)
+        stored_candidates = con.execute(
+            f"SELECT p.id, p.uid, p.name, i.value, MIN(pi.identity_id)"
+            f" FROM people p"
+            f" JOIN person_identities pi ON pi.person_id = p.id"
+            f" JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+            f" WHERE p.is_me = 0 AND {kinds.PERSON_ONLY} AND NOT ({kinds.known_condition('p')})"
+            f" GROUP BY p.id ORDER BY p.id"
+        ).fetchall()
+        stored_pid, stored_uid, stored_name, stored_email, stored_anchor = next(
+            r for r in stored_candidates if r[0] not in kept
+        )
+
+        # 1. Default scope='known' in people_list_page and GET /api/people:
+        tot_k, rows_k, genders_k, info_k = data.people_list_page(con, limit=500)
+        assert tot_k == summary["conhecidas"]
+        assert info_k == {
+            "scope": "known",
+            "stored_out": summary["guardadas"],
+            "stored_in": 0,
+            "everyone_pref": False,
+        }
+        assert stored_uid not in {r["uid"] for r in rows_k}
+        assert sum(genders_k.values()) == tot_k
+
+        api_k = get(base, "/api/people?size=500")
+        assert api_k["total"] == summary["conhecidas"]
+        assert api_k["scope"] == "known" and api_k["stored_out"] == summary["guardadas"] and api_k["stored_in"] == 0
+        assert stored_uid not in {r["uid"] for r in api_k["rows"]}
+        assert sum(api_k["genders"].values()) == api_k["total"]
+
+        # 2. scope='all' includes everyone and reports stored_in:
+        tot_a, rows_a, genders_a, info_a = data.people_list_page(con, limit=500, scope="all")
+        assert tot_a == summary["pessoas"] == tot_k + info_k["stored_out"]
+        assert info_a["scope"] == "all" and info_a["stored_out"] == 0 and info_a["stored_in"] == summary["guardadas"]
+        assert stored_uid in {r["uid"] for r in rows_a}
+        assert sum(genders_a.values()) == tot_a
+
+        api_a = get(base, "/api/people?scope=all&size=500")
+        assert api_a["total"] == summary["pessoas"]
+        assert api_a["scope"] == "all" and api_a["stored_out"] == 0 and api_a["stored_in"] == summary["guardadas"]
+        assert stored_uid in {r["uid"] for r in api_a["rows"]}
+
+        # Combined with another filter (gender=f), total + stored_out under known equals total under scope=all.
+        api_gf_k = get(base, "/api/people?gender=f&size=500")
+        api_gf_a = get(base, "/api/people?gender=f&scope=all&size=500")
+        assert api_gf_k["total"] + api_gf_k["stored_out"] == api_gf_a["total"]
+        assert api_gf_a["stored_in"] == api_gf_k["stored_out"]
+
+        # 3. Chosen layer bypasses known scope automatically:
+        for lkey in ("so_grupos", "so_listas", "so_contatos"):
+            api_l = get(base, f"/api/people?layer={lkey}&size=500")
+            assert api_l["scope"] == "all" and api_l["total"] == summary[lkey] and api_l["stored_out"] == 0
+
+        # 4. Search query `q` bypasses known scope and finds the stored person, reporting stored_in >= 1:
+        api_q = get(base, f"/api/people?q={quote(stored_email)}&size=50")
+        assert api_q["scope"] == "all" and api_q["stored_out"] == 0 and api_q["stored_in"] >= 1
+        assert stored_uid in {r["uid"] for r in api_q["rows"]}
+
+        # 5. Owner word (`note`) promotes that stored person into known scope immediately:
+        st_note, _, _ = call(base, f"/api/person/{stored_uid}/note", {"note": "Contato importante guardado"})
+        assert st_note == 200
+        try:
+            api_after_note = get(base, "/api/people?size=500")
+            assert api_after_note["total"] == summary["conhecidas"] + 1
+            assert api_after_note["stored_out"] == summary["guardadas"] - 1
+            assert stored_uid in {r["uid"] for r in api_after_note["rows"]}
+        finally:
+            call(base, f"/api/person/{stored_uid}/note", {"note": ""})
+
+        # 6. Preference `people_list_everyone=True` opens the default route on everyone:
+        try:
+            st_pref, _, _ = call(base, "/api/preferences", {"values": {"people_list_everyone": True}})
+            assert st_pref == 200
+            assert get(base, "/api/meta")["people_list_everyone"] is True
+            api_pref = get(base, "/api/people?size=500")
+            assert api_pref["everyone_pref"] is True and api_pref["scope"] == "all"
+            assert api_pref["total"] == summary["pessoas"] and api_pref["stored_out"] == 0
+            assert stored_uid in {r["uid"] for r in api_pref["rows"]}
+            home_pref = get(base, "/api/home")["people"]
+            assert home_pref["everyone_pref"] is True
+        finally:
+            settings.save({"people_list_everyone": False})
+    finally:
+        con.close()

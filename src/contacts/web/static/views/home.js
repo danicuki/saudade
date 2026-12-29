@@ -1,6 +1,6 @@
 // Home: who to reconnect with first, what needs the owner, compact temperature & layer summaries,
 // and quieter active campaigns + sources (empty sections hide).
-import { api, CHANNEL_LABEL, compact, html, icon, link, mount, N_, num, roleChip, score, setBadge, t, tn, tx } from "../lib.js";
+import { api, CHANNEL_LABEL, compact, html, icon, link, mount, N_, num, roleChip, score, setBadge, t, tHtml, tn, tx } from "../lib.js";
 import { avatar } from "./people.js";
 
 const SOURCE_EXTRA = { agenda: N_("Agenda") };
@@ -144,9 +144,19 @@ function layers(d) {
   const nonEmpty = d.layers.map((l, i) => ({ ...l, tone: i })).filter((l) => l.n > 0);
   const orgHint = t("bancos, lojas, instituições, atendimento, robôs: não contam como pessoas");
   const listHint = t("endereços de grupo, para muitos: não contam como pessoas");
+  const showSplit = !d.people.everyone_pref && d.people.stored > 0;
+  const scopeSub = showSplit
+    ? html`<p class="card-sub">${tHtml("{known} · {stored}", {
+      known: html`<a href="#/people">${tn(d.people.known, "{n} na lista de pessoas", "{n} na lista de pessoas")}</a>`,
+      stored: html`<a href="#/people?scope=all">${tn(d.people.stored, "{n} guardada sem conversa direta", "{n} guardadas sem conversa direta")}</a>`,
+    })}</p>`
+    : "";
   return html`<section class="card layers-card" id="home-layers">
     <div class="card-head">
-      <h2>${tn(d.people.total, "Quem é esta pessoa", "Quem são as {n} pessoas")}</h2>
+      <div>
+        <h2>${tn(d.people.total, "Quem é esta pessoa", "Quem são as {n} pessoas")}</h2>
+        ${scopeSub}
+      </div>
       <span class="hint">${t("as camadas somam o total; cada pessoa está em uma só")}</span>
     </div>
     ${nonEmpty.length ? html`<div class="layers-bar">${nonEmpty.map((l) => html`<a
