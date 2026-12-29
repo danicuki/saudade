@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SCREENS = ("inicio", "boas-vindas", "boas-vindas-dados", "boas-vindas-montar", "boas-vindas-pronto",
            "novidades", "pessoas", "pessoas-todas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
-           "mapa", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
+           "mapa", "lugares", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
            "rev-lote", "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
 
@@ -138,7 +138,7 @@ def main() -> None:
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
                   "msg-busca": f"#/messages?q={search_word}&thread={hit_tid}",
                   "msg-pessoa": f"#/messages?person={uid}&thread={person_tid}",
-                  "mapa": "#/map", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
+                  "mapa": "#/map", "lugares": "#/places", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
                   # The cover is pinned to the day the demo tells its yearly conversations on.
                   "retrospectiva": f"#/rewind?day={demo.rewind_day()}", "retro-ano": "#/rewind?year=2015",
                   "listas": "#/lists", "lista": f"#/lists/{made['id']}",
@@ -153,6 +153,8 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name == "lugares":
+                browser.wait("document.querySelector('#places-svg .pl-land') && document.querySelector('#places-summary')?.dataset.loadedScope")
             if name in ("pessoas", "pessoas-todas"):   # one view for both scopes: wait for the scope asked for
                 browser.wait("document.querySelector('#table')?.dataset.loadedScope === '%s'" % ("all" if name == "pessoas-todas" else "known"))
             if name.startswith("boas-vindas"):
