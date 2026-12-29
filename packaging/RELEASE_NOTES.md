@@ -1,5 +1,13 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.4**
+
+- **A demonstration made from your own archive.** Preferences can now build "my data disguised": the same shape as your archive (how many people, how much contact in each year, the roles and circles) with every name, address, phone number, company and text made up. Before it opens, a final check looks through every generated file for anything of yours and throws the result away on a single find. Your own data is only read, never changed.
+- **The People list opens with the people you know.** It shows who exchanged direct messages with you, in either direction, and anyone you marked by hand. Everyone else (only in groups, in mailing lists, or in the address book and social networks) stays stored: one click away, and always in search. A preference brings the full list back.
+- **Woman or man, as a likely fact.** Each person gets a likely gender from the name and from how the conversations address them, shown on the profile with where it came from and a button to correct it. People has a filter for it, and a preference turns it off.
+- **Messages with one person show that person.** With a person chosen in Messages, an open e-mail conversation shows only the messages with that person, says how many are with other people, and shows those on one click.
+- **A language from little text.** One or two days of conversation are now enough to find a person by language, shown as "likely" when the evidence is thin.
+
 **New in 0.1.3**
 
 - **Look first, with example data.** The welcome screen and Preferences have a button that opens Saudade on an invented archive: people, conversations, circles and stories, in a folder of its own. A mark on every screen says so, nothing of yours is read or changed, and one click brings you back.
