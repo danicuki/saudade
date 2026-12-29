@@ -283,3 +283,136 @@ def test_demo_api_disguised_errors_reveal_shape_and_leak_rollback(tmp_path, monk
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_browser_disguised_demo_card_mark_scaled_and_reveal_shape(tmp_path, isolated_paths):
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import cdp
+
+    if not cdp.chromium():
+        pytest.skip("sem Chromium nesta máquina")
+
+    real_root = tmp_path / "browser-home"
+    (real_root / "data").mkdir(parents=True)
+    (real_root / "sources").mkdir(parents=True)
+    paths.activate_root(real_root, demo=False)
+
+    srv_real = server.make_server(0)
+    threading.Thread(target=srv_real.serve_forever, daemon=True).start()
+    base_real = f"http://127.0.0.1:{srv_real.server_address[1]}"
+    browser = cdp.Browser(1280, 900)
+    try:
+        # 1. Empty real base -> disguised option is NOT offered
+        browser.go(f"{base_real}/?t={srv_real.key}#/preferences")
+        browser.wait("document.querySelector('#demo-card')")
+        assert browser.run("!!document.querySelector('#demo-disguised-option')") is False
+
+        # 2. Tiny real base (< 30 people with contact) -> card offers option with honest text; click refuses clearly
+        con = db.connect()
+        con.executescript(db.PEOPLE_SCHEMA)
+        for idx in range(10):
+            con.execute(
+                "INSERT INTO people(id, uid, name, is_me, n_in_personal, n_out, kind) VALUES (?, ?, ?, 0, 2, 1, 'pessoa')",
+                (idx + 1, f"t{idx}", f"{demo.FIRST['pt'][idx]} {demo.LAST['pt'][idx]}"),
+            )
+        con.commit()
+        con.close()
+
+        browser.run("window.dispatchEvent(new Event('reroute'))")
+        browser.wait("document.querySelector('#demo-disguised-option')")
+        opt_txt = browser.run("document.querySelector('#demo-disguised-option').textContent")
+        assert "Meus dados disfarçados:" in opt_txt
+        assert "Quem assistir vê quantas pessoas existem" in opt_txt
+        assert "anônimo" not in opt_txt.lower() and "100%" not in opt_txt
+
+        browser.run("document.querySelector('#demo-build-disguised').click()")
+        browser.wait("document.querySelector('#demo-card-job .jobbar.bad')")
+        err_txt = browser.run("document.querySelector('#demo-card-job').textContent")
+        assert "poucas pessoas com conversa" in err_txt and "10" in err_txt and "30" in err_txt
+
+        # 3. Populate real base & build a scaled disguised demo (`max_people=55, max_messages=1200`)
+        relations._READY.clear()
+        demo.generate(real_root / "data" / "contacts.db", n_people=100, quiet=True)
+        con = db.connect()
+        circles.build(con, name_with_model=False)
+        con.close()
+        built_meta = demo_mode.build_disguised(
+            real_root, seed=21, max_people=55, max_messages=1200, in_subprocess=True
+        )
+        assert built_meta["scaled"] is not None
+
+        browser.run("window.dispatchEvent(new Event('reroute'))")
+        browser.wait("document.querySelector('#demo-open-disguised')")
+        card_pt = browser.run("document.querySelector('#demo-card').textContent")
+        assert "montada: meus dados disfarçados" in card_pt
+        assert "Abrir" in card_pt and "Montar de novo" in card_pt
+        assert "Ver o que foi lido dos meus dados" in card_pt
+        assert "volumes reduzidos para a demonstração:" in card_pt
+
+        browser.run("document.querySelector('[data-demo-reveal-shape]').click()")
+        browser.wait("document.querySelector('#toast')?.textContent.includes('demo/shape.json')")
+
+        # English translation on Preferences card
+        browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').click()")
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('#demo-open-disguised')")
+        card_en = browser.run("document.querySelector('#demo-card').textContent")
+        assert "built: my data disguised" in card_en
+        assert "Anyone watching sees how many people exist" in card_en
+        assert "See what was read from my data" in card_en
+        assert "volumes scaled down for demonstration:" in card_en
+    finally:
+        srv_real.shutdown()
+        srv_real.server_close()
+
+    # 4. Serve the disguised demo base and inspect Home, Circles, and Preferences at 1280 px & 390 px (pt & en)
+    paths.activate_root(real_root / "demo", demo=True, real_root=real_root)
+    srv_disg = server.make_server(0)
+    threading.Thread(target=srv_disg.serve_forever, daemon=True).start()
+    base_disg = f"http://127.0.0.1:{srv_disg.server_address[1]}"
+    try:
+        browser.go(f"{base_disg}/?t={srv_disg.key}#/")
+        browser.wait("document.querySelector('#view .page')")
+        assert "seus dados disfarçados · nomes e textos inventados" in browser.run("document.title")
+        foot_pt = browser.run("document.querySelector('#side-foot').textContent")
+        assert "seus dados disfarçados · nomes e textos inventados" in foot_pt
+        assert "volumes reduzidos para a demonstração:" in foot_pt
+        assert "Voltar aos meus dados" in foot_pt
+
+        for h in ("#/", "#/circles", "#/preferences"):
+            browser.run(f"location.hash = {json.dumps(h)}")
+            browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page')")
+            assert browser.run("document.documentElement.scrollWidth > window.innerWidth") is False, h
+
+        disg_card = browser.run("document.querySelector('#demo-card').textContent")
+        assert "seus dados disfarçados" in disg_card
+        assert "Ver o que foi lido dos meus dados" in disg_card
+
+        # Switch to English -> mark, scaled warning, and title translate immediately
+        browser.run("document.querySelector('.lang-switch [data-lang=\"en\"]').click()")
+        browser.wait("document.documentElement.lang === 'en'")
+        assert "your data disguised · names and texts made up" in browser.run("document.title")
+        foot_en = browser.run("document.querySelector('#side-foot').textContent")
+        assert "your data disguised · names and texts made up" in foot_en
+        assert "volumes scaled down for demonstration:" in foot_en
+        assert "Back to my data" in foot_en
+
+        # 390 px mobile viewport -> `#demo-bar` shows disguised mark, scaled volumes, and return button with no overflow
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        for h in ("#/", "#/circles", "#/preferences"):
+            browser.run(f"location.hash = {json.dumps(h)}")
+            browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page')")
+            mob = browser.run("""(() => {
+                const bar = document.querySelector('#demo-bar');
+                return { text: bar?.textContent || '', overflow: document.documentElement.scrollWidth > window.innerWidth };
+            })()""")
+            assert "your data disguised · names and texts made up" in mob["text"]
+            assert "volumes scaled down for demonstration:" in mob["text"]
+            assert "Back to my data" in mob["text"]
+            assert mob["overflow"] is False, h
+    finally:
+        browser.close()
+        srv_disg.shutdown()
+        srv_disg.server_close()
