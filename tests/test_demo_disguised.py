@@ -416,3 +416,394 @@ def test_browser_disguised_demo_card_mark_scaled_and_reveal_shape(tmp_path, isol
         browser.close()
         srv_disg.shutdown()
         srv_disg.server_close()
+
+
+def test_guarantee_1_shape_check_rejects_free_text_and_generates_nothing(tmp_path, isolated_paths):
+    """Guarantee 1 (2.4.1): `shape.check` refuses any free text, extra field, or unknown code,
+    and `generate_from_shape` creates nothing on disk when validation fails."""
+    src_root = tmp_path / "g1-src"
+    src_root.mkdir(parents=True)
+    paths.activate_root(src_root, demo=False)
+    relations._READY.clear()
+    src_db = src_root / "data" / "contacts.db"
+    demo.generate(src_db, n_people=70, quiet=True)
+
+    ro = db.read_only(src_db)
+    try:
+        valid = shape.extract(ro)
+    finally:
+        ro.close()
+
+    import copy
+
+    mutations = [
+        # Name injected into a list
+        lambda d: d["people"][0]["cards"].append("Beatriz Camargo"),
+        # Email address in a new field
+        lambda d: d["owner"].__setitem__("email", "beatriz@mail.example"),
+        # Code-like string not in the closed vocabulary
+        lambda d: d["people"][0]["roles"].append({"role": "mentor_secreto", "when": "hoje"}),
+    ]
+    for idx, mutate in enumerate(mutations):
+        tampered = copy.deepcopy(valid)
+        mutate(tampered)
+        out_db = tmp_path / f"g1-never-{idx}" / "data" / "contacts.db"
+        with pytest.raises(shape.ShapeError):
+            demo.generate_from_shape(out_db, tampered, quiet=True)
+        assert not out_db.parent.exists()
+
+
+def test_guarantee_2_nothing_crosses_all_unique_markers_and_all_demo_files(tmp_path, isolated_paths):
+    """Guarantee 2 (2.4.2 + Decisions B & D): plant unique markers across every text column and
+    preference secret of a synthetic 'real' archive, build the disguised archive, and scan the
+    raw bytes of every file in `<root>/demo/`."""
+    from contacts import campaigns, classify, deliverability, enrich, feedback, lists, story, topics
+
+    real_root = tmp_path / "g2-home"
+    (real_root / "data").mkdir(parents=True)
+    paths.activate_root(real_root, demo=False)
+    relations._READY.clear()
+    real_db = real_root / "data" / "contacts.db"
+    real_cfg = real_root / "data" / "config.json"
+
+    demo.generate(real_db, n_people=85, showcase=True, quiet=True, lang="pt")
+
+    markers = [
+        "MK_PERSON_NAME_701",
+        "MK_NICKNAME_702",
+        "mk.addr.703@secret-dom.example",
+        "+5511970470470",
+        "11970470470",
+        "mk_handle_705",
+        "MK_SUBJECT_706",
+        "MK_BODY_707",
+        "MK_CHAT_708",
+        "MK_GROUP_TITLE_709",
+        "MK_OWNER_NOTE_710",
+        "MK_CARD_NOTE_711",
+        "MK_COMPANY_712",
+        "MK_JOB_TITLE_713",
+        "MK_CITY_714",
+        "MK_STORY_715",
+        "MK_STORY_NOTES_716",
+        "MK_TOPIC_717",
+        "MK_LIST_718",
+        "mk_listword_719",
+        "mk.listaddr.720@secret-list.example",
+        "MK_CIRCLE_721",
+        "MK_CIRCLE_OVR_722",
+        "MK_CAMPAIGN_723",
+        "mk-camp-724.secret.example",
+        "MK_CAMP_BODY_725",
+        "MK_DRAFT_726",
+        "MK_CONTACT_LOG_727",
+        "MK_DNC_728",
+        "MK_FEEDBACK_729",
+        "MK_META_VAL_730",
+        "mk_insta_owner_731",
+        "MK_ATTACH_732",
+        "MK_ENRICH_BIO_733",
+        "MK_API_KEY_734",
+        "10.73.50.99",
+        "mk-box-736.private.ts.net",
+        "mk.owner.737@secret.example",
+        "MK_WA_738",
+    ]
+
+    con = db.connect()
+    try:
+        p_id, p_uid = con.execute(
+            "SELECT id, uid FROM people WHERE is_me = 0 AND kind = 'pessoa' ORDER BY id LIMIT 1"
+        ).fetchone()
+        anc = con.execute("SELECT MIN(identity_id) FROM person_identities WHERE person_id = ?", (p_id,)).fetchone()[0]
+
+        # 1. Names, nicknames, emails, phones, handles, companies, job titles, cities, card notes
+        con.execute("UPDATE people SET name = 'Carlos MK_PERSON_NAME_701' WHERE id = ?", (p_id,))
+        db.add_card(
+            con, "agenda", "secret.vcf",
+            [("email", "mk.addr.703@secret-dom.example", "", "mk.addr.703@secret-dom.example"),
+             ("phone", "+5511970470470", "cell", "+55 11 97047-0470")],
+            name="Carlos MK_PERSON_NAME_701",
+            given="Carlos",
+            family="MK_PERSON_NAME_701",
+            nickname="MK_NICKNAME_702",
+            org="Empresa MK_COMPANY_712",
+            title="Cargo MK_JOB_TITLE_713",
+            city="Cidade MK_CITY_714",
+            note="Aniversario e nota longa MK_CARD_NOTE_711 guardada na agenda.",
+        )
+        con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'mk_handle_705')")
+        con.execute("INSERT INTO addresses(email, domain) VALUES ('mk.addr.703@secret-dom.example', 'secret-dom.example')")
+        con.execute("INSERT INTO me(email, source, n_sent, confirmed) VALUES ('mk.owner.737@secret.example', 'owner', 5, 1)")
+
+        # 2. Messages, subjects, bodies, attachments, chat messages, group titles
+        cur_m = con.execute(
+            "INSERT INTO messages(gm_msgid, gm_thrid, message_id, ts, subject, body, body_new, body_kind, n_att)"
+            " VALUES ('gm-mk', 'th-mk', '<mk@secret.example>', 1710000000,"
+            " 'Assunto exclusivo MK_SUBJECT_706 com texto longo',"
+            " 'Corpo exclusivo MK_BODY_707 com mais de vinte e cinco caracteres aqui.',"
+            " 'Corpo exclusivo MK_BODY_707 com mais de vinte e cinco caracteres aqui.', 'plain', 1)"
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY, message_id INTEGER, filename TEXT, content_type TEXT, size INTEGER)"
+        )
+        con.execute(
+            "INSERT INTO attachments(message_id, filename, content_type, size) VALUES (?, 'contrato_MK_ATTACH_732.pdf', 'application/pdf', 1200)",
+            (cur_m.lastrowid,),
+        )
+        cur_g = con.execute(
+            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 'grp-mk', 'Grupo MK_GROUP_TITLE_709', 1)"
+        )
+        con.execute(
+            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, 1710000100, NULL, 1, 'text', 'Mensagem longa de chat MK_CHAT_708 com mais de vinte e cinco letras.', 0, 0)",
+            (cur_g.lastrowid,),
+        )
+
+        # 3. Owner notes, company row, stories, story_notes, topics
+        classify.ensure_schema(con)
+        con.execute(
+            "INSERT OR REPLACE INTO profile_overrides(anchor, relation, roles, note) VALUES (?, 'amigo', '{}', ?)",
+            (anc, "Nota privada MK_OWNER_NOTE_710 escrita pelo dono sobre esta pessoa."),
+        )
+        con.execute(
+            "INSERT INTO people(uid, name, is_me, n_in_personal, n_out, kind) VALUES ('org-mk', 'Empresa MK_COMPANY_712', 0, 3, 0, 'organizacao')"
+        )
+        con.executescript(story.SCHEMA)
+        s_cols = [r[1] for r in con.execute("PRAGMA table_info(person_story)")]
+        s_vals = {
+            "uid": p_uid,
+            "text": "Historia longa MK_STORY_715 com varios detalhes que nunca podem atravessar.",
+            "model": "demo", "input_hash": "mk", "updated_at": 1710000000, "created_at": 1710000000,
+            "language": "pt", "lang": "pt", "flags": "[]",
+        }
+        con.execute(
+            f"INSERT OR REPLACE INTO person_story VALUES ({', '.join('?' * len(s_cols))})",
+            tuple(s_vals.get(c) for c in s_cols),
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS story_notes (block_hash TEXT PRIMARY KEY, notes TEXT, model TEXT, created_at INTEGER)"
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO story_notes VALUES ('bh-mk', 'Resumo intermediario MK_STORY_NOTES_716 com mais de vinte e cinco letras.', 'demo', 1710000000)"
+        )
+        topics.ensure_schema(con)
+        con.execute("UPDATE topic_clusters SET label = 'Tema MK_TOPIC_717' WHERE id = 1")
+        con.execute("UPDATE topic_labels SET label = 'Tema MK_TOPIC_717' WHERE rowid = 1")
+
+        # 4. Lists, circles, circle overrides, campaigns, drafts, contact_log, do_not_contact, feedback, enrichment, meta
+        mk_list = lists.create(con, "Lista MK_LIST_718", ["mk_listword_719"])
+        lists.import_addresses(con, mk_list["id"], "Name,Email\nCarlos MK_PERSON_NAME_701,mk.listaddr.720@secret-list.example")
+        con.execute("UPDATE circles SET name = 'Circulo MK_CIRCLE_721', auto_name = 'Circulo MK_CIRCLE_721' WHERE rowid = 1")
+        ckey = con.execute("SELECT key FROM circles LIMIT 1").fetchone()[0]
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS circle_overrides (key TEXT PRIMARY KEY, name TEXT, hidden INTEGER DEFAULT 0)"
+        )
+        con.execute("INSERT OR REPLACE INTO circle_overrides(key, name, hidden) VALUES (?, 'Circulo MK_CIRCLE_OVR_722', 0)", (ckey,))
+
+        camp_id = campaigns.create(
+            con,
+            "Campanha MK_CAMPAIGN_723",
+            "artigo",
+            url="https://mk-camp-724.secret.example/post",
+            body="Texto completo da campanha MK_CAMP_BODY_725 com mais de vinte e cinco letras.",
+            language="pt",
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO campaign_people(campaign_id, uid, tier, score, reasons, channel, address, draft, status, updated_at, subject, language)"
+            " VALUES (?, ?, 'proximos', 0.95, '[]', 'email', 'mk.addr.703@secret-dom.example',"
+            " 'Rascunho exclusivo MK_DRAFT_726 preparado para envio com mais de vinte e cinco letras.', 'sugerido', 1710000000, 'Assunto MK_SUBJECT_706 exclusivo longo', 'pt')",
+            (camp_id, p_uid),
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS contact_log (id INTEGER PRIMARY KEY, uid TEXT, ts INTEGER, channel TEXT, campaign_id INTEGER, note TEXT)"
+        )
+        con.execute("INSERT INTO contact_log(uid, ts, channel, campaign_id, note) VALUES (?, 1710000000, 'email', ?, 'Anotacao MK_CONTACT_LOG_727')", (p_uid, camp_id))
+        con.execute(
+            "INSERT OR REPLACE INTO do_not_contact(identity_id, reason, uid) VALUES (?, 'Motivo MK_DNC_728 privado', ?)",
+            (anc, p_uid),
+        )
+        con.executescript(feedback.SCHEMA)
+        con.execute(
+            "INSERT INTO system_feedback(ts, screen, uid, kind, text) VALUES (1710000000, 'home', ?, 'ideia', 'Comentario longo MK_FEEDBACK_729 deixado pelo dono na tela.')",
+            (p_uid,),
+        )
+        con.executescript(enrich.SCHEMA)
+        con.execute(
+            "INSERT INTO person_enrichment(uid, provider, field, value, url, fetched_at) VALUES (?, 'github', 'bio', 'Biografia longa MK_ENRICH_BIO_733 trazida de servico externo.', 'https://mk-camp-724.secret.example/u', 1710000000)",
+            (p_uid,),
+        )
+        deliverability.SCHEMA and con.executescript(deliverability.SCHEMA)
+        db.set_meta(con, "custom_owner_marker", "MK_META_VAL_730")
+        db.set_meta(con, "instagram_owner_username", "mk_insta_owner_731")
+        con.commit()
+
+        src_full_names = [
+            r[0] for r in con.execute("SELECT DISTINCT name FROM people WHERE name LIKE '% %'")
+        ]
+        src_emails = [r[0] for r in con.execute("SELECT DISTINCT email FROM addresses")]
+        src_phones = [r[0] for r in con.execute("SELECT DISTINCT value FROM identities WHERE kind = 'phone'")]
+    finally:
+        con.close()
+
+    real_cfg.write_text(json.dumps({
+        "language": "pt",
+        "interface_language": "en",
+        "default_region": "BR",
+        "me": ["mk.owner.737@secret.example"],
+        "whatsapp_my_names": ["Dono MK_WA_738"],
+        "ollama_host": "http://10.73.50.99:11434",
+        "web_hosts": ["mk-box-736.private.ts.net"],
+        "online": {"dns": True, "gravatar": True, "gravatar_api_key": "MK_API_KEY_734"},
+    }), encoding="utf-8")
+
+    meta = demo_mode.build_disguised(real_root, seed=31, in_subprocess=True)
+    assert meta["kind"] == "disguised"
+
+    demo_dir = real_root / "demo"
+    # Touch web key too (as opening the demo server does) so it is included in the byte scan
+    _ = server.stored_key(server.key_file(demo_dir / "data" / "contacts.db"))
+
+    demo_files = [p for p in sorted(demo_dir.rglob("*")) if p.is_file()]
+    rel_names = {p.relative_to(demo_dir).as_posix() for p in demo_files}
+    for expected in ("shape.json", "demo.json", "data/contacts.db", "data/memoria.db", "data/config.json", "data/contacts.db.web.key"):
+        assert expected in rel_names, rel_names
+    assert any(r.startswith("data/fotos/") for r in rel_names)
+
+    # Package leak scanner must report 0
+    ro = db.read_only(real_db)
+    try:
+        assert shape.leaks(ro, demo_dir, config_path=real_cfg) == 0
+    finally:
+        ro.close()
+
+    # Independent raw-byte check over every file in `<real_root>/demo/`
+    forbidden_bytes = [m.lower().encode("utf-8") for m in markers]
+    forbidden_bytes.extend(em.lower().encode("utf-8") for em in src_emails)
+    for ph in src_phones:
+        digits = "".join(c for c in ph if c.isdigit())
+        if len(digits) >= 8:
+            forbidden_bytes.append(digits.encode("ascii"))
+    for nm in src_full_names:
+        if len(nm.strip()) >= 5:
+            forbidden_bytes.append(nm.strip().lower().encode("utf-8"))
+
+    for fpath in demo_files:
+        blob = shape._fold_utf8_lower(fpath.read_bytes())
+        for needle in forbidden_bytes:
+            assert needle not in blob, f"marker {needle!r} leaked into {fpath.relative_to(demo_dir)}"
+
+
+def test_guarantees_3_4_5_readonly_hash_never_opens_real_db_and_cookie_key_isolation(tmp_path, monkeypatch, isolated_paths):
+    """Guarantees 3, 4, and 5 on a disguised database:
+    3. Real database SHA-256 is byte-for-byte unchanged (even with a concurrent WAL connection open).
+    4. Disguised demo server never calls `db.connect` or `db.read_only` on the real database path.
+    5. Cookie and key isolation holds in both directions, and switching back never leaks the real key."""
+    real_root = tmp_path / "g345-home"
+    (real_root / "data").mkdir(parents=True)
+    (real_root / "sources").mkdir(parents=True)
+    paths.activate_root(real_root, demo=False)
+    relations._READY.clear()
+
+    real_db = real_root / "data" / "contacts.db"
+    real_cfg = real_root / "data" / "config.json"
+    demo.generate(real_db, n_people=75, quiet=True)
+    con_ckpt = db.connect()
+    circles.build(con_ckpt, name_with_model=False)
+    con_ckpt.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    con_ckpt.close()
+    real_cfg.write_text(json.dumps({
+        "language": "pt",
+        "me": ["dono.g345@prado.example"],
+        "online": {"gravatar_api_key": "G345-REAL-SECRET"},
+    }), encoding="utf-8")
+    real_key = server.stored_key(server.key_file(real_db))
+
+    db_sha_before = hashlib.sha256(real_db.read_bytes()).hexdigest()
+    cfg_sha_before = hashlib.sha256(real_cfg.read_bytes()).hexdigest()
+
+    # Keep a live web reader open on the real DB while `build_disguised` runs read-only
+    live_con = db.connect(web=True)
+    try:
+        meta = demo_mode.build_disguised(real_root, seed=29, in_subprocess=True)
+        assert meta["kind"] == "disguised"
+    finally:
+        live_con.close()
+
+    # Guarantee 3: byte-for-byte identical real DB and real config
+    assert hashlib.sha256(real_db.read_bytes()).hexdigest() == db_sha_before
+    assert hashlib.sha256(real_cfg.read_bytes()).hexdigest() == cfg_sha_before
+
+    demo_dir = real_root / "demo"
+    demo_db = demo_dir / "data" / "contacts.db"
+    demo_key = server.stored_key(server.key_file(demo_db))
+    assert demo_key != real_key
+
+    # Guarantee 5a: Real server rejects disguised demo cookie and disguised key
+    real_srv = server.make_server(0)
+    real_srv.key = real_key
+    rport = real_srv.server_address[1]
+    threading.Thread(target=real_srv.serve_forever, daemon=True).start()
+    rbase = f"http://127.0.0.1:{rport}"
+    try:
+        assert _req(rbase, "/api/meta", cookie=f"contatos_demo_{rport}={demo_key}")[0] == 401
+        assert _req(rbase, "/api/meta", cookie=f"contatos_{rport}={demo_key}")[0] == 401
+        st_r, _, m_r = _req(rbase, "/api/meta", cookie=f"contatos_{rport}={real_key}")
+        assert st_r == 200 and m_r["demo"] is False
+    finally:
+        real_srv.shutdown()
+        real_srv.server_close()
+
+    # Guarantee 4 & 5b: Activate disguised demo server and forbid ANY open of `real_db`!
+    paths.activate_root(demo_dir, demo=True, real_root=real_root)
+    orig_connect = db.connect
+    orig_readonly = db.read_only
+    real_data_dir = (real_root / "data").resolve()
+
+    def guarded_connect(*args, **kwargs):
+        target = Path(db.DB).resolve()
+        assert not target.is_relative_to(real_data_dir), f"disguised server opened real DB: {target}"
+        return orig_connect(*args, **kwargs)
+
+    def guarded_readonly(path_arg, *args, **kwargs):
+        target = Path(path_arg).resolve()
+        assert not target.is_relative_to(real_data_dir), f"disguised server read real DB: {target}"
+        return orig_readonly(path_arg, *args, **kwargs)
+
+    monkeypatch.setattr(db, "connect", guarded_connect)
+    monkeypatch.setattr(db, "read_only", guarded_readonly)
+
+    disg_srv = server.make_server(0)
+    disg_srv.key = demo_key
+    disg_srv._can_exec_switch = True
+    disg_srv._shutdown_on_switch = False
+    dport = disg_srv.server_address[1]
+    threading.Thread(target=disg_srv.serve_forever, daemon=True).start()
+    dbase = f"http://127.0.0.1:{dport}"
+    dcookie = f"contatos_demo_{dport}={demo_key}"
+    try:
+        # Real cookie/key rejected by disguised demo server
+        assert _req(dbase, "/api/meta", cookie=f"contatos_{dport}={real_key}")[0] == 401
+        assert _req(dbase, "/api/meta", cookie=f"contatos_demo_{dport}={real_key}")[0] == 401
+
+        # Disguised demo cookie works across views without ever touching real_db
+        st_m, _, m_d = _req(dbase, "/api/meta", cookie=dcookie)
+        assert st_m == 200 and m_d["demo"]["active"] is True and m_d["demo"]["kind"] == "disguised"
+        for ep in ("/api/home", "/api/people?size=5", "/api/circles", "/api/companies", "/api/demo", "/api/preferences"):
+            assert _req(dbase, ep, cookie=dcookie)[0] == 200, ep
+
+        # Disguised sandbox message specifically says "Estes são seus dados disfarçados:"
+        st_sb, _, err_sb = _req(
+            dbase, "/api/sources/run", method="POST", body={"step": "importar", "confirm": True}, cookie=dcookie
+        )
+        assert st_sb == 400 and "Estes são seus dados disfarçados:" in err_sb["error"]
+
+        # Switching back to real never opens real_db and never sends real_key or Set-Cookie
+        st_sw, sw_hdrs, sw_body = _req(dbase, "/api/demo/switch", method="POST", body={"target": "real"}, cookie=dcookie)
+        if os.name != "nt":
+            assert st_sw == 200 and sw_body["ok"] is True
+        assert "set-cookie" not in sw_hdrs
+        assert real_key not in json.dumps(sw_body)
+    finally:
+        disg_srv.shutdown()
+        disg_srv.server_close()

@@ -257,8 +257,11 @@ def test_leaks_scans_all_files_and_ignores_single_common_words(tmp_path, isolate
 
     clean_folder = tmp_path / "clean-out"
     (clean_folder / "data" / "fotos").mkdir(parents=True)
-    # Single common phrases ("Bom dia!", "viagem") must NOT trigger a leak!
-    (clean_folder / "data" / "notes.txt").write_text("Bom dia! Como foi a viagem de domingo?\n", encoding="utf-8")
+    # Single common phrases ("Bom dia!", "viagem") and superstring emails ("mari" + sample_email) must NOT trigger a leak!
+    (clean_folder / "data" / "notes.txt").write_text(
+        f"Bom dia! Como foi a viagem de domingo? <mari{sample_email}>\n",
+        encoding="utf-8",
+    )
     (clean_folder / "shape.json").write_text('{"version": 1}\n', encoding="utf-8")
 
     ro = db.read_only(db_path)

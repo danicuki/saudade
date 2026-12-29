@@ -118,7 +118,13 @@ _SENTENCE_SPLIT = re.compile(r"[\r\n.!?;]+")
 _DIGITS_ONLY = re.compile(r"\D+")
 _WS_RE = re.compile(r"\s+")
 _UTF8_LATIN_UPPER = re.compile(rb"\xc3([\x80-\x96\x98-\x9e])")
-_BYTE_TOKEN_4 = re.compile(rb"[a-z0-9\x80-\xff]{4,}")
+_UTF8_CHAR = rb"(?:[a-z0-9]|[\xc2-\xf4][\x80-\xbf]{1,3})"
+_BYTE_TOKEN_4 = re.compile(_UTF8_CHAR + rb"{4,}")
+_DIGIT_TOKEN_8 = re.compile(rb"\d{8,}")
+_RUN_OF_WORDS = re.compile(_UTF8_CHAR + rb"+(?:,?[ .@_/-]" + _UTF8_CHAR + rb"+)+")
+_PAIR_SEP = re.compile(rb",?[ .@_/-]")
+_ENDS_UTF8_CHAR = re.compile(_UTF8_CHAR + rb"$")
+_STARTS_UTF8_CHAR = re.compile(rb"^" + _UTF8_CHAR)
 _CHUNK_SIZE = 8 * 1024 * 1024
 _CHUNK_OVERLAP = 16 * 1024
 
@@ -1736,9 +1742,11 @@ def _is_system_meta(key: str, val: str) -> bool:
     return False
 
 
-def _collect_demo_grams(files: list[Path]) -> set[bytes]:
-    """Pass 1: scan all raw bytes in `files` once and return all 4-byte slices of `[a-z0-9\\x80-\\xff]{4,}`."""
-    tokens: set[bytes] = set()
+def _collect_demo_index(files: list[Path]) -> tuple[set[bytes], set[bytes], set[bytes], set[bytes]]:
+    """Pass 1: scan all raw bytes in `files` once and return `(word_tokens, pair_tokens, digit_tokens, grams4)`."""
+    word_tokens: set[bytes] = set()
+    phrase_runs: set[bytes] = set()
+    digit_tokens: set[bytes] = set()
     for fpath in files:
         try:
             with open(fpath, "rb") as fh:
@@ -1747,32 +1755,73 @@ def _collect_demo_grams(files: list[Path]) -> set[bytes]:
                     block = fh.read(_CHUNK_SIZE)
                     if not block:
                         break
-                    folded = _fold_utf8_lower(tail + block)
-                    tokens.update(_BYTE_TOKEN_4.findall(folded))
-                    tail = block[-_CHUNK_OVERLAP:] if len(block) >= _CHUNK_OVERLAP else (tail + block)[-_CHUNK_OVERLAP:]
+                    combined_raw = tail + block
+                    folded = _fold_utf8_lower(combined_raw)
+                    word_tokens.update(_BYTE_TOKEN_4.findall(folded))
+                    phrase_runs.update(_RUN_OF_WORDS.findall(folded))
+                    digit_tokens.update(_DIGIT_TOKEN_8.findall(folded))
+                    tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
         except OSError:
             continue
 
+    pair_tokens: set[bytes] = set()
+    for run in phrase_runs:
+        ws = _PAIR_SEP.split(run)
+        for i in range(len(ws) - 1):
+            pair_tokens.add(ws[i] + b" " + ws[i + 1])
+
     grams4: set[bytes] = set()
-    for tok in tokens:
+    for tok in word_tokens:
         n = len(tok)
         if n == 4:
             grams4.add(tok)
         else:
             grams4.update(tok[i : i + 4] for i in range(n - 3))
-    return grams4
+    return word_tokens, pair_tokens, digit_tokens, grams4
 
 
-def _passes_gram_filter(needle: bytes, grams4: set[bytes]) -> bool:
-    """True when `needle` cannot be ruled out by `grams4` (zero false negatives guaranteed)."""
-    runs = _BYTE_TOKEN_4.findall(needle)
-    if not runs:
+def _passes_index_filter(
+    nkind: str,
+    needle: bytes,
+    word_tokens: set[bytes],
+    pair_tokens: set[bytes],
+    digit_tokens: set[bytes],
+    grams4: set[bytes],
+) -> bool:
+    """True when `needle` cannot be ruled out by the Pass-1 index (zero false negatives guaranteed)."""
+    if nkind == "phone":
+        return needle in digit_tokens
+    matches = list(_BYTE_TOKEN_4.finditer(needle))
+    if nkind == "word":
+        if any(m.group(0) not in word_tokens for m in matches):
+            return False
+        for rm in _RUN_OF_WORDS.finditer(needle):
+            ws = _PAIR_SEP.split(rm.group(0))
+            for i in range(len(ws) - 1):
+                if (ws[i] + b" " + ws[i + 1]) not in pair_tokens:
+                    return False
         return True
-    for r in runs:
-        if r[:4] not in grams4 or r[-4:] not in grams4:
-            return False
-        if len(r) >= 8 and r[2:6] not in grams4:
-            return False
+
+    # `nkind == "sub"`
+    nlen = len(needle)
+    for m in matches:
+        tok = m.group(0)
+        if m.start() > 0 and m.end() < nlen:
+            if tok not in word_tokens:
+                return False
+        else:
+            if tok[:4] not in grams4 or tok[-4:] not in grams4:
+                return False
+            if len(tok) >= 8 and tok[2:6] not in grams4:
+                return False
+    for rm in _RUN_OF_WORDS.finditer(needle):
+        ws = _PAIR_SEP.split(rm.group(0))
+        # Drop boundary words if touching the start or end of `needle` (could be partial words in `sub` mode)
+        lo_i = 1 if rm.start() == 0 else 0
+        hi_i = len(ws) - 1 if rm.end() == nlen else len(ws)
+        for i in range(lo_i, hi_i - 1):
+            if (ws[i] + b" " + ws[i + 1]) not in pair_tokens:
+                return False
     return True
 
 
@@ -1825,14 +1874,14 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         if not em or "@" not in em:
             return
         s = em.strip().lower()
-        if len(s) >= 5 and (it := _emit("sub", s)):
+        if len(s) >= 5 and (it := _emit("word", s)):
             yield it
 
     def _from_phone(ph: str | None):
         if not ph:
             return
         s = ph.strip()
-        if len(s) >= 8 and any(not c.isdigit() for c in s):
+        if len(s) >= 8 and any(not c.isdigit() for c in s) and not (s[0] == "+" and s[1:].isdigit()):
             if it := _emit("sub", s):
                 yield it
         digits = _DIGITS_ONLY.sub("", s)
@@ -2145,25 +2194,25 @@ def _is_digit_byte(b_val: int) -> bool:
 
 def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> int:
     """Count exact occurrences of `candidates` in `fpath` without double-counting chunk overlaps."""
+    if not candidates:
+        return 0
     found = 0
     try:
         with open(fpath, "rb") as fh:
             tail = b""
-            offset = 0
             while True:
                 block = fh.read(_CHUNK_SIZE)
                 if not block:
                     break
                 combined_raw = tail + block
                 folded = _fold_utf8_lower(combined_raw)
-                # Only count matches whose start position in `folded` has not been counted in an earlier chunk.
                 min_new_end = len(tail)
+                flen = len(folded)
                 for nkind, pat in candidates:
                     if pat not in folded:
                         continue
                     pos = 0
                     plen = len(pat)
-                    flen = len(folded)
                     while True:
                         idx = folded.find(pat, pos)
                         if idx < 0:
@@ -2174,9 +2223,9 @@ def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> i
                         if end_idx <= min_new_end:
                             continue
                         if nkind == "word":
-                            if pat[0:1] != b"@" and idx > 0 and _is_word_byte(folded[idx - 1]):
+                            if pat[0:1] != b"@" and idx > 0 and _ENDS_UTF8_CHAR.search(folded[max(0, idx - 4) : idx]):
                                 continue
-                            if end_idx < flen and _is_word_byte(folded[end_idx]):
+                            if end_idx < flen and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
                                 continue
                         elif nkind == "phone":
                             if idx > 0 and _is_digit_byte(folded[idx - 1]):
@@ -2184,7 +2233,6 @@ def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> i
                             if end_idx < flen and _is_digit_byte(folded[end_idx]):
                                 continue
                         found += 1
-                offset += len(block)
                 tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
     except OSError:
         return 0
@@ -2203,11 +2251,11 @@ def leaks(source_con: sqlite3.Connection, folder: Path | str, *, config_path: Pa
     if not files:
         return 0
 
-    grams4 = _collect_demo_grams(files)
+    word_tokens, pair_tokens, digit_tokens, grams4 = _collect_demo_index(files)
     candidates: list[tuple[str, bytes]] = [
         item
         for item in _iter_source_needles(source_con, config_path)
-        if _passes_gram_filter(item[1], grams4)
+        if _passes_index_filter(item[0], item[1], word_tokens, pair_tokens, digit_tokens, grams4)
     ]
     if not candidates:
         return 0
