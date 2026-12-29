@@ -375,12 +375,12 @@ def test_the_language_switch_in_the_footer_changes_the_page_at_once_and_stays(ap
     labels = "[...document.querySelectorAll('#nav .label')].map(e => e.textContent)"
     show(browser, "#/people", "document.querySelector('#q')")
     assert browser.run("document.documentElement.lang") == "pt-BR"
-    assert browser.run(labels)[:5] == ["Início", "Novidades", "Pessoas", "Mensagens", "Mapa"]
+    assert browser.run(labels)[:6] == ["Início", "Novidades", "Pessoas", "Mensagens", "Mapa", "Lugares"]
     browser.run("window.__samePage = true")
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en'")
     assert browser.run("window.__samePage") is True   # no reload
-    assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Rewind", "Circles", "Lists", "Ties", "Companies", "Review",
+    assert browser.run(labels) == ["Home", "What's new", "People", "Messages", "Map", "Places", "Rewind", "Circles", "Lists", "Ties", "Companies", "Review",
                                    "Outreach", "Ask", "Sources", "Preferences"]
     foot = browser.run("document.querySelector('#side-foot').textContent")
     assert "Comment" in foot and "nothing leaves this machine" in foot and "Comentar" not in foot
@@ -4339,7 +4339,7 @@ def test_rewind_cover_shows_this_day_traditions_and_eras_and_opens_the_conversat
     day = rewind_day()
     browser.run("window.__errors = []")
     nav = browser.run("[...document.querySelectorAll('#nav a')].map(a => a.getAttribute('href'))")
-    assert nav.index("#/rewind") == nav.index("#/map") + 1 and len(nav) == 15
+    assert nav.index("#/places") == nav.index("#/map") + 1 and nav.index("#/rewind") == nav.index("#/places") + 1 and len(nav) == 16
     with utc_clock(browser):
         today = api(browser, f"/api/rewind/today?day={day}&tz=0")
         life = api(browser, "/api/rewind/life")
@@ -5100,7 +5100,7 @@ def test_day_and_month_formats_follow_the_language(app):
 
 
 def test_the_navigation_foot_stays_reachable_on_a_short_window(app):
-    """Fifteen items in the navigation: on a short window (1280 x 640) the list scrolls on its
+    """Sixteen items in the navigation: on a short window (1280 x 640) the list scrolls on its
     own, so the foot (comment, language) stays on screen and the last item can still be reached,
     and a section opened far down the list comes into sight; on the usual window nothing scrolls."""
     browser, _, _ = app
@@ -5115,7 +5115,7 @@ def test_the_navigation_foot_stays_reachable_on_a_short_window(app):
                  window: window.innerHeight, page_scrolls: document.documentElement.scrollWidth > window.innerWidth };
     })()"""
     usual = browser.run(measure)
-    assert usual["items"] == 15 and not usual["scrolls"] and usual["foot_bottom"] <= usual["window"]
+    assert usual["items"] == 16 and not usual["scrolls"] and usual["foot_bottom"] <= usual["window"]
     try:
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=640, deviceScaleFactor=1, mobile=False)
         browser.wait("window.innerHeight === 640")
