@@ -19,6 +19,19 @@ from contacts import circles, db, demo, demo_mode, paths, relations, settings, s
 from contacts.web import desktop_api, server
 
 
+def _generate_once_free(path: Path, **kw) -> None:
+    """`demo.generate` starts by deleting the old file. On Windows a file in use cannot be
+    deleted, and the test server may still be closing the connection of the request it has
+    just answered: try again for a few seconds."""
+    for _ in range(100):
+        try:
+            demo.generate(path, **kw)
+            return
+        except PermissionError:
+            time.sleep(0.1)
+    demo.generate(path, **kw)
+
+
 @pytest.fixture()
 def isolated_paths(monkeypatch):
     orig_root, orig_real, orig_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
@@ -229,7 +242,7 @@ def test_demo_api_disguised_errors_reveal_shape_and_leak_rollback(tmp_path, monk
 
         # 3. Populate real DB (>= 30 people) and pre-build a `sample` demo in `<real_root>/demo/`
         relations._READY.clear()
-        demo.generate(real_root / "data" / "contacts.db", n_people=75, quiet=True)
+        _generate_once_free(real_root / "data" / "contacts.db", n_people=75, quiet=True)
         (real_root / "data" / "config.json").write_text(json.dumps({
             "language": "pt",
             "me": ["segredo.unico.dono@prado.example"],
@@ -393,7 +406,7 @@ def test_browser_disguised_demo_card_mark_scaled_and_reveal_shape(tmp_path, isol
         # 3. Fill the source with invented people, then ask for a disguised demo cut down in size
         # (`max_people=55, max_messages=1200`).
         relations._READY.clear()
-        demo.generate(real_root / "data" / "contacts.db", n_people=100, quiet=True)
+        _generate_once_free(real_root / "data" / "contacts.db", n_people=100, quiet=True)
         con = db.connect()
         circles.build(con, name_with_model=False)
         con.close()
@@ -866,3 +879,34 @@ def test_guarantees_3_4_5_readonly_hash_never_opens_real_db_and_cookie_key_isola
     finally:
         disg_srv.shutdown()
         disg_srv.server_close()
+
+
+def test_remove_tree_waits_for_a_file_still_in_use(tmp_path, monkeypatch):
+    """On Windows a file some part of the program is still closing cannot be deleted: the
+    folder is tried again a few times, and the error is shown only if it never frees."""
+    import shutil
+
+    folder = tmp_path / "building"
+    (folder / "data").mkdir(parents=True)
+    (folder / "data" / "x.db").write_bytes(b"x")
+    real_rmtree = shutil.rmtree
+    calls: list[int] = []
+
+    def busy_twice(path, **kw):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise PermissionError(13, "in use")
+        real_rmtree(path, **kw)
+
+    monkeypatch.setattr(demo_mode, "REMOVE_WAIT", 0.01)
+    monkeypatch.setattr(demo_mode.shutil, "rmtree", busy_twice)
+    demo_mode.remove_tree(folder)
+    assert len(calls) == 3 and not folder.exists()
+
+    (folder / "data").mkdir(parents=True)
+    calls.clear()
+    monkeypatch.setattr(demo_mode, "REMOVE_TRIES", 3)
+    monkeypatch.setattr(demo_mode.shutil, "rmtree", lambda path, **kw: (calls.append(1), (_ for _ in ()).throw(PermissionError(13, "in use")))[1])
+    with pytest.raises(PermissionError):
+        demo_mode.remove_tree(folder)
+    assert len(calls) == 3

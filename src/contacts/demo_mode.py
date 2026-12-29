@@ -124,6 +124,10 @@ def network_settings_error() -> str:
 
 # ------------------------------------------------------------------ building `<real_root>/demo/`
 
+REMOVE_TRIES = 20      # times a folder in use is tried again before the error is shown
+REMOVE_WAIT = 0.25     # seconds between those tries
+
+
 def _unlock_and_retry(func, path, _exc) -> None:
     with contextlib.suppress(OSError):
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
@@ -131,10 +135,23 @@ def _unlock_and_retry(func, path, _exc) -> None:
 
 
 def remove_tree(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
-        path.unlink(missing_ok=True)
-    elif path.is_dir():
-        shutil.rmtree(path, onexc=_unlock_and_retry)
+    """Delete a file or a whole folder. On Windows a file that some part of the program has
+    not finished closing cannot be deleted yet: wait a moment for it, a few times, before
+    giving up."""
+    import gc
+
+    for attempt in range(REMOVE_TRIES):
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            elif path.is_dir():
+                shutil.rmtree(path, onexc=_unlock_and_retry)
+            return
+        except PermissionError:
+            if attempt == REMOVE_TRIES - 1:
+                raise
+            gc.collect()
+            time.sleep(REMOVE_WAIT)
 
 
 def _write_fresh_demo_config(demo_root: Path, lang: str, region: str) -> None:
