@@ -19,11 +19,11 @@ files outside the git tree and compiles `src/contacts/namedata/`.
 ## Included Sources and Attribution
 
 ### 1. Brazil (`BR`) — IBGE Demographic Census 2010 / Brasil.IO
-- **Publisher:** Instituto Brasileiro de Geografia e Estatística (IBGE, *Censo Demográfico 2010*), extracted and published by Álvaro Justen (*turicas*) at Brasil.IO (*Gênero dos Nomes*).
+- **Publisher:** Instituto Brasileiro de Geografia e Estatística (IBGE, *Censo Demográfico 2010*), extracted and published by the Brasil.IO project (*Gênero dos Nomes*).
 - **Origin page:** <https://brasil.io/dataset/genero-nomes/nomes/>
 - **Download URL:** <https://data.brasil.io/dataset/genero-nomes/nomes.csv.gz>
 - **License:** **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)**.
-- **Attribution:** *Source: IBGE / Censo Demográfico 2010, data processed by Álvaro Justen / Brasil.IO (CC BY-SA 4.0).*
+- **Attribution:** *Source: IBGE / Censo Demográfico 2010, data processed and published by Brasil.IO, <https://brasil.io/dataset/genero-nomes/nomes/> (CC BY-SA 4.0).*
 
 ### 2. United States (`US`) — Social Security Administration Baby Names
 - **Publisher:** United States Social Security Administration (SSA), *Baby Names from Social Security Card Applications* (1880–present; names with at least 5 occurrences per year).

@@ -22,7 +22,7 @@
       "filename": "br_ibge.csv.gz",
       "url": "https://data.brasil.io/dataset/genero-nomes/nomes.csv.gz",
       "origin": "https://brasil.io/dataset/genero-nomes/nomes/",
-      "publisher": "IBGE (Censo Demografico 2010), compiled by Alvaro Justen / Brasil.IO",
+      "publisher": "IBGE (Censo Demografico 2010), compiled by Brasil.IO",
       "license": "CC-BY-SA-4.0",
       "scope": "national_census"
     },
