@@ -216,6 +216,12 @@ SETTINGS: tuple[Setting, ...] = (
             N_("Usa uma tabela pública de prenomes e pistas gramaticais nas conversas, saudações e fichas para mostrar "
                "mulher ou homem no perfil e filtrar na lista de pessoas. Desligado, o filtro e a linha do perfil somem; "
                "as correções feitas à mão continuam guardadas.")),
+    Setting("people_list_everyone", "bool", False, "nomes",
+            N_("Na lista de pessoas, mostrar também quem nunca trocou mensagem direta com você"),
+            N_("Por padrão, a lista de pessoas abre só com quem já trocou e-mail ou mensagem individual com você "
+               "(em qualquer sentido) ou sobre quem você registrou alguma informação. Os outros contatos — só em "
+               "grupos, listas de e-mail ou agenda e redes — continuam guardados na base e aparecem na busca, nos "
+               "filtros de camada ou com um clique. Ligue para abrir a lista sempre com todo mundo.")),
     Setting("mailing_list_domains", "list", [], "nomes", N_("Domínios de listas de e-mail"),
             N_("Domínios que só mandam listas e grupos (somam aos conhecidos, como googlegroups.com)."),
             apply="contacts identify", pattern=r"[a-z0-9.-]+\.[a-z]{2,}", example=N_("listas.exemplo.org")),
