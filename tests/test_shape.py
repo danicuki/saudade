@@ -433,6 +433,46 @@ def test_leaks_tells_text_from_bytes_that_only_spell_a_word(tmp_path, isolated_p
         ro.close()
 
 
+def test_leaks_does_not_take_a_code_for_a_phone_or_a_signed_word_for_a_name(tmp_path, isolated_paths):
+    """A row of digits inside a code of letters and digits is no phone number, and a contact
+    saved as an everyday word with a sign ("Status!") does not make that word a find."""
+    db_path = _build_small_synthetic_db(tmp_path / "code-src", n_people=70)
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO identities(kind, value) VALUES ('phone', '+551120132017')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-sign', 'Status!', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-sign-2', 'Quorvina!!', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-digits', '77 12 34 56', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-sign-3', '* Brazimo **', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-sign-4', '~ Status ~~', 'pessoa')")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(db_path)
+    try:
+        clean = _generated_db(tmp_path / "code-clean", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'ab1120132017cd', 'Status! Tudo certo.')", ()),
+        ])
+        assert shape.leaks(ro, clean) == 0
+        found = _generated_db(tmp_path / "code-found", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'tel:1120132017', 'empresa')", ()),
+        ])
+        assert shape.leaks(ro, found) > 0
+        # An unusual one-word name is that word, with or without its signs; a name written
+        # with digits alone is still looked for as it is written.
+        for number, value in enumerate((
+            "ontem a Quorvina chegou cedo", "anotado: 77 12 34 56",
+            "o Brazimo ligou", "salvo como * Brazimo ** na agenda", "salvo como ~ Status ~~ na agenda",
+        )):
+            planted = _generated_db(tmp_path / f"code-name-{number}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', ?)", (value,)),
+            ])
+            assert shape.leaks(ro, planted) > 0, value
+    finally:
+        ro.close()
+
+
 def test_leaks_ignores_what_the_program_and_sqlite_write_for_everybody(tmp_path, isolated_paths):
     """A card that happens to be called like a piece of the program's own text (a column of a
     search index, two words of a table definition) is not found "copied" in every base."""
@@ -466,6 +506,9 @@ def test_avoid_refuses_a_source_name_or_sentence_inside_a_longer_text(tmp_path, 
         con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'zuvo')")      # too short to count without its "@"
         con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-one-word', 'Brastomil', 'pessoa')")
         con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-a-year', '2019', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-long', 'Zarbo Quimel Brastomar', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-sign', 'Fernanda!', 'pessoa')")
+        con.execute("INSERT INTO identities(kind, value) VALUES ('phone', '+551120132017')")
         con.execute(
             "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 't-in', 'Conversa', 0)"
         )
@@ -491,6 +534,12 @@ def test_avoid_refuses_a_source_name_or_sentence_inside_a_longer_text(tmp_path, 
     assert not avoid("contato@zuvo.example")               # a domain, not the handle
     assert avoid("quem lembra do Brastomil?")              # a person known by one word
     assert not avoid("Nos falamos desde 2019, mais em 2021.")   # a contact "named" by a year is no name
+    # Two words of a longer real name are refused in a candidate name, never inside a sentence;
+    # the digits of separate numbers are never read as one phone number.
+    assert avoid("Zarbo Quimel")
+    assert not avoid("Ontem o texto falava de zarbo quimel e de outras palavras soltas, nada mais.")
+    assert not avoid("Histórico iniciado em 2013, mais intenso em 2013 e até 2017.")
+    assert avoid("liga no 2013-2017 depois")
     assert not avoid("Reunião com a equipe amanhã cedo, pode ser?")
 
 

@@ -971,7 +971,8 @@ of every table of its SQLite files (in the file, the columns of a row are stored
 so a whole name next to another text column has no edge in the raw bytes): if any occurrence
 of a real name, address, phone, handle, title, secret, or >=25-character sentence is found, or
 a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
-stays untouched. The generated databases are compacted first (`VACUUM`, no pending journal),
+stays untouched; the worker then draws the base again from another seed and checks it in full
+(`demo_mode.DRAWS` attempts in all, each from an empty folder). The generated databases are compacted first (`VACUUM`, no pending journal),
 so the values read are all the files hold. Where there is text, everything is looked for,
 single words included; among bytes that are not text (database pages, packed numbers, search
 indexes, pictures) only what cannot be spelled by accident counts: addresses, links, names of

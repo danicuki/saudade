@@ -237,13 +237,49 @@ def test_demo_api_disguised_errors_reveal_shape_and_leak_rollback(tmp_path, monk
             )
             orig_verify(r_db, r_cfg, staging)
 
+        calls: list[int] = []
+
+        def planted_verify(r_db: Path, r_cfg: Path | None, staging: Path) -> None:  # noqa: F811
+            calls.append(1)
+            (staging / "data" / "leaked.log").write_text(
+                "oops segredo.unico.dono@prado.example here", encoding="utf-8"
+            )
+            orig_verify(r_db, r_cfg, staging)
+
         monkeypatch.setattr(demo_mode, "_verify_zero_leaks", planted_verify)
         with pytest.raises(shape.ShapeLeakError) as exc_lk:
             demo_mode.build_disguised(real_root, seed=13, in_subprocess=False)
         assert exc_lk.value.count >= 1
+        assert len(calls) == demo_mode.DRAWS        # every draw was checked, and every one refused
         assert not (real_root / "demo.building").exists()
         assert demo_mode.read_info(real_root / "demo")["kind"] == "sample"
+
+        # 4a'. A draw that fails the check is thrown away and the next one starts from nothing:
+        # when only the first draw is bad, the job ends with a clean base.
+        calls.clear()
+
+        def first_draw_bad(r_db: Path, r_cfg: Path | None, staging: Path) -> None:
+            calls.append(1)
+            if len(calls) == 1:
+                (staging / "data" / "leaked.log").write_text(
+                    "oops segredo.unico.dono@prado.example here", encoding="utf-8"
+                )
+            orig_verify(r_db, r_cfg, staging)
+
+        monkeypatch.setattr(demo_mode, "_verify_zero_leaks", first_draw_bad)
+        meta_retry = demo_mode.build_disguised(real_root, seed=13, in_subprocess=False)
+        assert len(calls) == 2 and meta_retry["kind"] == "disguised"
+        assert not (real_root / "demo.building").exists()
+        assert not (real_root / "demo" / "data" / "leaked.log").exists()
+        ro_retry = db.read_only(real_root / "data" / "contacts.db")
+        try:
+            assert shape.leaks(ro_retry, real_root / "demo", config_path=real_root / "data" / "config.json") == 0
+        finally:
+            ro_retry.close()
         monkeypatch.setattr(demo_mode, "_verify_zero_leaks", orig_verify)
+        relations._READY.clear()        # same process, same staging path as the build before
+        demo_mode.build_sample(real_root, lang="pt", n_people=100, in_subprocess=False)
+        assert demo_mode.read_info(real_root / "demo")["kind"] == "sample"
 
         # 4b. HTTP job test (`POST /api/demo/build`): `ShapeLeakError` fails job with count only, never secret!
         orig_build_disguised = demo_mode.build_disguised

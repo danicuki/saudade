@@ -77,9 +77,12 @@ What **My data disguised** reads and what crosses into `demo/shape.json`:
   group/circle/list/campaign titles, preference secrets, and subjects or sentences of 25
   characters or more from your source database. If even one occurrence is found, or a file
   cannot be read, the staging folder is deleted immediately and the previous demonstration
-  folder is kept intact. A single everyday word does not count (a group called "Family" does
-  not make the word "family" a leak): only words written in the program's own code are let
-  through, so an unusual one-word name, nickname or company is still checked. Inside data that
+  folder is kept intact. The job then draws a whole new invented base and checks it again, up
+  to three times; a draw that fails the check is never kept. A single everyday word does not
+  count (a group called "Family" does not make the word "family" a leak, with or without a
+  sign after it): only words written in the program's own code are let through, so an unusual
+  one-word name, nickname or company is still checked. A phone number counts where it stands
+  as a number, not as a row of digits inside a longer code of letters and digits. Inside data that
   is not text (pictures, search indexes, packed numbers), where a few bytes can spell a short
   word by chance, the check looks for what cannot appear by chance: addresses, links, names of
   two words or more and long sentences.

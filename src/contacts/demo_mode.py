@@ -279,6 +279,11 @@ def build_sample(real_root: Path | None = None, *, lang: str | None = None,
         raise
 
 
+# How many times a disguised base is drawn before giving up. Every draw is checked in full; a
+# draw that fails the check is deleted, never kept, and the next one starts from nothing.
+DRAWS = 3
+
+
 def _compact_generated(staging: Path) -> None:
     """Rewrite every generated database without the pages freed along the way and without a
     pending journal, so that what the final check reads value by value is all the file holds."""
@@ -357,37 +362,52 @@ def _disguised_worker(
 
         # 2. Switch process paths strictly into `staging` before generating anything.
         paths.activate_root(staging, demo=True, real_root=staging.parent)
-        relations._READY.clear()
+        shape_text = shape_path.read_text(encoding="utf-8")
 
         def _gen_prog(step_idx: int, _step_tot: int, code: str) -> None:
             if code != "done":
                 _emit_prog(min(6, 1 + int(step_idx)), 8, code)
 
-        stats = demo.generate_from_shape(
-            staging / "data" / "contacts.db",
-            checked,
-            seed=seed,
-            avoid=avoid,
-            max_people=max_people,
-            max_messages=max_messages,
-            quiet=True,
-            on_progress=_gen_prog,
-        )
-        _write_fresh_demo_config(staging, stats["lang"], stats["region"])
-        meta = {
-            "kind": "disguised",
-            "lang": stats["lang"],
-            "built_at": int(time.time()),
-            "people": stats["people"],
-            "messages": stats["messages"],
-            "scaled": stats["scaled"],
-        }
-        (staging / META_FILE).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        meta: dict = {}
+        for draw in range(DRAWS):
+            if draw:
+                # The base just drawn was thrown away (something in it looked like something
+                # real, or no free name was left): start from an empty folder and draw again.
+                remove_tree(staging)
+                (staging / "data").mkdir(parents=True, exist_ok=True)
+                (staging / "sources").mkdir(parents=True, exist_ok=True)
+                shape_path.write_text(shape_text, encoding="utf-8")
+            relations._READY.clear()
+            try:
+                stats = demo.generate_from_shape(
+                    staging / "data" / "contacts.db",
+                    checked,
+                    seed=seed + draw * 7919,
+                    avoid=avoid,
+                    max_people=max_people,
+                    max_messages=max_messages,
+                    quiet=True,
+                    on_progress=None if draw else _gen_prog,
+                )
+                _write_fresh_demo_config(staging, stats["lang"], stats["region"])
+                meta = {
+                    "kind": "disguised",
+                    "lang": stats["lang"],
+                    "built_at": int(time.time()),
+                    "people": stats["people"],
+                    "messages": stats["messages"],
+                    "scaled": stats["scaled"],
+                }
+                (staging / META_FILE).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-        # 3. Re-open real DB read-only ONLY for the final byte-level leak scan over `staging`.
-        _emit_prog(7, 8, "check_leaks")
-        _compact_generated(staging)
-        _verify_zero_leaks(real_db, real_cfg, staging)
+                # 3. Re-open real DB read-only ONLY for the final leak scan over `staging`.
+                _emit_prog(7, 8, "check_leaks")
+                _compact_generated(staging)
+                _verify_zero_leaks(real_db, real_cfg, staging)
+                break
+            except (shape_mod.ShapeLeakError, shape_mod.ShapeExhaustedError):
+                if draw == DRAWS - 1:
+                    raise
 
         _emit_prog(8, 8, "done")
         if queue is not None:

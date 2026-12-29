@@ -134,6 +134,8 @@ _PAIR_SEP = re.compile(rb",?[ .@_/-]")
 _ENDS_UTF8_CHAR = re.compile(_UTF8_CHAR + rb"$")
 _UTF8_RUN = re.compile(_UTF8_CHAR + rb"+")
 _MAX_NEEDLE_WORDS = 12       # words in a name, title or address looked up inside an invented text
+_NAME_WORDS = 4              # a candidate of up to this many words is asked about as a name
+_PHONE_LIKE = re.compile(r"\+?\d[\d ().\-/]{5,}\d")   # one phone number as people write it
 _MAX_SENTENCE_WORDS = 60     # a sentence is cut at 120 characters
 _STARTS_UTF8_CHAR = re.compile(rb"^" + _UTF8_CHAR)
 _CHUNK_SIZE = 8 * 1024 * 1024
@@ -1282,13 +1284,15 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             return
         digests.add(_digest("w", w))
         if len(parts) >= 3 and min_words >= 2:
+            # Two neighbouring words of a longer name, and its first and last: asked only about
+            # a candidate that is itself a name (a few words), never inside a sentence.
             for i in range(len(parts) - 1):
                 pair = f"{parts[i]} {parts[i + 1]}"
                 if len(pair) >= 5:
-                    digests.add(_digest("w", pair))
+                    digests.add(_digest("p", pair))
             ends = f"{parts[0]} {parts[-1]}"
             if len(ends) >= 5:
-                digests.add(_digest("w", ends))
+                digests.add(_digest("p", ends))
 
     def _add_raw(text: str | None, *, min_len: int = 4) -> None:
         if not text:
@@ -1657,16 +1661,25 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     run += " " + parts[nxt]
                     if _digest("s", run) in digests:
                         return True
-            if len(parts) >= 3:
-                max_span = min(5, len(parts))
-                for span in range(2, max_span):
+            if _digest("p", w) in digests:
+                return True
+            if 3 <= len(parts) <= _NAME_WORDS and not any(ch.isdigit() for ch in w):
+                # A candidate name (a few words, no numbers): also by a real name, or two
+                # neighbouring words of one, inside it, and by its first and last words.
+                for span in range(2, len(parts)):
                     for i in range(len(parts) - span + 1):
-                        if _digest("w", " ".join(parts[i : i + span])) in digests:
+                        piece = " ".join(parts[i : i + span])
+                        if _digest("w", piece) in digests or _digest("p", piece) in digests:
                             return True
-                if _digest("w", f"{parts[0]} {parts[-1]}") in digests:
+                ends = f"{parts[0]} {parts[-1]}"
+                if _digest("w", ends) in digests or _digest("p", ends) in digests:
                     return True
-        digits = _DIGITS_ONLY.sub("", s)
-        if len(digits) >= 8:
+        # Phone numbers: each number written in the text, never the digits of separate numbers
+        # (two years, a date and a count) put together.
+        for found in _PHONE_LIKE.finditer(s):
+            digits = _DIGITS_ONLY.sub("", found.group(0))
+            if len(digits) < 8:
+                continue
             if _digest("d", digits) in digests:
                 return True
             for tail in (8, 9, 10, 11):
@@ -2084,6 +2097,17 @@ def _passes_index_filter(
     return True
 
 
+def _without_edge_signs(text: str) -> str:
+    """`text` without the signs before its first and after its last letter or digit."""
+    core = text.strip()
+    start, end = 0, len(core)
+    while start < end and not core[start].isalnum():
+        start += 1
+    while end > start and not core[end - 1].isalnum():
+        end -= 1
+    return core[start:end]
+
+
 def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | None, *, texts: bool = True):
     """Yield `(kind, folded_utf8_bytes)` needles from `source_con` and `config_path`.
 
@@ -2095,6 +2119,16 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     seen: set[tuple[str, bytes]] = set()
 
     def _emit(nkind: str, raw_str: str) -> tuple[str, bytes] | None:
+        if nkind == "word" and not raw_str.lstrip().startswith("@") and not any(ch.isspace() for ch in raw_str.strip()):
+            # One word with signs stuck to it ("Ana!", "(status)") is that word: an everyday
+            # word of the program does not become a find because of a sign, and an unusual one
+            # is looked for with or without it. Handles ("@name") and anything written with
+            # a space stay exactly as written.
+            core = _without_edge_signs(raw_str)
+            if core and _is_single_common_word(core):
+                return None
+            if len(core.encode("utf-8", "ignore")) >= 4:
+                raw_str = core
         b = _fold_utf8_lower(raw_str.encode("utf-8", "ignore"))
         if len(b) < 4:
             return None
@@ -2121,6 +2155,10 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         stripped = _strip_accents(norm)
         if stripped != norm and (it2 := _emit("word", stripped)):
             yield it2
+        # One word between signs ("* Zurpel *"): the word alone counts too.
+        core = _without_edge_signs(norm)
+        if core != norm and " " not in core:
+            yield from _from_title_or_org(core, min_len=4)
 
     def _from_title_or_org(text: str | None, *, min_len: int = 4):
         if not text:
@@ -2464,8 +2502,8 @@ def _is_word_byte(b_val: int) -> bool:
     return (48 <= b_val <= 57) or (97 <= b_val <= 122) or (b_val >= 0x80)
 
 
-def _is_digit_byte(b_val: int) -> bool:
-    return 48 <= b_val <= 57
+def _is_code_byte(b_val: int) -> bool:
+    return (48 <= b_val <= 57) or (97 <= b_val <= 122)
 
 
 _ADDRESS_LOCAL_BYTES = frozenset(b"._%+-")
@@ -2531,9 +2569,10 @@ def _is_whole(nkind: str, pat: bytes, folded: bytes, idx: int) -> bool:
         if end_idx < len(folded) and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
             return False
     elif nkind == "phone":
-        if idx > 0 and _is_digit_byte(folded[idx - 1]):
+        # A row of digits inside a code of letters and digits (a hash, a key) is no phone.
+        if idx > 0 and _is_code_byte(folded[idx - 1]):
             return False
-        if end_idx < len(folded) and _is_digit_byte(folded[end_idx]):
+        if end_idx < len(folded) and _is_code_byte(folded[end_idx]):
             return False
     return True
 
