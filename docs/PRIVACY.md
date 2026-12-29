@@ -72,10 +72,19 @@ What **My data disguised** reads and what crosses into `demo/shape.json`:
   disk or in logs) and draws another invented value whenever a candidate collides.
 - Before the new demonstration folder replaces `<home>/demo/`, `contacts.shape.leaks` scans
   the raw bytes of **every** generated file (SQLite databases, `-wal`/`-shm`, search index,
-  preferences, `shape.json`, photos, keys, logs) for full names, emails, phones, handles (`@`),
-  companies, group/circle/list/campaign titles, preference secrets, and subjects or sentences
-  of 25 characters or more from your source database. If even one occurrence is found, the
-  staging folder is deleted immediately and the previous demonstration folder is kept intact.
+  preferences, `shape.json`, photos, keys, logs) and, for the databases, every value stored in
+  their tables, for full names, emails, phones, handles (`@`), companies,
+  group/circle/list/campaign titles, preference secrets, and subjects or sentences of 25
+  characters or more from your source database. If even one occurrence is found, or a file
+  cannot be read, the staging folder is deleted immediately and the previous demonstration
+  folder is kept intact. A single everyday word does not count (a group called "Family" does
+  not make the word "family" a leak): only words written in the program's own code are let
+  through, so an unusual one-word name, nickname or company is still checked. Inside data that
+  is not text (pictures, search indexes, packed numbers), where a few bytes can spell a short
+  word by chance, the check looks for what cannot appear by chance: addresses, links, names of
+  two words or more and long sentences.
+- The invented people and texts are written in the language most of your conversations are
+  in; that language crosses as a two-letter code.
 - **What viewers can still see:** the overall shape is yours — anyone watching sees how many
   people exist, which years had the most contact, and which roles and circles exist; they just
   do not see who is who or what was said.

@@ -161,6 +161,19 @@ def test_build_disguised_subprocess_progress_stages_and_own_base_names(tmp_path,
     finally:
         ro.close()
 
+    # The generated databases are compacted before the check: no freed pages, no pending
+    # journal, so what the check reads value by value is all the files hold.
+    import sqlite3
+
+    for name in ("contacts.db", "memoria.db"):
+        gen = sqlite3.connect(f"file:{demo_dir / 'data' / name}?mode=ro", uri=True)
+        try:
+            assert gen.execute("PRAGMA freelist_count").fetchone()[0] == 0, name
+        finally:
+            gen.close()
+        wal = demo_dir / "data" / (name + "-wal")
+        assert not wal.exists() or wal.stat().st_size == 0, name
+
 
 def test_demo_api_disguised_errors_reveal_shape_and_leak_rollback(tmp_path, monkeypatch, isolated_paths):
     """Decision E: empty DB hides `has_real_data`; <30 people with contact refuses clearly;

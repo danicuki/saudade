@@ -279,6 +279,21 @@ def build_sample(real_root: Path | None = None, *, lang: str | None = None,
         raise
 
 
+def _compact_generated(staging: Path) -> None:
+    """Rewrite every generated database without the pages freed along the way and without a
+    pending journal, so that what the final check reads value by value is all the file holds."""
+    import sqlite3
+
+    for path in sorted(staging.rglob("*.db")):
+        con = sqlite3.connect(path, isolation_level=None)
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            con.execute("VACUUM")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            con.close()
+
+
 def _verify_zero_leaks(real_db: Path, real_cfg: Path | None, staging: Path) -> None:
     """Re-open `real_db` read-only and verify zero byte-level leaks across `staging`."""
     from . import db, shape as shape_mod
@@ -371,6 +386,7 @@ def _disguised_worker(
 
         # 3. Re-open real DB read-only ONLY for the final byte-level leak scan over `staging`.
         _emit_prog(7, 8, "check_leaks")
+        _compact_generated(staging)
         _verify_zero_leaks(real_db, real_cfg, staging)
 
         _emit_prog(8, 8, "done")

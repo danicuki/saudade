@@ -94,6 +94,26 @@ def test_extract_reads_readonly_coarsens_months_and_leaves_db_byte_identical(tmp
                 assert o[mk].endswith("-01"), o[mk]
 
 
+def test_extract_takes_the_archive_language_not_the_one_in_preferences(tmp_path, isolated_paths):
+    """A person who writes in one language and set another in Preferences gets invented people
+    and texts in the language of the conversations."""
+    db_path = _build_small_synthetic_db(tmp_path / "lang-src", n_people=60)
+    cfg_path = tmp_path / "lang-src" / "data" / "config.json"
+    cfg_path.write_text(json.dumps({"language": "en", "default_region": "BR"}), encoding="utf-8")
+
+    ro_con = db.read_only(db_path)
+    try:
+        talked = [r[0] for r in ro_con.execute(
+            "SELECT lang FROM person_language GROUP BY lang ORDER BY COUNT(*) DESC, lang"
+        )]
+        assert talked and talked[0] == "pt"            # the fixed example base talks in Portuguese
+        assert shape.extract(ro_con, config_path=cfg_path)["owner"]["lang"] == "pt"
+        # A caller that names the language is obeyed.
+        assert shape.extract(ro_con, config_path=cfg_path, owner_lang="en")["owner"]["lang"] == "en"
+    finally:
+        ro_con.close()
+
+
 def test_extract_refuses_database_with_fewer_than_30_people_with_contact(tmp_path, isolated_paths):
     folder = tmp_path / "tiny"
     folder.mkdir(parents=True)
@@ -278,6 +298,200 @@ def test_leaks_scans_all_files_and_ignores_single_common_words(tmp_path, isolate
         assert n_found >= 5
     finally:
         ro.close()
+
+
+def test_leaks_sees_a_value_copied_into_a_table_next_to_other_text(tmp_path, isolated_paths):
+    """Columns of a row are stored side by side with nothing between them, so a name or an
+    address next to another text column has no edge in the file's bytes. The check also reads
+    every table value, where it has."""
+    import sqlite3
+
+    db_path = _build_small_synthetic_db(tmp_path / "glue-src", n_people=70)
+    con = db.connect()
+    try:
+        name, email = con.execute(
+            "SELECT p.name, i.value FROM people p"
+            " JOIN person_identities pi ON pi.person_id = p.id"
+            " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' AND p.name LIKE '% %' LIMIT 1"
+        ).fetchone()
+        phone = con.execute("SELECT value FROM identities WHERE kind = 'phone' LIMIT 1").fetchone()[0]
+        con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'lima')")     # a handle that is also a common word
+        con.commit()
+    finally:
+        con.close()
+
+    schema = """
+        CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(kind, value));
+        CREATE TABLE people (id INTEGER PRIMARY KEY, uid TEXT, name TEXT, kind TEXT);
+        CREATE TABLE cards (id INTEGER PRIMARY KEY, source TEXT, name TEXT, nickname TEXT, org TEXT);
+    """
+    copies = {
+        "address": ("INSERT INTO identities(kind, value) VALUES ('email', ?)", (email,)),
+        "name": ("INSERT INTO people(uid, name, kind) VALUES ('p1a2b3', ?, 'pessoa')", (name,)),
+        "card": ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', ?, 'apelido', 'empresa')", (name,)),
+        "phone": ("INSERT INTO identities(kind, value) VALUES ('whatsapp', ?)", ("aaa:" + phone.lstrip("+"),)),
+    }
+    ro = db.read_only(db_path)
+    try:
+        for label, (sql, args) in copies.items():
+            out = tmp_path / f"glue-{label}"
+            (out / "data").mkdir(parents=True)
+            gen = sqlite3.connect(out / "data" / "contacts.db")
+            gen.executescript(schema)
+            gen.execute(sql, args)
+            gen.commit()
+            gen.close()
+            assert shape.leaks(ro, out) > 0, label
+
+        # An invented address at a domain that happens to be someone's handle is not that handle.
+        out = tmp_path / "glue-domain"
+        (out / "data").mkdir(parents=True)
+        gen = sqlite3.connect(out / "data" / "contacts.db")
+        gen.executescript(schema)
+        gen.execute("INSERT INTO identities(kind, value) VALUES ('email', 'contato@lima.example')")
+        gen.commit()
+        gen.close()
+        assert shape.leaks(ro, out) == 0
+    finally:
+        ro.close()
+
+
+def test_common_single_words_cover_the_words_the_program_itself_writes(isolated_paths, monkeypatch):
+    """A status code, a column name or a word of a fixed sentence is in any base this program
+    writes, so alone it never counts; a made-up word and a name of two words always do."""
+    for word in ("status", "relation", "ativo", "Consultoria", "atendimento", "docsize"):
+        assert shape._is_single_common_word(word), word
+    assert not shape._is_single_common_word("zurpelvanx")
+    assert not shape._is_single_common_word("ana lima")
+    assert not shape._is_single_common_word("ana_lima")
+
+    # Only the code is read: a value the running program holds (it may come from the owner's
+    # archive) never becomes "a word of the program".
+    monkeypatch.setattr(shape, "_VOCABULARY", None)
+    monkeypatch.setattr(settings, "_test_runtime_table", {"k": ["Zurpelvanx", "Quorvindel Brastom"]}, raising=False)
+    monkeypatch.setattr(demo, "FIRST", {"pt": ["Zurpelvanx"], "en": ["Zurpelvanx"]})
+    assert not shape._is_single_common_word("zurpelvanx")
+    assert b"quorvindel brastom" not in shape._program_text()
+    assert shape._is_single_common_word("status")
+
+
+def _generated_db(folder: Path, statements: list[tuple[str, tuple]]) -> Path:
+    import sqlite3
+
+    (folder / "data").mkdir(parents=True)
+    gen = sqlite3.connect(folder / "data" / "contacts.db")
+    gen.executescript("""
+        CREATE TABLE cards (id INTEGER PRIMARY KEY, source TEXT, name TEXT, nickname TEXT, org TEXT);
+        CREATE TABLE numbers (id INTEGER PRIMARY KEY, packed BLOB);
+        CREATE VIRTUAL TABLE words_fts USING fts5(body);
+    """)
+    for sql, args in statements:
+        gen.execute(sql, args)
+    gen.commit()
+    gen.close()
+    return folder
+
+
+def test_leaks_tells_text_from_bytes_that_only_spell_a_word(tmp_path, isolated_paths):
+    """Among numbers and packed bytes, a few of them now and then spell a short word; that is
+    no copy of anything. A single word counts where there is text, and a full name or an
+    address counts everywhere."""
+    db_path = _build_small_synthetic_db(tmp_path / "bytes-src", n_people=70)
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO cards(origin, source, name, nickname) VALUES ('agenda', 'contatos.vcf', 'Quorvindel Brastom', 'Zurpel')")
+        con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'vostrami')")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(db_path)
+    try:
+        # bytes of a number that happen to spell the nickname, and "@" + a word, among packed bytes
+        packed = _generated_db(tmp_path / "bytes-packed", [
+            ("INSERT INTO numbers(packed) VALUES (?)", (b"\x00\x01zurpel\x02\x40vostrami\x03",)),
+        ])
+        assert shape.leaks(ro, packed) == 0
+
+        # the same word as text is a find
+        as_text = _generated_db(tmp_path / "bytes-text", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'Zurpel', 'empresa')", ()),
+        ])
+        assert shape.leaks(ro, as_text) > 0
+        handle = _generated_db(tmp_path / "bytes-handle", [
+            ("INSERT INTO words_fts(body) VALUES (?)", ("escreve para @vostrami hoje",)),
+        ])
+        assert shape.leaks(ro, handle) > 0
+
+        # a full name is a find even inside packed bytes
+        name_in_bytes = _generated_db(tmp_path / "bytes-name", [
+            ("INSERT INTO numbers(packed) VALUES (?)", (b"\x00\x01Quorvindel Brastom\x02",)),
+        ])
+        assert shape.leaks(ro, name_in_bytes) > 0
+    finally:
+        ro.close()
+
+
+def test_leaks_ignores_what_the_program_and_sqlite_write_for_everybody(tmp_path, isolated_paths):
+    """A card that happens to be called like a piece of the program's own text (a column of a
+    search index, two words of a table definition) is not found "copied" in every base."""
+    db_path = _build_small_synthetic_db(tmp_path / "own-src", n_people=70)
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO cards(origin, source, name, nickname, org) VALUES ('agenda', 'contatos.vcf', 'Primary Key', 'Segid', 'Docsize')")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(db_path)
+    try:
+        out = _generated_db(tmp_path / "own-out", [
+            ("INSERT INTO words_fts(body) VALUES (?)", ("uma frase qualquer de exemplo",)),
+        ])
+        assert shape.leaks(ro, out) == 0
+    finally:
+        ro.close()
+
+
+def test_avoid_refuses_a_source_name_or_sentence_inside_a_longer_text(tmp_path, isolated_paths):
+    """The generator asks before writing; the answer has to be "no" for every text the final
+    check would then find: a whole name or handle inside a sentence, a long sentence inside a
+    longer line."""
+    db_path = _build_small_synthetic_db(tmp_path / "inside-src", n_people=70)
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO cards(origin, source, name, nickname) VALUES ('agenda', 'contatos.vcf', 'Quorvindel Brastom', 'Zurpel')")
+        con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'vostrami')")
+        con.execute("INSERT INTO identities(kind, value) VALUES ('twitter', 'zuvo')")      # too short to count without its "@"
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-one-word', 'Brastomil', 'pessoa')")
+        con.execute("INSERT INTO people(uid, name, kind) VALUES ('p-a-year', '2019', 'pessoa')")
+        con.execute(
+            "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 't-in', 'Conversa', 0)"
+        )
+        thread = con.execute("SELECT id FROM chat_threads WHERE ext_id = 't-in'").fetchone()[0]
+        con.execute(
+            "INSERT INTO chat_messages(thread_id, ts, from_me, kind, text) VALUES (?, 1700000000, 0, 'text', ?)",
+            (thread, "Vamos combinar a trilha do morro azul no sábado cedo"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(db_path)
+    try:
+        avoid = shape.build_avoid(ro)
+    finally:
+        ro.close()
+    assert avoid("Reunião com Quorvindel Brastom amanhã")
+    assert avoid("o Zurpel avisou que chega tarde")
+    assert avoid("fala com @vostrami sobre isso")
+    assert avoid("Oi! Vamos combinar a trilha do morro azul no sábado cedo, pode ser?")
+    assert avoid("pergunta para @zuvo depois")
+    assert not avoid("contato@zuvo.example")               # a domain, not the handle
+    assert avoid("quem lembra do Brastomil?")              # a person known by one word
+    assert not avoid("Nos falamos desde 2019, mais em 2021.")   # a contact "named" by a year is no name
+    assert not avoid("Reunião com a equipe amanhã cedo, pode ser?")
 
 
 def test_leaks_fails_when_a_generated_file_cannot_be_read(tmp_path, isolated_paths, monkeypatch):

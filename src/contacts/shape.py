@@ -10,10 +10,19 @@ Privacy by construction:
 3. `build_avoid(source_con)` hashes real names, handles, phones, companies, titles, secrets,
    and >=25-char sentences in memory with a random per-run salt (never storing plaintext) so
    the generator avoids collisions without ever seeing real names.
-4. `leaks(source_con, folder)` scans the raw bytes of every file inside the generated demo
-   folder (databases, `-wal`, `-shm`, FTS5 search index, preferences, `shape.json`, photos,
-   keys, logs) and returns the number of occurrences of any identifier, full name, company,
-   title, preference secret, or >=25-char text from the source archive.
+4. `leaks(source_con, folder)` scans every file inside the generated demo folder (databases,
+   FTS5 search index, preferences, `shape.json`, photos, keys, logs): its raw bytes and, for
+   SQLite files, every value of every table (columns of a row are stored side by side, so a
+   whole name next to another text has no edge in the raw bytes). It returns the number of
+   occurrences of any identifier, name, company, title, preference secret, or >=25-char text
+   from the source archive.
+   - Where there is text (a text value, a text file) everything is looked for, single words
+     included. Among bytes that are not text (the pages of a database, packed numbers, a search
+     index, a picture) a few bytes now and then spell a short word, so only what cannot be
+     there by accident counts: addresses, links, names of two words or more, long sentences.
+   - What the program itself writes for every owner never counts: text found in its own code
+     (`_program_strings`, read from the code only, never from values held while running) and
+     in the source's own table definitions.
 """
 
 from __future__ import annotations
@@ -22,7 +31,6 @@ import argparse
 from collections import Counter, defaultdict
 import contextlib
 from datetime import date, datetime, timezone
-import functools
 import hashlib
 import hmac
 import json
@@ -124,6 +132,9 @@ _DIGIT_TOKEN_8 = re.compile(rb"\d{8,}")
 _RUN_OF_WORDS = re.compile(_UTF8_CHAR + rb"+(?:,?[ .@_/-]" + _UTF8_CHAR + rb"+)+")
 _PAIR_SEP = re.compile(rb",?[ .@_/-]")
 _ENDS_UTF8_CHAR = re.compile(_UTF8_CHAR + rb"$")
+_UTF8_RUN = re.compile(_UTF8_CHAR + rb"+")
+_MAX_NEEDLE_WORDS = 12       # words in a name, title or address looked up inside an invented text
+_MAX_SENTENCE_WORDS = 60     # a sentence is cut at 120 characters
 _STARTS_UTF8_CHAR = re.compile(rb"^" + _UTF8_CHAR)
 _CHUNK_SIZE = 8 * 1024 * 1024
 _CHUNK_OVERLAP = 16 * 1024
@@ -820,6 +831,11 @@ def extract(
         for pid, plang in con.execute("SELECT person_id, lang FROM person_language"):
             if plang in LANG_CODES:
                 lang_by_pid[int(pid)] = plang
+    # The invented lists follow the language the archive is in: the one most people talk in.
+    # "Your language" in Preferences is only the fallback, since a person may set it to the
+    # language they want to write and read the screens in, which need not be the archive's.
+    if owner_lang is None and lang_by_pid:
+        lang = Counter(lang_by_pid.values()).most_common(1)[0][0]
 
     story_pids: set[int] = set()
     if "person_story" in have:
@@ -1284,6 +1300,19 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         if len(plain) >= min_len:
             digests.add(_digest("r", plain))
 
+    def _add_sentence(sent: str | None) -> None:
+        """A long sentence is kept by its words alone, so that it is also refused inside a
+        longer one: the final check looks for it as a loose piece of text."""
+        if not sent:
+            return
+        words = _words_only(sent).split()
+        if len(sent) >= 120 and len(words) > 3:
+            words = words[:-1]          # the cut at 120 characters may have split the last word
+        if len(words) >= 3:
+            digests.add(_digest("s", " ".join(words)))
+        else:
+            _add_raw(sent, min_len=25)
+
     def _add_handle(val: str | None) -> None:
         if not val:
             return
@@ -1360,7 +1389,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_raw(city, min_len=3)
             if note:
                 for sent in _iter_long_sentences(note):
-                    _add_raw(sent, min_len=25)
+                    _add_sentence(sent)
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):
             if "@" in raw_val:
@@ -1455,7 +1484,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_word_phrase(rec.get("location"), min_words=1, min_len=3)
                 _add_raw(rec.get("website"), min_len=5)
                 for sent in _iter_long_sentences(rec.get("bio") or ""):
-                    _add_raw(sent, min_len=25)
+                    _add_sentence(sent)
 
     # 5. Long texts (>= 25 chars): subjects, bodies, chats, notes, stories, comments, campaigns, meta
     if "messages" in have:
@@ -1463,28 +1492,28 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             if subj:
                 cs = _clean_subject(subj)
                 if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
-                    _add_raw(cs[:120], min_len=25)
+                    _add_sentence(cs[:120])
             txt = b_new if b_new else body
             if txt:
                 for sent in _iter_long_sentences(txt):
-                    _add_raw(sent, min_len=25)
+                    _add_sentence(sent)
     if "chat_messages" in have:
         for (ctxt,) in source_con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL AND LENGTH(text) >= 25"):
             for sent in _iter_long_sentences(ctxt):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     if "profile_overrides" in have:
         for (note,) in source_con.execute("SELECT note FROM profile_overrides WHERE note IS NOT NULL AND note != ''"):
             _add_raw(note[:120], min_len=6)
             for sent in _iter_long_sentences(note):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     if "person_story" in have:
         for (stxt,) in source_con.execute("SELECT text FROM person_story WHERE text IS NOT NULL"):
             for sent in _iter_long_sentences(stxt):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(ntxt):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
         if {"field", "value"} <= pe_cols:
@@ -1499,7 +1528,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     _add_raw(val, min_len=4)
                 elif fld == "bio":
                     for sent in _iter_long_sentences(val or ""):
-                        _add_raw(sent, min_len=25)
+                        _add_sentence(sent)
                 else:
                     _add_raw(val, min_len=5)
                 if url_v:
@@ -1511,7 +1540,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for (ftxt,) in source_con.execute("SELECT text FROM system_feedback WHERE text IS NOT NULL"):
             _add_raw(ftxt[:120], min_len=6)
             for sent in _iter_long_sentences(ftxt):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:
             avail = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
@@ -1522,14 +1551,14 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     _add_raw(rec.get("title"), min_len=4)
                     _add_raw(rec.get("url"), min_len=6)
                     for sent in _iter_long_sentences(rec.get("body") or ""):
-                        _add_raw(sent, min_len=25)
+                        _add_sentence(sent)
     for note_tbl, note_col in (("do_not_contact", "reason"), ("contact_log", "note")):
         if note_tbl in have and note_col in {r[1] for r in source_con.execute(f"PRAGMA table_info({note_tbl})")}:
             for (nt,) in source_con.execute(f"SELECT {note_col} FROM {note_tbl} WHERE {note_col} IS NOT NULL AND {note_col} != ''"):
                 if not str(nt).startswith("code:"):
                     _add_raw(str(nt)[:120], min_len=6)
                     for sent in _iter_long_sentences(str(nt)):
-                        _add_raw(sent, min_len=25)
+                        _add_sentence(sent)
     if "campaign_people" in have:
         cp_cols = {r[1] for r in source_con.execute("PRAGMA table_info(campaign_people)")}
         sel = [c for c in ("address", "subscribe_email", "subject", "draft", "note") if c in cp_cols]
@@ -1543,14 +1572,14 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 if rec.get("subject"):
                     cs = _clean_subject(rec["subject"])
                     if len(cs) >= 25:
-                        _add_raw(cs[:120], min_len=25)
+                        _add_sentence(cs[:120])
                 for tk in ("draft", "note"):
                     for sent in _iter_long_sentences(rec.get(tk) or ""):
-                        _add_raw(sent, min_len=25)
+                        _add_sentence(sent)
     if "campaign_groups" in have:
         for (gdraft,) in source_con.execute("SELECT draft FROM campaign_groups WHERE draft IS NOT NULL"):
             for sent in _iter_long_sentences(gdraft):
-                _add_raw(sent, min_len=25)
+                _add_sentence(sent)
     if "meta" in have:
         for mkey, mval in source_con.execute("SELECT key, value FROM meta WHERE value IS NOT NULL AND value != ''"):
             s = str(mval).strip()
@@ -1568,12 +1597,40 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             _add_raw(sval, min_len=4)
             _add_word_phrase(sval, min_words=1, min_len=4)
 
+    # Everything the final check looks for as a whole word, name or address is refused by its
+    # exact form too, read from the very list that check uses, so the two cannot drift apart.
+    def _digest_exact(folded: bytes) -> bytes:
+        return hmac.digest(salt, b"n\x00" + folded, "sha256")[:16]
+
+    for nkind, needle in _iter_source_needles(source_con, config_path, texts=False):
+        if nkind == "word":
+            digests.add(_digest_exact(needle))
+
+    def _holds_whole_needle(candidate: str) -> bool:
+        """Whether a whole-word needle stands somewhere inside `candidate` (the same edges the
+        final check asks for: runs of whole words, and "@name" when no address comes before)."""
+        folded = _fold_utf8_lower(candidate.encode("utf-8", "ignore"))
+        spans = [m.span() for m in _UTF8_RUN.finditer(folded)]
+        for first, (start, _end) in enumerate(spans):
+            at_sign = start > 0 and folded[start - 1 : start] == b"@" and not (
+                start > 1 and (_is_word_byte(folded[start - 2]) or folded[start - 2] in _ADDRESS_LOCAL_BYTES)
+            )
+            for last in range(first, min(len(spans), first + _MAX_NEEDLE_WORDS)):
+                piece = folded[start : spans[last][1]]
+                if len(piece) >= 4 and _digest_exact(piece) in digests:
+                    return True
+                if at_sign and _digest_exact(b"@" + piece) in digests:
+                    return True
+        return False
+
     def avoid(candidate: str) -> bool:
         if not candidate:
             return False
         s = candidate.strip()
         if not s:
             return False
+        if _holds_whole_needle(s):
+            return True
         low = _WS_RE.sub(" ", s.lower())
         if _digest("r", low) in digests:
             return True
@@ -1593,6 +1650,13 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             if _digest("w", w) in digests:
                 return True
             parts = w.split()
+            # A long sentence of the source inside this text, by its words.
+            for first in range(len(parts) - 2):
+                run = parts[first] + " " + parts[first + 1]
+                for nxt in range(first + 2, min(len(parts), first + _MAX_SENTENCE_WORDS)):
+                    run += " " + parts[nxt]
+                    if _digest("s", run) in digests:
+                        return True
             if len(parts) >= 3:
                 max_span = min(5, len(parts))
                 for span in range(2, max_span):
@@ -1627,54 +1691,133 @@ def _fold_utf8_lower(data: bytes) -> bytes:
     return _UTF8_LATIN_UPPER.sub(lambda m: b"\xc3" + bytes([m.group(1)[0] + 0x20]), low)
 
 
-@functools.lru_cache(maxsize=1)
-def _common_single_words() -> frozenset[str]:
-    """Single everyday words from the generator's fixed templates, closed schema codes, and SQLite
-    DDL identifiers, so single common words ('bom', 'dia', 'viagem', 'whatsapp') do not trigger
-    false positives while multi-word names/titles, unique marks, handles, emails, phones, secrets,
-    and >=25-char sentences are strictly checked."""
-    from . import demo, demo_showcase, lexicon
+# Words SQLite itself writes in a schema (its search indexes, counters and automatic indexes).
+_SQLITE_WORDS = frozenset({
+    "sqlite", "autoindex", "sequence", "stat", "virtual", "using", "without", "rowid", "content",
+    "data", "block", "docsize", "config", "segid", "term", "pgno", "tokenize", "trigram", "unicode",
+    "remove", "diacritics", "porter", "contentless", "detail", "trigger", "table", "index", "create",
+    "primary", "integer", "text", "real", "blob", "null", "unique", "default", "where",
+})
 
-    words: set[str] = set()
-    for code in CLOSED_WORDS | SCHEMA_KEYS:
-        words.add(code.lower())
-        words.add(_strip_accents(code.lower()))
 
-    def _harvest(obj: object) -> None:
-        if isinstance(obj, str):
-            for tok in re.findall(r"[A-Za-zÀ-ÿ]+", obj):
+_LETTERS_RE = re.compile(r"[A-Za-zÀ-ÿ]+")
+_VOCABULARY: tuple[frozenset[str], bytes] | None = None
+
+
+def _program_code_objects():
+    """The compiled code of every module of this program, loaded or not, without running any.
+
+    Only the code is read (what the source files say), never the values a running program
+    holds: a table filled while it works may carry text of the owner's archive, and that must
+    not pass for "the program's own text"."""
+    import importlib.util
+    import pkgutil
+    import sys
+
+    root = __package__.split(".")[0]
+    names = {name for name in list(sys.modules) if name == root or name.startswith(root + ".")}
+    with contextlib.suppress(Exception):
+        package = sys.modules[root]
+        names.update(info.name for info in pkgutil.walk_packages(package.__path__, root + "."))
+    for name in sorted(names):
+        if name.rpartition(".")[2] == "__main__":
+            continue
+        try:
+            module = sys.modules.get(name)
+            spec = module.__spec__ if module is not None else importlib.util.find_spec(name)
+            code = spec.loader.get_code(name) if spec is not None and spec.loader is not None else None
+        except Exception:
+            continue
+        if code is not None:
+            yield code
+
+
+def _program_strings() -> set[str]:
+    """Every piece of text written in this program's code: the constants of its modules,
+    functions and classes (sentences, codes, SQL, table and column names), the names used in
+    the code, and the shipped interface catalogs.
+
+    A base written by this program holds such text whoever its owner is (a status code, a
+    column name, a fixed sentence), so finding it in a generated base tells nothing about the
+    source."""
+    import types
+
+    strings: set[str] = set()
+
+    def consts(code: types.CodeType) -> None:
+        strings.update(code.co_names)
+        strings.update(code.co_varnames)
+        pending = list(code.co_consts)
+        while pending:
+            const = pending.pop()
+            if isinstance(const, str):
+                strings.add(const)
+            elif isinstance(const, types.CodeType):
+                consts(const)
+            elif isinstance(const, (tuple, frozenset)):
+                pending.extend(const)
+
+    for code in _program_code_objects():
+        consts(code)
+    for lang in i18n.offered():
+        with contextlib.suppress(Exception):
+            for key, value in i18n.catalog(lang).items():
+                for item in (key, value):
+                    if isinstance(item, str):
+                        strings.add(item)
+                    elif isinstance(item, (list, tuple)):
+                        strings.update(x for x in item if isinstance(x, str))
+                    elif isinstance(item, dict):
+                        strings.update(x for x in item.values() if isinstance(x, str))
+    return strings
+
+
+def _program_vocabulary() -> tuple[frozenset[str], bytes]:
+    """`(single words, whole text)` of the program itself. The same in every run of one
+    version of the program: it does not depend on what was loaded or done before."""
+    global _VOCABULARY
+    if _VOCABULARY is None:
+        words: set[str] = set(_SQLITE_WORDS)
+        pieces: list[bytes] = []
+        for value in _program_strings():
+            for tok in _LETTERS_RE.findall(value):
                 low = tok.lower()
                 words.add(low)
                 words.add(_strip_accents(low))
-        elif isinstance(obj, dict):
-            for v in obj.values():
-                _harvest(v)
-        elif isinstance(obj, (list, tuple, set, frozenset)):
-            for item in obj:
-                _harvest(item)
+            if len(value) >= 8:
+                folded = _fold_utf8_lower(value.encode("utf-8", "ignore"))
+                pieces.append(folded)
+                plain = _fold_utf8_lower(_strip_accents(value).encode("utf-8", "ignore"))
+                if plain != folded:
+                    pieces.append(plain)
+        _VOCABULARY = (frozenset(words), b"\x00".join(pieces))
+    return _VOCABULARY
 
-    for item in (
-        demo.FIRST, demo.LAST, demo.CITY, demo.TITLES, demo.CHAT, demo.ICQ_CHAT,
-        demo.SUBJECTS, demo.BODY, demo.TOPICS, demo.DRAFTS, demo.EN,
-        demo_showcase.FIRST_POOL, demo_showcase.LAST_POOL, demo_showcase.CITIES,
-        demo_showcase.DIALOGUES, demo_showcase.EMAIL_THREADS, demo_showcase.SHOWCASE_TOPICS,
-        demo_showcase.TALK,
-    ):
-        _harvest(item)
 
-    with contextlib.suppress(Exception):
-        _harvest(lexicon.by_language("detect.words", ("pt", "en", "it", "es", "fr", "de")))
+def _common_single_words() -> frozenset[str]:
+    """Single words that tell nothing about anybody: every word written in this program's own
+    code (`_program_strings`), the generator's fixed lists among them. Names of two or
+    more words, handles, addresses, phones, secrets and long sentences are looked for all the
+    same, unless the program's own text holds them whole (`_program_text`)."""
+    return _program_vocabulary()[0]
 
-    # Standard SQLite schema column/table single words present in `sqlite_master` DDL.
-    for ddl_word in (
-        "table", "index", "create", "primary", "integer", "text", "real", "blob", "null", "unique",
-        "default", "where", "messages", "addresses", "attachments", "identities", "cards", "people",
-        "closeness", "circles", "campaigns", "photos", "passages", "vectors", "interactions",
-        "relations", "profiles", "overrides", "decisions", "candidates", "clusters", "labels",
-        "threads", "members", "events", "status", "bounces", "enrichment", "feedback", "notes",
-    ):
-        words.add(ddl_word)
-    return frozenset(words)
+
+def _program_text() -> bytes:
+    """The text of this program's code in one block, lower case, pieces split by a zero byte."""
+    return _program_vocabulary()[1]
+
+
+def _schema_text(con: sqlite3.Connection) -> bytes:
+    """The names and SQL of the tables and indexes of `con`: written by this program and by
+    SQLite, the same for every owner."""
+    pieces: list[bytes] = []
+    for row in con.execute("SELECT name, tbl_name, sql FROM sqlite_master"):
+        for value in row:
+            if isinstance(value, bytes):
+                pieces.append(_fold_utf8_lower(value))
+            elif isinstance(value, str) and value:
+                pieces.append(_fold_utf8_lower(value.encode("utf-8", "ignore")))
+    return b"\x00".join(pieces)
 
 
 def _is_single_common_word(text: str) -> bool:
@@ -1742,31 +1885,138 @@ def _is_system_meta(key: str, val: str) -> bool:
     return False
 
 
-def _collect_demo_index(files: list[Path]) -> tuple[set[bytes], set[bytes], set[bytes], set[bytes]]:
-    """Pass 1: scan all raw bytes in `files` once and return `(word_tokens, pair_tokens, digit_tokens, grams4)`."""
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _is_sqlite_file(fpath: Path) -> bool:
+    with open(fpath, "rb") as fh:
+        return fh.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
+
+
+def _raw_chunks(fpath: Path):
+    """The bytes of `fpath`, folded to lower case, in overlapping blocks:
+    `(block, where the bytes not seen in the block before start)`."""
+    with open(fpath, "rb") as fh:
+        tail = b""
+        while True:
+            block = fh.read(_CHUNK_SIZE)
+            if not block:
+                break
+            combined = tail + block
+            yield _fold_utf8_lower(combined), len(tail)
+            tail = combined[-_CHUNK_OVERLAP:] if len(combined) >= _CHUNK_OVERLAP else combined
+
+
+_NOT_TEXT = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_BLOCK_JOIN = b"\x00"
+
+
+def _value_chunks(fpath: Path):
+    """Every text and blob value stored in the tables of the SQLite file `fpath`, one after
+    the other with a zero byte in between, as `(block, 0, binary)`: values that are text in
+    one kind of block, values that are not (numbers packed in bytes, search indexes) in another.
+
+    Inside the file the columns of a row sit side by side with nothing between them: a name
+    stored next to another text has no edge in the raw bytes, so a search that wants an edge
+    on both sides (a whole name, a whole address) would walk past it. Read as values, each
+    one has its own edges."""
+    con = sqlite3.connect(fpath.resolve().as_uri() + "?mode=ro", uri=True)
+    con.text_factory = bytes
+    try:
+        text_parts: list[bytes] = []
+        other_parts: list[bytes] = []
+        text_size = other_size = 0
+        tables = con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall()
+        for row in con.execute("SELECT name, tbl_name, sql FROM sqlite_master"):
+            for value in row:
+                if isinstance(value, bytes) and value:
+                    text_parts.append(value)
+                    text_size += len(value) + 1
+        for raw_name, raw_sql in tables:
+            name = raw_name.decode("utf-8", "replace")
+            virtual = (raw_sql or b"").lstrip().upper().startswith(b"CREATE VIRTUAL")
+            quoted = '"' + name.replace('"', '""') + '"'
+            try:
+                cursor = con.execute(f"SELECT * FROM {quoted}")
+            except sqlite3.OperationalError:
+                if virtual:      # an index kind this SQLite cannot open: its storage tables are read as plain tables
+                    continue
+                raise
+            for row in cursor:
+                for value in row:
+                    if not isinstance(value, bytes) or not value:
+                        continue
+                    if _NOT_TEXT.search(value):
+                        other_parts.append(value)
+                        other_size += len(value) + 1
+                    else:
+                        text_parts.append(value)
+                        text_size += len(value) + 1
+                if text_size >= _CHUNK_SIZE:
+                    yield _fold_utf8_lower(_BLOCK_JOIN.join(text_parts)), 0, False
+                    text_parts, text_size = [], 0
+                if other_size >= _CHUNK_SIZE:
+                    yield _fold_utf8_lower(_BLOCK_JOIN.join(other_parts)), 0, True
+                    other_parts, other_size = [], 0
+        if text_parts:
+            yield _fold_utf8_lower(_BLOCK_JOIN.join(text_parts)), 0, False
+        if other_parts:
+            yield _fold_utf8_lower(_BLOCK_JOIN.join(other_parts)), 0, True
+    finally:
+        con.close()
+
+
+def _chunks_of(fpath: Path):
+    """All that is searched in one generated file, as `(block, where its new bytes start,
+    binary)`: its raw bytes and, for a SQLite file, its values too. A file that cannot be read
+    is an error, never "nothing found".
+
+    `binary` says the block is not plain text: the pages of a SQLite file (where numbers,
+    lengths and neighbouring values touch the text), a value with control bytes, a picture.
+    There, bytes that only happen to spell a short word are common, so only what cannot be
+    there by accident is counted (`_safe_among_bytes`); every single word is still looked for
+    in every text value and text file."""
+    if _is_sqlite_file(fpath):
+        for folded, new_from in _raw_chunks(fpath):
+            yield folded, new_from, True
+        yield from _value_chunks(fpath)
+    else:
+        for folded, new_from in _raw_chunks(fpath):
+            yield folded, new_from, _NOT_TEXT.search(folded) is not None
+
+
+def _safe_among_bytes(nkind: str, pat: bytes) -> bool:
+    """Whether finding this needle among bytes that are not text means something: a loose
+    piece of text (a long sentence, a link) or a whole run of two words or more (a full name,
+    an address), of eight bytes at least. A single short word, a handle or a row of digits can
+    be spelled there by a number next to a word."""
+    if len(pat) < 8:
+        return False
+    if nkind == "sub":
+        return True
+    return nkind == "word" and len(_UTF8_RUN.findall(pat)) >= 2
+
+
+def _collect_demo_index(files: list[Path]) -> tuple[set[bytes], set[bytes], set[bytes], set[bytes], set[bytes]]:
+    """Pass 1: read everything once and return
+    `(word_tokens, pair_tokens, digit_tokens, grams4, triple_tokens)`."""
     word_tokens: set[bytes] = set()
     phrase_runs: set[bytes] = set()
     digit_tokens: set[bytes] = set()
     for fpath in files:
-        # A file that cannot be read is an error, never "nothing found": the check fails closed.
-        with open(fpath, "rb") as fh:
-            tail = b""
-            while True:
-                block = fh.read(_CHUNK_SIZE)
-                if not block:
-                    break
-                combined_raw = tail + block
-                folded = _fold_utf8_lower(combined_raw)
-                word_tokens.update(_BYTE_TOKEN_4.findall(folded))
-                phrase_runs.update(_RUN_OF_WORDS.findall(folded))
-                digit_tokens.update(_DIGIT_TOKEN_8.findall(folded))
-                tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
+        for folded, _new_from, _binary in _chunks_of(fpath):
+            word_tokens.update(_BYTE_TOKEN_4.findall(folded))
+            phrase_runs.update(_RUN_OF_WORDS.findall(folded))
+            digit_tokens.update(_DIGIT_TOKEN_8.findall(folded))
 
     pair_tokens: set[bytes] = set()
+    triple_tokens: set[bytes] = set()
     for run in phrase_runs:
         ws = _PAIR_SEP.split(run)
         for i in range(len(ws) - 1):
             pair_tokens.add(ws[i] + b" " + ws[i + 1])
+        for i in range(len(ws) - 2):
+            triple_tokens.add(ws[i] + b" " + ws[i + 1] + b" " + ws[i + 2])
 
     grams4: set[bytes] = set()
     for tok in word_tokens:
@@ -1775,7 +2025,7 @@ def _collect_demo_index(files: list[Path]) -> tuple[set[bytes], set[bytes], set[
             grams4.add(tok)
         else:
             grams4.update(tok[i : i + 4] for i in range(n - 3))
-    return word_tokens, pair_tokens, digit_tokens, grams4
+    return word_tokens, pair_tokens, digit_tokens, grams4, triple_tokens
 
 
 def _passes_index_filter(
@@ -1785,8 +2035,11 @@ def _passes_index_filter(
     pair_tokens: set[bytes],
     digit_tokens: set[bytes],
     grams4: set[bytes],
+    triple_tokens: set[bytes] | None = None,
 ) -> bool:
-    """True when `needle` cannot be ruled out by the Pass-1 index (zero false negatives guaranteed)."""
+    """True when `needle` cannot be ruled out by the Pass-1 index (it never rules out a needle
+    that is there: whole words inside the needle are whole words wherever it occurs, and so are
+    the runs of two and three of them)."""
     if nkind == "phone":
         return needle in digit_tokens
     matches = list(_BYTE_TOKEN_4.finditer(needle))
@@ -1798,6 +2051,10 @@ def _passes_index_filter(
             for i in range(len(ws) - 1):
                 if (ws[i] + b" " + ws[i + 1]) not in pair_tokens:
                     return False
+            if triple_tokens is not None:
+                for i in range(len(ws) - 2):
+                    if (ws[i] + b" " + ws[i + 1] + b" " + ws[i + 2]) not in triple_tokens:
+                        return False
         return True
 
     # `nkind == "sub"`
@@ -1820,10 +2077,14 @@ def _passes_index_filter(
         for i in range(lo_i, hi_i - 1):
             if (ws[i] + b" " + ws[i + 1]) not in pair_tokens:
                 return False
+        if triple_tokens is not None:
+            for i in range(lo_i, hi_i - 2):
+                if (ws[i] + b" " + ws[i + 1] + b" " + ws[i + 2]) not in triple_tokens:
+                    return False
     return True
 
 
-def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | None):
+def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | None, *, texts: bool = True):
     """Yield `(kind, folded_utf8_bytes)` needles from `source_con` and `config_path`.
 
     `kind`:
@@ -1844,11 +2105,16 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         return item
 
     def _from_full_name(name: str | None):
+        """A person's name as it is written, in any alphabet. A name of one word (a first
+        name alone, a nickname used as a name) counts unless it is a word of the program
+        itself; two words or more always count, initials and all."""
         if not name:
             return
         norm = _WS_RE.sub(" ", name.strip())
-        words = [w for w in re.split(r"\s+", norm) if len(re.sub(r"[^A-Za-zÀ-ÿ0-9]", "", w)) >= 2]
-        if len(words) < 2 or len(norm) < 5:
+        if " " not in norm:
+            yield from _from_title_or_org(norm, min_len=4)
+            return
+        if len(norm) < 5 or sum(ch.isalnum() for ch in norm) < 4:
             return
         if it := _emit("word", norm):
             yield it
@@ -1861,6 +2127,13 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             return
         norm = _WS_RE.sub(" ", text.strip())
         if len(norm) < min_len or _is_single_common_word(norm):
+            return
+        if not any(ch.isalpha() for ch in norm):
+            # A name made of digits alone (a year, a number): any text holds such runs, so it
+            # counts only when long enough to be a phone number, and then as one.
+            digits = _DIGITS_ONLY.sub("", norm)
+            if len(digits) >= 8 and (it_d := _emit("phone", digits)):
+                yield it_d
             return
         if it := _emit("word", norm):
             yield it
@@ -2035,7 +2308,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                     if it := _emit("sub", sent):
                         yield it
 
-    if "messages" in have:
+    if texts and "messages" in have:
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
             if subj:
                 cs = _clean_subject(subj)
@@ -2048,7 +2321,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                     if it := _emit("sub", sent):
                         yield it
 
-    if "chat_messages" in have:
+    if texts and "chat_messages" in have:
         for (ctxt,) in source_con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL AND LENGTH(text) >= 25"):
             for sent in _iter_long_sentences(ctxt):
                 if it := _emit("sub", sent):
@@ -2099,7 +2372,12 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     if "attachments" in have:
         for (fname,) in source_con.execute("SELECT DISTINCT filename FROM attachments WHERE filename IS NOT NULL AND LENGTH(filename) >= 6"):
             s = fname.strip()
-            if not _is_single_common_word(s) and (it := _emit("sub", s[:120])):
+            # A file name tells something only when its stem does: "image.png", "doc1.pdf" or
+            # "0001.jpg" are anyone's, and as a loose piece of text they sit inside any name.
+            stem_letters = "".join(_LETTERS_RE.findall(s.rsplit(".", 1)[0] if "." in s else s))
+            if len(stem_letters) < 6 or _is_single_common_word(stem_letters):
+                continue
+            if it := _emit("word", s[:120]):
                 yield it
 
     if "system_feedback" in have:
@@ -2190,76 +2468,142 @@ def _is_digit_byte(b_val: int) -> bool:
     return 48 <= b_val <= 57
 
 
-def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> int:
-    """Count exact occurrences of `candidates` in `fpath` without double-counting chunk overlaps."""
+_ADDRESS_LOCAL_BYTES = frozenset(b"._%+-")
+
+
+_WINDOW = 8
+
+
+def _window_filter(files: list[Path], candidates: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """Second sieve, and an exact one: a needle can only be in the text if every 8-byte piece
+    of it is there too. One walk over the text, eight bytes at a time in each of the eight
+    alignments, marks which pieces exist; a needle with a piece that exists nowhere is dropped.
+
+    What the first sieve lets through by the tens of thousands (rows of short words and
+    numbers, which have no long word to look up) ends here, so the one-by-one search that
+    follows only has the few needles that may really be there."""
+    import numpy as np
+
+    pieces: list[tuple[int, ...]] = []
+    wanted: set[int] = set()
+    for _nkind, pat in candidates:
+        if len(pat) < _WINDOW:
+            pieces.append(())
+            continue
+        starts = list(range(0, len(pat) - _WINDOW + 1, _WINDOW))
+        if starts[-1] != len(pat) - _WINDOW:
+            starts.append(len(pat) - _WINDOW)
+        mine = tuple(int.from_bytes(pat[st : st + _WINDOW], "little") for st in starts)
+        pieces.append(mine)
+        wanted.update(mine)
+    if not wanted:
+        return list(candidates)
+
+    keys = np.array(sorted(wanted), dtype=np.uint64)
+    there = np.zeros(keys.size, dtype=bool)
+    last = keys.size - 1
+    for fpath in files:
+        for folded, _new_from, _binary in _chunks_of(fpath):
+            size = len(folded)
+            for shift in range(_WINDOW):
+                count = (size - shift) // _WINDOW
+                if count <= 0:
+                    break
+                words = np.frombuffer(folded, dtype="<u8", count=count, offset=shift)
+                spots = np.searchsorted(keys, words)
+                np.minimum(spots, last, out=spots)
+                there[spots[keys[spots] == words]] = True
+    found = {int(key) for key in keys[there]}
+    return [item for item, mine in zip(candidates, pieces) if all(piece in found for piece in mine)]
+
+
+def _is_whole(nkind: str, pat: bytes, folded: bytes, idx: int) -> bool:
+    """Whether `pat`, found at `idx`, stands there with the edges its kind asks for."""
+    end_idx = idx + len(pat)
+    if nkind == "word":
+        if pat[0:1] == b"@":
+            # "@name" is a handle when nothing of an address comes before the sign; inside
+            # "someone@name.example" it is only the start of a domain.
+            if idx > 0 and (_is_word_byte(folded[idx - 1]) or folded[idx - 1] in _ADDRESS_LOCAL_BYTES):
+                return False
+        elif idx > 0 and _ENDS_UTF8_CHAR.search(folded[max(0, idx - 4) : idx]):
+            return False
+        if end_idx < len(folded) and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
+            return False
+    elif nkind == "phone":
+        if idx > 0 and _is_digit_byte(folded[idx - 1]):
+            return False
+        if end_idx < len(folded) and _is_digit_byte(folded[end_idx]):
+            return False
+    return True
+
+
+def _stands_in(nkind: str, pat: bytes, text: bytes) -> bool:
+    """Whether `pat` stands in `text` with the edges its kind asks for."""
+    pos = text.find(pat)
+    while pos >= 0:
+        if _is_whole(nkind, pat, text, pos):
+            return True
+        pos = text.find(pat, pos + 1)
+    return False
+
+
+def _needle_hits(fpath: Path, candidates: list[tuple[str, bytes]]) -> dict[int, int]:
+    """`needle number -> occurrences` in `fpath` (raw bytes and, for a SQLite file, table
+    values), without counting twice what sits in the overlap of two blocks."""
+    hits: dict[int, int] = {}
     if not candidates:
-        return 0
-    found = 0
-    # Unreadable file: the error goes up and the build fails (see `_collect_demo_index`).
-    with open(fpath, "rb") as fh:
-        tail = b""
-        while True:
-            block = fh.read(_CHUNK_SIZE)
-            if not block:
-                break
-            combined_raw = tail + block
-            folded = _fold_utf8_lower(combined_raw)
-            min_new_end = len(tail)
-            flen = len(folded)
-            for nkind, pat in candidates:
-                if pat not in folded:
-                    continue
-                pos = 0
-                plen = len(pat)
-                while True:
-                    idx = folded.find(pat, pos)
-                    if idx < 0:
-                        break
-                    end_idx = idx + plen
-                    pos = idx + 1
-                    # Deduplicate across overlap: count iff match ends in the newly read `block` part.
-                    if end_idx <= min_new_end:
-                        continue
-                    if nkind == "word":
-                        if pat[0:1] != b"@" and idx > 0 and _ENDS_UTF8_CHAR.search(folded[max(0, idx - 4) : idx]):
-                            continue
-                        if end_idx < flen and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
-                            continue
-                    elif nkind == "phone":
-                        if idx > 0 and _is_digit_byte(folded[idx - 1]):
-                            continue
-                        if end_idx < flen and _is_digit_byte(folded[end_idx]):
-                            continue
-                    found += 1
-            tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
-    return found
+        return hits
+    everything = list(enumerate(candidates))
+    among_bytes = [(number, item) for number, item in everything if _safe_among_bytes(*item)]
+    for folded, min_new_end, binary in _chunks_of(fpath):
+        for number, (nkind, pat) in among_bytes if binary else everything:
+            pos = folded.find(pat)
+            while pos >= 0:
+                # Count only what ends in the newly read part (the rest was seen before).
+                if pos + len(pat) > min_new_end and _is_whole(nkind, pat, folded, pos):
+                    hits[number] = hits.get(number, 0) + 1
+                pos = folded.find(pat, pos + 1)
+    return hits
+
+
+def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> int:
+    """Occurrences of `candidates` in `fpath`."""
+    return sum(_needle_hits(fpath, candidates).values())
+
+
+def _leak_candidates(
+    source_con: sqlite3.Connection, files: list[Path], config_path: Path | None
+) -> list[tuple[str, bytes]]:
+    """The needles of the source that may be in `files`: what passes the two sieves and is not
+    text of the program itself or of the source's own table definitions."""
+    index = _collect_demo_index(files)
+    candidates: list[tuple[str, bytes]] = [
+        item
+        for item in _iter_source_needles(source_con, config_path)
+        if _passes_index_filter(item[0], item[1], *index)
+    ]
+    candidates = _window_filter(files, candidates)
+    if candidates:
+        own = _program_text() + _BLOCK_JOIN + _schema_text(source_con)
+        candidates = [item for item in candidates if not _stands_in(item[0], item[1], own)]
+    return candidates
 
 
 def leaks(source_con: sqlite3.Connection, folder: Path | str, *, config_path: Path | None = None) -> int:
-    """Scan all raw bytes of every file in `folder` for personal strings from `source_con`.
+    """Search every file in `folder` for personal strings of `source_con`: the raw bytes of
+    each file and, for SQLite files, the values of every table as well.
 
-    Returns ONLY the integer count of occurrences found (0 means clean).
-    """
+    Returns ONLY the number of occurrences found (0 means clean). What is found both in the
+    bytes and in a value is counted in each."""
     root = Path(folder)
     if not root.exists():
         return 0
     files = [p for p in sorted(root.rglob("*")) if p.is_file()]
     if not files:
         return 0
-
-    word_tokens, pair_tokens, digit_tokens, grams4 = _collect_demo_index(files)
-    candidates: list[tuple[str, bytes]] = [
-        item
-        for item in _iter_source_needles(source_con, config_path)
-        if _passes_index_filter(item[0], item[1], word_tokens, pair_tokens, digit_tokens, grams4)
-    ]
-    if not candidates:
-        return 0
-
-    total = 0
-    for fpath in files:
-        total += _count_needle_in_file(fpath, candidates)
-    return total
+    candidates = _leak_candidates(source_con, files, config_path)
+    return sum(_count_needle_in_file(fpath, candidates) for fpath in files)
 
 
 # ------------------------------------------------------------------ CLI (aggregate counts only)

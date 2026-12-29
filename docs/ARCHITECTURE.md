@@ -966,9 +966,22 @@ plaintext kept), and **closes** the real database before calling `demo.generate_
 (zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
 and a UI notice when scaled). At the end it reopens the source database read-only strictly to
 run `shape.leaks` across the raw bytes of every file in `demo.building/` (databases, `-wal`,
-`-shm`, `memoria.db`, `config.json`, `shape.json`, photos, keys, logs): if any occurrence of a
-real name, address, phone, handle, title, secret, or >=25-character sentence is found,
-`demo.building/` is deleted immediately and the previous `<home>/demo/` stays untouched.
+`-shm`, `memoria.db`, `config.json`, `shape.json`, photos, keys, logs) and across every value
+of every table of its SQLite files (in the file, the columns of a row are stored side by side,
+so a whole name next to another text column has no edge in the raw bytes): if any occurrence
+of a real name, address, phone, handle, title, secret, or >=25-character sentence is found, or
+a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
+stays untouched. The generated databases are compacted first (`VACUUM`, no pending journal),
+so the values read are all the files hold. Where there is text, everything is looked for,
+single words included; among bytes that are not text (database pages, packed numbers, search
+indexes, pictures) only what cannot be spelled by accident counts: addresses, links, names of
+two words or more, long sentences. Text of the program itself never counts
+(`shape._program_strings`: the constants and names in the code of every module and the shipped
+catalogs, read from the code, never from values held while running), nor do the source's own
+table definitions. The generator's `avoid` reads the same list of names and handles as the
+check, so it refuses beforehand what the check would find.
+The invented lists follow the language most people of the archive talk in (`person_language`),
+and only without it the language in Preferences.
 `python -m contacts.shape --db <path> [--out shape.json]` runs the read-only extraction from
 the command line and prints aggregate counts only. `<home>/demo/` is a whole home of its own:
 database, fresh preferences (no service keys, no personal exclusions, no `web_hosts` or
