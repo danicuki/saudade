@@ -390,7 +390,8 @@ def test_browser_disguised_demo_card_mark_scaled_and_reveal_shape(tmp_path, isol
         err_txt = browser.run("document.querySelector('#demo-card-job').textContent")
         assert "poucas pessoas com conversa" in err_txt and "10" in err_txt and "30" in err_txt
 
-        # 3. Populate real base & build a scaled disguised demo (`max_people=55, max_messages=1200`)
+        # 3. Fill the source with invented people, then ask for a disguised demo cut down in size
+        # (`max_people=55, max_messages=1200`).
         relations._READY.clear()
         demo.generate(real_root / "data" / "contacts.db", n_people=100, quiet=True)
         con = db.connect()
