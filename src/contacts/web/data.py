@@ -285,11 +285,6 @@ def person_meta(con, have: set[str], pids: list[int]) -> dict[int, dict]:
     if not pids:
         return {}
     pids_json = _ids(pids)
-    places_mod = optional("places")
-    if "person_place" not in have and places_mod is not None and hasattr(places_mod, "ensure"):
-        with contextlib.suppress(sqlite3.OperationalError):
-            places_mod.ensure(con)
-            have = tables(con)
     has_closeness = "closeness" in have
     c_join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else (
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak) c ON 0"
