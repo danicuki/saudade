@@ -22,6 +22,11 @@ const CIRCLES = [
   ["distantes", NX_("círculo", "Distantes")],
   ["fora", N_("Sem proximidade")],
 ];
+const GENDERS = [
+  ["f", N_("Mulheres")],
+  ["m", N_("Homens")],
+  ["none", N_("Não identificado")],
+];
 const COLUMNS = [
   ["name", N_("Pessoa"), "asc"],
   ["today", N_("Hoje"), "desc"],
@@ -300,6 +305,7 @@ function listParams(state) {
     q: state.q,
     view: state.view,
     circle: state.circle,
+    gender: state.gender,
     role: state.role,
     channel: state.channel,
     email: state.email,
@@ -334,6 +340,7 @@ export async function render(el, _params, ctx) {
     q: q.get("q") || "",
     view: q.get("view") || "",
     circle: q.get("circle") || "",
+    gender: q.get("gender") || "",
     role: q.get("role") || "",
     channel: q.get("channel") || "",
     email: q.get("email") || "",
@@ -370,6 +377,7 @@ export async function render(el, _params, ctx) {
       <div class="filters">
         <label class="search">${icon("search")}<input type="search" id="q" placeholder="${t("Nome, e-mail ou telefone")}" value="${state.q}" autocomplete="off" aria-label="${t("Buscar")}"></label>
         <div class="filter-chips" id="circle-chips" role="group" aria-label="${t("Proximidade")}"></div>
+        <div class="filter-chips" id="gender-chips" role="group" aria-label="${t("Gênero")}" ${ctx.meta?.gender_enabled === false ? "hidden" : ""}></div>
         <button class="btn sm" id="more-filters" type="button" aria-expanded="false" aria-controls="more-filters-panel">${icon("settings")}<span id="more-filters-label">${t("Mais filtros")}</span></button>
       </div>
       <div class="more-filters" id="more-filters-panel" hidden>
@@ -400,6 +408,7 @@ export async function render(el, _params, ctx) {
   let seq = 0;
   let rows = [];
   let total = 0;
+  let genderCounts = ctx.meta?.gender_enabled === false ? null : undefined;
   const selected = new Set();
   let lastCheckedIdx = null;
   let scrollReady = false;
@@ -421,6 +430,17 @@ export async function render(el, _params, ctx) {
       return html`<button type="button"
         class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
     })}`);
+    const gBox = $("#gender-chips", el);
+    if (gBox) {
+      if (genderCounts === null) {
+        gBox.hidden = true;
+        mount(gBox, "");
+      } else {
+        gBox.hidden = false;
+        mount(gBox, html`<span class="filter-group-label">${t("Gênero")}</span>${GENDERS.map(([k, label]) => html`<button type="button"
+          class="filter-chip ${state.gender === k ? "on" : ""}" data-gender="${k}" aria-pressed="${state.gender === k}">${t(label)}${genderCounts && genderCounts[k] != null ? html` <span class="chip-count">${num(genderCounts[k])}</span>` : ""}</button>`)}`);
+      }
+    }
     const secondary = [
       ["role", t("Papel"), state.role],
       ["channel", t("Canal"), state.channel],
@@ -448,7 +468,7 @@ export async function render(el, _params, ctx) {
     const panel = $("#more-filters-panel", el);
     if (panel) panel.hidden = !moreOpen;
 
-    const anyActive = Boolean(state.q || state.view || state.circle || secondary.length);
+    const anyActive = Boolean(state.q || state.view || state.circle || state.gender || secondary.length);
     mount($("#active-chips", el), secondary.length || anyActive ? html`
       ${secondary.map(([key, name, val]) => html`<button type="button" class="chip active-filter-chip" data-drop-filter="${key}" title="${t("Remover filtro")}">
         <span>${name}: <b>${labelOf[key]?.[val] || val}</b></span>${icon("x")}</button>`)}
@@ -503,8 +523,11 @@ export async function render(el, _params, ctx) {
     if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
     rows = data.rows;
     total = data.total;
+    genderCounts = data.genders ?? null;
+    if (ctx.meta) ctx.meta.gender_enabled = genderCounts !== null;
     selected.clear();
     lastCheckedIdx = null;
+    drawFilterControls();
     drawTable();
     saveScroll();
   }
@@ -641,6 +664,13 @@ export async function render(el, _params, ctx) {
       reload();
       return;
     }
+    const genderBtn = e.target.closest("[data-gender]");
+    if (genderBtn) {
+      const g = genderBtn.dataset.gender;
+      state.gender = state.gender === g ? "" : g;
+      reload();
+      return;
+    }
     if (e.target.closest("#more-filters")) {
       moreOpen = !moreOpen;
       drawFilterControls();
@@ -657,7 +687,7 @@ export async function render(el, _params, ctx) {
       return;
     }
     if (e.target.closest("#clear")) {
-      Object.assign(state, { q: "", view: "", circle: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
+      Object.assign(state, { q: "", view: "", circle: "", gender: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
       listModeOut = false;
       for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) { const f = $(`#${id}`, el); if (f) f.value = ""; }
       reload();
@@ -841,7 +871,7 @@ export async function render(el, _params, ctx) {
       r.dnc_owner = det.dnc;
       r.dnc = Boolean(det.dnc || r.shut);
     }
-    if (det.email_changed) { load(); return; }
+    if (det.email_changed || det.gender !== undefined) { load(); return; }
     drawTable();
   };
   window.addEventListener("person-changed", onPersonChanged);

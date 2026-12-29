@@ -329,3 +329,59 @@ def test_people_who_did_a_subject_are_those_who_mentioned_it(people):
     assert "que citaram “vipassana” nas conversas com você" in r["answer"]
     assert people_query.mentioners(people.con, ["retiro", "silencio"]) == {3: 1}
     assert people_query.mentioners(people.con, ["nada disso"]) == {}
+
+
+def test_gender_filter_in_people_query_leaves_channels_and_planner_unchanged(people):
+    from contacts import gender, settings
+
+    assert people_query.MESSENGERS == ("whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "instagram")
+    assert people_query.CHANNELS == ("todos", "email", "conversas", *people_query.MESSENGERS)
+    assert "genero" not in people_query.PLAN_PROPERTIES and "gender" not in people_query.PLAN_PROPERTIES
+
+    con = people.con
+    # Before person_gender is built: reported as missing, never silently dropped.
+    missing_res = people_query.find(con, {"gender": "f"})
+    assert missing_res["missing"] == ["gender"] and missing_res["total"] == 0
+    assert "atualize as pessoas" in people_query.describe(missing_res, lang="pt")
+    assert "update people" in people_query.describe(missing_res, lang="en")
+
+    # Add an unidentified person ("K. X.", initials only, no messages) alongside women and men.
+    con.execute("INSERT INTO identities VALUES (99, 'email', 'kx@exemplo.example')")
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (99, 'pkx000001', 'K. X.', 0, 'pessoa')")
+    con.execute("INSERT INTO person_identities VALUES (99, 99)")
+    con.commit()
+    gender.build(con, quiet=True)
+
+    f_res = people_query.find(con, {"gender": "f"})
+    m_res = people_query.find(con, {"gender": "m"})
+    u_res = people_query.find(con, {"gender": "none"})
+    all_res = people_query.find(con, {"limit": 500})
+
+    f_uids = {r["uid"] for r in f_res["rows"]}
+    m_uids = {r["uid"] for r in m_res["rows"]}
+    u_uids = {r["uid"] for r in u_res["rows"]}
+
+    assert {"pana000001", "pcarla0001", "peva000001"} <= f_uids
+    assert {"pbeto00001", "pdavi00001", "pfabio0001"} <= m_uids
+    assert {"pkx000001", "pgil000001"} <= u_uids
+    assert "pempresa01" not in (f_uids | m_uids | u_uids)
+    assert f_res["total"] + m_res["total"] + u_res["total"] == all_res["total"]
+
+    # Combines with other filters (e.g. min_sent >= 4 & min_received >= 4 & has_email)
+    combo = people_query.find(con, {"gender": "f", "min_sent": 4, "min_received": 4, "has_email": True})
+    assert [r["uid"] for r in combo["rows"]] == ["pana000001"]
+    assert "mulheres" in people_query.interpretation(combo["filters"], lang="pt")
+    assert "women" in people_query.interpretation(combo["filters"], lang="en")
+
+    # Multi-value filter ("f" or "none")
+    both = people_query.find(con, {"gender": ["f", "none"], "limit": 500})
+    assert {r["uid"] for r in both["rows"]} == f_uids | u_uids
+
+    # When preference is turned off, find reports gender as missing
+    settings.save({"estimate_gender": False})
+    try:
+        off_res = people_query.find(con, {"gender": "f"})
+        assert off_res["missing"] == ["gender"] and off_res["total"] == 0
+        assert "desligada nas preferências" in people_query.describe(off_res, lang="pt")
+    finally:
+        settings.save({"estimate_gender": True})

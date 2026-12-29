@@ -486,5 +486,22 @@
   "porque {premises}": "because {premises}",
   "você marcou {old} antes e {current} depois": "you marked {old} earlier and {current} later",
   "pela lógica seria {relation} ({reason})": "by logic this would be {relation} ({reason})",
-  "revisar: mais de um terço das frases foi retirado por falta de apoio nos dados.": "review: more than a third of the sentences were removed for lacking support in the data."
+  "revisar: mais de um terço das frases foi retirado por falta de apoio nos dados.": "review: more than a third of the sentences were removed for lacking support in the data.",
+  "mulher": "woman",
+  "homem": "man",
+  "não identificado": "not identified",
+  "corrigir…": "edit…",
+  "definir…": "set…",
+  "fechar": "close",
+  "Mulher": "Woman",
+  "Homem": "Man",
+  "automático": "automatic",
+  "voltar à estimativa automática": "return to automatic estimate",
+  "cada um com a origem": "each with its source",
+  "Gênero salvo: mulher": "Gender saved: woman",
+  "Gênero salvo: homem": "Gender saved: man",
+  "Gênero limpo": "Gender cleared",
+  "Gênero voltou à estimativa automática": "Gender reset to automatic estimate",
+  "gênero deve ser f, m, none ou nulo": "gender must be f, m, none, or null",
+  "empresas e outros não recebem gênero": "companies and non-person records do not carry a gender"
 }

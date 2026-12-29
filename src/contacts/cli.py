@@ -23,7 +23,7 @@ from .i18n import N_, NX_, t
 PLUGINS = (
     "sources_facebook", "sources_instagram", "sources_twitter", "deliverability", "interactions", "resolve",
     "topics", "story", "dossier", "campaigns", "enrich", "web", "pipeline", "backup",
-    "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "relay_inbox",
+    "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "gender", "relay_inbox",
 )
 
 # Canonical (internal) command path -> English alias(es), preferred name first.
@@ -35,6 +35,7 @@ COMMAND_ALIASES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("circulos",): ("circles",),
     ("dossier",): ("profile",),
     ("linguas",): ("languages",),
+    ("genero",): ("gender",),
     ("memoria",): ("memory",),
     ("memoria", "indexar"): ("index",),
     ("memoria", "perguntar"): ("ask",),
@@ -213,8 +214,9 @@ _PLUGIN_HELP: tuple[str, ...] = (
     N_("quantos pares em --show (padrão: 50)"),
     N_("pergunta ao modelo local sobre os pares em dúvida entre pessoas próximas de você (usa a GPU); mostra só números"),
     N_("quantos pares, os mais próximos primeiro (padrão: 40)"),
-    # languages.py
+    # languages.py / gender.py
     N_("calcula a língua principal da conversa com cada pessoa (só números)"),
+    N_("estima o gênero de cada pessoa pelo prenome e pelas conversas (só números)"),
 )
 
 

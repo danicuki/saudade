@@ -759,6 +759,7 @@ function kinBlock(d, draft) {
 }
 
 const KIND_CHOICES = [["pessoa", N_("Pessoa"), "people"], ["organizacao", N_("Empresa"), "building"], ["outro", N_("Outro"), "bot"]];
+const GENDER_WORD = vocab({ f: N_("mulher"), m: N_("homem") });
 
 function actionsCard(d) {
   // Blocked or muted on an app: "do not contact" by the owner's rule, lifted only by a newer export.
@@ -792,10 +793,30 @@ function factRow(f) {
       ${f.source !== "owner" ? verdict("fact", f.ref, f.verdict) : ""}</dd>`;
 }
 
-function topicsAndFacts(d) {
+function genderFactRows(g, open = false) {
+  if (!g) return "";
+  const word = g.gender ? (GENDER_WORD[g.gender] || g.gender) : null;
+  const toggleLabel = open ? t("fechar") : (g.gender ? t("corrigir…") : t("definir…"));
+  const canClear = Boolean(g.gender || g.owner_said);
+  const clearVal = g.has_auto ? "none" : "";
+  return html`<dt>${FIELD_LABEL.gender}</dt>
+    <dd class="fact-gender">${word ? html`<span>${word}</span>` : html`<span class="muted">${t("não identificado")}</span>`}
+      ${g.gender && g.sure === false ? html`<span class="muted small">${t("provável")}</span>` : ""}
+      ${g.source ? html`<span class="src ${g.source === "owner" ? "owner" : ""}"${g.confidence != null && g.source !== "owner" ? html` title="${t("confiança {pct}", { pct: pct(g.confidence) })}"` : ""}>${SOURCE_LABEL[g.source] || g.source}</span>` : ""}
+      <span class="gender-edit">
+        ${open ? html`<button type="button" class="rel-opt ${g.owner_said === "f" ? "on" : ""}" data-set-gender="f" aria-pressed="${g.owner_said === "f"}">${g.owner_said === "f" ? icon("check") : ""}${t("Mulher")}</button>
+          <button type="button" class="rel-opt ${g.owner_said === "m" ? "on" : ""}" data-set-gender="m" aria-pressed="${g.owner_said === "m"}">${g.owner_said === "m" ? icon("check") : ""}${t("Homem")}</button>
+          ${canClear ? html`<button type="button" class="rel-opt ${g.owner_said === "none" ? "on" : ""}" data-set-gender="${clearVal}" aria-pressed="${g.owner_said === "none"}">${g.owner_said === "none" ? icon("check") : ""}${t("Limpar")}</button>` : ""}
+          ${g.owner_said && g.has_auto ? html`<button type="button" class="rel-opt rel-quiet" data-set-gender="" title="${t("voltar à estimativa automática")}">${t("automático")}</button>` : ""}` : ""}
+        <button type="button" class="rel-opt rel-quiet" data-gender-toggle aria-expanded="${open}">${toggleLabel}</button>
+      </span></dd>`;
+}
+
+function topicsAndFacts(d, genderOpen = false) {
   const topics = d.topics || [];
-  const facts = (d.facts || []).filter((f) => f.field !== "bio" || f.source !== "owner");
+  const facts = (d.facts || []).filter((f) => (f.field !== "bio" || f.source !== "owner") && f.field !== "gender");
   const wrong = d.web.wrong_facts || [];
+  const gInfo = d.web.gender || null;
   const otherTopics = Number(d.web.topics_other_language || 0);
   const tCard = topics.length ? html`<section class="card" id="person-topics-card">
     <div class="card-head"><h2>${t("Temas")}</h2><span class="hint">${t("do que vocês falam")}</span></div>
@@ -806,9 +827,9 @@ function topicsAndFacts(d) {
     <div class="lang-rewrite-status" id="person-topics-status"></div>` : ""}
     <div class="topics">${topics.map((topic) => html`<span class="topic ${topic.verdict === "errado" ? "wrong" : ""}">${topic.label}<span class="share">${pct(topic.share)}</span>${verdict("topic", topic.ref, topic.verdict)}</span>`)}</div>
   </section>` : "";
-  const fCard = facts.length || wrong.length ? html`<section class="card">
-    <div class="card-head"><h2>${t("Fatos")}</h2><span class="hint">${tHtml("cada um com a origem · {ok} certo {wrong} errado", { ok: icon("check"), wrong: icon("x") })}</span></div>
-    ${facts.length ? html`<dl class="facts">${facts.map(factRow)}</dl>` : ""}
+  const fCard = facts.length || wrong.length || gInfo ? html`<section class="card" id="person-facts-card">
+    <div class="card-head"><h2>${t("Fatos")}</h2><span class="hint">${facts.length ? tHtml("cada um com a origem · {ok} certo {wrong} errado", { ok: icon("check"), wrong: icon("x") }) : t("cada um com a origem")}</span></div>
+    ${facts.length || gInfo ? html`<dl class="facts">${facts.map(factRow)}${genderFactRows(gInfo, genderOpen)}</dl>` : ""}
     ${wrong.length ? html`<details class="wrong-facts"><summary>${tn(wrong.length, "{n} fato que você marcou como errado não aparece", "{n} fatos que você marcou como errados não aparecem")}</summary>
       <ul class="list-plain">${wrong.map((f) => html`<li><span>${FIELD_LABEL[f.field] || f.field}: ${f.value} <span class="src">${SOURCE_LABEL[f.source] || f.source}</span></span>
         <button class="btn ghost sm" data-unwrong="${f.ref}">${t("não está errado")}</button></li>`)}</ul></details>` : ""}
@@ -866,6 +887,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   let draft = { ...(unsaved.get(uid)?.roles || startingRoles(d)) };
   const extraRoles = new Set();  // roles added via "Outro papel…" stay visible while editing
   let pickerOpen = false;
+  let genderOpen = false;
   let picking = null;  // the identities marked to split off, while choosing them
   let joining = false;  // looking for the other entry of this same person
   let addingEmail = null;  // inline form state: {value, error, saving}
@@ -898,7 +920,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     </div>
     ${story(d, Boolean(ctx?.meta?.demo))}
     ${timeline(d, chart)}
-    ${topicsAndFacts(d)}
+    <div id="facts-wrap">${topicsAndFacts(d, genderOpen)}</div>
     <div class="person-who-grid">
       <div id="said-wrap">${saidCard(d, draft, extraRoles, pickerOpen)}</div>
       ${actionsCard(d)}
@@ -934,6 +956,26 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     if (nextNote) nextNote.value = note;
   };
   const refreshIdentities = () => mount($("#ident-wrap", el), identities(d, picking, joining, addingEmail));
+  const refreshFacts = () => { const box = $("#facts-wrap", el); if (box) mount(box, topicsAndFacts(d, genderOpen)); };
+  const saveGender = async (value, previous = null, undoing = false) => {
+    const r = await api.post(`/api/person/${uid}/gender`, { gender: value });
+    d.web.gender = r.gender;
+    genderOpen = false;
+    refreshFacts();
+    notifyChange({ gender: r.gender?.gender || null });
+    if (undoing) {
+      toast(t("Desfeito"));
+      return;
+    }
+    const msg = value === "f" ? t("Gênero salvo: mulher")
+      : value === "m" ? t("Gênero salvo: homem")
+      : value === "none" ? t("Gênero limpo")
+      : t("Gênero voltou à estimativa automática");
+    toast(msg, "", {
+      label: t("Desfazer"),
+      run: () => saveGender(r.previous ?? previous, null, true).catch((err) => toast(err.message, "bad")),
+    });
+  };
   const keepRoles = () => {
     if (sorted(draft) === sorted(startingRoles(d))) forget(uid, "roles");
     else pending(uid).roles = { ...draft };
@@ -1025,6 +1067,13 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
   });
   el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && genderOpen) {
+      e.preventDefault();
+      genderOpen = false;
+      refreshFacts();
+      $("[data-gender-toggle]", el)?.focus();
+      return;
+    }
     if (e.key === "Escape" && addingEmail && e.target.closest("#add-email-form")) {
       e.preventDefault();
       addingEmail = null;
@@ -1104,6 +1153,19 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     const copy = e.target.closest("[data-copy]");
     if (copy) return copyText(copy.dataset.copy);
+    if (e.target.closest("[data-gender-toggle]")) {
+      genderOpen = !genderOpen;
+      refreshFacts();
+      return;
+    }
+    const gBtn = e.target.closest("[data-set-gender]");
+    if (gBtn) {
+      const rawVal = gBtn.dataset.setGender;
+      const val = rawVal === "" ? null : rawVal;
+      gBtn.disabled = true;
+      try { await saveGender(val); } catch (err) { toast(err.message, "bad"); } finally { gBtn.disabled = false; }
+      return;
+    }
     const seg = e.target.closest(".seg button");
     if (seg) {
       const role = seg.parentElement.dataset.role;

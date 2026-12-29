@@ -633,5 +633,8 @@
   "histórias atrasadas ou que faltam (story_auto)": "outdated or missing stories (story_auto)",
   "WhatsApp: um arquivo exportado não pôde ser lido; mantendo o que já foi importado.": "WhatsApp: an exported chat file could not be read; keeping previously imported data.",
   "WhatsApp: não foi possível identificar qual remetente é você nas conversas exportadas; confirme na tela ou em whatsapp_my_names.": "WhatsApp: could not determine which sender is you in the exported chats; confirm on screen or in whatsapp_my_names.",
-  "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).": "{exports} exported chats read ({repeated} duplicate messages skipped)."
+  "{exports} conversas exportadas lidas ({repeated} mensagens repetidas descartadas).": "{exports} exported chats read ({repeated} duplicate messages skipped).",
+  "estima o gênero de cada pessoa pelo prenome e pelas conversas (só números)": "estimate each person's gender from their first name and conversations (counts only)",
+  "Gênero: estimativa desligada nas preferências.": "Gender: estimation turned off in preferences.",
+  "Gênero: {n} pessoas identificadas ({women} mulheres, {men} homens; {likely} só provável); {unknown} não identificadas; em {sec} s.": "Gender: {n} people identified ({women} women, {men} men; {likely} likely only); {unknown} not identified; in {sec} s."
 }

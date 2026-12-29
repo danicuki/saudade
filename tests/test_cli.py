@@ -16,6 +16,7 @@ from contacts import (
     circles,
     cli,
     dossier,
+    gender,
     i18n,
     languages,
     memoria,
@@ -60,8 +61,9 @@ EQUIVALENT_INVOCATIONS = [
     ),
     # dossier.py
     (["dossier", "Ana", "--json", "--pick", "2"], ["profile", "Ana", "--json", "--pick", "2"]),
-    # languages.py
+    # languages.py / gender.py
     (["linguas"], ["languages"]),
+    (["genero"], ["gender"]),
     # memoria.py (top-level + all 3 nested subcommands + all flags)
     (
         [
@@ -168,6 +170,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
     monkeypatch.setattr(circles, "run", lambda args: seen.append(("circles", args.cmd, args.sem_nomear, args.juntar, args.teto, args.fios)))
     monkeypatch.setattr(dossier, "run", lambda args: seen.append(("dossier", args.cmd, args.name)))
     monkeypatch.setattr(languages, "run", lambda args: seen.append(("languages", args.cmd)))
+    monkeypatch.setattr(gender, "run", lambda args: seen.append(("gender", args.cmd)))
     monkeypatch.setattr(memoria, "run", lambda args: seen.append(("memoria", args.cmd, args.memoria_cmd)))
     monkeypatch.setattr(relations, "run", lambda args: seen.append(("relations", args.cmd, getattr(args, "limite", None))))
     monkeypatch.setattr(resolve, "run", lambda args: seen.append(("resolve", args.cmd, getattr(args, "raio_x", None))))
@@ -184,6 +187,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
     cli.main(["circles", "--no-names", "--join", "0.3", "--cap", "120", "--threads", "0.2"])
     cli.main(["profile", "Ana"])
     cli.main(["languages"])
+    cli.main(["gender"])
     cli.main(["memory", "index", "--vectors"])
     cli.main(["memory", "ask", "who?", "--no-groups"])
     cli.main(["memory", "evaluate", "--create-template"])
@@ -205,6 +209,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
         ("circles", "circulos", True, 0.3, 120, 0.2),
         ("dossier", "dossier", "Ana"),
         ("languages", "linguas"),
+        ("gender", "genero"),
         ("memoria", "memoria", "indexar"),
         ("memoria", "memoria", "perguntar"),
         ("memoria", "memoria", "avaliar"),

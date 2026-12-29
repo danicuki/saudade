@@ -331,6 +331,7 @@ separately. `contacts people` and `contacts stats` print the same layers.
 | Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls; derived with it: `interaction_channels` (per person and channel), `interaction_years` (per person and UTC year: days, messages, calls, first and last contact) and an index by month-day (`substr(day, 6)`) |
 | Closeness today / at peak | `closeness.py` | `closeness` |
 | Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, or with one or two agreeing days of real text; likely with one or two agreeing days of little text, or when only all the short days together say it; the profile, the People filter and Ask say a likely answer as likely, drafts and groups use a sure one) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
+| Person's gender (`f` / `m` or not identified; Step 1, no model: combines the embedded public first-name census/registry table in `src/contacts/namedata/` — built by `tools/build_names_data.py`, see [NAME_SOURCES.md](NAME_SOURCES.md) — resolved across countries by `person_language`, phone/card country, `default_region`, and `data_languages`, the name-ending fallback strictly for names absent from the table, first-person gendered self-reference in `messages.body_new` and chats, the owner's 1-to-1 greetings, card honorifics/suffixes, and gendered kinship; companies and the owner never receive a row; sure vs. likely, cached by identity signature in `person_gender_cache`, and emptied when `estimate_gender` is off) | `gender.py` | `person_gender(person_id, gender, sure, confidence, source, n_sources)` (+ user overrides in `owner_gender`), rebuilt alongside people |
 | Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
 | Estimated roles for everyone (rules + fast classifier, no LLM) | `roles_estimate.py` | `role_estimates` |
 | Company vs. person verdicts | `orgs.py` | `person_org` |
@@ -407,7 +408,8 @@ in my life today") route to a dedicated fixed tool, `people_query.find`, backed 
 filters (min/max sent, received, or total messages; channel: all, email, chats, or a specific
 app; date range; a channel or period with no explicit count requires at least one message
 there; circle; role or excluded role via `tags.effective_roles`; primary conversation language
-or excluded language via `person_language`; last contact before/after a date and first contact
+or excluded language via `person_language`; gender (`f`, `m`, `none`) via `person_gender` for
+the **People** filter; last contact before/after a date and first contact
 within a period across messages and calls; organization by name, email domain, or card; city
 and birthday from cards; `has_email`; limit up to 500; sort by closeness, volume, received,
 sent, fewest messages, most recent contact, earliest contact, or name) — never LLM-generated
@@ -445,8 +447,8 @@ dump an unfiltered list of everyone.
   "identities": [{"kind": "email", "value": "…", "sources": ["gmail", "agenda"],
                   "first": "2004-03-01", "last": "2019-05-02", "n_in": 12, "n_out": 10,
                   "status": "active|valid|stale|dead|unknown", "status_reason": "…"}],
-  "facts": [{"field": "org|title|location|birthday|language|website|education|bio",
-             "value": "…", "source": "linkedin|agenda|signature|phone|model|facebook|twitter|owner|github|website", "url": "https://…|null",
+  "facts": [{"field": "org|title|location|birthday|language|gender|website|education|bio",
+             "value": "…", "source": "linkedin|agenda|signature|phone|model|facebook|twitter|owner|github|website|name|name_ending|greeting|kinship|messages", "url": "https://…|null",
              "confidence": 0.9, "when": "2015–2019"}],
   "closeness": {"today": 41.2, "peak": 77.0, "peak_from": "2013-04", "peak_to": "2015-04",
                 "first_day": "2004-03-01", "last_day": "2025-10-02", "days": 812},
@@ -940,6 +942,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `circle_overrides` | User-assigned circle names and hidden circles |
 | `owner_relations` | User-confirmed relations between people (by identity, including `nenhuma`) |
 | `owner_kind` | User-confirmed entity kind (`pessoa`, `organizacao`, `outro`) by identity |
+| `owner_gender` | User-confirmed person gender (`f`, `m`, or `none` to keep unidentified) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
 
 ## Configuration
@@ -1016,6 +1019,7 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `org_desk_addresses` | `[]` | Companies, lists, and names: Extra email local-part prefixes (before `@`) that denote a service desk rather than a person. | `contacts orgs` |
 | `person_name_guard` | `true` | Companies, lists, and names: Protect personal names — common first + last names with no company word stay people even if work emails looked corporate to the model. | `contacts orgs` |
 | `person_name_guard_min` | `8` | Companies, lists, and names: Minimum number of contacts sharing a first name for it to count as common. | `contacts orgs` |
+| `estimate_gender` | `true` | Companies, lists, and names: Estimate each person's gender from their first name and messages. Off empties `person_gender` and hides the **People** filter and **Profile** line while keeping manual `owner_gender` corrections intact. | immediately (or `contacts people` / `contacts gender`) |
 | `mailing_list_domains` | `[]` | Companies, lists, and names: Extra domains that only host mailing lists and groups (added to built-ins like `googlegroups.com`). | `contacts identify` |
 | `academic_domains` | `[]` | Companies, lists, and names: University domain prefixes (e.g., `"myuni."` for `myuni.edu`, alongside built-in `.edu`, `.ac`, and `"univ"`), so university contacts are not guessed as coworkers. | `contacts update` |
 | `closeness_close` | `20` | Closeness and circles: Today's closeness threshold for "Close". | restart web UI (`uv run contacts web`) |

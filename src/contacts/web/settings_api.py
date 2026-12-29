@@ -91,6 +91,9 @@ def post_settings(con, query, body):
         result = settings.save(values)
     except ValueError as exc:
         raise actions.BadRequest(str(exc)) from None
+    if set(result["changed"]) & {"estimate_gender", "default_region", "data_languages", "language"}:
+        if (gmod := data.optional("gender")) and hasattr(gmod, "ensure"):
+            gmod.ensure(con)
     apply_steps = _apply_steps(result["changed"], settings.values())
     return {**_payload(con), **result, "apply_steps": apply_steps}
 

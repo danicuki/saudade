@@ -688,13 +688,16 @@ class _Person:
         facts: list[dict] = []
         seen = set()
 
-        def add(field, value, source, confidence, when=None, url=None):
+        def add(field, value, source, confidence, when=None, url=None, sure=None):
             value = " ".join(str(value or "").split())
             key = (field, norm_name(value) or value.lower(), source)
             if value and key not in seen:
                 seen.add(key)
-                facts.append({"field": field, "value": value, "source": source,
-                              "confidence": round(confidence, 2), "when": when, "url": url})
+                item = {"field": field, "value": value, "source": source,
+                        "confidence": round(confidence, 2), "when": when, "url": url}
+                if sure is not None:
+                    item["sure"] = bool(sure)
+                facts.append(item)
 
         if self.told and self.told["note"]:
             add("bio", self.told["note"], "owner", 1.0)
@@ -744,6 +747,12 @@ class _Person:
         owns = [own_text(body[:30000]) for body in self._their_emails()]
         for lang, share in self._languages(owns):
             add("language", lang, "messages", share)
+        if (not self.is_me and not self.is_org() and self.kind() == kinds.PESSOA
+                and "person_gender" in self.tables and settings.get("estimate_gender")):
+            from . import gender
+
+            if g := gender.of_person(self.con, self.id, likely=True):
+                add("gender", g["gender"], g["source"], g["confidence"], sure=g["sure"])
         for url, confidence in self._signature_links(owns):
             add("website", url, "signature", confidence)
         # Public profiles found online, by the providers the owner switched on when they ran
@@ -1541,7 +1550,12 @@ def print_dossier(d: dict) -> None:
         print("\n" + t("Fatos:"))
         for f in d["facts"]:
             when = f", {f['when']}" if f["when"] else ""
-            print(f"  {f['field']}: {f['value']}  ({f['source']}, {100 * f['confidence']:.0f}%{when})")
+            val = f["value"]
+            if f["field"] == "gender":
+                val = t("mulher") if val == "f" else t("homem")
+                if f.get("sure") is False:
+                    val += f" {t('(provável)')}"
+            print(f"  {f['field']}: {val}  ({f['source']}, {100 * f['confidence']:.0f}%{when})")
     print("\n" + t("Contatos:"))
     for i in d["identities"]:
         span = t("{first} a {last}", first=i["first"], last=i["last"]) if i["first"] else t("sem uso")

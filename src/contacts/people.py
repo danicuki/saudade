@@ -1277,6 +1277,7 @@ def build_people() -> None:
     db.reset(con, ("person_merges",), MERGES_SCHEMA)
     # Keyed by people.id, which this build renumbers: gone with the old people, redone below.
     con.execute("DROP TABLE IF EXISTS person_language")
+    con.execute("DROP TABLE IF EXISTS person_gender")
 
     me = {r[0] for r in con.execute(
         f"SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email WHERE {MINE}")}
@@ -1975,7 +1976,7 @@ def build_people() -> None:
     con.executemany("INSERT OR REPLACE INTO applied_decisions VALUES (?, ?, ?)", applied)
     db.analyze(con)   # people and person_identities are new: statistics before the big joins
     con.commit()
-    from . import closeness, interactions, kinds, languages, orgs
+    from . import closeness, gender, interactions, kinds, languages, orgs
 
     # Person or organisation (kinds.py): the name and desk-address rules for whoever has no
     # verdict yet, the guard for common person names, then the decision, which the closeness
@@ -1985,6 +1986,7 @@ def build_people() -> None:
     closeness.build(con)
     interactions.build(con)
     languages.build(con)   # the language of each exchange, for "Perguntar" and the dossier
+    gender.build(con)      # each person's gender (names, messages, greetings, cards, kinship)
     built_at = int(time.time())
     db.set_meta(con, "people_built_at", built_at)
     db.record_seen(con, built_at, allow_init=True)
