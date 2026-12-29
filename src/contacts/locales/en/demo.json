@@ -1,7 +1,6 @@
 {
   "  person_story não preenchida ({error})": "  person_story not filled ({error})",
   "nenhuma": "none",
-  "esta versão ainda não disfarça os seus dados": "this version does not disguise your data yet",
   "Base de demonstração em {out}: {people} pessoas ({ranked} no ranking), {emails} e-mails, {chat} mensagens de chat; tabelas opcionais: {optional}; {seconds} s.": "Demo database at {out}: {people} people ({ranked} ranked), {emails} emails, {chat} chat messages; optional tables: {optional}; {seconds} s.",
   "Formato extraído e conferido em {seconds} s: {people} pessoas ({detailed} detalhadas, {with_contact} com conversa), {orgs} empresas, {lists} listas, {groups} grupos, {circles} círculos, {messages} mensagens ({years}), {kb} KB.": "Shape extracted and verified in {seconds} s: {people} people ({detailed} detailed, {with_contact} with conversations), {orgs} companies, {lists} lists, {groups} groups, {circles} circles, {messages} messages ({years}), {kb} KB.",
   "Montando dados de exemplo em {path}…": "Building sample data in {path}…",
@@ -46,6 +45,11 @@
   "volte aos seus dados antes de montar outra base de demonstração": "return to your own data before building another demonstration database",
   "tipo de demonstração inválido": "invalid demonstration kind",
   "ainda não há dados seus para disfarçar: use os dados de exemplo": "there is no data of your own to disguise yet: use the sample data",
+  "sua base tem poucas pessoas com conversa ({count}; o mínimo para disfarçar o formato é {minimum}): use os dados de exemplo": "your database has too few people with conversations ({count}; the minimum to disguise its shape is {minimum}): use the sample data",
+  "a verificação final encontrou {n} ocorrência da base de origem; a pasta gerada foi apagada|a verificação final encontrou {n} ocorrências da base de origem; a pasta gerada foi apagada": {
+    "one": "the final privacy check found {n} occurrence from your source database; the generated folder was deleted",
+    "other": "the final privacy check found {n} occurrences from your source database; the generated folder was deleted"
+  },
   "Há um trabalho rodando ({label}). Espere terminar antes de trocar de base.": "A job is running ({label}). Wait for it to finish before switching databases.",
   "No Windows, a troca automática entre bases é feita pelo aplicativo Saudade.": "On Windows, automatic switching between databases runs inside the Saudade app.",
   "a base de demonstração ainda não foi montada": "the demonstration database has not been built yet",
