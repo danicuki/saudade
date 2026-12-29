@@ -1369,10 +1369,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             else:
                 _add_word_phrase(name, min_words=2, min_len=5)
 
-    # 2. Cards (names, nicknames, orgs, titles, cities)
+    # 2. Cards (names, nicknames, orgs, titles, cities, countries)
     if "cards" in have:
-        for name, given, family, nick, org, title, city, note in source_con.execute(
-            "SELECT name, given, family, nickname, org, title, city, note FROM cards"
+        for name, given, family, nick, org, title, city, country, note in source_con.execute(
+            "SELECT name, given, family, nickname, org, title, city, country, note FROM cards"
         ):
             _add_word_phrase(name, min_words=2, min_len=5)
             if given and family:
@@ -1391,9 +1391,23 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             if city:
                 _add_word_phrase(city, min_words=1, min_len=3)
                 _add_raw(city, min_len=3)
+            if country and not _is_single_common_word(country):
+                _add_word_phrase(country, min_words=1, min_len=3)
+                _add_raw(country, min_len=3)
             if note:
                 for sent in _iter_long_sentences(note):
                     _add_sentence(sent)
+    if "owner_place" in have:
+        op_cols = {r[1] for r in source_con.execute("PRAGMA table_info(owner_place)")}
+        op_sel = [c for c in ("text", "city", "region") if c in op_cols]
+        if op_sel:
+            for row in source_con.execute(f"SELECT {', '.join(op_sel)} FROM owner_place"):
+                for val in row:
+                    if val:
+                        _add_word_phrase(val, min_words=1, min_len=3)
+                        _add_raw(val, min_len=3)
+                        for sent in _iter_long_sentences(val):
+                            _add_sentence(sent)
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):
             if "@" in raw_val:
@@ -1856,6 +1870,9 @@ _SYSTEM_META_KEYS = frozenset({
     "deliverability_version",
     "embed_space",
     "enrich_signature_urls",
+    "gender_built_at",
+    "gender_cache_sources",
+    "gender_fingerprint",
     "identified_at",
     "ingest_state",
     "ingested_at",
@@ -1868,6 +1885,8 @@ _SYSTEM_META_KEYS = frozenset({
     "match_candidates_version",
     "orgs_built_at",
     "people_built_at",
+    "places_built_at",
+    "places_fingerprint",
     "seen_initialized_at",
     "signature_phones_ingest",
     "signature_phones_version",
@@ -2234,8 +2253,8 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 yield from _from_full_name(name)
 
     if "cards" in have:
-        for name, given, family, nick, org, title, city, note in source_con.execute(
-            "SELECT name, given, family, nickname, org, title, city, note FROM cards"
+        for name, given, family, nick, org, title, city, country, note in source_con.execute(
+            "SELECT name, given, family, nickname, org, title, city, country, note FROM cards"
         ):
             yield from _from_full_name(name)
             if given and family:
@@ -2244,10 +2263,24 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             yield from _from_title_or_org(org, min_len=4)
             yield from _from_title_or_org(title, min_len=5)
             yield from _from_title_or_org(city, min_len=5)
+            yield from _from_title_or_org(country, min_len=5)
             if note:
                 for sent in _iter_long_sentences(note):
                     if it := _emit("sub", sent):
                         yield it
+
+    if "owner_place" in have:
+        op_cols = {r[1] for r in source_con.execute("PRAGMA table_info(owner_place)")}
+        op_sel = [c for c in ("text", "city", "region") if c in op_cols]
+        if op_sel:
+            for row in source_con.execute(f"SELECT {', '.join(op_sel)} FROM owner_place"):
+                for val in row:
+                    if val:
+                        for sent in _iter_long_sentences(val):
+                            if it := _emit("sub", sent):
+                                yield it
+                        if len(str(val).strip()) < 25:
+                            yield from _from_title_or_org(val, min_len=5)
 
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):

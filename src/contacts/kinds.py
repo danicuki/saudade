@@ -206,6 +206,16 @@ def apply(con, ids=None) -> dict[str, int]:
                 from . import gender
 
                 gender.refresh_people(con, restored)
+    if _has(con, "person_place"):
+        con.execute(f"DELETE FROM person_place WHERE person_id IN (SELECT id FROM people WHERE kind != '{PESSOA}')")
+        if _has(con, "person_place_evidence"):
+            con.execute(f"DELETE FROM person_place_evidence WHERE person_id IN (SELECT id FROM people WHERE kind != '{PESSOA}')")
+        if ids is not None:
+            restored_p = [pid for pid, (k, _) in decided.items() if k == PESSOA]
+            if restored_p:
+                from . import places
+
+                places.refresh_people(con, restored_p)
     count: dict[str, int] = defaultdict(int)
     for kind, _ in decided.values():
         count[kind] += 1
@@ -383,6 +393,11 @@ def owner_kept(con) -> set[int]:
     if _has(con, "owner_gender"):
         for pid, by in _verdicts(con, "owner_gender", "t.gender, t.created_at", None).items():
             if max(_theirs(by), key=lambda r: r[1])[0] in ("f", "m"):
+                kept.add(pid)
+
+    if _has(con, "owner_place"):
+        for pid, by in _verdicts(con, "owner_place", "t.mode, t.created_at", None).items():
+            if max(_theirs(by), key=lambda r: r[1])[0] == "place":
                 kept.add(pid)
 
     if _has(con, "owner_identities"):

@@ -830,3 +830,74 @@ def test_generate_from_shape_stops_with_clear_kind_error_when_avoid_rejects_ever
     assert "+" not in str(exc_ph.value)
 
 
+def test_owner_place_is_caught_by_avoid_and_leaks_and_never_crosses_to_disguised_base(tmp_path, isolated_paths):
+    """Owner place overrides (`owner_place`) never enter `shape.extract`, are hashed by
+    `shape.build_avoid` and scanned by `shape.leaks`, and do not cross into the disguised base."""
+    from contacts import places, relations
+
+    src_db = _build_small_synthetic_db(tmp_path / "place-src", n_people=75)
+    con = db.connect()
+    try:
+        pid, iid = con.execute(
+            "SELECT p.id, MIN(pi.identity_id) FROM people p"
+            " JOIN person_identities pi ON pi.person_id = p.id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' GROUP BY p.id LIMIT 1"
+        ).fetchone()
+        places.set_said(con, pid, iid, "Innsbruck, Austria")
+        # Also add a longer custom note-like raw text in owner_place to verify sentence scanning
+        con.execute(
+            "INSERT OR REPLACE INTO owner_place(identity_id, text, country, region, city, lat, lon, mode, created_at)"
+            " VALUES (?, ?, 'AT', 'Tyrol', 'Innsbruck', 47.2627, 11.3945, 'place', 1750000000)",
+            (iid, "Innsbruck perto da estação central 994411"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        extracted = shape.extract(ro)
+        raw_shape = json.dumps(extracted, ensure_ascii=False)
+        assert "Innsbruck" not in raw_shape
+        assert "994411" not in raw_shape
+        assert "owner_place" not in raw_shape
+
+        avoid = shape.build_avoid(ro)
+        assert avoid("Innsbruck") is True
+        assert avoid("Innsbruck perto da estação central 994411") is True
+
+        planted = _generated_db(tmp_path / "place-leak-city", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Innsbruck')", ()),
+        ])
+        assert shape.leaks(ro, planted) > 0
+
+        planted_long = _generated_db(tmp_path / "place-leak-sent", [
+            ("INSERT INTO words_fts(body) VALUES (?)", ("morava em Innsbruck perto da estação central 994411 antes",)),
+        ])
+        assert shape.leaks(ro, planted_long) > 0
+    finally:
+        ro.close()
+
+    disg_root = tmp_path / "place-disg"
+    paths.activate_root(disg_root, demo=True, real_root=tmp_path / "place-src")
+    relations._READY.clear()
+    demo.generate_from_shape(disg_root / "data" / "contacts.db", extracted, seed=31, avoid=avoid, quiet=True)
+
+    con_d = db.connect()
+    try:
+        has_op = con_d.execute("SELECT 1 FROM sqlite_master WHERE name = 'owner_place'").fetchone()
+        if has_op:
+            assert con_d.execute("SELECT COUNT(*) FROM owner_place").fetchone()[0] == 0
+        assert con_d.execute("SELECT COUNT(*) FROM person_place WHERE source = 'owner'").fetchone()[0] == 0
+        assert con_d.execute("SELECT COUNT(*) FROM person_place").fetchone()[0] > 0
+    finally:
+        con_d.close()
+
+    ro_check = db.read_only(src_db)
+    try:
+        assert shape.leaks(ro_check, disg_root) == 0
+    finally:
+        ro_check.close()
+
+
+
