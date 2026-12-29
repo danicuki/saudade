@@ -186,6 +186,36 @@ file is brought in. Two steps, in this order:
   models refused, another machine only by the same consent as the other steps, one
   `outbound_log` line per run when remote, nothing transcribed without the person asking.
 
+### Places stream (a new `places.py`, `web/places_api.py`, `views/places.js`)
+
+Where the people of the archive are, and were over the years, on a map. Everything here runs on
+this machine: no map tiles come from the internet (a tile server would learn which regions the
+person looks at).
+
+- **Step 1: the place each source already says, and a page that shows it.** Evidence, each with
+  its source and weight: the country and region of a phone number (`phonenumbers` has this
+  offline; it says where the number is from, not where the person lives now), the city and
+  country of a card (address book, the public profile of an X account, ICQ), the location a
+  GitHub lookup returned, and a new `location` key in
+  `sources/linkedin/recentes/contact_info.jsonl`. A place written as free text ("Lisbon",
+  "SP, Brasil") is matched against a small list of cities and countries shipped with the
+  program; what does not match stays unknown and is counted as unknown. Output: one
+  recomputable table (person, country, region, city, coordinates, source, confidence), a
+  dossier fact, a People filter by country and city, and a **Places** page: a world map drawn
+  from shapes shipped with the app, people grouped by city and by country, a click opens the
+  list. The person's own correction is kept by identity and wins.
+- **Step 2: over the years.** `messages.tz_min` keeps the time zone each e-mail was written
+  in: per person and year it says the band of the world they were in, and a change of three
+  hours or more between years says they moved (it cannot tell two countries of the same band
+  apart, and mail sent by a service comes in UTC and says nothing). The same reading from the
+  hours a person writes at in the messengers (the quiet hours move with them). A year slider
+  on the Places page.
+- **Step 3, optional.** Some mail headers still carry the sender's own network address
+  (`X-Originating-IP`, or the first `Received` hop when it is not the provider's server).
+  Turning an address into a place needs a file of address ranges, downloaded once: opt-in and
+  logged. The local model can also read "I moved to …" in the conversations, as one more piece
+  of evidence.
+
 ### Live sync (second step)
 
 - Keep the map up to date automatically after the first import: repeat the local Mac WhatsApp copy
