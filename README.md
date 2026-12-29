@@ -86,10 +86,15 @@ first time you open it: [docs/INSTALL.md](docs/INSTALL.md).
 The rest of this page describes the terminal way (`uv run contacts …`). It works on Linux, macOS
 and Windows, and is what a home server or a developer uses.
 
-**Want to look before bringing anything in?** The welcome screen and **Preferences ›
-Demonstration** have a button that opens Saudade on **example data**: invented people,
-conversations, circles and stories, in a folder of their own. A mark on every screen says so,
-and one click goes back to your own data. From the terminal: `uv run contacts web --demo`.
+**Want to look before bringing anything in — or present Saudade without showing anyone's
+data?** The welcome screen and **Preferences › Demonstration** have a button that opens Saudade
+on **sample data** (invented people, conversations, circles, and stories in a folder of their
+own; from the terminal: `uv run contacts web --demo`). Once you have imported your own archive,
+**Preferences › Demonstration** also offers **My data disguised**: an invented database built
+strictly from the numerical shape (`demo/shape.json`) of your archive, with every name, address,
+and text replaced by invented ones and checked by a byte-level scan ([docs/PRIVACY.md](docs/PRIVACY.md)).
+A mark on every screen says which demonstration base is open, and one click returns to your own
+data.
 
 ## Daily use
 

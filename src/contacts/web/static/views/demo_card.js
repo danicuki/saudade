@@ -127,7 +127,7 @@ export async function openSampleDemo({ slot = null, signal = null, forceBuild = 
 }
 
 /** Mount the Demonstration card on Preferences (`#/preferences`). */
-export async function mountDemoCard(host, signal, { allowDisguised = false } = {}) {
+export async function mountDemoCard(host, signal, { allowDisguised = true } = {}) {
   if (!host) return;
   let info;
   try {
@@ -139,6 +139,7 @@ export async function mountDemoCard(host, signal, { allowDisguised = false } = {
 
   let activeJob = (info.running_job && info.running_job.meta?.kind === "demo_build") ? info.running_job : null;
   let statusText = "";
+  let errorText = "";
   let busy = false;
 
   function draw() {
@@ -192,8 +193,10 @@ export async function mountDemoCard(host, signal, { allowDisguised = false } = {
         </div>
       </div>
 
-      ${allowDisguised && info.has_real_data ? html`<div class="demo-option demo-option-sep">
+      ${allowDisguised && info.has_real_data ? html`<div class="demo-option demo-option-sep" id="demo-disguised-option">
         <p>${t("Meus dados disfarçados: o mesmo formato dos seus dados (quantas pessoas, quanto contato por ano, os círculos), com todos os nomes, endereços e textos trocados por inventados.")}</p>
+        <p class="tag-note" style="margin-top:6px">${t("Quem assistir vê quantas pessoas existem, em que anos houve mais contato, que papéis e que círculos existem; só não vê quem é quem nem o que foi dito.")}</p>
+        ${builtKind === "disguised" && info.built?.scaled ? html`<p class="tag-note" style="margin-top:6px">${demoScaledText(info.built)}</p>` : ""}
         <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
           ${builtKind === "disguised" ? html`
             <button class="btn sm" type="button" id="demo-open-disguised" data-demo-disguised="open" ${running || busy ? "disabled" : ""}>
@@ -211,17 +214,20 @@ export async function mountDemoCard(host, signal, { allowDisguised = false } = {
         </div>
       </div>` : ""}
 
-      <div id="demo-card-job" style="margin-top:${running ? "12px" : "0"}">${jobBarMarkup(activeJob)}</div>
+      <div id="demo-card-job" style="margin-top:${running || errorText ? "12px" : "0"}">${running
+        ? jobBarMarkup(activeJob)
+        : (errorText ? html`<div class="jobbar bad" role="alert">${icon("alert")}<span class="jobbar-text">${errorText}</span></div>` : "")}</div>
     </section>`);
   }
 
   async function runBuildAndSwitch(kind) {
     busy = true;
+    errorText = "";
     draw();
     try {
       const started = await api.post("/api/demo/build", { kind }, { signal });
       const label = kind === "disguised" ? t("Montando dados disfarçados…") : t("Montando dados de exemplo…");
-      activeJob = { id: started.job, status: "running", label, detail: label, done: 0, total: 6 };
+      activeJob = { id: started.job, status: "running", label, detail: label, done: 0, total: kind === "disguised" ? 8 : 6 };
       draw();
       const finished = await waitJob(started.job, (j) => {
         if (signal?.aborted) return;
@@ -236,8 +242,9 @@ export async function mountDemoCard(host, signal, { allowDisguised = false } = {
       activeJob = null;
       if (finished.status !== "done") {
         busy = false;
+        errorText = t("Não concluiu: {error}", { error: finished.error || t("erro") });
         draw();
-        toast(t("Não concluiu: {error}", { error: finished.error || t("erro") }), "bad");
+        toast(errorText, "bad");
         return;
       }
       info = await api.get("/api/demo", null, { signal });
@@ -246,6 +253,7 @@ export async function mountDemoCard(host, signal, { allowDisguised = false } = {
       activeJob = null;
       statusText = "";
       busy = false;
+      errorText = err.message;
       draw();
       toast(err.message, "bad");
     }

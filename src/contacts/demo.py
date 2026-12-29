@@ -1770,6 +1770,14 @@ def generate(out: Path, n_people: int = 600, seed: int = 7, quiet: bool = False,
         HOME = "pt"
 
 
+def generate_from_shape(out: Path, shape: dict, seed: int = 7, avoid=None, **kwargs) -> dict:
+    """Build a synthetic archive at `out` strictly from a validated `shape.json` dict (and
+    optional salted `avoid(str) -> bool` collision filter), with zero model calls."""
+    from .demo_shape import generate_from_shape as _gen_shape
+
+    return _gen_shape(out, shape, seed=seed, avoid=avoid, **kwargs)
+
+
 def _generate(out: Path, n_people: int, seed: int, quiet: bool) -> dict:
     import contextlib
     import io

@@ -956,22 +956,54 @@ the write), preserves extra keys (`"me"`, API keys under `"online"`, etc.), and 
 replaces the file with mode `0600`. `CONTACTS_CONFIG` overrides the file path (tests use an
 isolated file; the demonstration base has preferences of its own, see below).
 
-**Demonstration mode** (`demo_mode.py`, `web/demo_api.py`, `views/demo_card.js`). The program
-can be opened on **example data** without touching the person's own: a button on the welcome
-screen and in Preferences (or `contacts web --demo`) builds a showcase base
-(`demo.generate(..., showcase=True)`, in a child process) inside `<home>/demo/` and restarts
-the program into that folder (`paths.activate_root`; the desktop app reopens with `--demo`,
-the terminal server replaces itself on the same port). It is a whole home of its own:
-database, preferences (fresh: no keys, no other addresses, no Ollama on another machine),
-search index, and an access key and a cookie name of its own, so the example base's key never
-opens the real base and the real key is never read while the examples are open. While it is
-open nothing is imported, no campaign is marked as sent or exported, no online lookup runs
-(`enrich.http_fetch`, `deliverability.check_domains` and `article.read` refuse), and the
-server answers this machine only. Every screen carries the mark "example data" with **Back to
-my data**; `GET /api/meta` reports `demo` as `false` or `{active, kind, can_switch}`. A base
-the person keeps elsewhere (`CONTACTS_DB` and the like) is carried through the switch and
-restored on the way back. "Erase everything and start over" removes the demonstration folder
-too.
+**Demonstration mode** (`demo_mode.py`, `shape.py`, `demo_shape.py`, `web/demo_api.py`,
+`views/demo_card.js`). The program can be opened on two kinds of demonstration archive inside
+`<home>/demo/` (built in `<home>/demo.building/` by a child process and swapped into place at
+the end), restarting into that folder (`paths.activate_root`; the desktop app reopens with
+`--demo`, and on Unix/macOS the terminal server replaces itself via `os.execve` on the same
+port): (1) **sample data** (`demo.generate(..., showcase=True)`), available from the welcome
+screen, Preferences, or `contacts web --demo`, which never reads the user's database; and (2)
+**my data disguised** (`demo_mode.build_disguised`), available in Preferences once the active
+database has at least 30 people with conversations. For disguised data, the child process opens
+the active database (`paths.DB` / `paths.CONFIG`, honoring custom `CONTACTS_DB` and
+`CONTACTS_CONFIG`) strictly read-only (`mode=ro`), runs aggregate queries (`shape.extract`)
+that coarsen dates to `YYYY` or `YYYY-MM-01` and map people, companies, groups, and circles to
+positional indices `0..N-1`, writes and re-reads `demo/shape.json` through the closed-set
+firewall `shape.check` (bounded non-negative integers, booleans, ISO dates, and declared code
+sets only), builds an in-memory salted `HMAC-SHA256` collision filter (`shape.build_avoid`, no
+plaintext kept), and **closes** the real database before calling `demo.generate_from_shape`
+(zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
+and a UI notice when scaled). At the end it reopens the source database read-only strictly to
+run `shape.leaks` across the raw bytes of every file in `demo.building/` (databases, `-wal`,
+`-shm`, `memoria.db`, `config.json`, `shape.json`, photos, keys, logs) and across every value
+of every table of its SQLite files (in the file, the columns of a row are stored side by side,
+so a whole name next to another text column has no edge in the raw bytes): if any occurrence
+of a real name, address, phone, handle, title, secret, or >=25-character sentence is found, or
+a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
+stays untouched; the worker then draws the base again from another seed and checks it in full
+(`demo_mode.DRAWS` attempts in all, each from an empty folder). The generated databases are compacted first (`VACUUM`, no pending journal),
+so the values read are all the files hold. Where there is text, everything is looked for,
+single words included; among bytes that are not text (database pages, packed numbers, search
+indexes, pictures) only what cannot be spelled by accident counts: addresses, links, names of
+two words or more, long sentences. Text of the program itself never counts
+(`shape._program_strings`: the constants and names in the code of every module and the shipped
+catalogs, read from the code, never from values held while running), nor do the source's own
+table definitions. The generator's `avoid` reads the same list of names and handles as the
+check, so it refuses beforehand what the check would find.
+The invented lists follow the language most people of the archive talk in (`person_language`),
+and only without it the language in Preferences.
+`python -m contacts.shape --db <path> [--out shape.json]` runs the read-only extraction from
+the command line and prints aggregate counts only. `<home>/demo/` is a whole home of its own:
+database, fresh preferences (no service keys, no personal exclusions, no `web_hosts` or
+`ollama_host`), search index, and its own access key and `contatos_demo_<port>` cookie, so the
+demo key never opens the real base and a server in demo mode never opens the real database or
+reads its key. While demo mode is active, imports, campaign sends/exports, external lookups
+(`enrich.http_fetch`, `deliverability.check_domains`, `article.read`), and network preferences
+are refused, and every screen carries the mark ("sample data" or "your data disguised · names
+and texts made up") with **Back to my data**; `GET /api/meta` reports `demo` as `false` or
+`{active, kind, scaled, can_switch}`. A base kept elsewhere (`paths.OWN_BASE_NAMES`) is carried
+through the switch and restored on the way back, and "Erase everything and start over" removes
+`demo/` too.
 
 The **Preferences** screen (`#/preferences`; `GET`/`POST /api/preferences` in
 `web/settings_api.py`) shows each setting with its explanation, current value, default, and a

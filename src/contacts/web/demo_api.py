@@ -6,8 +6,8 @@ import os
 import threading
 from pathlib import Path
 
-from .. import demo_mode, intake, paths
-from ..i18n import t
+from .. import db, demo_mode, paths, shape as shape_mod
+from ..i18n import t, tn
 from . import actions, desktop_api
 from .server import JOBS, RawResponse, _public_job, key_file, route, stored_key
 
@@ -21,13 +21,16 @@ def get_demo(con, query, body):
     active = demo_mode.active()
     built = demo_mode.read_info()
     # When active (serving demo), `con` is the demo DB; never touch the real DB from demo mode!
-    has_real = False if active else (not intake.first_run(con))
+    has_real = False if active else shape_mod.has_real_data(con)
+    n_contact = 0 if (active or not has_real) else shape_mod.count_people_with_contact(con)
     shape_exists = (demo_mode.demo_folder() / demo_mode.SHAPE_FILE).is_file() if (built and built.get("kind") == "disguised") else False
     return {
         "active": active,
         "kind": demo_mode.current_kind() if active else None,
         "built": built,
         "has_real_data": has_real,
+        "people_with_contact": n_contact,
+        "min_people": shape_mod.MIN_PEOPLE,
         "has_shape": shape_exists,
         "can_switch": demo_mode.can_switch_automatically(_in_desktop()),
         "in_desktop": _in_desktop(),
@@ -47,21 +50,55 @@ def post_demo_build(con, query, body):
     if kind not in ("sample", "disguised"):
         raise actions.BadRequest(t("tipo de demonstração inválido"), code="invalid_kind")
     if kind == "disguised":
-        if intake.first_run(con):
+        if not shape_mod.has_real_data(con):
             raise actions.BadRequest(
                 t("ainda não há dados seus para disfarçar: use os dados de exemplo"),
                 code="no_real_data",
             )
-        try:
-            from .. import shape as shape_mod
-        except ImportError:   # this build has the example data only
-            raise actions.BadRequest(t("esta versão ainda não disfarça os seus dados"), code="not_available") from None
+        n_contact = shape_mod.count_people_with_contact(con)
+        if n_contact < shape_mod.MIN_PEOPLE:
+            raise actions.BadRequest(
+                t(
+                    "sua base tem poucas pessoas com conversa ({count}; o mínimo para disfarçar o formato é {minimum}): use os dados de exemplo",
+                    count=n_contact,
+                    minimum=shape_mod.MIN_PEOPLE,
+                ),
+                code="too_few_people",
+            )
 
         real_root = Path(paths.REAL_ROOT).resolve()
-        real_db = Path(paths.DB).resolve()
+        real_db = Path(db.DB).resolve()
+        real_cfg = Path(paths.CONFIG).resolve()
 
         def work_disguised(_job_con, progress):
-            return shape_mod.build_disguised_demo(real_db, real_root, on_progress=progress)
+            progress(0, 8, t(demo_mode.STEP_LABELS["extract_shape"]))
+            try:
+                meta = demo_mode.build_disguised(
+                    real_root,
+                    real_db=real_db,
+                    real_config=real_cfg,
+                    on_progress=progress,
+                )
+            except shape_mod.ShapeTooSmallError as exc:
+                raise SystemExit(
+                    t(
+                        "sua base tem poucas pessoas com conversa ({count}; o mínimo para disfarçar o formato é {minimum}): use os dados de exemplo",
+                        count=exc.n_people,
+                        minimum=exc.minimum,
+                    )
+                ) from None
+            except shape_mod.ShapeLeakError as exc:
+                raise SystemExit(
+                    tn(
+                        exc.count,
+                        "a verificação final encontrou {n} ocorrência da base de origem; a pasta gerada foi apagada",
+                        "a verificação final encontrou {n} ocorrências da base de origem; a pasta gerada foi apagada",
+                    )
+                ) from None
+            except shape_mod.ShapeExhaustedError as exc:
+                raise SystemExit(str(exc)) from None
+            progress(8, 8, t(demo_mode.STEP_LABELS["done"]))
+            return meta
 
         job = JOBS.start(t("montar dados disfarçados"), work_disguised, meta={"kind": "demo_build", "demo_kind": "disguised"})
         return {"job": job["id"], "kind": "disguised"}

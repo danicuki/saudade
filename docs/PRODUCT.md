@@ -67,6 +67,7 @@ developer, and is the only one that receives data from the relay.
 | **Review** | Side-by-side pairs that might be the same person for you to decide (or, for the most likely ones, a list to confirm in bulk); uncertain roles to confirm. |
 | **Outreach** | One campaign per article, video, or book: who gets it, why, a draft for each message, and buttons to open in email or WhatsApp (pre-filled), copy, and mark as sent. |
 | **Sources** | What was imported from each platform and covering which dates. |
+| **Preferences** | Personal rules and **Demonstration** mode: open Saudade on invented **sample data** or on **my data disguised** (a separate invented database built strictly from the numerical shape `demo/shape.json` of your archive, verified by a byte-level privacy scan, with one-click return to your own data). |
 
 ## Strategy for a newsletter (and for each piece)
 
