@@ -444,6 +444,8 @@ def get_messages_thread(con, query, body):
         around=query.get("around"),
         month=query.get("month"),
         q=query.get("q"),
+        person=query.get("person"),
+        all=query.get("all"),
     )
 
 

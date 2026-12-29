@@ -225,6 +225,24 @@ def _parse_cursor(raw) -> tuple[int, int] | None:
     raise actions.BadRequest(t("cursor inválido"), code="invalid_cursor")
 
 
+def _parse_all(raw) -> bool:
+    if raw is None or raw == "":
+        return False
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int):
+        if raw in (0, 1):
+            return bool(raw)
+        raise actions.BadRequest(t("parâmetro inválido"), code="invalid_all")
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in ("0", "false"):
+            return False
+        if val in ("1", "true"):
+            return True
+    raise actions.BadRequest(t("parâmetro inválido"), code="invalid_all")
+
+
 def _like_patterns(q: str) -> list[str]:
     """SQLite LIKE patterns with wildcards escaped; adds case variants when `q` carries non-ASCII letters."""
     esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -691,18 +709,7 @@ def _query_email_groups(
         e_args.extend(el_args)
 
     if person_info is not None:
-        amarks = ",".join("?" * len(person_info["addr_ids"]))
-        hit_cte = f"""
-            WITH person_msgs AS (
-                SELECT DISTINCT a.message_id
-                FROM message_addresses a
-                JOIN message_flags pf ON pf.message_id = a.message_id
-                WHERE a.address_id IN ({amarks})
-                  AND pf.is_spam = 0 AND pf.is_bulk = 0 AND pf.is_draft = 0
-                  AND ((a.role = 'from' AND pf.from_me = 0)
-                       OR (a.role IN ('to', 'cc', 'bcc') AND pf.n_rcpt <= 5))
-            )
-        """
+        hit_cte, cte_args = _person_msgs_cte(person_info["addr_ids"])
         if fts_q is not None:
             from_sql = (
                 "email_text_fts fts"
@@ -711,10 +718,10 @@ def _query_email_groups(
                 " JOIN message_flags f ON f.message_id = m.id"
             )
             e_where.insert(0, "email_text_fts MATCH ?")
-            base_args = [*person_info["addr_ids"], fts_q, *e_args]
+            base_args = [*cte_args, fts_q, *e_args]
         else:
             from_sql = "person_msgs pm JOIN messages m ON m.id = pm.message_id JOIN message_flags f ON f.message_id = m.id"
-            base_args = [*person_info["addr_ids"], *e_args]
+            base_args = [*cte_args, *e_args]
     else:
         hit_cte = ""
         if fts_q is not None:
@@ -932,6 +939,9 @@ def list_threads(
     one_to_one_tids = [item[8] for item in page_slice if item[3] == "chat" and not item[6]]
     chat_partners = _chat_thread_partners(con, one_to_one_tids, have)
     me_aids = _owner_address_ids(con, have) if any(item[3] == "email" for item in page_slice) else set()
+    person_sub_map: dict[str, list[int]] | None = None
+    if person_info is not None and any(item[3] == "email" and item[8][0] == "sub" for item in page_slice):
+        person_sub_map = _person_sub_index(con, person_info["addr_ids"], have)
 
     threads_out: list[dict] = []
     for l_ts, f_ts, cnt, t_kind, ref, src, is_grp, raw_title, extra in page_slice:
@@ -990,6 +1000,7 @@ def list_threads(
                 patterns=patterns,
                 q=query_str,
                 fold=use_email_fts,
+                person_sub_mids=person_sub_map.get(mode_val, []) if (person_sub_map is not None and mode_key == "sub") else None,
             )
             threads_out.append({
                 "id": ref,
@@ -1106,6 +1117,63 @@ def _chat_thread_snippet(
     return (make_snippet(text, q=q), kind or "text", bool(from_me))
 
 
+def _person_msgs_cte(addr_ids: list[int]) -> tuple[str, list[int]]:
+    amarks = ",".join("?" * len(addr_ids))
+    cte = f"""
+        WITH person_msgs AS (
+            SELECT DISTINCT a.message_id
+            FROM message_addresses a
+            JOIN message_flags pf ON pf.message_id = a.message_id
+            WHERE a.address_id IN ({amarks})
+              AND pf.is_spam = 0 AND pf.is_bulk = 0 AND pf.is_draft = 0
+              AND ((a.role = 'from' AND pf.from_me = 0)
+                   OR (a.role IN ('to', 'cc', 'bcc') AND pf.n_rcpt <= 5))
+        )
+    """
+    return (cte, list(addr_ids))
+
+
+def _person_email_mids(con, mids: list[int], addr_ids: list[int]) -> set[int]:
+    """Subset of `mids` involving any of `addr_ids` under the personal-mail `person_msgs` rule."""
+    if not mids or not addr_ids:
+        return set()
+    return {
+        r[0]
+        for r in con.execute(
+            "SELECT DISTINCT a.message_id"
+            " FROM message_addresses a"
+            " JOIN message_flags pf ON pf.message_id = a.message_id"
+            " WHERE a.message_id IN (SELECT value FROM json_each(?))"
+            "   AND a.address_id IN (SELECT value FROM json_each(?))"
+            "   AND pf.is_spam = 0 AND pf.is_bulk = 0 AND pf.is_draft = 0"
+            "   AND ((a.role = 'from' AND pf.from_me = 0)"
+            "        OR (a.role IN ('to', 'cc', 'bcc') AND pf.n_rcpt <= 5))",
+            (data._ids(mids), data._ids(addr_ids)),
+        )
+    }
+
+
+def _person_sub_index(con, addr_ids: list[int], have: set[str]) -> dict[str, list[int]]:
+    """Map normalized subject -> person's matching message IDs without gm_thrid, queried via address_id first."""
+    if not addr_ids:
+        return {}
+    cte, cte_args = _person_msgs_cte(addr_ids)
+    clause, w_args, _ = _email_thread_where(con, "sub", "", have)
+    by_nsub: dict[str, list[int]] = defaultdict(list)
+    for mid, subj in con.execute(
+        f"{cte} SELECT m.id, m.subject"
+        f" FROM person_msgs pm"
+        f" JOIN messages m ON m.id = pm.message_id"
+        f" JOIN message_flags f ON f.message_id = m.id"
+        f" WHERE {clause}",
+        [*cte_args, *w_args],
+    ):
+        nsub = norm_subject(subj)
+        if nsub:
+            by_nsub[nsub].append(mid)
+    return dict(by_nsub)
+
+
 def _email_thread_where(con, mode_key: str, mode_val, have: set[str]) -> tuple[str, list, object]:
     """SQL clause + params selecting all personal messages belonging to one email thread,
     plus an optional Python post-filter for fallback normalized-subject threads."""
@@ -1143,17 +1211,66 @@ def _email_thread_summary(
     patterns: list[str],
     q: str,
     fold: bool = False,
+    person_sub_mids: list[int] | None = None,
 ) -> dict:
-    clause, args, py_sub_check = _email_thread_where(con, mode_key, mode_val, have)
-    rows = con.execute(
-        f"SELECT m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, f.n_rcpt"
-        f" FROM messages m JOIN message_flags f ON f.message_id = m.id"
-        f" WHERE {clause} ORDER BY m.ts DESC, m.id DESC",
-        args,
-    ).fetchall()
-    if py_sub_check is not None:
-        rows = [r for r in rows if py_sub_check(r[2])]
-    all_mids = [r[0] for r in rows]
+    cols = "m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, f.n_rcpt"
+    if person_info is not None:
+        if not person_info["addr_ids"]:
+            rows = []
+        elif mode_key == "sub":
+            sub_mids = (
+                person_sub_mids
+                if person_sub_mids is not None
+                else _person_sub_index(con, person_info["addr_ids"], have).get(mode_val, [])
+            )
+            rows = (
+                con.execute(
+                    f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                    " WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.ts DESC, m.id DESC",
+                    (data._ids(sub_mids),),
+                ).fetchall()
+                if sub_mids
+                else []
+            )
+        else:
+            clause, args, py_sub_check = _email_thread_where(con, mode_key, mode_val, have)
+            raw_rows = con.execute(
+                f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                f" WHERE {clause} ORDER BY m.ts DESC, m.id DESC",
+                args,
+            ).fetchall()
+            if py_sub_check is not None:
+                raw_rows = [r for r in raw_rows if py_sub_check(r[2])]
+            pmids = _person_email_mids(con, [r[0] for r in raw_rows], person_info["addr_ids"])
+            rows = [r for r in raw_rows if r[0] in pmids]
+    else:
+        clause, args, py_sub_check = _email_thread_where(con, mode_key, mode_val, have)
+        if mode_key == "sub":
+            sub_heads = con.execute(
+                "SELECT m.id, m.subject FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                f" WHERE {clause}",
+                args,
+            ).fetchall()
+            match_mids = [mid for mid, subj in sub_heads if py_sub_check is None or py_sub_check(subj)]
+            rows = (
+                con.execute(
+                    f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                    " WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.ts DESC, m.id DESC",
+                    (data._ids(match_mids),),
+                ).fetchall()
+                if match_mids
+                else []
+            )
+        else:
+            rows = con.execute(
+                f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                f" WHERE {clause} ORDER BY m.ts DESC, m.id DESC",
+                args,
+            ).fetchall()
+            if py_sub_check is not None:
+                rows = [r for r in rows if py_sub_check(r[2])]
+
+    scoped_mids = [r[0] for r in rows]
     subject = next((clean_subject(r[2]) for r in reversed(rows) if clean_subject(r[2])), "")
 
     # Pick the latest message that also passes active filters for the snippet
@@ -1164,17 +1281,6 @@ def _email_thread_summary(
         filtered = [r for r in filtered if r[1] >= ts_from]
     if ts_to is not None:
         filtered = [r for r in filtered if r[1] < ts_to]
-    if person_info is not None and person_info["addr_ids"] and all_mids:
-        pmids = {
-            r[0]
-            for r in con.execute(
-                "SELECT DISTINCT a.message_id FROM message_addresses a"
-                " WHERE a.message_id IN (SELECT value FROM json_each(?))"
-                " AND a.address_id IN (SELECT value FROM json_each(?))",
-                (data._ids(all_mids), data._ids(person_info["addr_ids"])),
-            )
-        }
-        filtered = [r for r in filtered if r[0] in pmids] or filtered
     q_needle = text_index.fold_text(q) if (q and fold) else (q.lower() if q else "")
     norm_fn = text_index.fold_text if fold else str.lower
     if q_needle:
@@ -1197,13 +1303,14 @@ def _email_thread_summary(
         else:
             snippet = make_snippet(raw_text, q=q) or clean_subject(p_subj)
 
-    # Resolve non-owner participants across the thread
-    participants = _email_participants(con, all_mids, me_aids, have)
+    # Resolve non-owner participants across the thread (scoped to the person's messages when filtered by person)
+    participants = _email_participants(con, scoped_mids, me_aids, have)
     primary = participants[0] if participants else None
     if person_info is not None:
         match_p = next((p for p in participants if p.get("uid") == person_info["uid"]), None)
         if match_p is not None:
             primary = match_p
+            participants = [primary, *[p for p in participants if p is not primary]]
     title = (primary and (primary["name"] or primary["email"])) or subject or ""
     if len(participants) > 1 and primary:
         others = [p["name"] or p["email"] for p in participants if p is not primary][:2]
@@ -1235,7 +1342,7 @@ def _email_participants(con, mids: list[int], me_aids: set[int], have: set[str])
         return []
     addr_rows = con.execute(
         "SELECT message_id, address_id, role, name FROM message_addresses"
-        " WHERE message_id IN (SELECT value FROM json_each(?)) AND role IN ('from', 'to', 'cc')",
+        " WHERE message_id IN (SELECT value FROM json_each(?)) AND role IN ('from', 'to', 'cc', 'bcc')",
         (data._ids(mids),),
     ).fetchall()
     other_aids = {aid for _, aid, _, _ in addr_rows if aid not in me_aids}
@@ -1282,6 +1389,8 @@ def get_thread(
     around=None,
     month: str | None = None,
     q: str | None = None,
+    person: str | None = None,
+    all=None,  # noqa: A002
 ) -> dict:
     """Messages of a single conversation around a cursor/month/search hit (chronological order)."""
     have = data.tables(con)
@@ -1292,6 +1401,8 @@ def get_thread(
     cur_around = _parse_cursor(around)
     month_bounds = _parse_month(month)
     query_str = _parse_query(q)
+    person_info = _resolve_person(con, person, have)
+    show_all = _parse_all(all)
     cursors_given = sum(x is not None for x in (cur_before, cur_after, cur_around, month_bounds))
     if cursors_given > 1:
         raise actions.BadRequest(t("use apenas um cursor por vez"), code="conflicting_cursors")
@@ -1320,6 +1431,8 @@ def get_thread(
         around=cur_around,
         month_bounds=month_bounds,
         q=query_str,
+        person_info=person_info,
+        show_all=show_all,
     )
 
 
@@ -1554,6 +1667,7 @@ def _get_chat_thread(
         "participants": participants,
         "n_members": n_members,
         "total": total,
+        "hidden_other_people": 0,
         "months": months,
         "has_before": has_before,
         "has_after": has_after,
@@ -1579,6 +1693,8 @@ def _get_email_thread(
     around: tuple[int, int] | None,
     month_bounds: tuple[int, int] | None,
     q: str,
+    person_info: dict | None = None,
+    show_all: bool = False,
 ) -> dict:
     if not {"messages", "addresses", "message_addresses", "message_flags"} <= have:
         raise actions.NotFound(canonical_id)
@@ -1586,28 +1702,68 @@ def _get_email_thread(
     mcols = data.columns(con, "messages")
     sel_gm = "m.gm_thrid" if "gm_thrid" in mcols else "NULL"
     sel_mid = "m.message_id" if "message_id" in mcols else "NULL"
-    all_rows = con.execute(
-        f"SELECT m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, {sel_gm}, {sel_mid}, m.n_att"
-        f" FROM messages m JOIN message_flags f ON f.message_id = m.id"
-        f" WHERE {clause} ORDER BY m.ts ASC, m.id ASC",
-        args,
-    ).fetchall()
-    if py_sub_check is not None:
-        all_rows = [r for r in all_rows if py_sub_check(r[2])]
-    if not all_rows:
-        raise actions.NotFound(canonical_id)
+    cols = f"m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, {sel_gm}, {sel_mid}, m.n_att"
 
-    total = len(all_rows)
-    months = sorted({datetime.fromtimestamp(r[1], timezone.utc).strftime("%Y-%m") for r in all_rows})
+    scoped_person = person_info if (person_info is not None and not show_all) else None
+    fallback_subject = ""
+    if mode_key == "sub":
+        all_heads = con.execute(
+            "SELECT m.id, m.subject FROM messages m JOIN message_flags f ON f.message_id = m.id"
+            f" WHERE {clause} ORDER BY m.ts ASC, m.id ASC",
+            args,
+        ).fetchall()
+        matching_heads = [(mid, subj) for mid, subj in all_heads if py_sub_check is None or py_sub_check(subj)]
+        if not matching_heads:
+            raise actions.NotFound(canonical_id)
+        fallback_subject = next((clean_subject(subj) for _, subj in matching_heads if clean_subject(subj)), "")
+        all_thread_mids = [mid for mid, _ in matching_heads]
+        if scoped_person is not None:
+            p_mids = _person_sub_index(con, scoped_person["addr_ids"], have).get(mode_val, [])
+            p_set = set(p_mids)
+            hidden_other_people = sum(1 for mid in all_thread_mids if mid not in p_set)
+            load_mids = [mid for mid in all_thread_mids if mid in p_set]
+        else:
+            hidden_other_people = 0
+            load_mids = all_thread_mids
+        visible_rows = (
+            con.execute(
+                f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+                " WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.ts ASC, m.id ASC",
+                (data._ids(load_mids),),
+            ).fetchall()
+            if load_mids
+            else []
+        )
+    else:
+        all_rows = con.execute(
+            f"SELECT {cols} FROM messages m JOIN message_flags f ON f.message_id = m.id"
+            f" WHERE {clause} ORDER BY m.ts ASC, m.id ASC",
+            args,
+        ).fetchall()
+        if py_sub_check is not None:
+            all_rows = [r for r in all_rows if py_sub_check(r[2])]
+        if not all_rows:
+            raise actions.NotFound(canonical_id)
+        fallback_subject = next((clean_subject(r[2]) for r in all_rows if clean_subject(r[2])), "")
+        if scoped_person is not None:
+            pmids = _person_email_mids(con, [r[0] for r in all_rows], scoped_person["addr_ids"])
+            visible_rows = [r for r in all_rows if r[0] in pmids]
+            hidden_other_people = len(all_rows) - len(visible_rows)
+        else:
+            visible_rows = all_rows
+            hidden_other_people = 0
+
+    total = len(visible_rows)
+    months = sorted({datetime.fromtimestamp(r[1], timezone.utc).strftime("%Y-%m") for r in visible_rows})
 
     matches: list[dict] = []
     total_matches = 0
-    if q:
+    if q and visible_rows:
         use_fts = bool(text_index.fts_phrase(q) and text_index.email_ready(con))
         q_needle = text_index.fold_text(q) if use_fts else q.lower()
         norm_fn = text_index.fold_text if use_fts else str.lower
         hit_rows = [
-            r for r in all_rows
+            r for r in visible_rows
             if q_needle in norm_fn(r[2] or "") or q_needle in norm_fn(r[3] or "")
         ]
         total_matches = len(hit_rows)
@@ -1617,71 +1773,89 @@ def _get_email_thread(
         return (r[1], r[0])
 
     focus_id: int | None = None
-    if before is not None:
-        idx_end = next((i for i, r in enumerate(all_rows) if key_of(r) >= before), total)
+    if total == 0:
+        sliced = []
+        has_before = False
+        has_after = False
+    elif before is not None:
+        idx_end = next((i for i, r in enumerate(visible_rows) if key_of(r) >= before), total)
         start = max(0, idx_end - limit)
-        sliced = all_rows[start:idx_end]
+        sliced = visible_rows[start:idx_end]
         has_before = start > 0
         has_after = idx_end < total
     elif after is not None:
-        idx_start = next((i for i, r in enumerate(all_rows) if key_of(r) > after), total)
+        idx_start = next((i for i, r in enumerate(visible_rows) if key_of(r) > after), total)
         end = min(total, idx_start + limit)
-        sliced = all_rows[idx_start:end]
+        sliced = visible_rows[idx_start:end]
         has_before = idx_start > 0
         has_after = end < total
     elif around is not None or (month_bounds is None and matches):
         target = around if around is not None else (matches[0]["ts"], matches[0]["id"])
         focus_id = target[1]
-        center_idx = next((i for i, r in enumerate(all_rows) if key_of(r) >= target), total - 1)
+        center_idx = next((i for i, r in enumerate(visible_rows) if key_of(r) >= target), total - 1)
         start = max(0, center_idx - max(1, limit // 3))
         end = min(total, start + limit)
         start = max(0, end - limit)
-        sliced = all_rows[start:end]
+        sliced = visible_rows[start:end]
         has_before = start > 0
         has_after = end < total
     elif month_bounds is not None:
         m_start, _ = month_bounds
-        idx_start = next((i for i, r in enumerate(all_rows) if r[1] >= m_start), max(0, total - limit))
-        focus_id = all_rows[idx_start][0]
+        idx_start = next((i for i, r in enumerate(visible_rows) if r[1] >= m_start), max(0, total - limit))
+        focus_id = visible_rows[idx_start][0]
         end = min(total, idx_start + limit)
-        sliced = all_rows[idx_start:end]
+        sliced = visible_rows[idx_start:end]
         has_before = idx_start > 0
         has_after = end < total
     else:
         # Email threads are typically short; for >limit threads, show the latest `limit` messages chronologically.
         start = max(0, total - limit)
-        sliced = all_rows[start:]
+        sliced = visible_rows[start:]
         has_before = start > 0
         has_after = False
 
     me_aids = _owner_address_ids(con, have)
-    all_mids = [r[0] for r in all_rows]
-    participants = _email_participants(con, all_mids, me_aids, have)
+    visible_mids = [r[0] for r in visible_rows]
+    participants = _email_participants(con, visible_mids, me_aids, have)
     primary = participants[0] if participants else None
-    subject = next((clean_subject(r[2]) for r in all_rows if clean_subject(r[2])), "")
-    title = (primary and (primary["name"] or primary["email"])) or subject or ""
-    if len(participants) > 1 and primary:
-        others = [p["name"] or p["email"] for p in participants if p is not primary][:2]
-        if others:
-            extra_n = len(participants) - 1 - len(others)
-            title = ", ".join([title, *others]) + (f" +{extra_n}" if extra_n > 0 else "")
-    person_obj = (
-        {
-            "uid": primary["uid"],
-            "name": primary["name"] or primary["email"],
-            "has_photo": primary.get("has_photo", False),
-            "circle": primary.get("circle"),
+    if scoped_person is not None:
+        match_p = next((p for p in participants if p.get("uid") == scoped_person["uid"]), None)
+        if match_p is not None:
+            primary = match_p
+            participants = [primary, *[p for p in participants if p is not primary]]
+    subject = next((clean_subject(r[2]) for r in visible_rows if clean_subject(r[2])), "") or fallback_subject
+    if primary is None and scoped_person is not None:
+        person_obj = {
+            "uid": scoped_person["uid"],
+            "name": scoped_person["name"],
+            "has_photo": scoped_person["has_photo"],
+            "circle": scoped_person["circle"],
         }
-        if primary and primary.get("uid")
-        else None
-    )
+        title = scoped_person["name"] or subject or ""
+    else:
+        title = (primary and (primary["name"] or primary["email"])) or subject or ""
+        if len(participants) > 1 and primary:
+            others = [p["name"] or p["email"] for p in participants if p is not primary][:2]
+            if others:
+                extra_n = len(participants) - 1 - len(others)
+                title = ", ".join([title, *others]) + (f" +{extra_n}" if extra_n > 0 else "")
+        person_obj = (
+            {
+                "uid": primary["uid"],
+                "name": primary["name"] or primary["email"],
+                "has_photo": primary.get("has_photo", False),
+                "circle": primary.get("circle"),
+            }
+            if primary and primary.get("uid")
+            else None
+        )
 
-    # Fetch From / To / Cc addresses for the sliced messages
+    # Fetch From / To / Cc / Bcc addresses for the sliced messages
     sliced_mids = [r[0] for r in sliced]
     addr_rows = con.execute(
         "SELECT message_id, address_id, role, name FROM message_addresses"
-        " WHERE message_id IN (SELECT value FROM json_each(?)) AND role IN ('from', 'to', 'cc')"
-        " ORDER BY CASE role WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END, rowid",
+        " WHERE message_id IN (SELECT value FROM json_each(?)) AND role IN ('from', 'to', 'cc', 'bcc')"
+        " ORDER BY CASE role WHEN 'from' THEN 0 WHEN 'to' THEN 1 WHEN 'cc' THEN 2 ELSE 3 END, rowid",
         (data._ids(sliced_mids),),
     ).fetchall() if sliced_mids else []
     people_by_aid = _people_for_addresses(con, {aid for _, aid, _, _ in addr_rows}, have)
@@ -1700,7 +1874,7 @@ def _get_email_thread(
         }
         if role == "from" and mid not in by_msg_from:
             by_msg_from[mid] = entry
-        elif role in ("to", "cc") and aid not in seen_rcpt[mid]:
+        elif role in ("to", "cc", "bcc") and aid not in seen_rcpt[mid]:
             seen_rcpt[mid].add(aid)
             by_msg_to[mid].append({**entry, "role": role})
 
@@ -1732,6 +1906,7 @@ def _get_email_thread(
         "participants": participants[:8],
         "n_members": len(participants),
         "total": total,
+        "hidden_other_people": hidden_other_people,
         "months": months,
         "has_before": has_before,
         "has_after": has_after,

@@ -627,6 +627,216 @@ def test_invalid_inputs_and_http_routes(msg_con, monkeypatch):
         assert http_get("/api/messages/threads?source=orkut")[0] == 400
         assert http_get("/api/messages/threads?size=105")[0] == 400
         assert http_get("/api/messages/thread?id=chat:10&limit=250")[0] == 400
+        assert http_get("/api/messages/thread?id=chat:10&person=../bad")[0] == 400
+        assert http_get("/api/messages/thread?id=chat:10&all=talvez")[0] == 400
+        assert http_get("/api/messages/thread?id=chat:10&person=u_inexistente")[0] == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_email_person_scope_gm_and_sub_threads_list_participants_and_http(msg_con, monkeypatch):
+    """When `person` is active, opening an email thread (`gm` or fallback `sub`) shows only the
+    messages involving that person's addresses (`from`, `to`, `cc`, `bcc`), reports
+    `hidden_other_people`, keeps `total`/`months`/cursors/search matches coherent over visible
+    messages, restores all messages with `all=1` or without `person`, excludes unrelated people
+    from list title/participants, leaves chat threads intact, and restricts `sub` queries to the
+    person's `message_addresses` first."""
+    con, path = msg_con
+
+    # 1. Shared Gmail thread (`gm_shared_ab`): 3 messages with Clara (2024-01 and 2024-03, one via bcc)
+    #    and 2 separate 1-to-1 messages with Mateo (2024-02) merged by Gmail under the same gm_thrid.
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, subject, body, body_new)"
+        " VALUES (?, ?, 'gm_shared_ab', ?, ?, ?, ?, ?)",
+        [
+            (60, "g60", "<m60@mail.example>", utc_ts(2024, 1, 10, 9), "Convite da oficina", "Clara, vem na oficina?", "Clara, vem na oficina?"),
+            (61, "g61", "<m61@mail.example>", utc_ts(2024, 1, 11, 10), "Re: Convite da oficina", "Vou sim, levo os slides!", "Vou sim, levo os slides!"),
+            (62, "g62", "<m62@mail.example>", utc_ts(2024, 2, 5, 14), "Convite da oficina", "Mateo, vem na oficina? segredo_mateo", "Mateo, vem na oficina? segredo_mateo"),
+            (63, "g63", "<m63@mail.example>", utc_ts(2024, 2, 6, 15), "Re: Convite da oficina", "Estarei viajando em fevereiro.", "Estarei viajando em fevereiro."),
+            (64, "g64", "<m64@mail.example>", utc_ts(2024, 3, 12, 16), "Re: Convite da oficina", "Horário confirmado às 10h.", "Horário confirmado às 10h."),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_flags VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?)",
+        [
+            (60, 1, 1, 1),  # owner -> Clara (to)
+            (61, 0, 0, 0),  # Clara -> owner
+            (62, 1, 1, 1),  # owner -> Mateo (to)
+            (63, 0, 0, 0),  # Mateo -> owner
+            (64, 1, 1, 1),  # owner -> Clara (bcc)
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, ?, ?)",
+        [
+            (60, 1, "from", "Alex Prado"),
+            (60, 2, "to", "Clara Exemplo"),
+            (61, 2, "from", "Clara Exemplo"),
+            (61, 1, "to", "Alex Prado"),
+            (62, 1, "from", "Alex Prado"),
+            (62, 3, "to", "Mateo Exemplo"),
+            (63, 3, "from", "Mateo Exemplo"),
+            (63, 1, "to", "Alex Prado"),
+            (64, 1, "from", "Alex Prado"),
+            (64, 2, "bcc", "Clara Exemplo"),
+        ],
+    )
+
+    # 2. Fallback subject thread without gm_thrid (`sub`): 3 messages with Clara (2021-04 and 2021-06)
+    #    and 2 separate messages with Mateo (2021-05) sharing normalized subject "relatorio anual".
+    con.executemany(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, subject, body, body_new)"
+        " VALUES (?, ?, NULL, ?, ?, ?, ?, ?)",
+        [
+            (70, "g70", "<m70@mail.example>", utc_ts(2021, 4, 3, 9), "Relatorio anual", "Clara, segue parte 1.", "Clara, segue parte 1."),
+            (71, "g71", "<m71@mail.example>", utc_ts(2021, 4, 4, 11), "Re: Relatorio anual", "Recebido, obrigada!", "Recebido, obrigada!"),
+            (72, "g72", "<m72@mail.example>", utc_ts(2021, 5, 8, 13), "Fwd: relatorio   anual", "Mateo, segue resumo.", "Mateo, segue resumo."),
+            (73, "g73", "<m73@mail.example>", utc_ts(2021, 5, 9, 17), "Re: Relatorio anual", "Valeu, Alex!", "Valeu, Alex!"),
+            (74, "g74", "<m74@mail.example>", utc_ts(2021, 6, 15, 10), "ENC: Relatorio anual", "Clara, fechei a tabela final.", "Clara, fechei a tabela final."),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_flags VALUES (?, ?, ?, 0, 0, 0, 0, 0, ?)",
+        [
+            (70, 1, 1, 1),
+            (71, 0, 0, 0),
+            (72, 1, 1, 1),
+            (73, 0, 0, 0),
+            (74, 1, 1, 1),
+        ],
+    )
+    con.executemany(
+        "INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, ?, ?, ?)",
+        [
+            (70, 1, "from", "Alex Prado"),
+            (70, 2, "to", "Clara Exemplo"),
+            (71, 2, "from", "Clara Exemplo"),
+            (71, 1, "to", "Alex Prado"),
+            (72, 1, "from", "Alex Prado"),
+            (72, 3, "to", "Mateo Exemplo"),
+            (73, 3, "from", "Mateo Exemplo"),
+            (73, 1, "to", "Alex Prado"),
+            (74, 1, "from", "Alex Prado"),
+            (74, 2, "cc", "Clara Exemplo"),
+        ],
+    )
+    con.commit()
+
+    sub_id = messages_api.email_thread_id(None, "Relatorio anual", 70)
+    assert sub_id.startswith("email:s:")
+
+    for tid, clara_ids, all_ids, clara_months, all_months in (
+        ("email:gm_shared_ab", [60, 61, 64], [60, 61, 62, 63, 64], ["2024-01", "2024-03"], ["2024-01", "2024-02", "2024-03"]),
+        (sub_id, [70, 71, 74], [70, 71, 72, 73, 74], ["2021-04", "2021-06"], ["2021-04", "2021-05", "2021-06"]),
+    ):
+        # Scoped to Clara: 3 visible messages, hidden_other_people == 2, Mateo excluded from months/participants/title
+        scoped = messages_api.get_thread(con, tid, person="u_clara")
+        assert [m["id"] for m in scoped["messages"]] == clara_ids
+        assert scoped["total"] == 3
+        assert scoped["hidden_other_people"] == 2
+        assert scoped["months"] == clara_months
+        assert [p["uid"] for p in scoped["participants"]] == ["u_clara"]
+        assert scoped["title"] == "Clara Exemplo"
+        assert "Mateo" not in scoped["title"]
+
+        # Cursors (`limit=2`, `before`, `after`, `around`, `month`) count and traverse only visible messages
+        tail = messages_api.get_thread(con, tid, person="u_clara", limit=2)
+        assert [m["id"] for m in tail["messages"]] == clara_ids[1:]
+        assert tail["total"] == 3 and tail["hidden_other_people"] == 2
+        assert tail["has_before"] is True and tail["has_after"] is False
+        head = messages_api.get_thread(con, tid, person="u_clara", limit=2, before=tail["prev_cursor"])
+        assert [m["id"] for m in head["messages"]] == clara_ids[:1]
+        assert head["has_before"] is False and head["has_after"] is True
+        fwd = messages_api.get_thread(con, tid, person="u_clara", limit=2, after=head["next_cursor"])
+        assert [m["id"] for m in fwd["messages"]] == clara_ids[1:]
+        ard = messages_api.get_thread(
+            con, tid, person="u_clara", limit=2, around=f"{scoped['messages'][0]['ts']}:{clara_ids[0]}"
+        )
+        assert all(m["id"] in clara_ids for m in ard["messages"])
+        m_jump = messages_api.get_thread(con, tid, person="u_clara", limit=2, month=clara_months[-1])
+        assert [m["id"] for m in m_jump["messages"]] == [clara_ids[-1]]
+
+        # With `person="u_clara"` and `all=1`: all 5 messages return
+        full_with_all = messages_api.get_thread(con, tid, person="u_clara", all=1)
+        assert [m["id"] for m in full_with_all["messages"]] == all_ids
+        assert full_with_all["total"] == 5
+        assert full_with_all["hidden_other_people"] == 0
+        assert full_with_all["months"] == all_months
+
+        # Without `person`: all 5 messages return and `hidden_other_people == 0`
+        unfiltered = messages_api.get_thread(con, tid, person=None)
+        assert [m["id"] for m in unfiltered["messages"]] == all_ids
+        assert unfiltered["total"] == 5
+        assert unfiltered["hidden_other_people"] == 0
+        assert unfiltered["months"] == all_months
+
+    # Search `q` inside a person-scoped email thread ignores hidden messages of other people
+    no_hit = messages_api.get_thread(con, "email:gm_shared_ab", person="u_clara", q="segredo_mateo")
+    assert no_hit["total_matches"] == 0 and no_hit["matches"] == []
+    all_hit = messages_api.get_thread(con, "email:gm_shared_ab", person="u_clara", all=1, q="segredo_mateo")
+    assert [m["id"] for m in all_hit["matches"]] == [62]
+
+    # Thread list (`list_threads`): with `pessoa="u_clara"`, title and participants exclude Mateo;
+    # without person filter, both participants appear as before.
+    clara_list = {
+        thr["id"]: thr for thr in messages_api.list_threads(con, pessoa="u_clara", fonte="email")["threads"]
+    }
+    for tid in ("email:gm_shared_ab", sub_id):
+        thr = clara_list[tid]
+        assert thr["count"] == 3
+        assert thr["title"] == "Clara Exemplo"
+        assert "Mateo" not in thr["title"]
+        assert [p["uid"] for p in thr["participants"]] == ["u_clara"]
+
+    all_list = {thr["id"]: thr for thr in messages_api.list_threads(con, fonte="email")["threads"]}
+    for tid in ("email:gm_shared_ab", sub_id):
+        thr_all = all_list[tid]
+        assert thr_all["count"] == 5
+        assert {p["uid"] for p in thr_all["participants"]} == {"u_clara", "u_mateo"}
+        assert "Clara Exemplo" in thr_all["title"] and "Mateo Exemplo" in thr_all["title"]
+
+    # Chat threads (1-to-1 and group) are unchanged by `person`
+    grp_scoped = messages_api.get_thread(con, "chat:40", person="u_clara")
+    assert grp_scoped["total"] == 3 and len(grp_scoped["messages"]) == 3 and grp_scoped["hidden_other_people"] == 0
+
+    # Performance check on `("sub", ...)` with `person`: listing email threads for Clara never scans
+    # all gm_thrid-less messages in `messages`; every SQL query on `messages` goes through an index or primary key.
+    traced_sql: list[str] = []
+    con.set_trace_callback(traced_sql.append)
+    try:
+        messages_api.list_threads(con, pessoa="u_clara", fonte="email")
+    finally:
+        con.set_trace_callback(None)
+    sub_selects = [s for s in traced_sql if "gm_thrid IS NULL" in s and s.lstrip().upper().startswith(("WITH", "SELECT"))]
+    assert sub_selects, "expected subject-fallback queries during person-filtered email list"
+    for sql_stmt in sub_selects:
+        assert "message_addresses" in sql_stmt, sql_stmt
+
+    # HTTP route check for `person` and `all=1` on `/api/messages/thread`
+    from contacts import paths
+
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(paths, "DB", path)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        req1 = urllib.request.Request(
+            f"{base}/api/messages/thread?id=email:gm_shared_ab&person=u_clara",
+            headers={"X-Contatos-Key": srv.key},
+        )
+        with urllib.request.urlopen(req1) as resp1:
+            body1 = json.loads(resp1.read())
+        assert body1["total"] == 3 and body1["hidden_other_people"] == 2
+
+        req2 = urllib.request.Request(
+            f"{base}/api/messages/thread?id=email:gm_shared_ab&person=u_clara&all=1",
+            headers={"X-Contatos-Key": srv.key},
+        )
+        with urllib.request.urlopen(req2) as resp2:
+            body2 = json.loads(resp2.read())
+        assert body2["total"] == 5 and body2["hidden_other_people"] == 0
     finally:
         srv.shutdown()
         srv.server_close()
