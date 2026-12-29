@@ -186,23 +186,12 @@ file is brought in. Two steps, in this order:
   models refused, another machine only by the same consent as the other steps, one
   `outbound_log` line per run when remote, nothing transcribed without the person asking.
 
-### Gender stream (a new `gender.py`, `people_query.py`, `views/people.js`, `views/person.js`)
+### Gender stream (`gender.py`, `people_query.py`, `views/people.js`, `views/person.js`)
 
-Woman or man as a likely fact of each person, with a filter on People. Today only
-`relations.gender` guesses it, from the ending of the first name, to word family relations;
-nothing shows it and nothing filters by it.
+Step 1 (embedded public first-name table, archive cues, `person_gender`, user overrides in
+`owner_gender`, `estimate_gender` preference, **People** filter, and **Profile** line) is built.
+Remaining steps:
 
-- **Step 1, no model.** A table of first names shipped with the program, built from public
-  census and registry counts (name -> share of women, by country; a name both use stays without
-  an answer, and a name that changes sides between countries is decided by the person's country
-  or language when known). The name-ending rule only for names the table lacks, as a likely
-  answer. And what the archive itself says: the person writing of themself in a gendered form
-  (in Portuguese, "obrigada"; the masculine form proves less, many women write it too), the
-  owner's greeting to them, a title on a card, a kin word that carries gender. Output: one
-  recomputable table with source and confidence, sure or likely as in `languages.py`; the
-  profile says it with its source; People filters by women, men and not identified. The
-  person's correction is kept by identity and wins, organisations never get an answer, and a
-  preference turns the whole guess off.
 - **Step 2, local model.** The first names still without an answer go to the local model, names
   only and in batches, as one more source (never above the table or the person's word).
 - **Afterwards.** Drafts in languages with grammatical gender can agree with the person; Ask
