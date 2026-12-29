@@ -280,6 +280,32 @@ def test_leaks_scans_all_files_and_ignores_single_common_words(tmp_path, isolate
         ro.close()
 
 
+def test_leaks_fails_when_a_generated_file_cannot_be_read(tmp_path, isolated_paths, monkeypatch):
+    """A file the check cannot read is an error, never "nothing found"."""
+    db_path = _build_small_synthetic_db(tmp_path / "leak-src", n_people=70)
+    folder = tmp_path / "locked-out"
+    (folder / "data").mkdir(parents=True)
+    locked = folder / "data" / "contacts.db-wal"
+    locked.write_bytes(b"anything")
+    (folder / "shape.json").write_text('{"version": 1}\n', encoding="utf-8")
+
+    real_open = open
+
+    def refusing_open(path, *args, **kwargs):
+        if Path(path) == locked:
+            raise PermissionError("locked")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(shape, "open", refusing_open, raising=False)
+
+    ro = db.read_only(db_path)
+    try:
+        with pytest.raises(OSError):
+            shape.leaks(ro, folder)
+    finally:
+        ro.close()
+
+
 def test_cli_prints_aggregate_counts_only(tmp_path, isolated_paths):
     db_path = _build_small_synthetic_db(tmp_path / "cli-src", n_people=70)
     con = db.connect()

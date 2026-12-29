@@ -1748,21 +1748,19 @@ def _collect_demo_index(files: list[Path]) -> tuple[set[bytes], set[bytes], set[
     phrase_runs: set[bytes] = set()
     digit_tokens: set[bytes] = set()
     for fpath in files:
-        try:
-            with open(fpath, "rb") as fh:
-                tail = b""
-                while True:
-                    block = fh.read(_CHUNK_SIZE)
-                    if not block:
-                        break
-                    combined_raw = tail + block
-                    folded = _fold_utf8_lower(combined_raw)
-                    word_tokens.update(_BYTE_TOKEN_4.findall(folded))
-                    phrase_runs.update(_RUN_OF_WORDS.findall(folded))
-                    digit_tokens.update(_DIGIT_TOKEN_8.findall(folded))
-                    tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
-        except OSError:
-            continue
+        # A file that cannot be read is an error, never "nothing found": the check fails closed.
+        with open(fpath, "rb") as fh:
+            tail = b""
+            while True:
+                block = fh.read(_CHUNK_SIZE)
+                if not block:
+                    break
+                combined_raw = tail + block
+                folded = _fold_utf8_lower(combined_raw)
+                word_tokens.update(_BYTE_TOKEN_4.findall(folded))
+                phrase_runs.update(_RUN_OF_WORDS.findall(folded))
+                digit_tokens.update(_DIGIT_TOKEN_8.findall(folded))
+                tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
 
     pair_tokens: set[bytes] = set()
     for run in phrase_runs:
@@ -2197,45 +2195,43 @@ def _count_needle_in_file(fpath: Path, candidates: list[tuple[str, bytes]]) -> i
     if not candidates:
         return 0
     found = 0
-    try:
-        with open(fpath, "rb") as fh:
-            tail = b""
-            while True:
-                block = fh.read(_CHUNK_SIZE)
-                if not block:
-                    break
-                combined_raw = tail + block
-                folded = _fold_utf8_lower(combined_raw)
-                min_new_end = len(tail)
-                flen = len(folded)
-                for nkind, pat in candidates:
-                    if pat not in folded:
+    # Unreadable file: the error goes up and the build fails (see `_collect_demo_index`).
+    with open(fpath, "rb") as fh:
+        tail = b""
+        while True:
+            block = fh.read(_CHUNK_SIZE)
+            if not block:
+                break
+            combined_raw = tail + block
+            folded = _fold_utf8_lower(combined_raw)
+            min_new_end = len(tail)
+            flen = len(folded)
+            for nkind, pat in candidates:
+                if pat not in folded:
+                    continue
+                pos = 0
+                plen = len(pat)
+                while True:
+                    idx = folded.find(pat, pos)
+                    if idx < 0:
+                        break
+                    end_idx = idx + plen
+                    pos = idx + 1
+                    # Deduplicate across overlap: count iff match ends in the newly read `block` part.
+                    if end_idx <= min_new_end:
                         continue
-                    pos = 0
-                    plen = len(pat)
-                    while True:
-                        idx = folded.find(pat, pos)
-                        if idx < 0:
-                            break
-                        end_idx = idx + plen
-                        pos = idx + 1
-                        # Deduplicate across overlap: count iff match ends in the newly read `block` part.
-                        if end_idx <= min_new_end:
+                    if nkind == "word":
+                        if pat[0:1] != b"@" and idx > 0 and _ENDS_UTF8_CHAR.search(folded[max(0, idx - 4) : idx]):
                             continue
-                        if nkind == "word":
-                            if pat[0:1] != b"@" and idx > 0 and _ENDS_UTF8_CHAR.search(folded[max(0, idx - 4) : idx]):
-                                continue
-                            if end_idx < flen and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
-                                continue
-                        elif nkind == "phone":
-                            if idx > 0 and _is_digit_byte(folded[idx - 1]):
-                                continue
-                            if end_idx < flen and _is_digit_byte(folded[end_idx]):
-                                continue
-                        found += 1
-                tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
-    except OSError:
-        return 0
+                        if end_idx < flen and _STARTS_UTF8_CHAR.match(folded[end_idx : end_idx + 4]):
+                            continue
+                    elif nkind == "phone":
+                        if idx > 0 and _is_digit_byte(folded[idx - 1]):
+                            continue
+                        if end_idx < flen and _is_digit_byte(folded[end_idx]):
+                            continue
+                    found += 1
+            tail = combined_raw[-_CHUNK_OVERLAP:] if len(combined_raw) >= _CHUNK_OVERLAP else combined_raw
     return found
 
 
