@@ -174,6 +174,15 @@ def test_build_disguised_subprocess_progress_stages_and_own_base_names(tmp_path,
         wal = demo_dir / "data" / (name + "-wal")
         assert not wal.exists() or wal.stat().st_size == 0, name
 
+    # The invented people get the same likely facts as real ones, worked out from their
+    # invented names (nothing about the real people's gender crosses).
+    gen = sqlite3.connect(f"file:{demo_dir / 'data' / 'contacts.db'}?mode=ro", uri=True)
+    try:
+        by_gender = dict(gen.execute("SELECT gender, COUNT(*) FROM person_gender GROUP BY gender"))
+    finally:
+        gen.close()
+    assert by_gender.get("f", 0) > 0 and by_gender.get("m", 0) > 0
+
 
 def test_demo_api_disguised_errors_reveal_shape_and_leak_rollback(tmp_path, monkeypatch, isolated_paths):
     """Decision E: empty DB hides `has_real_data`; <30 people with contact refuses clearly;
