@@ -322,7 +322,12 @@ builder) call `kinds.decide_all`, computing the exact same rule on the spot.
 exclusive layers that add up to the total: talked with (two-way email or direct chat), you
 wrote with no reply, they wrote with no reply from you, shared groups/lists only, saved
 contacts only (address book, LinkedIn, social networks); companies and mailing lists are shown
-separately. `contacts people` and `contacts stats` print the same layers.
+separately. `contacts people` and `contacts stats` print the same layers. By default, **People**
+(`GET /api/people`, `scope=known`) shows only known contacts — those in `kinds.KNOWN_LAYERS`
+(`conversou`, `so_voce`, `so_elas`, via `kinds.known_condition`) or carrying a positive
+identity-anchored user decision (`kinds.owner_kept`) — while keeping everyone else stored in the
+database and accessible via `scope=all`, text search (`q`), an explicit `layer` filter, or the
+`people_list_everyone` preference.
 
 ### 3. Understanding
 
@@ -1020,6 +1025,7 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `person_name_guard` | `true` | Companies, lists, and names: Protect personal names — common first + last names with no company word stay people even if work emails looked corporate to the model. | `contacts orgs` |
 | `person_name_guard_min` | `8` | Companies, lists, and names: Minimum number of contacts sharing a first name for it to count as common. | `contacts orgs` |
 | `estimate_gender` | `true` | Companies, lists, and names: Estimate each person's gender from their first name and messages. Off empties `person_gender` and hides the **People** filter and **Profile** line while keeping manual `owner_gender` corrections intact. | immediately (or `contacts people` / `contacts gender`) |
+| `people_list_everyone` | `false` | Companies, lists, and names: In the people list, also show contacts who never exchanged direct messages with you (opening `#/people` on everyone by default instead of `scope=known`). | immediately |
 | `mailing_list_domains` | `[]` | Companies, lists, and names: Extra domains that only host mailing lists and groups (added to built-ins like `googlegroups.com`). | `contacts identify` |
 | `academic_domains` | `[]` | Companies, lists, and names: University domain prefixes (e.g., `"myuni."` for `myuni.edu`, alongside built-in `.edu`, `.ac`, and `"univ"`), so university contacts are not guessed as coworkers. | `contacts update` |
 | `closeness_close` | `20` | Closeness and circles: Today's closeness threshold for "Close". | restart web UI (`uv run contacts web`) |
