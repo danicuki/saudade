@@ -381,3 +381,157 @@ def test_the_organisations_screen(demo_file, tmp_path):
         srv.shutdown()
         srv.server_close()
         db.DB, paths.DB = keep
+
+
+# ---------------------------------------------------------------- known vs stored people
+
+def test_known_condition_matches_direct_message_layers_only():
+    import sqlite3
+
+    from contacts import db
+
+    c = sqlite3.connect(":memory:")
+    c.executescript(db.CURATED_SCHEMA + db.PEOPLE_SCHEMA)
+    # One person in each of the six layers, plus the owner and an organisation.
+    samples = [
+        (1, "me", "Owner", 1, "pessoa", 10, 10, 5, 5, 2, 1, 1),
+        (2, "u_conv", "Conversou", 0, "pessoa", 3, 2, 0, 0, 0, 0, 1),
+        (3, "u_voce", "So Voce", 0, "pessoa", 0, 2, 0, 0, 0, 0, 1),
+        (4, "u_elas", "So Elas", 0, "pessoa", 0, 0, 4, 0, 0, 0, 0),
+        (5, "u_grup", "So Grupos", 0, "pessoa", 0, 0, 0, 0, 2, 0, 0),
+        (6, "u_list", "So Listas", 0, "pessoa", 0, 0, 0, 0, 0, 0, 1),
+        (7, "u_card", "So Contatos", 0, "pessoa", 0, 0, 0, 0, 0, 1, 1),
+        (8, "u_org", "Loja Exemplo", 0, "organizacao", 5, 5, 0, 0, 0, 0, 1),
+    ]
+    c.executemany(
+        "INSERT INTO people(id, uid, name, is_me, kind, n_in_personal, n_out, chat_in, chat_out, n_groups, n_cards, n_emails)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        samples,
+    )
+    assert kinds.KNOWN_LAYERS == ("conversou", "so_voce", "so_elas")
+    for pid, expected_layer in ((2, "conversou"), (3, "so_voce"), (4, "so_elas"),
+                                (5, "so_grupos"), (6, "so_listas"), (7, "so_contatos")):
+        matched = [
+            key for key, *_ in kinds.LAYERS
+            if c.execute(f"SELECT 1 FROM people p WHERE p.id = ? AND {kinds.layer_condition(key)}", (pid,)).fetchone()
+        ]
+        assert matched == [expected_layer]
+    known_ids = {
+        r[0]
+        for r in c.execute(
+            f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY} AND {kinds.known_condition('p')}"
+        )
+    }
+    assert known_ids == {2, 3, 4}
+    summary = kinds.layers(c)
+    assert summary["pessoas"] == 6
+    assert summary["conhecidas"] == 3 and summary["guardadas"] == 3
+    assert summary["empresas"] == 1
+    c.close()
+
+
+def test_owner_kept_includes_every_positive_owner_source_and_excludes_dnc_and_links():
+    import sqlite3
+
+    from contacts import campaigns, circles, classify, db, deliverability, gender, lists, relations
+
+    c = sqlite3.connect(":memory:")
+    c.executescript(db.CURATED_SCHEMA + db.PEOPLE_SCHEMA + campaigns.SCHEMA)
+    classify.ensure_schema(c)
+    relations.ensure_schema(c)
+    circles.ensure_overrides(c)
+    kinds.ensure_schema(c)
+    gender.ensure_owner_schema(c)
+    db.ddl(c, deliverability.SCHEMA)
+
+    # Owner (id 1), one organisation (id 90), and stored people (layer so_contatos: 0 direct msgs).
+    c.execute("INSERT INTO people(id, uid, name, is_me, kind, n_cards, n_emails) VALUES (1, 'me', 'Dono', 1, 'pessoa', 1, 1)")
+    me_iid = db.identity_id(c, "email", "dono@casa.example")
+    c.execute("INSERT INTO person_identities VALUES (1, ?)", (me_iid,))
+
+    iids: dict[int, int] = {}
+    for pid in range(10, 31):
+        kind = "organizacao" if pid == 30 else "pessoa"
+        c.execute(
+            "INSERT INTO people(id, uid, name, is_me, kind, n_cards, n_emails) VALUES (?, ?, ?, 0, ?, 1, 1)",
+            (pid, f"u{pid}", f"Pessoa {pid}", kind),
+        )
+        iid = db.identity_id(c, "email", f"p{pid}@contato.example")
+        c.execute("INSERT INTO person_identities VALUES (?, ?)", (pid, iid))
+        iids[pid] = iid
+    c.commit()
+
+    assert kinds.owner_kept(c) == set()
+
+    # 1. profile_overrides: role (10), note (11), closeness (12) -> kept;
+    #    "desconhecido" / none-of-these-roles (13) and cleared NULL row (14) -> NOT kept.
+    c.execute("INSERT INTO profile_overrides(anchor, relation, roles) VALUES (?, 'amigo', ?)",
+              (iids[10], json.dumps({"amigo": "atual"})))
+    c.execute("INSERT INTO profile_overrides(anchor, note) VALUES (?, 'Conheci na conferência')", (iids[11],))
+    c.execute("INSERT INTO profile_overrides(anchor, closeness) VALUES (?, 40)", (iids[12],))
+    c.execute("INSERT INTO profile_overrides(anchor, roles) VALUES (?, ?)",
+              (iids[13], json.dumps({"desconhecido": "atual"})))
+    c.execute("INSERT INTO profile_overrides(anchor, relation, roles, closeness, note) VALUES (?, NULL, NULL, NULL, NULL)",
+              (iids[14],))
+
+    # 2. owner_relations: kinship with owner (15), relation between two people (16 & 17) -> kept;
+    #    'nenhuma' rejection (18 & 19) -> NOT kept.
+    relations.set_owner(c, 1, 15, "tia")
+    relations.set_owner(c, 16, 17, "conjuge")
+    relations.set_owner(c, 18, 19, "nenhuma")
+
+    # 3. owner_lists: manual member=1 (20) and imported address match (21) -> kept;
+    #    turned-down suggestion member=0 (22) -> NOT kept.
+    lid = lists.create(c, "Convidados")["id"]
+    lists.set_member(c, lid, 20, True)
+    lists.import_addresses(c, lid, "p21@contato.example\np22@contato.example")
+    lists.set_member(c, lid, 22, False)
+
+    # 4. circle_member_overrides: member=1 (23) -> kept; member=0 (24) -> NOT kept.
+    c.execute("INSERT INTO circle_member_overrides(key, anchor, member, updated_at) VALUES ('c1', ?, 1, 100)", (iids[23],))
+    c.execute("INSERT INTO circle_member_overrides(key, anchor, member, updated_at) VALUES ('c1', ?, 0, 100)", (iids[24],))
+
+    # 5. owner_kind: explicit 'pessoa' (25) -> kept.
+    c.execute("INSERT INTO owner_kind(identity_id, kind, created_at) VALUES (?, 'pessoa', 100)", (iids[25],))
+
+    # 6. owner_gender: 'f' / 'm' (26) -> kept; 'none' clear (27) -> NOT kept.
+    c.execute("INSERT INTO owner_gender(identity_id, gender, created_at) VALUES (?, 'f', 100)", (iids[26],))
+    c.execute("INSERT INTO owner_gender(identity_id, gender, created_at) VALUES (?, 'none', 100)", (iids[27],))
+
+    # 7. owner_identities: manually added email on person 28 -> kept.
+    extra_iid = db.identity_id(c, "email", "p28.novo@pessoal.example")
+    c.execute("INSERT INTO person_identities VALUES (28, ?)", (extra_iid,))
+    c.execute(
+        "INSERT INTO owner_identities(kind, value, anchor, created_at) VALUES ('email', 'p28.novo@pessoal.example', ?, 100)",
+        (iids[28],),
+    )
+
+    # 8. email_owner: verdict='ok' (29) -> kept; verdict='morto' on person 14 -> NOT kept.
+    deliverability.set_owner_verdict(c, "p29@contato.example", "ok")
+    deliverability.set_owner_verdict(c, "p14@contato.example", "morto")
+
+    # Excluded tables & non-person: do_not_contact (on 13, 14), link_decisions (13 <-> 14, 18 <-> 19),
+    # and an owner override on organisation 30 (still kind='organizacao').
+    c.execute("INSERT INTO do_not_contact(identity_id, reason, uid, created_at) VALUES (?, 'code:ui', 'u13', 100)", (iids[13],))
+    c.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 0)", (min(iids[13], iids[14]), max(iids[13], iids[14])))
+    c.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 1)", (min(iids[18], iids[19]), max(iids[18], iids[19])))
+    c.execute("INSERT INTO profile_overrides(anchor, note) VALUES (?, 'Nota em empresa')", (iids[30],))
+    c.commit()
+
+    kept = kinds.owner_kept(c)
+    assert kept == {10, 11, 12, 15, 16, 17, 20, 21, 23, 25, 26, 28, 29}
+    assert 1 not in kept and 30 not in kept
+
+    sql, args = kinds.known_where(c, "p")
+    known_now = {
+        r[0]
+        for r in c.execute(f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY} AND {sql}", args)
+    }
+    assert known_now == kept
+
+    summary = kinds.layers(c)
+    assert summary["pessoas"] == 20
+    assert summary["conhecidas"] == len(kept) == 13
+    assert summary["guardadas"] == 7
+    assert summary["conhecidas"] + summary["guardadas"] == summary["pessoas"]
+    c.close()

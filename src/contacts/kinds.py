@@ -282,6 +282,7 @@ LAYERS = (
     ("so_contatos", N_("só nos seus contatos"),
      N_("estão na agenda, no LinkedIn ou nas redes, sem nenhuma conversa nem grupo em comum")),
 )
+KNOWN_LAYERS = ("conversou", "so_voce", "so_elas")
 _WROTE = "(COALESCE({a}.n_out, 0) + COALESCE({a}.chat_out, 0))"          # the owner wrote to them
 _GOT = "(COALESCE({a}.n_in_personal, 0) + COALESCE({a}.chat_in, 0))"     # they wrote to the owner
 _GROUPS = "COALESCE({a}.n_groups, 0)"
@@ -303,22 +304,176 @@ def layer_condition(key: str, alias: str = "p") -> str:
     }[key]
 
 
+def known_condition(alias: str = "p") -> str:
+    """SQL condition: the row of `people` aliased `alias` exchanged direct messages with the
+    owner in either direction (one of KNOWN_LAYERS)."""
+    return "(" + " OR ".join(f"({layer_condition(key, alias)})" for key in KNOWN_LAYERS) + ")"
+
+
+def owner_kept(con) -> set[int]:
+    """Person ids (`p.is_me = 0 AND p.kind = 'pessoa'`) the owner explicitly said something
+    about by identity: a personal role, note or closeness override (`profile_overrides`), a
+    positive relation (`owner_relations`), membership in a list of his (`owner_lists` via
+    `owner_list_members` or matched `owner_list_addresses`), manual addition to a circle
+    (`circle_member_overrides`), an explicit 'is a person' correction (`owner_kind`), a
+    confirmed gender (`owner_gender`), an identity added by hand (`owner_identities`), or an
+    email confirmed as working (`email_owner`). Excludes 'do not contact', merge/split
+    decisions (`link_decisions`), negative/clearing overrides, and non-person entities."""
+    if not (_has(con, "people") and _has(con, "person_identities")):
+        return set()
+    ensure(con)
+    kept: set[int] = set()
+
+    if _has(con, "profile_overrides"):
+        from . import tags
+
+        ignore_roles = set(tags.NOT_A_PERSON) | {"desconhecido"}
+        for pid, told in tags.owner_said_all(con).items():
+            has_role = any(r not in ignore_roles for r in told["roles"]) or (
+                bool(told["relation"]) and told["relation"] not in ignore_roles
+            )
+            if has_role or bool(told["note"]) or told["closeness"] is not None:
+                kept.add(pid)
+
+    if _has(con, "owner_relations"):
+        has_at = "created_at" in {r[1] for r in con.execute("PRAGMA table_info(owner_relations)")}
+        at_col = "COALESCE(o.created_at, 0)" if has_at else "0"
+        pairs: dict[tuple[int, int], tuple[int, int, str]] = {}
+        for px, py, rel, at, rowid in con.execute(
+            f"SELECT x.person_id, y.person_id, o.relation, {at_col}, o.rowid"
+            " FROM owner_relations o"
+            " JOIN person_identities x ON x.identity_id = o.ident_a"
+            " JOIN person_identities y ON y.identity_id = o.ident_b"
+            " WHERE x.person_id != y.person_id"
+        ):
+            pair = (px, py) if px < py else (py, px)
+            cand = (int(at), int(rowid), rel)
+            if pair not in pairs or cand[:2] > pairs[pair][:2]:
+                pairs[pair] = cand
+        for (px, py), (_, _, rel) in pairs.items():
+            if rel and rel != "nenhuma":
+                kept.add(px)
+                kept.add(py)
+
+    if _has(con, "owner_lists"):
+        from . import lists
+
+        for (lid,) in con.execute("SELECT id FROM owner_lists").fetchall():
+            kept |= lists.member_ids(con, lid)
+
+    if _has(con, "circle_member_overrides"):
+        by_circle_person: dict[tuple[str, int], bool] = {}
+        for ckey, pid, member in con.execute(
+            "SELECT o.key, MIN(pi.person_id), o.member"
+            " FROM circle_member_overrides o"
+            " JOIN person_identities pi ON pi.identity_id = o.anchor"
+            " GROUP BY o.key, o.anchor"
+            " ORDER BY MAX(COALESCE(o.updated_at, 0)), o.anchor"
+        ):
+            by_circle_person[(ckey, pid)] = bool(member)
+        for (_ckey, pid), inside in by_circle_person.items():
+            if inside:
+                kept.add(pid)
+
+    if _has(con, "owner_kind"):
+        for pid, by in _verdicts(con, "owner_kind", "t.kind, t.created_at", None).items():
+            if max(_theirs(by), key=lambda r: r[1])[0] == PESSOA:
+                kept.add(pid)
+
+    if _has(con, "owner_gender"):
+        for pid, by in _verdicts(con, "owner_gender", "t.gender, t.created_at", None).items():
+            if max(_theirs(by), key=lambda r: r[1])[0] in ("f", "m"):
+                kept.add(pid)
+
+    if _has(con, "owner_identities"):
+        has_idents = _has(con, "identities")
+        for o_kind, o_val, o_anchor in con.execute("SELECT kind, value, anchor FROM owner_identities").fetchall():
+            holders = (
+                [
+                    r[0]
+                    for r in con.execute(
+                        "SELECT DISTINCT pi.person_id FROM identities i"
+                        " JOIN person_identities pi ON pi.identity_id = i.id"
+                        " WHERE i.kind = ? AND lower(i.value) = lower(?)",
+                        (o_kind, o_val),
+                    )
+                ]
+                if has_idents
+                else []
+            )
+            if holders:
+                kept.update(holders)
+            else:
+                kept.update(
+                    r[0]
+                    for r in con.execute(
+                        "SELECT DISTINCT person_id FROM person_identities WHERE identity_id = ?",
+                        (o_anchor,),
+                    )
+                )
+
+    if _has(con, "email_owner") and _has(con, "identities"):
+        for (pid,) in con.execute(
+            "SELECT DISTINCT pi.person_id"
+            " FROM email_owner eo"
+            " JOIN identities i ON i.kind = 'email' AND lower(i.value) = lower(eo.email)"
+            " JOIN person_identities pi ON pi.identity_id = i.id"
+            " WHERE eo.verdict = 'ok'"
+        ):
+            kept.add(pid)
+
+    if not kept:
+        return set()
+    return {
+        r[0]
+        for r in con.execute(
+            f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {PERSON_ONLY}"
+            " AND p.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(kept)),),
+        )
+    }
+
+
+def known_where(con, alias: str = "p") -> tuple[str, list]:
+    """SQL condition and parameters for people in the 'known' scope: direct messages in either
+    direction (`known_condition`) OR kept by an explicit word of the owner (`owner_kept`)."""
+    cond = known_condition(alias)
+    kept = owner_kept(con)
+    if not kept:
+        return cond, []
+    return f"({cond} OR {alias}.id IN (SELECT value FROM json_each(?)))", [json.dumps(sorted(kept))]
+
+
 LAYERS_SQL = (f"SELECT SUM({PERSON_ONLY}), "
               + ", ".join(f"SUM({PERSON_ONLY} AND {layer_condition(key)})" for key, *_ in LAYERS)
               + f", SUM(p.kind != '{PESSOA}') FROM people p WHERE p.is_me = 0")
 
 
 def layers(con) -> dict:
-    """The people as layers that add up, plus organisations and mailing lists apart, by
-    aggregate SQL alone: {"pessoas", "conversou", "so_voce", "so_elas", "so_grupos",
-    "so_listas", "so_contatos", "empresas", "listas"}."""
-    out = {"pessoas": 0, **{key: 0 for key, *_ in LAYERS}, "empresas": 0, "listas": 0}
+    """The people as layers that add up, known vs stored counts, plus organisations and mailing
+    lists apart: {"pessoas", "conhecidas", "guardadas", "conversou", "so_voce", "so_elas",
+    "so_grupos", "so_listas", "so_contatos", "empresas", "listas"}."""
+    out = {
+        "pessoas": 0, "conhecidas": 0, "guardadas": 0,
+        **{key: 0 for key, *_ in LAYERS}, "empresas": 0, "listas": 0,
+    }
     if not _has(con, "people"):
         return out
     ensure(con)
     row = con.execute(LAYERS_SQL).fetchone()
     for key, value in zip(("pessoas", *(k for k, *_ in LAYERS), "empresas"), row):
         out[key] = value or 0
+    direct = sum(out[key] for key in KNOWN_LAYERS)
+    kept = owner_kept(con)
+    extra_kept = 0
+    if kept:
+        extra_kept = con.execute(
+            f"SELECT COUNT(*) FROM people p WHERE p.is_me = 0 AND {PERSON_ONLY}"
+            f" AND NOT ({known_condition('p')}) AND p.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(kept)),),
+        ).fetchone()[0]
+    out["conhecidas"] = direct + extra_kept
+    out["guardadas"] = max(0, out["pessoas"] - out["conhecidas"])
     if _has(con, "email_lists"):
         out["listas"] = con.execute("SELECT COUNT(*) FROM email_lists").fetchone()[0]
     return out
