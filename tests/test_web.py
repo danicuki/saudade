@@ -2967,3 +2967,84 @@ def test_intake_instagram_card_pt_en_upload_accept_and_build(tmp_path, monkeypat
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_people_gender_filter_counts_overrides_rebuild_and_preference(base):
+    from contacts import db, people as people_mod, settings
+
+    meta = get(base, "/api/meta")
+    assert meta["gender_enabled"] is True
+
+    listing = get(base, "/api/people?size=500")
+    genders = listing["genders"]
+    assert set(genders) == {"f", "m", "none"}
+    assert genders["f"] > 0 and genders["m"] > 0
+    assert genders["f"] + genders["m"] + genders["none"] == listing["total"]
+
+    women = get(base, "/api/people?gender=f&size=500")
+    men = get(base, "/api/people?gender=m&size=500")
+    unk = get(base, "/api/people?gender=none&size=500")
+    assert women["total"] == genders["f"] and men["total"] == genders["m"] and unk["total"] == genders["none"]
+    assert not ({r["uid"] for r in women["rows"]} & {r["uid"] for r in men["rows"]})
+    # Facet counts stay over the active non-gender filters even when a gender filter is selected
+    assert women["genders"] == genders
+
+    # Combined with another filter (circle=proximos), facet counts sum to that slice's total
+    close_all = get(base, "/api/people?circle=proximos&size=500")
+    close_f = get(base, "/api/people?circle=proximos&gender=f&size=500")
+    assert sum(close_all["genders"].values()) == close_all["total"]
+    assert close_f["total"] == close_all["genders"]["f"]
+    assert close_f["genders"] == close_all["genders"]
+
+    # Pick one identified woman and test override -> clear -> rebuild persistence -> preference off/on -> undo
+    target_uid = women["rows"][0]["uid"]
+    d0 = get(base, f"/api/person/{target_uid}")
+    assert d0["web"]["gender"]["gender"] == "f" and d0["web"]["gender"]["owner_said"] is None
+
+    # Override to 'm'
+    st, _, r1 = call(base, f"/api/person/{target_uid}/gender", {"gender": "m"})
+    assert st == 200 and r1["previous"] is None
+    assert r1["gender"]["gender"] == "m" and r1["gender"]["source"] == "owner" and r1["gender"]["owner_said"] == "m"
+    assert target_uid in {r["uid"] for r in get(base, "/api/people?gender=m&size=500")["rows"]}
+    assert target_uid not in {r["uid"] for r in get(base, "/api/people?gender=f&size=500")["rows"]}
+
+    # Clear ('none') keeps person unidentified even across a full people rebuild
+    st2, _, r2 = call(base, f"/api/person/{target_uid}/gender", {"gender": "none"})
+    assert st2 == 200 and r2["previous"] == "m"
+    assert r2["gender"]["gender"] is None and r2["gender"]["owner_said"] == "none"
+    assert target_uid in {r["uid"] for r in get(base, "/api/people?gender=none&size=500")["rows"]}
+
+    people_mod.build_people()
+    d_rebuilt = get(base, f"/api/person/{target_uid}")
+    assert d_rebuilt["web"]["gender"]["gender"] is None and d_rebuilt["web"]["gender"]["owner_said"] == "none"
+
+    # Rejects invalid values, owner, and organisations
+    assert call(base, f"/api/person/{target_uid}/gender", {"gender": "x"})[0] == 400
+    assert call(base, f"/api/person/{target_uid}/gender", {})[0] == 400
+    con = db.connect()
+    try:
+        org_uid = con.execute("SELECT uid FROM people WHERE kind = 'organizacao' AND is_me = 0 LIMIT 1").fetchone()[0]
+        me_uid = con.execute("SELECT uid FROM people WHERE is_me = 1 LIMIT 1").fetchone()[0]
+    finally:
+        con.close()
+    assert get(base, f"/api/person/{org_uid}")["web"]["gender"] is None
+    assert call(base, f"/api/person/{org_uid}/gender", {"gender": "f"})[0] == 400
+    assert call(base, f"/api/person/{me_uid}/gender", {"gender": "f"})[0] == 400
+
+    # Turning off `estimate_gender` via POST /api/preferences hides filter & dossier gender while keeping override
+    try:
+        st_off, _, _ = call(base, "/api/preferences", {"values": {"estimate_gender": False}})
+        assert st_off == 200
+        assert get(base, "/api/meta")["gender_enabled"] is False
+        assert "genders" not in get(base, "/api/people?size=10")
+        assert get(base, "/api/people?gender=f&size=10")["total"] == 0
+        assert get(base, f"/api/person/{target_uid}")["web"]["gender"] is None
+
+        st_on, _, _ = call(base, "/api/preferences", {"values": {"estimate_gender": True}})
+        assert st_on == 200
+        assert get(base, "/api/meta")["gender_enabled"] is True
+        assert get(base, f"/api/person/{target_uid}")["web"]["gender"]["owner_said"] == "none"
+    finally:
+        settings.save({"estimate_gender": True})
+        call(base, f"/api/person/{target_uid}/gender", {"gender": None})
+        assert get(base, f"/api/person/{target_uid}")["web"]["gender"]["gender"] == "f"

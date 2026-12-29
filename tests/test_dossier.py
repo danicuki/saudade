@@ -637,3 +637,47 @@ def test_rhythm_edge_cases_threads_gaps_windows_and_missing_tables():
     assert dossier._Person(con, row, NOW, tables={"interactions"}).rhythm()["curve"] == []
     con.execute("DROP TABLE interactions")
     assert dossier._Person(con, row, NOW).rhythm() == {"curve": [], "initiations": None, "reply_time": None}
+
+
+def test_dossier_includes_gender_fact_with_provenance_and_likely_flag():
+    import io
+    from contextlib import redirect_stdout
+    from contacts import gender, kinds
+
+    con = synthetic_db()
+    try:
+        # Add an invented name not in the embedded table so it resolves via name_ending (sure=False)
+        con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (88, 'pzorblax1', 'Zorblaxina Exemplo', 0, 'pessoa')")
+        zid = db.identity_id(con, "email", "zorblaxina@exemplo.example")
+        con.execute("INSERT INTO person_identities VALUES (88, ?)", (zid,))
+        kinds.apply(con)
+        con.commit()
+        gender.build(con, quiet=True)
+
+        d_ana = dossier.by_uid(con, "pana000001", now=NOW)
+        g_ana = next(f for f in d_ana["facts"] if f["field"] == "gender")
+        assert g_ana["value"] == "f" and g_ana["source"] == "name" and g_ana["sure"] is True
+
+        d_zor = dossier.by_uid(con, "pzorblax1", now=NOW)
+        g_zor = next(f for f in d_zor["facts"] if f["field"] == "gender")
+        assert g_zor["value"] == "f" and g_zor["source"] == "name_ending" and g_zor["sure"] is False
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            dossier.print_dossier(d_zor)
+        assert "gender: mulher (provável)  (name_ending," in buf.getvalue()
+
+        # Organisations and owner never carry a gender fact
+        d_org = dossier.by_uid(con, "ploja00001", now=NOW)
+        assert not [f for f in d_org["facts"] if f["field"] == "gender"]
+        d_me = dossier.build(con, 1, now=NOW)
+        assert not [f for f in d_me["facts"] if f["field"] == "gender"]
+
+        # Turning off `estimate_gender` hides the gender fact immediately
+        settings.save({"estimate_gender": False})
+        try:
+            assert not [f for f in dossier.by_uid(con, "pana000001", now=NOW)["facts"] if f["field"] == "gender"]
+        finally:
+            settings.save({"estimate_gender": True})
+    finally:
+        con.close()

@@ -5708,3 +5708,117 @@ def test_welcome_instagram_card_pt_en_upload_imported_counts_and_390px(tmp_path,
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390px(app):
+    from contacts import db
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    con = db.connect()
+    try:
+        org_uid = con.execute("SELECT uid FROM people WHERE kind = 'organizacao' AND is_me = 0 LIMIT 1").fetchone()[0]
+    finally:
+        con.close()
+
+    target_uid = None
+    try:
+        # 1. People screen: gender chips with counts, URL sync (#/people?gender=women), combined with circle
+        show(browser, "#/people", "document.querySelector('#gender-chips [data-gender=\"f\"] .chip-count')")
+        counts = browser.run("""(() => {
+            const read = (k) => Number((document.querySelector(`#gender-chips [data-gender="${k}"] .chip-count`)?.textContent || '0').replace(/\\D/g, ''));
+            return { f: read('f'), m: read('m'), none: read('none') };
+        })()""")
+        total = api(browser, "/api/people?size=1")["total"]
+        assert counts["f"] > 0 and counts["m"] > 0
+        assert counts["f"] + counts["m"] + counts["none"] == total
+
+        click(browser, '#gender-chips [data-gender="f"]')
+        browser.wait("location.hash.includes('gender=women') && document.querySelector('#gender-chips [data-gender=\"f\"].on')")
+        target_uid = browser.run("document.querySelector('table.data tbody tr[data-uid]')?.dataset.uid || ''")
+        assert target_uid
+
+        # Combine with Próximos (circle=close)
+        click(browser, '#circle-chips [data-circle="proximos"]')
+        browser.wait("location.hash.includes('circle=close') && location.hash.includes('gender=women')")
+        close_counts = browser.run("""(() => {
+            const read = (k) => Number((document.querySelector(`#gender-chips [data-gender="${k}"] .chip-count`)?.textContent || '0').replace(/\\D/g, ''));
+            return { f: read('f'), m: read('m'), none: read('none') };
+        })()""")
+        assert close_counts["f"] <= counts["f"]
+
+        # 390 px mobile check on People with active filters
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+
+        click(browser, "#clear")
+        browser.wait("!location.hash.includes('gender=') && !location.hash.includes('circle=')")
+
+        # 2. Profile: quiet line inside Fatos (never a header badge), inline correction + Undo + Clear
+        show(browser, f"#/p/{target_uid}", "document.querySelector('#person-facts-card dd.fact-gender')")
+        assert "mulher" not in browser.run("document.querySelector('.dossier-head').textContent").lower()
+        row_text = browser.run("document.querySelector('dd.fact-gender').textContent")
+        assert "mulher" in row_text and "corrigir" in row_text
+
+        click(browser, "dd.fact-gender [data-gender-toggle]")
+        browser.wait("document.querySelector('dd.fact-gender [data-set-gender=\"m\"]')")
+
+        # Check 390 px overflow with inline correction open
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+
+        click(browser, 'dd.fact-gender [data-set-gender="m"]')
+        browser.wait("document.querySelector('dd.fact-gender')?.textContent.includes('homem') && document.querySelector('#toast.show button')")
+        assert "você" in browser.run("document.querySelector('dd.fact-gender').textContent")
+
+        # Undo via toast button restores automatic 'mulher'
+        click(browser, "#toast button")
+        browser.wait("document.querySelector('dd.fact-gender')?.textContent.includes('mulher') && !document.querySelector('dd.fact-gender .src.owner')")
+
+        # Clear ('Limpar') sets 'não identificado'
+        click(browser, "dd.fact-gender [data-gender-toggle]")
+        browser.wait("document.querySelector('dd.fact-gender [data-set-gender=\"none\"]')")
+        click(browser, 'dd.fact-gender [data-set-gender="none"]')
+        browser.wait("document.querySelector('dd.fact-gender')?.textContent.includes('não identificado')")
+
+        # 3. Company profile has NO gender row
+        show(browser, f"#/p/{org_uid}", "document.querySelector('.dossier-head h1')")
+        assert not browser.run("!!document.querySelector('dd.fact-gender')")
+
+        # 4. English switch translates People filter and Profile gender line immediately
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        show(browser, "#/people", "document.querySelector('#gender-chips [data-gender=\"f\"]')?.textContent.includes('Women')")
+        chips_en = browser.run("document.querySelector('#gender-chips').textContent")
+        assert "Gender" in chips_en and "Women" in chips_en and "Men" in chips_en and "Not identified" in chips_en
+        show(browser, f"#/p/{target_uid}", "document.querySelector('#person-facts-card dd.fact-gender')")
+        assert "not identified" in browser.run("document.querySelector('dd.fact-gender').textContent")
+
+        # 5. Turning preference off hides People filter and Profile line immediately
+        api(browser, "/api/preferences", {"values": {"estimate_gender": False}})
+        show(browser, "#/people", "document.querySelector('table.data tbody tr')")
+        assert browser.run("document.querySelector('#gender-chips').hidden") is True
+        show(browser, f"#/p/{target_uid}", "document.querySelector('.dossier-head h1')")
+        assert not browser.run("!!document.querySelector('dd.fact-gender')")
+
+        # Turning preference back on restores them (including the saved 'none' override)
+        api(browser, "/api/preferences", {"values": {"estimate_gender": True}})
+        show(browser, "#/people", "!document.querySelector('#gender-chips').hidden && document.querySelector('#gender-chips [data-gender=\"f\"]')")
+        show(browser, f"#/p/{target_uid}", "document.querySelector('dd.fact-gender')")
+        assert "not identified" in browser.run("document.querySelector('dd.fact-gender').textContent")
+
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        api(browser, "/api/preferences", {"values": {"estimate_gender": True}})
+        if target_uid:
+            api(browser, f"/api/person/{target_uid}/gender", {"gender": None})
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
