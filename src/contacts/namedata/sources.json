@@ -1,0 +1,93 @@
+{
+  "format_version": 1,
+  "encoding": "name<TAB>CC:female_permille:log10_x10,...",
+  "female_threshold_permille": 950,
+  "male_threshold_permille": 50,
+  "min_national_count": 10,
+  "min_municipal_count": 3,
+  "distinct_names": 189994,
+  "compressed_bytes": 1012466,
+  "counts_by_country": {
+    "BR": 100787,
+    "US": 79347,
+    "ES": 20837,
+    "IT": 2204,
+    "FR": 30806,
+    "DE": 5613,
+    "GB": 20181
+  },
+  "sources": [
+    {
+      "country": "BR",
+      "filename": "br_ibge.csv.gz",
+      "url": "https://data.brasil.io/dataset/genero-nomes/nomes.csv.gz",
+      "origin": "https://brasil.io/dataset/genero-nomes/nomes/",
+      "publisher": "IBGE (Censo Demografico 2010), compiled by Alvaro Justen / Brasil.IO",
+      "license": "CC-BY-SA-4.0",
+      "scope": "national_census"
+    },
+    {
+      "country": "US",
+      "filename": "us_ssa_alldata.txt",
+      "url": "https://raw.githubusercontent.com/hackerb9/ssa-baby-names/main/alldata.txt",
+      "origin": "https://www.ssa.gov/oact/babynames/",
+      "publisher": "United States Social Security Administration (1880-present, verbatim mirror)",
+      "license": "CC0-1.0 (US Federal Government Public Domain, 17 U.S.C. 105)",
+      "scope": "national_births"
+    },
+    {
+      "country": "ES",
+      "filename": "es_ine.xlsx",
+      "url": "https://www.ine.es/daco/daco42/nombyapel/nombres_por_edad_media.xlsx",
+      "origin": "https://www.ine.es/dyngs/INEbase/es/operacion.htm?c=Estadistica_C&cid=1254736177009&idp=1254734710990",
+      "publisher": "Instituto Nacional de Estadistica (INE Espana, Censo anual de poblacion)",
+      "license": "CC-BY-4.0 / CC-BY-SA-4.0",
+      "scope": "national_residents"
+    },
+    {
+      "country": "IT",
+      "filename": "it_reggio.csv",
+      "url": "https://opendata.comune.re.it/dataset/d4f17b44-9820-4ec9-8995-3c9f67b72d3c/resource/76affc9d-aa1f-4a18-8522-22c4850fe65b/download/diffusionenomistorico.csv",
+      "origin": "https://opendata.comune.re.it/dataset/serie-storica-dei-nomi-dei-residenti-per-classi-di-eta-e-sesso",
+      "publisher": "Comune di Reggio Emilia — Ufficio Statistica / Anagrafe (via dati.gov.it)",
+      "license": "CC-BY-4.0",
+      "scope": "municipal_anagrafe_residents"
+    },
+    {
+      "country": "FR",
+      "filename": "fr_insee.zip",
+      "url": "https://www.insee.fr/fr/statistiques/fichier/7633685/nat2022_csv.zip",
+      "origin": "https://www.insee.fr/fr/statistiques/7633685",
+      "publisher": "Institut national de la statistique et des etudes economiques (INSEE — Fichier des prenoms)",
+      "license": "Etalab-2.0 (Licence Ouverte / Open Licence v2.0)",
+      "scope": "national_births"
+    },
+    {
+      "country": "DE",
+      "filename": "de_berlin.zip",
+      "url": "https://codeload.github.com/berlin/haeufige-vornamen-berlin/zip/refs/heads/main",
+      "origin": "https://github.com/berlin/haeufige-vornamen-berlin",
+      "publisher": "BerlinOnline GmbH / Berliner Landesamt fuer Buerger- und Ordnungsangelegenheiten (LABO)",
+      "license": "CC-BY-3.0-DE",
+      "scope": "municipal_standesamt_births"
+    },
+    {
+      "country": "DE",
+      "filename": "de_koeln_2023.csv",
+      "url": "https://www.offenedaten-koeln.de/sites/default/files/distribution/Vornamenstatistik_2023.csv",
+      "origin": "https://www.offenedaten-koeln.de/dataset/vornamen",
+      "publisher": "Stadt Koeln — Standesamt (Offene Daten Koeln)",
+      "license": "DL-DE-Zero-2.0",
+      "scope": "municipal_standesamt_births"
+    },
+    {
+      "country": "GB",
+      "filename": "gb_ons.xlsx",
+      "url": "https://www.ons.gov.uk/file?uri=/peoplepopulationandcommunity/birthsdeathsandmarriages/livebirths/datasets/babynamesinenglandandwalesfrom1996/1996to2024/babynames1996to2024.xlsx",
+      "origin": "https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/livebirths/datasets/babynamesinenglandandwalesfrom1996",
+      "publisher": "Office for National Statistics (ONS — Baby names in England and Wales, 1996-2024)",
+      "license": "OGL-UK-3.0",
+      "scope": "national_births"
+    }
+  ]
+}
