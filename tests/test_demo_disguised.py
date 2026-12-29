@@ -749,21 +749,90 @@ def test_guarantee_2_nothing_crosses_all_unique_markers_and_all_demo_files(tmp_p
     finally:
         ro.close()
 
-    # Independent raw-byte check over every file in `<real_root>/demo/`
-    forbidden_bytes = [m.lower().encode("utf-8") for m in markers]
-    forbidden_bytes.extend(em.lower().encode("utf-8") for em in src_emails)
+    # Independent check over every file in `<real_root>/demo/`, written apart from the package's.
+    # The planted markers are unique, so they are looked for anywhere in the raw bytes. A source
+    # address, phone or full name counts where it stands whole: both bases draw from the same
+    # example names here, and an invented "Joana Ramos" is not the source's "Ana Ramos". Inside
+    # a database the columns of a row sit side by side in the raw bytes, so those are read
+    # value by value.
+    import re
+    import sqlite3
+
+    def whole(kind: str, needle: bytes):
+        core = re.escape(needle)
+        if kind == "email":
+            return re.compile(rb"(?<![a-z0-9._%+\-])" + core + rb"(?![a-z0-9\-]|\.[a-z0-9])")
+        if kind == "phone":
+            return re.compile(rb"(?<![0-9])" + core + rb"(?![0-9])")
+        return re.compile(rb"(?<![a-z0-9\x80-\xff])" + core + rb"(?![a-z0-9\x80-\xff])")
+
+    unique_markers = [m.lower().encode("utf-8") for m in markers]
+    source_values: list[tuple[bytes, object]] = []
+    for em in src_emails:
+        needle = em.lower().encode("utf-8")
+        source_values.append((needle, whole("email", needle)))
     for ph in src_phones:
         digits = "".join(c for c in ph if c.isdigit())
         if len(digits) >= 8:
-            forbidden_bytes.append(digits.encode("ascii"))
+            source_values.append((digits.encode("ascii"), whole("phone", digits.encode("ascii"))))
     for nm in src_full_names:
         if len(nm.strip()) >= 5:
-            forbidden_bytes.append(nm.strip().lower().encode("utf-8"))
+            needle = shape._fold_utf8_lower(nm.strip().encode("utf-8"))
+            source_values.append((needle, whole("name", needle)))
+    assert len(source_values) > 100
+
+    def stored_values(db_file: Path):
+        gen = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            tables = [r[0] for r in gen.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            for table in tables:
+                for row in gen.execute(f'SELECT * FROM "{table}"'):
+                    for value in row:
+                        if isinstance(value, str):
+                            yield table, value.encode("utf-8")
+                        elif isinstance(value, bytes):
+                            yield table, value
+        finally:
+            gen.close()
+
+    def findings(fpath: Path, rel: str) -> list[str]:
+        raw = fpath.read_bytes()
+        blob = shape._fold_utf8_lower(raw)
+        out = [f"marker {needle!r} in {rel}" for needle in unique_markers if needle in blob]
+        if raw.startswith(b"SQLite format 3\x00"):
+            text = shape._fold_utf8_lower(b"\x00".join(value for _table, value in stored_values(fpath)))
+        else:
+            text = blob
+        out += [
+            f"source value {needle!r} stands whole in {rel}"
+            for needle, pattern in source_values
+            if needle in text and pattern.search(text)
+        ]
+        return out
 
     for fpath in demo_files:
-        blob = shape._fold_utf8_lower(fpath.read_bytes())
-        for needle in forbidden_bytes:
-            assert needle not in blob, f"marker {needle!r} leaked into {fpath.relative_to(demo_dir)}"
+        rel = fpath.relative_to(demo_dir).as_posix()
+        assert findings(fpath, rel) == [], rel
+
+    # The check above is not blind: the same source values, written into a copy of the
+    # generated base next to another text column, are found.
+    import shutil
+
+    one_email = next(e for e in src_emails if not e.startswith("mk."))
+    one_name = next(n for n in src_full_names if "MK_" not in n and len(n.strip()) >= 5)
+    one_phone = next(d for d in ("".join(c for c in ph if c.isdigit()) for ph in src_phones) if len(d) >= 8)
+    planted_db = tmp_path / "planted-copy.db"
+    shutil.copyfile(demo_dir / "data" / "contacts.db", planted_db)
+    pc = sqlite3.connect(planted_db)
+    try:
+        pc.execute("CREATE TABLE planted (kind TEXT, v TEXT)")
+        pc.executemany("INSERT INTO planted VALUES ('email', ?)", [(one_email,), (one_name,), (one_phone,)])
+        pc.commit()
+    finally:
+        pc.close()
+    found = "\n".join(findings(planted_db, "planted-copy.db"))
+    for value in (one_email, one_name, one_phone):
+        assert repr(shape._fold_utf8_lower(value.strip().encode("utf-8"))) in found, value
 
 
 def test_guarantees_3_4_5_readonly_hash_never_opens_real_db_and_cookie_key_isolation(tmp_path, monkeypatch, isolated_paths):
