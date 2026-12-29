@@ -482,6 +482,41 @@ def city_name(cc: str | None, city: str | None, lang: str | None = None) -> str:
     return city
 
 
+def country_centroid(cc: str | None) -> tuple[float, float]:
+    """Return `(lat, lon)` centroid for ISO-2 country `cc`."""
+    if not cc:
+        return (0.0, 0.0)
+    info = _index().countries.get(cc.upper())
+    if not info:
+        return (0.0, 0.0)
+    return (float(info.get("lat") or 0.0), float(info.get("lon") or 0.0))
+
+
+def canonical_cities_for(city_text: str | None, country: str | None = None) -> list[str]:
+    """Canonical `person_place.city` names matching `city_text` (canonical or localized exonym)."""
+    raw = (city_text or "").strip()
+    if not raw:
+        return []
+    idx = _index()
+    norm_q = _norm_token(raw)
+    cc_filter = country.strip().upper() if (country and len(country.strip()) == 2) else None
+    out: list[str] = [raw]
+
+    for key, disp in idx.city_display.items():
+        cc, _, canon = key.partition(":")
+        if cc_filter and cc != cc_filter:
+            continue
+        if _norm_token(canon) == norm_q or any(_norm_token(v) == norm_q for v in disp.values()):
+            if canon not in out:
+                out.append(canon)
+
+    resolved = resolve(raw, country_hint=cc_filter)
+    if resolved is not None and resolved.city and (not cc_filter or resolved.country == cc_filter):
+        if resolved.city not in out:
+            out.append(resolved.city)
+    return out
+
+
 def format_place(
     country: str | None,
     region: str | None = None,

@@ -264,6 +264,7 @@ def get_people(con, query, body):
         desc=query.get("dir", "desc") != "asc", limit=size, offset=(page - 1) * size, layer=query.get("layer", ""),
         view=query.get("view", ""), lang=query.get("lang", ""), word=query.get("word", "")[:80],
         lst=query.get("list", ""), list_out=list_out, gender=query.get("gender", ""),
+        country=query.get("country", ""), city=query.get("city", ""), place_sure=query.get("place_sure", ""),
         scope=query.get("scope", "known"))
     out = {"total": total, "page": page, "size": size, "rows": rows}
     if scope_info is not None:
@@ -276,6 +277,39 @@ def get_people(con, query, body):
 @route("GET", "/api/map")
 def get_map(con, query, body):
     return data.map_points(con)
+
+
+@route("GET", "/api/places")
+def get_places(con, query, body):
+    from . import places_api
+
+    return places_api.summary(
+        con,
+        scope=query.get("scope", "known"),
+        circle_key=query.get("circle", ""),
+        role=query.get("role", ""),
+    )
+
+
+@route("GET", "/api/places/filters")
+def get_places_filters(con, query, body):
+    from . import places_api
+
+    return places_api.filters(con, scope=query.get("scope", "known"))
+
+
+@route("GET", "/api/places/world")
+def get_places_world(con, query, body):
+    from . import places_api
+
+    return places_api.world()
+
+
+@route("GET", "/api/places/suggest")
+def get_places_suggest(con, query, body):
+    from . import places_api
+
+    return places_api.suggest(query.get("q", ""))
 
 
 def _with_roles(con, people: list[dict]) -> list[dict]:
@@ -485,6 +519,11 @@ def post_gender(con, query, body, uid):
     if "gender" not in body:
         raise actions.BadRequest(t("gênero deve ser f, m, none ou nulo"), code="invalid_gender")
     return actions.set_gender(con, uid, body.get("gender"))
+
+
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/place")
+def post_place(con, query, body, uid):
+    return actions.set_place(con, uid, body)
 
 
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/join")

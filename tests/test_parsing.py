@@ -908,3 +908,59 @@ def test_linkedin_contact_info_adds_the_addresses_a_profile_shows(tmp_path, monk
     sources.import_linkedin(con)
     assert "janela de contato" not in capsys.readouterr().out
     assert emails_of("ana-souza") == set()
+
+
+def test_linkedin_contact_info_reads_location_with_or_without_emails(tmp_path, monkeypatch):
+    """`contact_info.jsonl` lines may carry an optional `location`, including lines with only
+    `slug` and `location` and no `emails`; unknown slugs stay out."""
+    import json
+    import sqlite3
+    import zipfile
+
+    from contacts import db, places, sources
+
+    folder = tmp_path / "linkedin"
+    (folder / "recentes").mkdir(parents=True)
+    with zipfile.ZipFile(folder / "export.zip", "w") as z:
+        z.writestr(
+            "Connections.csv",
+            "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            "Ana,Souza,https://www.linkedin.com/in/ana-souza,,Acme,CTO,01 Mar 2021\n"
+            "Eva,Lins,https://www.linkedin.com/in/eva-lins,,Acme,CEO,02 Mar 2021\n",
+        )
+    (folder / "recentes" / "contact_info.jsonl").write_text(
+        "\n".join(
+            json.dumps(r)
+            for r in [
+                {"slug": "ana-souza", "location": "Porto, Portugal"},
+                {"slug": "ana-souza", "location": "Lisboa, Portugal"},  # newer line wins
+                {"slug": "eva-lins", "emails": ["eva@pessoal.example"], "location": "Florianópolis, Brasil"},
+                {"slug": "desconhecido", "location": "Berlim, Alemanha"},
+            ]
+        )
+    )
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = sqlite3.connect(":memory:")
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.PEOPLE_SCHEMA)
+    assert sources.import_linkedin(con) is True
+
+    rows = con.execute(
+        "SELECT i.value, c.city FROM cards c"
+        " JOIN card_identities ci ON ci.card_id = c.id"
+        " JOIN identities i ON i.id = ci.identity_id AND i.kind = 'linkedin'"
+        " WHERE c.source = 'contact_info' ORDER BY i.value"
+    ).fetchall()
+    assert rows == [("ana-souza", "Lisboa, Portugal"), ("eva-lins", "Florianópolis, Brasil")]
+
+    # Build people linkage and verify `places.build` resolves both LinkedIn locations
+    for idx_p, (slug, name) in enumerate((("ana-souza", "Ana Souza"), ("eva-lins", "Eva Lins")), start=2):
+        iid = con.execute("SELECT id FROM identities WHERE kind = 'linkedin' AND value = ?", (slug,)).fetchone()[0]
+        con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (?, ?, ?, 0, 'pessoa')", (idx_p, f"p{idx_p}", name))
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (idx_p, iid))
+        for (cid,) in con.execute("SELECT card_id FROM card_identities WHERE identity_id = ?", (iid,)):
+            con.execute("INSERT OR IGNORE INTO person_cards VALUES (?, ?)", (idx_p, cid))
+    con.commit()
+    places.build(con, quiet=True)
+    assert places.of_person(con, 2)["country"] == "PT" and places.of_person(con, 2)["city"] == "Lisbon"
+    assert places.of_person(con, 3)["country"] == "BR" and places.of_person(con, 3)["city"] == "Florianópolis"
+    con.close()

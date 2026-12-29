@@ -1182,15 +1182,17 @@ CONTACT_INFO_SOURCE = "contact_info"
 
 
 def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
-    """The addresses a profile shows in its own contact window
-    (sources/linkedin/recentes/contact_info.jsonl: slug, emails [...]): what a connection chose
-    to show, like the "Email Address" column of the export, which most people leave empty.
-    Only for a profile already known here. A desk or machine address (contato@, noreply@) says
-    who nobody is and stays out. The visits themselves are the owner's own tool."""
+    """The addresses and location a profile shows in its own contact window
+    (sources/linkedin/recentes/contact_info.jsonl: slug, emails [...], optional location):
+    what a connection chose to show, like the "Email Address" column of the export, which most
+    people leave empty. A line may hold only `slug` and `location`, without `emails`. Only for a
+    profile already known here. A desk or machine address (contato@, noreply@) says who nobody
+    is and stays out. The visits themselves are the owner's own tool."""
     from . import identity, orgs
 
     counts: Counter[str] = Counter()
     by_slug: dict[str, dict[str, str]] = {}
+    loc_by_slug: dict[str, str] = {}
     for r in _jsonl(folder / "contact_info.jsonl"):
         slug = r.get("slug")
         slug = slug.strip().lower() if isinstance(slug, str) else ""
@@ -1200,11 +1202,26 @@ def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
             email = _email(raw) if isinstance(raw, str) else None
             if email and not orgs.desk_address(email.split("@")[0]) and not identity.is_machine(email):
                 by_slug.setdefault(slug, {}).setdefault(email, raw)
-    for slug, emails in by_slug.items():
-        db.add_card(con, "linkedin", CONTACT_INFO_SOURCE,
-                    [("linkedin", slug, "", ""), *(("email", email, "linkedin", raw) for email, raw in emails.items())])
-        counts["profiles"] += 1
-        counts["emails"] += len(emails)
+        loc = r.get("location")
+        if isinstance(loc, str) and (loc_clean := " ".join(loc.split())):
+            loc_by_slug[slug] = loc_clean
+    for slug in dict.fromkeys([*by_slug, *loc_by_slug]):
+        emails = by_slug.get(slug) or {}
+        loc = loc_by_slug.get(slug)
+        if not emails and not loc:
+            continue
+        db.add_card(
+            con,
+            "linkedin",
+            CONTACT_INFO_SOURCE,
+            [("linkedin", slug, "", ""), *(("email", email, "linkedin", raw) for email, raw in emails.items())],
+            city=loc,
+        )
+        if emails:
+            counts["profiles"] += 1
+            counts["emails"] += len(emails)
+        if loc:
+            counts["locations"] += 1
     return counts
 
 

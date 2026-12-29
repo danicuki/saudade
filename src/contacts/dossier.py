@@ -699,6 +699,25 @@ class _Person:
                     item["sure"] = bool(sure)
                 facts.append(item)
 
+        owner_place_verdict = None
+        if not self.is_me and not self.is_org() and self.kind() == kinds.PESSOA and "owner_place" in self.tables:
+            from . import places as places_mod
+
+            owner_place_verdict = places_mod.said(self.con, self.id)
+            if owner_place_verdict and owner_place_verdict.get("mode") == places_mod.MODE_PLACE and owner_place_verdict.get("country"):
+                add(
+                    "location",
+                    places_mod.format_place(
+                        owner_place_verdict["country"],
+                        owner_place_verdict.get("region"),
+                        owner_place_verdict.get("city"),
+                    ),
+                    "owner",
+                    1.0,
+                    sure=True,
+                )
+        hide_auto_location = bool(owner_place_verdict and owner_place_verdict.get("mode") == "none")
+
         if self.told and self.told["note"]:
             add("bio", self.told["note"], "owner", 1.0)
         if "cards" in self.tables:
@@ -712,7 +731,8 @@ class _Person:
                 when = (_YEAR.findall(file or "") or [None])[-1] if origin == "linkedin" else None
                 add("org", org, origin, confidence, when)
                 add("title", title, origin, confidence, when)
-                add("location", ", ".join(x.strip() for x in (city, country) if x and x.strip()), origin, confidence)
+                if not hide_auto_location:
+                    add("location", ", ".join(x.strip() for x in (city, country) if x and x.strip()), origin, confidence)
                 add("birthday", _birthday(birthday), origin, confidence)
                 if origin in ("agenda", "signal") and note:
                     add("bio", note[:300], origin, confidence)
@@ -733,14 +753,14 @@ class _Person:
                 add("org", domain, "email", 0.4, _years(first, last))
         phone_pt_places: dict[str, str] = {}
         for _, kind, value in self.idents:
-            if kind == "phone":
+            if kind == "phone" and not hide_auto_location:
                 place = _phone_place(value)
                 add("location", place, "phone", 0.3)
                 if place and i18n.current() != i18n.DEFAULT:
                     pt_place = _phone_place(value, i18n.DEFAULT)
                     if pt_place and pt_place != place:
                         phone_pt_places[place] = pt_place
-        if "profiles" in self.tables and self.ids:
+        if "profiles" in self.tables and self.ids and not hide_auto_location:
             for (place,) in _optional(self.con, f"SELECT place FROM profiles WHERE anchor IN ({self.in_ids})", self.ids):
                 add("location", place, "model", 0.5)
 
@@ -760,6 +780,8 @@ class _Person:
         from . import enrich, feedback
 
         for f in enrich.facts(self.con, self.uid):
+            if hide_auto_location and f["field"] == "location":
+                continue
             add(f["field"], f["value"], f["source"], f["confidence"], f["when"], f.get("url"))
         facts.sort(key=lambda f: (f["source"] != "owner", -f["confidence"]))
         facts = self._current_first(facts)

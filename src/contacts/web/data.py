@@ -285,6 +285,11 @@ def person_meta(con, have: set[str], pids: list[int]) -> dict[int, dict]:
     if not pids:
         return {}
     pids_json = _ids(pids)
+    places_mod = optional("places")
+    if "person_place" not in have and places_mod is not None and hasattr(places_mod, "ensure"):
+        with contextlib.suppress(sqlite3.OperationalError):
+            places_mod.ensure(con)
+            have = tables(con)
     has_closeness = "closeness" in have
     c_join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else (
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak) c ON 0"
@@ -431,12 +436,14 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
                 sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                 layer: str = "", view: str = "", lang: str = "", word: str = "",
                 lst: str = "", list_out: bool = False, gender: str = "",
+                country: str = "", city: str = "", place_sure: str = "",
                 scope: str = "known") -> tuple[int, list[dict]]:
     """One page of people (never organisations: PERSON_ONLY), with the filters of the page -> (total, rows)."""
     total, rows, _genders, _scope_info = people_list_page(
         con, q=q, role=role, channel=channel, circle_key=circle_key, email=email, sort=sort,
         desc=desc, limit=limit, offset=offset, layer=layer, view=view, lang=lang, word=word,
-        lst=lst, list_out=list_out, gender=gender, scope=scope,
+        lst=lst, list_out=list_out, gender=gender,
+        country=country, city=city, place_sure=place_sure, scope=scope,
         include_genders=False, include_scope=False,
     )
     return total, rows
@@ -446,6 +453,7 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
                      sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                      layer: str = "", view: str = "", lang: str = "", word: str = "",
                      lst: str = "", list_out: bool = False, gender: str = "",
+                     country: str = "", city: str = "", place_sure: str = "",
                      scope: str = "known", include_genders: bool = True,
                      include_scope: bool = True) -> tuple[int, list[dict], dict[str, int] | None, dict]:
     """One page of people (never organisations: PERSON_ONLY), with the filters of the page,
@@ -474,6 +482,11 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
             with contextlib.suppress(sqlite3.OperationalError):
                 gender_mod.ensure(con)
                 have = tables(con)
+    places_mod = optional("places")
+    if "person_place" not in have and places_mod is not None and hasattr(places_mod, "ensure"):
+        with contextlib.suppress(sqlite3.OperationalError):
+            places_mod.ensure(con)
+            have = tables(con)
     has_closeness = "closeness" in have
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"
@@ -510,6 +523,12 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
         terms = people_query.normalize({"mentions": word.split()})["mentions"]
         other_where.append("p.id IN (SELECT value FROM json_each(?))")
         other_args.append(_ids(people_query.mentioners(con, terms) if terms else {}))
+    if country or city or place_sure:
+        pl_sql, pl_args = people_query.place_filter_sql(
+            con, country=country, city=city, place_sure=place_sure, alias="p",
+        )
+        other_where.append(pl_sql)
+        other_args += pl_args
     used = "interaction_channels" in have  # where they actually talked; else the kinds of identity they have
     if channel in CHANNELS:
         if used and channel != "phone":
@@ -636,6 +655,19 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
             talked.setdefault(pid, []).append(ch)
     owner_dnc, shut_map = kept_out_details(con, ids)
     with_photo = photos_of(con, ids)
+    places_of: dict[int, dict] = {}
+    if ids and "person_place" in have and places_mod is not None:
+        for p_id, p_cc, p_reg, p_city, p_conf in con.execute(
+            "SELECT person_id, country, region, city, confidence FROM person_place"
+            " WHERE person_id IN (SELECT value FROM json_each(?))",
+            (_ids(ids),),
+        ):
+            places_of[p_id] = {
+                "country": p_cc,
+                "city": places_mod.city_name(p_cc, p_city) if p_city else None,
+                "label": places_mod.format_place(p_cc, p_reg, p_city),
+                "sure": places_mod.is_sure(p_conf),
+            }
     if roles_all is None:
         roles_all = roles_by_person(con, ids)
     out = []
@@ -655,6 +687,7 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
             "shut": reason is not None,
             "shut_reason": reason,
             "has_photo": pid in with_photo,
+            "place": places_of.get(pid),
         }
         if dups is not None:
             item["duplicate"] = dups.get(pid)

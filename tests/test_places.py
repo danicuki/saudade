@@ -554,3 +554,120 @@ def test_format_place_suggest_world_shapes_and_build_people_integration(tmp_path
         assert row == ("BR", "SC", "Florianópolis", "agenda", 0.86)
     finally:
         con.close()
+
+
+def test_places_web_api_scope_consistency_and_person_place_endpoint(tmp_path):
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from contacts import demo, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    db_path = tmp_path / "web_places.db"
+    demo.generate(db_path, n_people=90, showcase=True, quiet=True)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def req(path: str, body=None, lang: str = "pt"):
+        headers = {"Accept": "application/json", "X-Contatos-Key": srv.key, "X-Contatos-Lang": lang}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            headers["Origin"] = base
+        r = urllib.request.Request(base + path, data=payload, headers=headers, method="POST" if body is not None else "GET")
+        try:
+            with urllib.request.urlopen(r, timeout=20) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read() or b"{}")
+
+    try:
+        # 1. Scope & filter totals on `/api/places` match `/api/people` to the single person
+        for sc in ("known", "all"):
+            st, pl = req(f"/api/places?scope={sc}")
+            assert st == 200
+            _, pp = req(f"/api/people?scope={sc}&size=1")
+            assert pl["total_people"] == pp["total"]
+            assert pl["stored_out"] == pp["stored_out"]
+            assert pl["stored_in"] == pp["stored_in"]
+            assert pl["with_place"] + pl["unknown_count"] == pl["total_people"]
+            assert pl["sure_count"] + pl["likely_count"] == pl["with_place"]
+            assert sum(c["count"] for c in pl["countries"]) == pl["with_place"]
+
+            # Clicking "sem lugar conhecido" (`country=none`) matches `unknown_count`
+            _, unk = req(f"/api/people?scope={sc}&country=none&size=1")
+            assert unk["total"] == pl["unknown_count"]
+
+            # Clicking "só provável" (`place_sure=likely`) matches `likely_count`
+            _, lik = req(f"/api/people?scope={sc}&place_sure=likely&size=1")
+            assert lik["total"] == pl["likely_count"]
+
+            # Clicking the top country and top city matches `/api/people`
+            if pl["countries"]:
+                top_cc = pl["countries"][0]
+                _, by_cc = req(f"/api/people?scope={sc}&country={top_cc['country']}&size=1")
+                assert by_cc["total"] == top_cc["count"]
+            if pl["cities"]:
+                top_city = pl["cities"][0]
+                _, by_ct = req(
+                    f"/api/people?scope={sc}&country={top_city['country']}&city={urllib.parse.quote(top_city['city'])}&size=1"
+                )
+                assert by_ct["total"] == top_city["count"]
+
+        # Circle & role filters also match `/api/people`
+        _, pl_close = req("/api/places?scope=known&circle=proximos")
+        _, pp_close = req("/api/people?scope=known&circle=proximos&size=1")
+        assert pl_close["total_people"] == pp_close["total"]
+
+        # World outlines, filter lists, and suggestions
+        st_w, world = req("/api/places/world")
+        assert st_w == 200 and len(world["countries"]) >= 170
+        st_f, flt = req("/api/places/filters?scope=known")
+        assert st_f == 200 and len(flt["countries"]) >= 2
+        _, sug_en = req("/api/places/suggest?q=Lisb", lang="en")
+        assert any("Lisbon" in item["label"] for item in sug_en["items"])
+
+        # 2. Profile place state, correction, clear, and undo
+        _, first_page = req("/api/people?size=5")
+        uid = first_page["rows"][0]["uid"]
+        _, d0 = req(f"/api/person/{uid}")
+        assert "place" in d0["web"]
+
+        # Invalid place text -> 400
+        st_bad, _ = req(f"/api/person/{uid}/place", {"place": "Wakanda"})
+        assert st_bad == 400
+
+        # Set to Tokyo, Japan
+        st_set, r_set = req(f"/api/person/{uid}/place", {"place": "Tóquio, Japão"})
+        assert st_set == 200
+        assert r_set["place"]["country"] == "JP" and r_set["place"]["city"] == "Tokyo"
+        assert r_set["place"]["source"] == "owner" and r_set["place"]["sure"] is True
+        assert r_set["place"]["label"] == "Tóquio, Japão"
+        _, d_en = req(f"/api/person/{uid}", lang="en")
+        assert d_en["web"]["place"]["label"] == "Tokyo, Japan"
+        assert any(f["field"] == "location" and f["source"] == "owner" and f["value"] == "Tokyo, Japan" for f in d_en["facts"])
+
+        # Clear ("não sei / apagar")
+        st_clr, r_clr = req(f"/api/person/{uid}/place", {"clear": True})
+        assert st_clr == 200
+        assert r_clr["place"]["country"] is None and r_clr["place"]["owner_said"]["mode"] == "none"
+        _, d_clr = req(f"/api/person/{uid}")
+        assert not [f for f in d_clr["facts"] if f["field"] == "location"]
+
+        # Undo back to Tokyo snapshot (`restore`)
+        st_undo, r_undo = req(f"/api/person/{uid}/place", {"restore": r_clr["previous"]})
+        assert st_undo == 200 and r_undo["place"]["country"] == "JP"
+
+        # Return to automatic (`{"place": null}`)
+        st_auto, r_auto = req(f"/api/person/{uid}/place", {"place": None})
+        assert st_auto == 200 and r_auto["place"]["owner_said"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        db.DB, paths.DB = keep
+

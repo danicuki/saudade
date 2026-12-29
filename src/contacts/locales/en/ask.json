@@ -306,5 +306,14 @@
   "homens": "men",
   "sem gênero identificado": "gender not identified",
   "A estimativa de gênero está desligada nas preferências.": "Gender estimation is turned off in Preferences.",
-  "Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's gender yet: update people (Sources → Update) and ask again."
+  "Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's gender yet: update people (Sources → Update) and ask again.",
+  "o país": "the country",
+  "a confiança do lugar": "the place confidence",
+  "sem lugar conhecido": "with no known place",
+  "no país {countries}": "in {countries}",
+  "sem cidade conhecida": "with no known city",
+  "na cidade “{city}”": "in the city “{city}”",
+  "com lugar só provável": "with a likely place only",
+  "com lugar confirmado": "with a confirmed place",
+  "Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's place yet: update people (Sources → Update) and ask again."
 }
