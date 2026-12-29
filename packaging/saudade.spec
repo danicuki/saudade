@@ -27,8 +27,14 @@ datas = [(str(path), str(Path("contacts") / path.relative_to(PACKAGE).parent))
          if path.is_file() and path.suffix not in (".py", ".pyc") and "__pycache__" not in path.parts]
 datas += copy_metadata("saudade")   # the version the app shows
 
-# Modules reached by name at run time (optional features, the routes each API file registers).
-hidden = collect_submodules("contacts")
+# Modules reached by name at run time (optional features, the routes each API file registers,
+# and phonenumbers' lazily imported carrier/prefix/geocoder tables).
+hidden = (
+    collect_submodules("contacts")
+    + collect_submodules("phonenumbers.data")
+    + collect_submodules("phonenumbers.geodata")
+    + ["phonenumbers.geocoder"]
+)
 
 excludes = ["tkinter", "pytest", "_pytest", "IPython", "matplotlib", "PyQt5", "PyQt6", "PySide2", "PySide6",
             "laya", "torch"]

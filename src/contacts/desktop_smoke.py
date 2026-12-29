@@ -62,10 +62,19 @@ def write_sample(folder: Path) -> tuple[Path, Path]:
     mail = folder / "takeout-smoke.zip"
     with zipfile.ZipFile(mail, "w") as z:
         z.writestr("Takeout/Mail/All mail Including Spam and Trash.mbox", b"".join(parts))
-    cards = "".join(f"BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nN:{name.split()[1]};{name.split()[0]};;;\n"
-                    f"EMAIL;TYPE=INTERNET:{address}\nEND:VCARD\n" for name, address in PEOPLE)
+    cards_parts = []
+    for idx_p, (name, address) in enumerate(PEOPLE):
+        extra = ""
+        if idx_p == 0:
+            extra = "TEL;TYPE=CELL:+1 415 555 0101\nADR;TYPE=HOME:;;1 Rua Falsa;Lisboa;;;Portugal\n"
+        elif idx_p == 1:
+            extra = "TEL;TYPE=CELL:+1 415 555 0102\n"
+        cards_parts.append(
+            f"BEGIN:VCARD\nVERSION:3.0\nFN:{name}\nN:{name.split()[1]};{name.split()[0]};;;\n"
+            f"EMAIL;TYPE=INTERNET:{address}\n{extra}END:VCARD\n"
+        )
     book = folder / "contacts.vcf"
-    book.write_text(cards, encoding="utf-8", newline="\n")
+    book.write_text("".join(cards_parts), encoding="utf-8", newline="\n")
     return mail, book
 
 
@@ -148,7 +157,16 @@ def _check_awake() -> str:
 def _check_pipeline(home: Path, base: str, key: str) -> str:
     """The way of the welcome screen, through the same requests the pages make: the files are
     sent, recognized and put in place, and one job builds the map."""
-    from . import db
+    import phonenumbers
+    from phonenumbers import geocoder
+
+    from . import db, places
+
+    # Verify offline phonenumbers.geodata + embedded placedata inside the frozen bundle
+    geo_desc = geocoder.description_for_number(phonenumbers.parse("+14155550101", None), "en")
+    assert "San Francisco" in geo_desc, f"phonenumbers.geocoder lazy geodata missing: {geo_desc!r}"
+    lis = places.resolve("Lisboa")
+    assert lis is not None and lis.country == "PT" and lis.city == "Lisbon", f"placedata missing: {lis!r}"
 
     status, meta = _call("GET", base + "/api/meta", key)
     assert status == 200 and meta["setup"]["first_run"], "an empty folder is not seen as a first run"
@@ -173,6 +191,10 @@ def _check_pipeline(home: Path, base: str, key: str) -> str:
     status, listed = _call("GET", base + "/api/people", key)
     total = listed.get("total", len(listed.get("people", ())))
     assert status == 200 and total >= len(PEOPLE), f"/api/people: {status}, {total} people"
+    status, pl_data = _call("GET", base + "/api/places", key)
+    assert status == 200 and pl_data.get("with_place", 0) >= 2, f"/api/places: {status} {pl_data}"
+    status, world = _call("GET", base + "/api/places/world", key)
+    assert status == 200 and len(world.get("countries") or ()) >= 170, f"/api/places/world: {status}"
     status, meta = _call("GET", base + "/api/meta", key)
     assert status == 200 and not meta["setup"]["first_run"], "still a first run after the map was built"
     return f"{messages} messages, {total} people"
@@ -247,6 +269,9 @@ def _check_examples_open(home: Path, real_key: str) -> str:
         status, listed = _call("GET", base + "/api/people", srv.key)
         total = listed.get("total", len(listed.get("people", ())))
         assert status == 200 and total > 100, f"/api/people in the examples: {status}, {total} people"
+        status, ex_places = _call("GET", base + "/api/places", srv.key)
+        assert status == 200 and ex_places.get("with_place", 0) >= 30 and len(ex_places.get("countries") or ()) >= 5, \
+            f"/api/places in the examples: {status} {ex_places.get('with_place')}"
         status, refused = _call("POST", base + "/api/intake/build", srv.key, {"email": OWNER})
         assert status == 400 and refused.get("code") == "demo_mode", \
             f"the examples accepted an import: {status} {refused.get('code')}"
