@@ -1444,9 +1444,9 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         ("circle_names", ("name", "model_name")),
     ):
         if c_tbl in have:
-            avail = [c for c in cols if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({c_tbl})")}]
-            if avail:
-                for row in source_con.execute(f"SELECT {', '.join(avail)} FROM {c_tbl}"):
+            usable = [c for c in cols if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({c_tbl})")}]
+            if usable:
+                for row in source_con.execute(f"SELECT {', '.join(usable)} FROM {c_tbl}"):
                     for val in row:
                         if val:
                             _add_word_phrase(val, min_words=1, min_len=3)
@@ -1547,10 +1547,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_sentence(sent)
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:
-            avail = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
-            if avail:
-                for row in source_con.execute(f"SELECT {', '.join(avail)} FROM {camp_tbl}"):
-                    rec = dict(zip(avail, row))
+            usable = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
+            if usable:
+                for row in source_con.execute(f"SELECT {', '.join(usable)} FROM {camp_tbl}"):
+                    rec = dict(zip(usable, row))
                     _add_word_phrase(rec.get("title"), min_words=1, min_len=4)
                     _add_raw(rec.get("title"), min_len=4)
                     _add_raw(rec.get("url"), min_len=6)
@@ -2296,9 +2296,9 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         ("circle_names", ("name", "model_name")),
     ):
         if c_tbl in have:
-            avail = [c for c in cols if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({c_tbl})")}]
-            if avail:
-                for row in source_con.execute(f"SELECT {', '.join(avail)} FROM {c_tbl}"):
+            usable = [c for c in cols if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({c_tbl})")}]
+            if usable:
+                for row in source_con.execute(f"SELECT {', '.join(usable)} FROM {c_tbl}"):
                     for val in row:
                         yield from _from_title_or_org(val, min_len=4)
 
@@ -2428,10 +2428,10 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
 
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:
-            avail = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
-            if avail:
-                for row in source_con.execute(f"SELECT {', '.join(avail)} FROM {camp_tbl}"):
-                    rec = dict(zip(avail, row))
+            usable = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
+            if usable:
+                for row in source_con.execute(f"SELECT {', '.join(usable)} FROM {camp_tbl}"):
+                    rec = dict(zip(usable, row))
                     yield from _from_title_or_org(rec.get("title"), min_len=4)
                     if rec.get("url") and len(rec["url"].strip()) >= 6:
                         if it := _emit("sub", rec["url"].strip()):
