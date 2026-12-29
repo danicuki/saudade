@@ -25,6 +25,7 @@
   "Ir para o mês": "Jump to month",
   "Mensagens anteriores": "Earlier messages",
   "Mensagens seguintes": "Later messages",
+  "Mostrando toda a conversa: {action}": "Showing the whole conversation: {action}",
   "Mostrar tudo": "Show all",
   "Nenhuma conversa encontrada.": "No conversations found.",
   "Nenhuma pessoa encontrada.": "No people found.",
@@ -52,9 +53,15 @@
   "foto ou arquivo": "photo or file",
   "ligação": "call",
   "mensagem apagada": "deleted message",
+  "mostrar": "show",
+  "mostrar só as mensagens com {name}": "show only messages with {name}",
   "mês inválido": "invalid month",
   "outro item": "other item",
   "use apenas um cursor por vez": "use only one cursor at a time",
+  "{n} mensagem desta conversa é com outras pessoas: {action}|{n} mensagens desta conversa são com outras pessoas: {action}": {
+    "one": "{n} message in this conversation is with other people: {action}",
+    "other": "{n} messages in this conversation are with other people: {action}"
+  },
   "{n} participante|{n} participantes": {
     "one": "{n} member",
     "other": "{n} members"

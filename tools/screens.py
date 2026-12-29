@@ -128,6 +128,7 @@ def main() -> None:
         search_word = "floppy" if demo_lang == "en" else "disquete"
         icq_tid = browser.run("fetch('/api/messages/threads?source=icq&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hit_tid = browser.run(f"fetch('/api/messages/threads?q={search_word}&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
+        person_tid = browser.run(f"fetch('/api/messages/threads?person={uid}&size=1').then(r => r.json()).then(j => (j.threads || [])[0]?.id || '')")
         hashes = {"inicio": "#/",
                   "boas-vindas": "#/welcome?step=1", "boas-vindas-dados": "#/welcome?step=2",
                   "boas-vindas-montar": "#/welcome?step=3", "boas-vindas-pronto": "#/welcome?step=4",
@@ -136,7 +137,7 @@ def main() -> None:
                   "mensagens": "#/messages",
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
                   "msg-busca": f"#/messages?q={search_word}&thread={hit_tid}",
-                  "msg-pessoa": f"#/messages?person={uid}",
+                  "msg-pessoa": f"#/messages?person={uid}&thread={person_tid}",
                   "mapa": "#/map", "circulos": "#/circles", "circulo": f"#/circles/{circle}", "lacos": "#/ties",
                   # The cover is pinned to the day the demo tells its yearly conversations on.
                   "retrospectiva": f"#/rewind?day={demo.rewind_day()}", "retro-ano": "#/rewind?year=2015",

@@ -1636,6 +1636,14 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 .msg-month-jump { display: inline-flex; align-items: center; gap: 6px; }
 .msg-month-jump select { min-height: 28px; padding: 2px 8px; font-size: 12.5px; }
 .msg-hit-nav { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.msg-scope-note {
+  margin: 0; padding: 7px 16px; border-bottom: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text-2); font-size: 12.5px; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.msg-scope-note .link-btn {
+  font-weight: 600; min-height: 24px; padding: 1px 0; display: inline-flex; align-items: center;
+}
 
 .msg-stream {
   padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
@@ -1709,6 +1717,7 @@ table.data tbody tr.drawer-active .row-actions { background: var(--surface); box
 @media (max-width: 640px) {
   .msg-filters { padding: 12px; gap: 10px; }
   .msg-reader-head { padding: 10px 12px; }
+  .msg-scope-note { padding: 7px 12px; }
   .msg-stream { padding: 10px 12px; }
   .msg-date-field input { width: 84px; }
 }

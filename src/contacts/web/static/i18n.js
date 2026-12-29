@@ -33,8 +33,17 @@ export const NX_ = (context, msgid) => `${context}${CTX}${msgid}`;
 
 const bare = (key) => key.slice(key.lastIndexOf(CTX) + 1);
 
+// Plain parameters keep returning a plain string; a Raw parameter (made by html`` or tHtml)
+// escapes the surrounding text and any plain sibling parameters and returns Raw markup.
 function fill(text, params) {
   if (!params) return text;
+  if (Object.values(params).some(isRaw)) {
+    return raw(esc(text).replace(/\{(\w+)\}/g, (all, name) => {
+      const v = params[name];
+      if (v === undefined || v === null) return all;
+      return v instanceof Raw ? v.s : esc(v);
+    }));
+  }
   return text.replace(/\{(\w+)\}/g, (all, name) => (params[name] === undefined || params[name] === null ? all : String(params[name])));
 }
 

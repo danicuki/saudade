@@ -1836,7 +1836,42 @@ def _write_showcase_news(con, live_ts: int, lang: str) -> dict[tuple[str, str], 
                  for k in range(len(dlg))],
             )
         if pmail and idx == 0:
-            add_mail_exchange(pmail, pname, base_t, 2, f"th-news-close-{pid}")
+            thr_tag = f"th-news-close-{pid}"
+            add_mail_exchange(pmail, pname, base_t, 2, thr_tag)
+            if len(top_existing) > 1 and top_existing[1][2]:
+                other_name, other_mail = top_existing[1][1], top_existing[1][2]
+                other_aid = addr_id(other_mail)
+                subj_base, _ = email_pool[2 % len(email_pool)]
+                side_turns = (
+                    [
+                        "Você também consegue confirmar se esse fim de semana na serra funciona para vocês?",
+                        "Funciona sim! Vamos de carro na sexta à noite.",
+                    ]
+                    if lang == "pt"
+                    else [
+                        "Could you also confirm whether that long weekend in the countryside works for you?",
+                        "It works for us! We'll drive up on Friday evening.",
+                    ]
+                )
+                for s_k, s_body in enumerate(side_turns):
+                    s_mine = s_k == 0
+                    mid = next_mid
+                    next_mid += 1
+                    s_ts = base_t + 900 + s_k * 1800
+                    s_subj = ("Re: " if s_k else "") + subj_base
+                    con.execute(
+                        "INSERT INTO messages(id, gm_msgid, gm_thrid, message_id, ts, internal_ts, subject,"
+                        " body, body_new, body_kind, n_att, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'plain', 0, 420)",
+                        (mid, f"g{mid}", thr_tag, f"<{mid}@demo.example>", s_ts, s_ts, s_subj, s_body, s_body),
+                    )
+                    if s_mine:
+                        con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', ?)", (mid, me_aid, owner_name))
+                        con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', ?)", (mid, other_aid, other_name))
+                        con.execute("INSERT INTO message_labels VALUES (?, 'Sent')", (mid,))
+                    else:
+                        con.execute("INSERT INTO message_addresses VALUES (?, ?, 'from', ?)", (mid, other_aid, other_name))
+                        con.execute("INSERT INTO message_addresses VALUES (?, ?, 'to', ?)", (mid, me_aid, owner_name))
+                        con.execute("INSERT INTO message_labels VALUES (?, 'Inbox')", (mid,))
 
     for src_key in ("whatsapp", "linkedin", "agenda"):
         db.set_meta(con, f"imported_at:{src_key}", live_ts - 3600)
