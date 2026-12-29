@@ -122,6 +122,13 @@ wave 3.
   addresses with a strong candidate.
 - Remove one imported address from a list (a typo in the file), without re-importing the list.
 
+### Messages stream (`web/messages_api.py`, `views/messages.js`)
+
+- Split a Gmail thread (`gm_thrid`) in which the user wrote one-to-one messages separately to
+  different recipients into one conversation per person, even when no person filter is active.
+- Subject-only fallback grouping (`("sub", …)`) for email messages lacking `gm_thrid` can merge
+  unrelated correspondents who happen to share a normalized subject.
+
 ### Data intake & onboarding stream (`intake.py`, `web/intake_api.py`, `views/welcome.js`)
 
 - Read `ChatStorage.sqlite` directly from a local unencrypted iPhone backup (Finder / Apple

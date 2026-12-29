@@ -717,11 +717,14 @@ snippets, and browser highlights; user queries are quoted as literal phrases so 
 relay deliveries, and `contacts update` (building in chunked transactions so the write lock is
 released every few tens of thousands of rows). Queries under 3 folded characters — or any run
 where the index is absent, mid-build, dirty, or unsupported by SQLite — fall back transparently
-to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=`
+to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=&person=&all=`
 returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
 cursors, active months, and in-thread search match positions; message text is rendered in the
 browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters
-server or client logs.
+server or client logs. When filtered by `person`, email thread titles and participants in the
+list and messages in the open email conversation (`person=<uid>`, unless `all=1`) restrict to
+exchanges involving that person, reporting `hidden_other_people` with an inline reader toggle
+to show the whole thread and return.
 
 **Companies** (`#/companies`, `web/orgs_api.py`): `organizacao` entities, kept separate from
 people with their own counts. `GET /api/companies?q=&sort=volume|last|name&page=` lists name,
