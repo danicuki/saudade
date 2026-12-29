@@ -35,7 +35,7 @@ import unicodedata
 from typing import Callable
 
 from . import i18n
-from .i18n import t
+from .i18n import N_, t
 
 SHAPE_VERSION = 1
 MIN_PEOPLE = 30
@@ -142,6 +142,30 @@ class ShapeLeakError(RuntimeError):
     def __init__(self, count: int) -> None:
         self.count = int(count)
         super().__init__(f"leak check found {self.count} occurrence(s)")
+
+
+_EXHAUSTED_MESSAGES = {
+    "person": N_("Não foi possível sortear um nome de pessoa inventado sem colisão."),
+    "organization": N_("Não foi possível sortear uma organização inventada sem colisão."),
+    "email": N_("Não foi possível sortear um endereço de e-mail inventado sem colisão."),
+    "phone": N_("Não foi possível sortear um telefone inventado sem colisão."),
+    "handle": N_("Não foi possível sortear um identificador inventado sem colisão."),
+    "group": N_("Não foi possível sortear um grupo inventado sem colisão."),
+    "list": N_("Não foi possível sortear uma lista inventada sem colisão."),
+    "dialogue": N_("Não foi possível sortear uma mensagem inventada sem colisão."),
+    "story": N_("Não foi possível sortear uma história inventada sem colisão."),
+    "campaign": N_("Não foi possível sortear uma campanha inventada sem colisão."),
+    "topic": N_("Não foi possível sortear um tema inventado sem colisão."),
+}
+
+
+class ShapeExhaustedError(RuntimeError):
+    """Raised when `avoid` rejects every candidate for a value kind within the attempt cap."""
+
+    def __init__(self, kind: str) -> None:
+        clean_kind = kind if kind in _EXHAUSTED_MESSAGES else "person"
+        self.kind = clean_kind
+        super().__init__(t(_EXHAUSTED_MESSAGES[clean_kind]))
 
 
 # ------------------------------------------------------------------ validation (`check`)
@@ -1259,10 +1283,17 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             return
         s = val.strip().lstrip("@").lower()
         if s.startswith("name:"):
-            s = s[5:].strip()
-        if len(s) >= 3:
+            raw_nm = s[5:].strip()
+            _add_word_phrase(raw_nm, min_words=2, min_len=5)
+            if not _is_single_common_word(raw_nm):
+                _add_word_phrase(raw_nm, min_words=1, min_len=3)
+                _add_raw(raw_nm, min_len=3)
+            return
+        if len(s) >= 3 and not _is_single_common_word(s):
             digests.add(_digest("r", s))
             _add_word_phrase(s, min_words=1, min_len=3)
+        if len(s) >= 3:
+            digests.add(_digest("r", f"@{s}"))
 
     def _add_email(em: str | None) -> None:
         if not em or "@" not in em:
@@ -1270,7 +1301,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         s = em.strip().lower()
         digests.add(_digest("r", s))
         local, _, dom = s.partition("@")
-        if len(local) >= 3:
+        if len(local) >= 3 and not _is_single_common_word(local):
             digests.add(_digest("r", local))
             _add_word_phrase(local, min_words=1, min_len=4)
         if dom and not dom.endswith(".example"):
@@ -1308,8 +1339,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             if given and family:
                 _add_word_phrase(f"{given} {family}", min_words=2, min_len=5)
             if nick:
-                _add_word_phrase(nick, min_words=1, min_len=3)
-                _add_raw(nick, min_len=3)
+                _add_word_phrase(nick, min_words=2, min_len=5)
+                if not _is_single_common_word(nick):
+                    _add_word_phrase(nick, min_words=1, min_len=3)
+                    _add_raw(nick, min_len=3)
             if org:
                 _add_word_phrase(org, min_words=1, min_len=3)
                 _add_raw(org, min_len=3)
@@ -1514,10 +1547,9 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_raw(sent, min_len=25)
     if "meta" in have:
         for mkey, mval in source_con.execute("SELECT key, value FROM meta WHERE value IS NOT NULL AND value != ''"):
-            if mkey not in ("topics_fit_space", "closeness_reference", "closeness_built_on", "people_built_at", "ingested_at"):
-                s = str(mval).strip()
-                if len(s) >= 6 and not s.isdigit() and not _is_iso_date(s):
-                    _add_raw(s[:120], min_len=6)
+            s = str(mval).strip()
+            if not _is_system_meta(str(mkey), s) and len(s) >= 6:
+                _add_raw(s[:120], min_len=6)
 
     # 6. Preferences secrets (`config.json`)
     for kpath, sval in _iter_config_secrets(config_path):
@@ -1556,9 +1588,11 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 return True
             parts = w.split()
             if len(parts) >= 3:
-                for i in range(len(parts) - 1):
-                    if _digest("w", f"{parts[i]} {parts[i + 1]}") in digests:
-                        return True
+                max_span = min(5, len(parts))
+                for span in range(2, max_span):
+                    for i in range(len(parts) - span + 1):
+                        if _digest("w", " ".join(parts[i : i + span])) in digests:
+                            return True
                 if _digest("w", f"{parts[0]} {parts[-1]}") in digests:
                     return True
         digits = _DIGITS_ONLY.sub("", s)
@@ -1649,13 +1683,47 @@ def _is_single_common_word(text: str) -> bool:
     return low in common or _strip_accents(low) in common
 
 
+_SYSTEM_META_KEYS = frozenset({
+    "accents:done",
+    "body_new_langs",
+    "campaigns_schema",
+    "circles_built_at",
+    "closeness_built_on",
+    "closeness_reference",
+    "deliverability_refreshed_at",
+    "deliverability_version",
+    "embed_space",
+    "enrich_signature_urls",
+    "identified_at",
+    "ingest_state",
+    "ingested_at",
+    "ingested_messages",
+    "intake_dismissed",
+    "interactions_fingerprint",
+    "languages_built_at",
+    "languages_cache_sources",
+    "languages_fingerprint",
+    "match_candidates_version",
+    "orgs_built_at",
+    "people_built_at",
+    "seen_initialized_at",
+    "signature_phones_ingest",
+    "signature_phones_version",
+    "stories_built_at",
+    "story_seconds",
+    "tags_built_at",
+    "text_index:chat",
+    "text_index:email",
+    "ties_built_at",
+    "topics_built_at",
+    "topics_fit_space",
+    "topics_fit_units",
+    "topics_label_lang",
+})
+
+
 def _is_system_meta(key: str, val: str) -> bool:
-    if key in (
-        "topics_fit_space", "closeness_reference", "closeness_built_on",
-        "people_built_at", "ingested_at", "signature_phones_version",
-        "signature_phones_ingest", "topics_built_at", "topics_label_lang",
-        "seen_initialized_at", "intake_dismissed",
-    ) or key.startswith("imported_at:"):
+    if key in _SYSTEM_META_KEYS or key.startswith(("imported_at:", "intake_fp:", "intake_waiting:")):
         return True
     s = val.strip()
     if not s or len(s) < 5:

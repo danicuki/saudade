@@ -58,5 +58,17 @@
   "Isto são dados de exemplo: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.": "This is sample data: importing files is turned off in demonstration mode. Return to your own data to bring in files.",
   "Estes são seus dados disfarçados: a importação de arquivos fica desligada na demonstração. Volte aos seus dados para trazer arquivos.": "This is your disguised data: importing files is turned off in demonstration mode. Return to your own data to bring in files.",
   "Isto são dados de exemplo: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is sample data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode.",
-  "Estes são seus dados disfarçados: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is your disguised data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode."
+  "Estes são seus dados disfarçados: consultas online, outros endereços da interface e Ollama externo ficam desligados na demonstração.": "This is your disguised data: online lookups, extra interface addresses and remote Ollama are turned off in demonstration mode.",
+
+  "Não foi possível sortear um nome de pessoa inventado sem colisão.": "Could not draw a collision-free invented person name.",
+  "Não foi possível sortear uma organização inventada sem colisão.": "Could not draw a collision-free invented organization.",
+  "Não foi possível sortear um endereço de e-mail inventado sem colisão.": "Could not draw a collision-free invented email address.",
+  "Não foi possível sortear um telefone inventado sem colisão.": "Could not draw a collision-free invented phone number.",
+  "Não foi possível sortear um identificador inventado sem colisão.": "Could not draw a collision-free invented handle.",
+  "Não foi possível sortear um grupo inventado sem colisão.": "Could not draw a collision-free invented group.",
+  "Não foi possível sortear uma lista inventada sem colisão.": "Could not draw a collision-free invented list.",
+  "Não foi possível sortear uma mensagem inventada sem colisão.": "Could not draw a collision-free invented message.",
+  "Não foi possível sortear uma história inventada sem colisão.": "Could not draw a collision-free invented story.",
+  "Não foi possível sortear uma campanha inventada sem colisão.": "Could not draw a collision-free invented campaign.",
+  "Não foi possível sortear um tema inventado sem colisão.": "Could not draw a collision-free invented topic."
 }

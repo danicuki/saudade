@@ -305,3 +305,236 @@ def test_cli_prints_aggregate_counts_only(tmp_path, isolated_paths):
             assert nm not in stdout and nm not in shape_raw
     for em in emails:
         assert em not in stdout and em not in shape_raw
+
+
+@pytest.mark.parametrize("lang", ["pt", "en"])
+def test_generate_from_shape_avoids_all_generator_pool_collisions_and_passes_zero_leaks(tmp_path, isolated_paths, lang):
+    """Decision A stress test: build a 'real' archive using the generator's own showcase pools
+    (so its names, companies, groups, stories, campaigns, and dialogues are the exact most likely
+    choices of the generator!), extract shape + salted `avoid`, close `source_con`, generate the
+    disguised base, and verify zero collisions and `shape.leaks == 0`."""
+    from contacts import memoria, relations
+
+    src_root = tmp_path / f"real-{lang}"
+    src_root.mkdir(parents=True)
+    paths.activate_root(src_root, demo=False)
+    relations._READY.clear()
+    src_db = src_root / "data" / "contacts.db"
+    demo.generate(src_db, n_people=140, showcase=True, quiet=True, lang=lang)
+    src_cfg = src_root / "data" / "config.json"
+
+    ro = db.read_only(src_db)
+    try:
+        src_people_names = {
+            r[0].lower() for r in ro.execute("SELECT name FROM people WHERE name IS NOT NULL AND name != ''")
+        }
+        src_emails = {r[0].lower() for r in ro.execute("SELECT email FROM addresses")}
+        src_phones = {r[0] for r in ro.execute("SELECT value FROM identities WHERE kind = 'phone'")}
+        src_groups = {
+            r[0].lower() for r in ro.execute("SELECT title FROM chat_threads WHERE is_group = 1 AND title IS NOT NULL")
+        }
+        extracted = shape.extract(ro, config_path=src_cfg)
+        avoid = shape.build_avoid(ro, config_path=src_cfg)
+    finally:
+        ro.close()
+
+    # Write and re-read shape.json, checking it
+    disg_root = tmp_path / f"disg-{lang}"
+    (disg_root / "data").mkdir(parents=True)
+    shape_file = disg_root / "shape.json"
+    shape_file.write_text(json.dumps(extracted, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    checked = shape.check(json.loads(shape_file.read_text(encoding="utf-8")))
+
+    paths.activate_root(disg_root, demo=True, real_root=src_root)
+    relations._READY.clear()
+    stats = demo.generate_from_shape(
+        disg_root / "data" / "contacts.db",
+        checked,
+        seed=19,
+        avoid=avoid,
+        quiet=True,
+    )
+    assert stats["scaled"] is None
+    assert stats["lang"] == lang
+    assert stats["people"] >= 100
+
+    # Verify generated DB has circles, companies, stories, roles, FTS5 search index, and ZERO colliding names/emails/phones/groups
+    con_d = db.connect()
+    try:
+        disg_names = {
+            r[0].lower() for r in con_d.execute("SELECT name FROM people WHERE name IS NOT NULL AND name != ''")
+        }
+        disg_emails = {r[0].lower() for r in con_d.execute("SELECT email FROM addresses")}
+        disg_phones = {r[0] for r in con_d.execute("SELECT value FROM identities WHERE kind = 'phone'")}
+        disg_groups = {
+            r[0].lower() for r in con_d.execute("SELECT title FROM chat_threads WHERE is_group = 1 AND title IS NOT NULL")
+        }
+        assert disg_names.isdisjoint(src_people_names)
+        assert disg_emails.isdisjoint(src_emails)
+        assert disg_phones.isdisjoint(src_phones)
+        assert disg_groups.isdisjoint(src_groups)
+        assert con_d.execute("SELECT COUNT(*) FROM circles").fetchone()[0] >= 4
+        assert con_d.execute("SELECT COUNT(*) FROM people WHERE kind = 'organizacao'").fetchone()[0] >= 5
+        assert con_d.execute("SELECT COUNT(*) FROM person_story").fetchone()[0] >= 20
+        assert memoria.status()["indexed"] is True
+    finally:
+        con_d.close()
+
+    # Re-open source DB read-only and run full byte-level leak check over the entire disguised folder!
+    ro_check = db.read_only(src_db)
+    try:
+        assert shape.leaks(ro_check, disg_root, config_path=src_cfg) == 0
+    finally:
+        ro_check.close()
+
+
+def test_generate_from_shape_scales_volumes_and_refuses_adulterated_shape(tmp_path, isolated_paths):
+    src_db = _build_small_synthetic_db(tmp_path / "scale-src", n_people=110)
+    ro = db.read_only(src_db)
+    try:
+        shaped = shape.extract(ro, max_people=60)
+    finally:
+        ro.close()
+
+    # Adulterated shape is refused before touching disk
+    bad = copy.deepcopy(shaped)
+    bad["people"][0]["cards"].append("Ana Silva")
+    never_db = tmp_path / "never" / "data" / "contacts.db"
+    with pytest.raises(shape.ShapeError):
+        demo.generate_from_shape(never_db, bad)
+    assert not never_db.exists()
+
+    # Cap both people (max_people=50 < orig_people) and messages (max_messages=1200 < orig_messages)
+    out_root = tmp_path / "scaled-out"
+    paths.activate_root(out_root, demo=True, real_root=tmp_path)
+    stats = demo.generate_from_shape(
+        out_root / "data" / "contacts.db",
+        shaped,
+        seed=11,
+        max_people=50,
+        max_messages=1200,
+        quiet=True,
+    )
+    assert stats["scaled"] is not None
+    orig_p, kept_p = stats["scaled"]["people"]
+    orig_m, kept_m = stats["scaled"]["messages"]
+    assert orig_p > 50 and kept_p <= 55
+    assert orig_m > 1200 and kept_m <= 1300
+
+
+def test_generate_from_shape_reserve_succeeds_when_avoid_rejects_all_common_stems(tmp_path, isolated_paths):
+    """When `avoid` rejects every pool name, company stem, group stem, and desk local-part,
+    the multi-stem + syllable reserve still finishes quickly with zero collisions."""
+    from contacts import demo_showcase, relations
+
+    src_db = _build_small_synthetic_db(tmp_path / "stem-src", n_people=75)
+    ro = db.read_only(src_db)
+    try:
+        shaped = shape.extract(ro, max_people=55)
+    finally:
+        ro.close()
+
+    banned_words: set[str] = set()
+    for pool in (
+        demo_showcase.FIRST_POOL["pt"],
+        demo_showcase.LAST_POOL["pt"],
+        demo.FIRST["pt"],
+        demo.LAST["pt"],
+        demo.FIRST["it"],
+        demo.LAST["it"],
+    ):
+        for w in pool:
+            banned_words.add(shape._strip_accents(w).lower())
+    for stem in (
+        "consultoria", "consulting", "editora", "clinica", "instituto", "estudio",
+        "contabilidade", "imobiliaria", "livraria", "banco", "seguradora", "operadora",
+        "contato", "contact", "atendimento", "secretaria", "agendamento", "projetos",
+        "fiscal", "escritorio", "locacao", "pedidos", "suporte", "reservas", "apolices",
+        "noreply", "docs", "turma", "laboratorio", "oficina", "condominio", "seminario",
+        "comunidade", "clube", "familia", "colegio", "volei", "lista", "listas",
+        "mail.example", "correio.example", "caixa.example", "postal.example",
+    ):
+        banned_words.add(stem)
+
+    def strict_avoid(candidate: str) -> bool:
+        norm = shape._strip_accents(candidate).lower().strip()
+        if norm in banned_words:
+            return True
+        if "@" in norm and " " not in norm:
+            loc, _, dom = norm.partition("@")
+            if loc in banned_words or dom in banned_words:
+                return True
+        tokens = [t_w for t_w in shape._words_only(candidate).split() if t_w]
+        return any(t_w in banned_words for t_w in tokens)
+
+    out_root = tmp_path / "reserve-out"
+    paths.activate_root(out_root, demo=True, real_root=tmp_path)
+    relations._READY.clear()
+    stats = demo.generate_from_shape(
+        out_root / "data" / "contacts.db",
+        shaped,
+        seed=23,
+        avoid=strict_avoid,
+        max_people=55,
+        max_messages=1500,
+        quiet=True,
+    )
+    assert stats["people"] >= 30
+
+    con_d = db.connect()
+    try:
+        for (nm,) in con_d.execute("SELECT name FROM people WHERE name IS NOT NULL AND name != ''"):
+            assert not strict_avoid(nm), nm
+        for (em,) in con_d.execute("SELECT email FROM addresses"):
+            assert not strict_avoid(em), em
+        for (gt,) in con_d.execute("SELECT title FROM chat_threads WHERE is_group = 1 AND title IS NOT NULL"):
+            assert not strict_avoid(gt), gt
+    finally:
+        con_d.close()
+
+
+def test_generate_from_shape_stops_with_clear_kind_error_when_avoid_rejects_everything(tmp_path, isolated_paths):
+    """When `avoid` rejects every candidate, the generator stops immediately with a clear
+    `ShapeExhaustedError` naming only the value kind, never spinning or leaking a candidate."""
+    src_db = _build_small_synthetic_db(tmp_path / "exh-src", n_people=65)
+    ro = db.read_only(src_db)
+    try:
+        shaped = shape.extract(ro, max_people=40)
+    finally:
+        ro.close()
+
+    out_root = tmp_path / "exh-out"
+    paths.activate_root(out_root, demo=True, real_root=tmp_path)
+
+    # 1. Reject everything -> stops at person name
+    with pytest.raises(shape.ShapeExhaustedError) as exc_all:
+        demo.generate_from_shape(out_root / "data" / "contacts.db", shaped, avoid=lambda _s: True, quiet=True)
+    assert exc_all.value.kind == "person"
+    assert "pessoa" in str(exc_all.value)
+    assert "@" not in str(exc_all.value)
+
+    # 2. Reject every email address -> stops at email address
+    with pytest.raises(shape.ShapeExhaustedError) as exc_mail:
+        demo.generate_from_shape(
+            out_root / "data" / "contacts.db",
+            shaped,
+            avoid=lambda s: "@" in s or s.endswith(".example"),
+            quiet=True,
+        )
+    assert exc_mail.value.kind == "email"
+    assert "e-mail" in str(exc_mail.value)
+    assert "@" not in str(exc_mail.value) and ".example" not in str(exc_mail.value)
+
+    # 3. Reject every phone number -> stops at phone
+    with pytest.raises(shape.ShapeExhaustedError) as exc_ph:
+        demo.generate_from_shape(
+            out_root / "data" / "contacts.db",
+            shaped,
+            avoid=lambda s: s.startswith("+") and sum(c.isdigit() for c in s) >= 8,
+            quiet=True,
+        )
+    assert exc_ph.value.kind == "phone"
+    assert "telefone" in str(exc_ph.value)
+    assert "+" not in str(exc_ph.value)
+
+
