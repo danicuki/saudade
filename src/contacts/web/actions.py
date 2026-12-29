@@ -267,14 +267,16 @@ def _gender_of(con, pid: int, *, is_me: bool, kind: str) -> dict | None:
             gender_mod.ensure(con)
     cur = gender_mod.of_person(con, pid, likely=True)
     owner_said = gender_mod.said(con, pid)
-    auto = gender_mod.automatic_of_person(con, pid)
+    # Without a correction, what is shown is already what the rules say: the second, slower
+    # computation is only needed to know what lies under the owner's word.
+    has_auto = cur is not None if owner_said is None else gender_mod.automatic_of_person(con, pid) is not None
     return {
         "gender": cur["gender"] if cur else None,
         "sure": cur["sure"] if cur else None,
         "confidence": round(cur["confidence"], 2) if cur else None,
         "source": cur["source"] if cur else ("owner" if owner_said == "none" else None),
         "owner_said": owner_said,
-        "has_auto": auto is not None,
+        "has_auto": has_auto,
     }
 
 

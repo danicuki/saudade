@@ -964,9 +964,11 @@ def _compute_rows(
     pids: set[int] | None = None,
     scans: dict[int, tuple[int, int, int, int, int, int]],
     table: dict[str, dict[str, tuple[int, int]]] | None = None,
+    ignore_owner: bool = False,
 ) -> tuple[list[tuple], int]:
     """Compute `person_gender` rows `(pid, gender, sure, confidence, source, n_sources)` for
-    `pids` (or all non-owner, non-organisation people) -> `(rows, eligible_people_count)`."""
+    `pids` (or all non-owner, non-organisation people) -> `(rows, eligible_people_count)`.
+    `ignore_owner` leaves the owner's corrections out: what the rules alone would say."""
     if not (_has(con, "people") and _has(con, "person_identities")):
         return [], 0
 
@@ -992,7 +994,7 @@ def _compute_rows(
     uid_to_pid = {uid: pid for pid, uid, _ in people_rows if uid}
     ids_json = json.dumps(sorted(eligible_ids))
 
-    owner_map = _owner_verdicts(con, eligible_ids)
+    owner_map = {} if ignore_owner else _owner_verdicts(con, eligible_ids)
 
     # Languages
     lang_of: dict[int, str] = {}
@@ -1349,7 +1351,6 @@ def automatic_of_person(con, person_id: int) -> dict | None:
         if person_id in fresh and any(fresh[person_id]):
             scans[person_id] = tuple(fresh[person_id])
 
-    # Temporarily compute without owner_gender by shadowing _owner_verdicts via direct calculation.
     orgs = kinds.organisations(con, pids)
     if person_id in orgs:
         return None
@@ -1360,17 +1361,7 @@ def automatic_of_person(con, person_id: int) -> dict | None:
     if not p_row:
         return None
 
-    saved = said(con, person_id)
-    if saved is None:
-        rows, _ = _compute_rows(con, pids=pids, scans=scans)
-    else:
-        # Compute automatic evidence directly when an override currently exists.
-        orig = globals()["_owner_verdicts"]
-        try:
-            globals()["_owner_verdicts"] = lambda _c, _ids=None: {}
-            rows, _ = _compute_rows(con, pids=pids, scans=scans)
-        finally:
-            globals()["_owner_verdicts"] = orig
+    rows, _ = _compute_rows(con, pids=pids, scans=scans, ignore_owner=True)
     if not rows:
         return None
     _, g, sure, conf, src, n_src = rows[0]

@@ -3000,11 +3000,13 @@ def test_people_gender_filter_counts_overrides_rebuild_and_preference(base):
     target_uid = women["rows"][0]["uid"]
     d0 = get(base, f"/api/person/{target_uid}")
     assert d0["web"]["gender"]["gender"] == "f" and d0["web"]["gender"]["owner_said"] is None
+    assert d0["web"]["gender"]["has_auto"] is True      # no correction: the rules' answer is the one shown
 
     # Override to 'm'
     st, _, r1 = call(base, f"/api/person/{target_uid}/gender", {"gender": "m"})
     assert st == 200 and r1["previous"] is None
     assert r1["gender"]["gender"] == "m" and r1["gender"]["source"] == "owner" and r1["gender"]["owner_said"] == "m"
+    assert r1["gender"]["has_auto"] is True             # under the correction the rules still answer
     assert target_uid in {r["uid"] for r in get(base, "/api/people?gender=m&size=500")["rows"]}
     assert target_uid not in {r["uid"] for r in get(base, "/api/people?gender=f&size=500")["rows"]}
 
@@ -3012,6 +3014,7 @@ def test_people_gender_filter_counts_overrides_rebuild_and_preference(base):
     st2, _, r2 = call(base, f"/api/person/{target_uid}/gender", {"gender": "none"})
     assert st2 == 200 and r2["previous"] == "m"
     assert r2["gender"]["gender"] is None and r2["gender"]["owner_said"] == "none"
+    assert r2["gender"]["has_auto"] is True
     assert target_uid in {r["uid"] for r in get(base, "/api/people?gender=none&size=500")["rows"]}
 
     people_mod.build_people()
