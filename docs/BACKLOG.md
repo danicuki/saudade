@@ -130,6 +130,11 @@ wave 3.
   computer (Apple Silicon Mac, Windows with and without a dedicated GPU); awaits owner decision.
 - Read large archives in place without copying them into `data/` or `sources/` (via the desktop
   app's native file picker).
+- Read Signal Desktop on the same computer from the desktop app, with one click, as it does
+  with WhatsApp for Mac. Today Signal arrives from an Android backup only, or through the relay,
+  which is set up in a terminal and sends to a second machine: a person with an iPhone has no
+  way to bring Signal in. The relay already opens that database on macOS (key in the Keychain,
+  `sqlcipher`); the app would need its own way to read it, with nothing to install by hand.
 - "Explore with sample data" mode on first run before bringing in personal archives.
 - Import `.mbox` archives from other mail clients (Thunderbird, Apple Mail).
 - Take a folder dropped on the page as the export itself (LinkedIn, Facebook, Instagram,
@@ -188,6 +193,12 @@ file is brought in. Two steps, in this order:
   source and running the fast steps incrementally. Known dependency: without a paid code-signing
   certificate for the app, macOS asks again for the WhatsApp permission on every launch (see
   "Signed installers").
+- New mail after the first Takeout, for a person who never opens a terminal. Today it takes a
+  new Takeout, or the relay's read-only login, which asks for an OAuth client file of the
+  person's own and a terminal. Open question: which login a downloaded app can offer (the
+  mail provider's read-only scope asks the app's publisher for a review; IMAP with an app
+  password asks nothing of the publisher). Whatever the way: off by default, logged in
+  `outbound_log`, and the password or token kept in the system's keychain, never in a file.
 
 ### Rewind stream (`rewind.py`, `interactions.py`, `web/rewind_api.py`, `views/rewind.js`)
 
@@ -229,6 +240,11 @@ file is brought in. Two steps, in this order:
   for a job started from a screen, naming the screen and the button that does the same. Also
   build the search index at the end of the first build of the welcome guide, so Ask works
   right after it.
+- **Steps only the command line starts.** `contacts accents --ai` (lost accents read in
+  context by the local model), `contacts relations-model`, stories beyond the closest 300
+  (`story --limit`) and `contacts relay` have no button. Each needs a place on a screen
+  (**Sources** or **Preferences**), with the time estimate and the confirmation the other
+  local-model steps already ask for.
 - **Ollama on another machine: connect to the address that was checked.** `ollama.check_private`
   resolves the name once per run and remembers the answer; the request then resolves the name
   again by itself. A name that later answers with a public address would be followed. Connect
@@ -287,6 +303,19 @@ Remaining ideas:
   once enough user decisions exist.
 
 ## Waiting on product decision (do not start)
+
+- **Reading LinkedIn and X from inside the app.** The importers already read what a tool of
+  the person's own leaves beside the exports (`sources/linkedin/recentes/`: new connections,
+  recent messages, the addresses a profile's contact window shows; `sources/twitter/recentes/`:
+  the public profile of an account the archive knows only by number; and the photo folders),
+  but the project ships no such tool: a new install has only what the official exports hold.
+  Building it in would mean a second window of the app where the person logs in themselves, a
+  slow reader with a daily limit that stops at the first login or verification request, every
+  visit written to `outbound_log` first, off by default. What waits for a decision: both sites'
+  terms forbid automated reading, so the risk of a restricted account is the person's and has
+  to be said on the screen; a page that changes breaks the reader until the next version; and
+  whether this belongs in the app, in a separate add-on that writes the same files, or stays a
+  guided manual step (the app lists whom to look up, the person pastes what they find).
 
 - **Several bases, or choosing the data folder on a screen.** The desktop app keeps one base
   per user of the computer, in the system's place for it; another folder is possible only
