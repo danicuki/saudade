@@ -122,7 +122,7 @@ def test_addresses_are_in_english_and_the_old_ones_still_open(app):
 def test_every_screen_renders(app):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
-    for hash_ in ("#/", "#/news", "#/people", f"#/p/{uid}", "#/messages", "#/map", "#/review/duplicates", "#/review/roles",
+    for hash_ in ("#/", "#/news", "#/people", f"#/p/{uid}", "#/messages", "#/map", "#/places", "#/review/duplicates", "#/review/roles",
                   "#/review/merged", "#/outreach", "#/sources", "#/preferences", "#/people?q=%2B55", "#/ties", "#/lists",
                   "#/rewind", "#/rewind?year=2015"):
         show(browser, hash_, REWIND_READY.get(hash_, "document.querySelector('#view .page, #view .empty')"))
@@ -6122,3 +6122,207 @@ def test_people_known_default_scope_toggle_search_home_and_preference(app):
             click(browser, '.lang-switch [data-lang="pt"]')
             browser.wait("document.documentElement.lang === 'pt-BR'")
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
+
+def test_places_world_map_people_filters_profile_override_english_and_mobile(app):
+    """Places (#/places) draws the embedded world map offline with shaded countries and
+    area-proportional city circles, matches People's scope and counts to the single person,
+    links countries/cities/likely/unknown into #/people, supports Country & City filters on
+    People and inline place correction + clear + undo on Profile, translates to English, and
+    fits 390 px without horizontal scroll."""
+    from contacts import db, places
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    # Add a synthetic person with phones from 2 countries and no declared place to verify the tie UI
+    con = db.connect()
+    tie_uid = "ptieplace01"
+    try:
+        if not con.execute("SELECT 1 FROM people WHERE uid = ?", (tie_uid,)).fetchone():
+            max_pid = con.execute("SELECT COALESCE(MAX(id), 0) FROM people").fetchone()[0] + 1
+            max_iid = con.execute("SELECT COALESCE(MAX(id), 0) FROM identities").fetchone()[0] + 1
+            con.execute(
+                "INSERT INTO people(id, uid, name, is_me, kind, n_in_personal, n_out) VALUES (?, ?, 'Lucas Dois Países', 0, 'pessoa', 2, 2)",
+                (max_pid, tie_uid),
+            )
+            con.execute("INSERT INTO identities(id, kind, value) VALUES (?, 'phone', '+447700900881')", (max_iid,))
+            con.execute("INSERT INTO identities(id, kind, value) VALUES (?, 'phone', '+14155550181')", (max_iid + 1,))
+            con.executemany("INSERT INTO person_identities VALUES (?, ?)", [(max_pid, max_iid), (max_pid, max_iid + 1)])
+            places.ensure(con)
+            places.refresh_people(con, [max_pid])
+            con.commit()
+    finally:
+        con.close()
+
+    target_uid = None
+    try:
+        # 1. Navigation has both Mapa (#/map) and Lugares (#/places)
+        nav_hrefs = browser.run("[...document.querySelectorAll('#nav a')].map(a => [a.getAttribute('href'), a.textContent.trim()])")
+        assert ["#/map", "Mapa"] in nav_hrefs
+        assert ["#/places", "Lugares"] in nav_hrefs
+
+        # 2. #/places draws offline world map, countries, area-proportional circles, scope banner & attribution
+        pl_known = api(browser, "/api/places?scope=known")
+        assert pl_known["with_place"] > 0 and pl_known["unknown_count"] > 0 and len(pl_known["countries"]) >= 3
+        show(browser, "#/places", "document.querySelector('#places-svg .pl-land.is-active') && document.querySelectorAll('#places-svg circle.pl-city').length > 0")
+
+        attrib = browser.run("document.querySelector('#places-attribution').textContent")
+        assert "GeoNames" in attrib and "CC BY 4.0" in attrib and "Natural Earth" in attrib
+
+        # Area proportionality: larger city count => strictly >= circle radius
+        radii = browser.run("""(() => {
+            return [...document.querySelectorAll('#places-svg circle.pl-city')].map(c => Number(c.getAttribute('r')));
+        })()""")
+        assert len(radii) >= 2 and radii[0] >= radii[-1]
+
+        # Region shortcut and zoom controls update viewBox and meet >=24x24px hit targets
+        vb0 = browser.run("document.querySelector('#places-svg').getAttribute('viewBox')")
+        click(browser, '[data-region="eu"]')
+        vb_eu = browser.run("document.querySelector('#places-svg').getAttribute('viewBox')")
+        assert vb_eu != vb0
+        zbox = browser.run("(() => { const r = document.querySelector('#places-zoom-in').getBoundingClientRect(); return {w: r.width, h: r.height}; })()")
+        assert zbox["w"] >= 24 and zbox["h"] >= 24
+        click(browser, "#places-zoom-reset")
+        assert browser.run("document.querySelector('#places-svg').getAttribute('viewBox')") == vb0
+
+        # Scope toggle on #/places matches #/people
+        if pl_known["stored_out"] > 0:
+            click(browser, '#places-scope-note [data-set-scope="all"]')
+            browser.wait("location.hash === '#/places?scope=all' && document.querySelector('#places-summary')?.dataset.loadedScope === 'all'")
+            click(browser, '#places-scope-note [data-set-scope=""]')
+            browser.wait("location.hash === '#/places' && document.querySelector('#places-summary')?.dataset.loadedScope === 'known'")
+
+        # 3. Clicking "Sem lugar conhecido", "Só provável", a country, and a city opens #/people with exact count
+        click(browser, "#places-unknown-link")
+        browser.wait("location.hash === '#/people?country=unknown' && document.querySelector('[data-drop-filter=\"country\"]') && document.querySelector('#table table.data, #table .empty')")
+        assert browser.run("document.querySelector('#count').textContent").startswith(f"{pl_known['unknown_count']} ")
+
+        show(browser, "#/places", "document.querySelector('#places-likely-link')")
+        click(browser, "#places-likely-link")
+        browser.wait("location.hash === '#/people?place_sure=likely' && document.querySelector('[data-drop-filter=\"place_sure\"]') && document.querySelector('#table table.data, #table .empty')")
+        assert browser.run("document.querySelector('#count').textContent").startswith(f"{pl_known['likely_count']} ")
+
+        top_city = pl_known["cities"][0]
+        show(browser, "#/places", "document.querySelector('[data-city-link]')")
+        click(browser, '[data-city-link]')
+        browser.wait("location.hash.startsWith('#/people?') && document.querySelector('[data-drop-filter=\"city\"]') && document.querySelector('#table table.data, #table .empty')")
+        assert browser.run("document.querySelector('#count').textContent").startswith(f"{top_city['count']} ")
+
+        # Clear filters on People clears country & city too
+        click(browser, "#clear")
+        browser.wait("location.hash === '#/people' && !document.querySelector('[data-drop-filter]') && document.querySelector('#count')?.textContent !== '\\u00a0'")
+
+        # Open "Mais filtros" and pick a country via #country dropdown
+        top_cc = pl_known["countries"][0]
+        click(browser, "#more-filters")
+        browser.wait("!document.querySelector('#more-filters-panel').hidden && document.querySelectorAll('#country option').length > 2")
+        browser.run(f"""(() => {{
+            const s = document.querySelector('#country');
+            s.value = {json.dumps(top_cc['country'])};
+            s.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }})()""")
+        browser.wait(f"location.hash.includes('country={top_cc['country']}') && document.querySelector('#count')?.textContent.startsWith('{top_cc['count']} ')")
+        assert browser.run("document.querySelector('#count').textContent").startswith(f"{top_cc['count']} ")
+
+        # 4. Profile: two-country phone tie shows both evidences and neither wins alone
+        show(browser, f"#/p/{tie_uid}", "document.querySelector('dd.fact-place')")
+        tie_text = browser.run("document.querySelector('dd.fact-place').textContent")
+        assert "dois países" in tie_text and "Reino Unido" in tie_text and "Estados Unidos" in tie_text
+
+        # Profile with an automatic place: edit, invalid text warning, suggestion pick, undo, clear, auto
+        placed_rows = api(browser, f"/api/people?country={top_cc['country']}&size=5")["rows"]
+        target_uid = placed_rows[0]["uid"]
+        show(browser, f"#/p/{target_uid}", "document.querySelector('dd.fact-place')")
+        head0 = browser.run("document.querySelector('.dossier-head .head-place')?.textContent || ''")
+        assert "mora em " in head0 or "provável: " in head0
+
+        click(browser, "dd.fact-place [data-place-toggle]")
+        browser.wait("document.querySelector('#place-edit-input')")
+        # Unrecognized text keeps input and shows error
+        browser.run("""(() => {
+            const inp = document.querySelector('#place-edit-input');
+            inp.value = 'Wakanda';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector('#place-edit-form').requestSubmit();
+        })()""")
+        browser.wait("document.querySelector('.place-edit-error')")
+        assert browser.run("document.querySelector('#place-edit-input').value") == "Wakanda"
+
+        # Valid correction saves immediately, updates header & facts in place, and offers Undo
+        browser.run("""(() => {
+            const inp = document.querySelector('#place-edit-input');
+            inp.value = 'Tóquio, Japão';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector('#place-edit-form').requestSubmit();
+        })()""")
+        browser.wait("document.querySelector('dd.fact-place .src.owner') && document.querySelector('#toast.show button')")
+        assert "mora em Tóquio, Japão" in browser.run("document.querySelector('.dossier-head .head-place').textContent")
+        assert "Tóquio, Japão" in browser.run("document.querySelector('dd.fact-place').textContent")
+
+        # Undo via toast restores automatic place
+        click(browser, "#toast button")
+        browser.wait("!document.querySelector('dd.fact-place .src.owner')")
+        assert browser.run("document.querySelector('.dossier-head .head-place').textContent") == head0
+
+        # Clear ("Não sei / apagar") clears place
+        click(browser, "dd.fact-place [data-place-toggle]")
+        browser.wait("document.querySelector('[data-place-clear]')")
+        click(browser, "[data-place-clear]")
+        browser.wait("document.querySelector('dd.fact-place')?.textContent.includes('Sem lugar conhecido')")
+        assert not browser.run("!!document.querySelector('.dossier-head .head-place')")
+
+        # Return to automatic
+        click(browser, "dd.fact-place [data-place-toggle]")
+        browser.wait("document.querySelector('[data-place-auto]')")
+        click(browser, "[data-place-auto]")
+        browser.wait("!document.querySelector('dd.fact-place .src.owner')")
+        assert browser.run("document.querySelector('.dossier-head .head-place').textContent") == head0
+
+        # 5. Switch to English: Places, People filters, and Profile place line translate cleanly
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        show(browser, "#/places", "document.querySelector('.places-page h1')?.textContent === 'Places' && document.querySelector('#places-unknown-link')")
+        assert "Countries" in browser.run("document.querySelector('#places-countries-card h2').textContent")
+        assert "Cities" in browser.run("document.querySelector('#places-cities-card h2').textContent")
+        assert "No known place" in browser.run("document.querySelector('#places-unknown-link').textContent")
+
+        show(browser, f"#/p/{target_uid}", "document.querySelector('dd.fact-place')")
+        en_head = browser.run("document.querySelector('.dossier-head .head-place').textContent")
+        assert en_head.startswith(("lives in ", "likely: "))
+
+        # 6. Responsive 390 px check on #/places and Profile place editor (zero horizontal scroll)
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        click(browser, "dd.fact-place [data-place-toggle]")
+        browser.wait("document.querySelector('#place-edit-input')")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+
+        show(browser, "#/places", "document.querySelector('#places-svg .pl-land.is-active')")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        if target_uid:
+            api(browser, f"/api/person/{target_uid}/place", {"place": None})
+        con_clean = db.connect()
+        try:
+            row_t = con_clean.execute("SELECT id FROM people WHERE uid = ?", (tie_uid,)).fetchone()
+            if row_t:
+                t_pid = row_t[0]
+                t_iids = [r[0] for r in con_clean.execute("SELECT identity_id FROM person_identities WHERE person_id = ?", (t_pid,))]
+                con_clean.execute("DELETE FROM person_place_evidence WHERE person_id = ?", (t_pid,))
+                con_clean.execute("DELETE FROM person_place WHERE person_id = ?", (t_pid,))
+                con_clean.execute("DELETE FROM person_identities WHERE person_id = ?", (t_pid,))
+                con_clean.execute("DELETE FROM people WHERE id = ?", (t_pid,))
+                for tiid in t_iids:
+                    con_clean.execute("DELETE FROM identities WHERE id = ?", (tiid,))
+                db.set_meta(con_clean, "places_fingerprint", places.fingerprint(con_clean))
+                con_clean.commit()
+        finally:
+            con_clean.close()
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+

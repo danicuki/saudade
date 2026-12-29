@@ -13,6 +13,7 @@ import * as people from "./views/people.js";
 import * as person from "./views/person.js";
 import * as messages from "./views/messages.js";
 import * as map from "./views/map.js";
+import * as places from "./views/places.js";
 import * as rewind from "./views/rewind.js";
 import * as circles from "./views/circles.js";
 import * as lists from "./views/lists.js";
@@ -66,6 +67,7 @@ const ROUTES = [
   [/^\/p\/([\w-]+)$/, person, "people"],
   [/^\/messages$/, messages, "messages"],
   [/^\/map$/, map, "map"],
+  [/^\/places$/, places, "places"],
   [/^\/rewind$/, rewind, "rewind"],
   [/^\/circles(?:\/([\w-]+))?$/, circles, "circles"],
   [/^\/lists(?:\/(\d+))?$/, lists, "list"],
@@ -81,7 +83,7 @@ const ROUTES = [
 ];
 const NAV = [
   ["#/", "home", N_("Início")], ["#/news", "news", N_("Novidades")],
-  ["#/people", "people", N_("Pessoas")], ["#/messages", "messages", N_("Mensagens")], ["#/map", "map", N_("Mapa")],
+  ["#/people", "people", N_("Pessoas")], ["#/messages", "messages", N_("Mensagens")], ["#/map", "map", N_("Mapa")], ["#/places", "places", N_("Lugares")],
   ["#/rewind", "rewind", N_("Retrospectiva")],
   ["#/circles", "circles", N_("Círculos")], ["#/lists", "list", N_("Listas")], ["#/ties", "ties", N_("Laços")], ["#/companies", "orgs", N_("Empresas")],
   ["#/review", "review", N_("Revisar")], ["#/outreach", "share", N_("Divulgar")], ["#/ask", "ask", N_("Perguntar")],
