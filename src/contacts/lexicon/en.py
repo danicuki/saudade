@@ -77,6 +77,18 @@ TABLES = {
     # --- names (accent-free, lowercase)
     "names.titles": ["dr", "prof", "mr", "mrs", "ms"],
     "names.suffix": {"junior": "m", "jr": "m"},
+    "gender.title": {"mr": "m", "mrs": "f", "ms": "f", "miss": "f", "sir": "m", "madam": "f", "lady": "f", "lord": "m"},
+    "gender.greeting": {
+        "dear mr": "m", "dear mrs": "f", "dear ms": "f", "dear miss": "f", "dear sir": "m", "dear madam": "f",
+        "hello mr": "m", "hello mrs": "f", "hello ms": "f", "hi mr": "m", "hi mrs": "f", "hi ms": "f",
+        "mr": "m", "mrs": "f", "ms": "f", "miss": "f",
+    },
+    "gender.self": {
+        "i am a mother": ("f", "strong"), "i m a mom": ("f", "strong"), "i m a mother": ("f", "strong"),
+        "as a woman": ("f", "strong"),
+        "i am a father": ("m", "strong"), "i m a dad": ("m", "strong"), "i m a father": ("m", "strong"),
+        "as a man": ("m", "strong"),
+    },
     # --- kinship and couples
     "group.family_title": [r"family"],
     "kin.card": {"wife": "conjuge", "husband": "conjuge", "mother": "mae", "father": "pai", "son": "filho",

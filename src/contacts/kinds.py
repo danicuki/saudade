@@ -197,6 +197,15 @@ def apply(con, ids=None) -> dict[str, int]:
     else:
         rows = [(k, by, pid) for pid, (k, by) in decided.items()]
     con.executemany("UPDATE people SET kind = ?, kind_by = ? WHERE id = ?", rows)
+    if _has(con, "person_gender"):
+        # Organisations never carry a gender row; someone flipped back to `pessoa` gets refreshed.
+        con.execute(f"DELETE FROM person_gender WHERE person_id IN (SELECT id FROM people WHERE kind != '{PESSOA}')")
+        if ids is not None:
+            restored = [pid for pid, (k, _) in decided.items() if k == PESSOA]
+            if restored:
+                from . import gender
+
+                gender.refresh_people(con, restored)
     count: dict[str, int] = defaultdict(int)
     for kind, _ in decided.values():
         count[kind] += 1

@@ -81,6 +81,22 @@ TABLES = {
     "names.particles": ["de", "del", "la", "las", "los", "y", "e"],
     "names.titles": ["dr", "dra", "prof", "profa", "sr", "sra", "srta", "ing", "lic", "arq"],
     "names.suffix": {"jr": "m", "junior": "m", "hijo": "m"},
+    "gender.title": {"dra": "f", "profa": "f", "sra": "f", "srta": "f", "dona": "f", "sr": "m", "don": "m"},
+    "gender.greeting": {
+        "estimada": "f", "estimado": "m", "querida": "f", "querido": "m",
+        "apreciada": "f", "apreciado": "m", "distinguida": "f", "distinguido": "m",
+        "amiga": "f", "amigo": "m", "sra": "f", "srta": "f", "dra": "f", "dona": "f", "sr": "m", "don": "m",
+    },
+    "gender.self": {
+        "quedo atenta": ("f", "strong"), "quedo atento": ("m", "weak"),
+        "estoy encantada": ("f", "strong"), "estoy encantado": ("m", "strong"),
+        "estoy lista": ("f", "strong"), "estoy listo": ("m", "strong"),
+        "estoy interesada": ("f", "strong"), "estoy interesado": ("m", "strong"),
+        "estoy cansada": ("f", "strong"), "estoy cansado": ("m", "strong"),
+        "muy agradecida": ("f", "strong"), "muy agradecido": ("m", "weak"),
+        "yo misma": ("f", "strong"), "yo mismo": ("m", "strong"),
+        "soy madre": ("f", "strong"), "soy padre": ("m", "strong"),
+    },
     # --- kinship and couples (accent-free, lowercase)
     "group.family_title": [
         r"familia", r"parientes", r"primos", r"primas", r"tios", r"tias",
