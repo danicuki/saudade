@@ -76,16 +76,35 @@ the folder, its size, a button that opens it, and "Erase everything and start ov
 types a word to confirm; the page then sends a fixed code to `/api/desktop/start-over`, which
 refuses while a job runs.
 
-Nothing is erased while the app is open (on Windows a file in use cannot be removed, and a
+nothing is erased while the app is open (on Windows a file in use cannot be removed, and a
 half-erased folder under a running server helps nobody). The route leaves a note in the folder
 (`start-over.json`) and tells the app to close. On its way out, with the server stopped and
 the log let go, `desktop.erase` removes the parts the app keeps (`OWN_PARTS`: `data/`,
-`sources/`, `webview/`, `logs/`; for the installed Mac app also what the system's web view
+`sources/`, `demo/`, `webview/`, `logs/`; for the installed Mac app also what the system's web view
 stores under the app's name in `~/Library/WebKit`, `Caches` and `HTTPStorages`, whose cache
 holds the photos the pages showed) and then the note, and the installed app starts itself
 again on the emptied folder, as on its first day. A part that could not be removed yet keeps the
 note: the next start finishes the job before opening anything. A second start while the first
 is still closing only brings that window forward.
+
+### Demonstration mode
+
+From the welcome guide ("Explore with sample data first") or **Preferences › Demonstration**
+("Open with sample data" or "My data disguised"), the user can build a demonstration database
+in `<home>/demo/` (via a child process writing to `<home>/demo.building/` and swapping at the
+end) and switch into it without opening a terminal:
+
+- `POST /api/demo/switch` records `switch.json` (`{"target": "demo" | "real"}`) through
+  `desktop.ask_switch` and closes the window; on exit `desktop._open_again` relaunches the app
+  with `--demo` (or without `--demo` when returning to real data), consuming `switch.json` on
+  startup.
+- In `--demo` mode, `paths.activate_root(<home>/demo, demo=True, real_root=<home>)` isolates
+  databases, fresh preferences, search index, and `contacts.db.web.key` inside `<home>/demo/`,
+  using a distinct `contatos_demo_<port>` cookie so switching back to real data never exposes
+  or overwrites the real database key.
+- When a disguised database is built, `POST /api/demo/reveal-shape` opens `<home>/demo/` in
+  the system file manager so the user can inspect `shape.json`.
+- "Erase everything and start over" removes `demo/` along with the rest of `OWN_PARTS`.
 
 What is never erased: anything else in the folder (a file the person put there), what a link
 inside the folder points to, and the original exports wherever the person downloaded them.
