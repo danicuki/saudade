@@ -425,10 +425,11 @@ def test_has_photo_marked_in_single_batch_query_per_page(web_env):
             con.execute("INSERT INTO photos VALUES (?, 'agenda', ?, ?, ?, 1700000000)", (iid, rel, sha, size))
     con.commit()
 
+    assert data.people_list(con, limit=50)[0] == 0
     photo_queries: list[str] = []
     con.set_trace_callback(lambda sql: photo_queries.append(sql) if "photos" in sql.lower() else None)
     try:
-        total, rows = data.people_list(con, limit=50)
+        total, rows = data.people_list(con, limit=50, scope="all")
     finally:
         con.set_trace_callback(None)
 

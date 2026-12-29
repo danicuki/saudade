@@ -101,7 +101,22 @@
   "Qualquer canal": "Any channel",
   "Qualquer e-mail": "Any email",
   "Conversa": "Conversation",
-  "Qualquer conversa": "Any conversation",
+  "Com mensagem direta (padrão)": "With direct messages (default)",
+  "Todas as camadas": "All layers",
+  "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:|Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:": {
+    "one": "Showing people who exchanged direct messages with you. {n} other person is stored without conversation:",
+    "other": "Showing people who exchanged direct messages with you. {n} other people are stored without conversation:"
+  },
+  "Incluindo {n} pessoa guardada sem conversa:|Incluindo {n} pessoas guardadas sem conversa:": {
+    "one": "Including {n} person stored without conversation:",
+    "other": "Including {n} people stored without conversation:"
+  },
+  "Mostrando todas as pessoas da base:": "Showing everyone in the database:",
+  "mostrar só quem trocou mensagem": "show only people who exchanged messages",
+  "Inclui {n} pessoa guardada sem conversa direta.|Inclui {n} pessoas guardadas sem conversa direta.": {
+    "one": "Includes {n} person stored without direct conversation.",
+    "other": "Includes {n} people stored without direct conversation."
+  },
   "Remover filtro": "Remove filter",
   "Limpar filtros": "Clear filters",
   "Selecionar todas desta página": "Select all on this page",

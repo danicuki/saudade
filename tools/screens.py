@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 SCREENS = ("inicio", "boas-vindas", "boas-vindas-dados", "boas-vindas-montar", "boas-vindas-pronto",
-           "novidades", "pessoas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
+           "novidades", "pessoas", "pessoas-todas", "gaveta", "dossie", "mensagens", "msg-conversa", "msg-busca", "msg-pessoa",
            "mapa", "retrospectiva", "retro-ano", "circulos", "circulo", "listas", "lista", "lacos", "empresas", "revisar",
            "rev-lote", "rev-papeis", "rev-juncoes", "rev-relacoes", "divulgar", "perguntar", "fontes", "prefs")
 
@@ -131,7 +131,8 @@ def main() -> None:
         hashes = {"inicio": "#/",
                   "boas-vindas": "#/welcome?step=1", "boas-vindas-dados": "#/welcome?step=2",
                   "boas-vindas-montar": "#/welcome?step=3", "boas-vindas-pronto": "#/welcome?step=4",
-                  "novidades": "#/news", "pessoas": "#/people", "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
+                  "novidades": "#/news", "pessoas": "#/people", "pessoas-todas": "#/people?scope=all",
+                  "gaveta": f"#/people?p={uid}", "dossie": f"#/p/{uid}",
                   "mensagens": "#/messages",
                   "msg-conversa": f"#/messages?source=icq&thread={icq_tid}",
                   "msg-busca": f"#/messages?q={search_word}&thread={hit_tid}",
@@ -151,6 +152,8 @@ def main() -> None:
             browser.wait("!document.querySelector('#view .loading') && document.querySelector('#view .page, #view .empty')")
             if name == "gaveta":   # the side panel over the list
                 browser.wait("document.querySelector('#drawer:not([hidden])')?.dataset.loaded")
+            if name in ("pessoas", "pessoas-todas"):   # one view for both scopes: wait for the scope asked for
+                browser.wait("document.querySelector('#table')?.dataset.loadedScope === '%s'" % ("all" if name == "pessoas-todas" else "known"))
             if name.startswith("boas-vindas"):
                 want_step = {"boas-vindas": "1", "boas-vindas-dados": "2", "boas-vindas-montar": "3", "boas-vindas-pronto": "4"}[name]
                 browser.wait(f"document.querySelector('.welcome-page')?.dataset.welcomeStep === '{want_step}'")

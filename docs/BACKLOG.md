@@ -84,6 +84,12 @@ wave 3.
 
 ### People stream (`people.py`, `resolve.py`)
 
+- Product decision on stored contacts (no direct messages and no user annotation) across other
+  screens: **People** now opens on `scope=known` by default, whereas **What's new** (`#/news`,
+  newly imported address-book/social contacts), **Companies** (`#/companies/<uid>`, "Your people
+  there"), **Lists** (`#/lists/<id>`, zero-closeness group/circle suggestions at the bottom),
+  **Review > Auto-merged** (`#/review/merged`, zero-closeness name merges), and **Ask**
+  (`people_query.find`) still include stored contacts by default.
 - Adding phone numbers (and other non-email identities) by hand on a person's profile, reusing `owner_identities(kind, value, anchor, created_at)`.
 - Language filter on **People** (`views/people.js`, `web/data.py`): show the count next to
   each language and add a "not identified" choice, so it is plain that people with no

@@ -25,6 +25,7 @@ def test_without_a_file_every_setting_is_its_default():
     values = settings.values()
     assert set(values) == set(settings.BY_KEY)
     assert values["blocked_as_do_not_contact"] is True and values["exclude_past_romance"] is True
+    assert values["people_list_everyone"] is False
     assert values["campaign_channels"] == list(settings.CHANNELS) and values["apps_left"] == []
     assert values["online.dns"] is False and values["online.github"] is False   # nothing leaves by default
     assert values["language"] == "pt" and values["default_region"] == "BR"
@@ -50,7 +51,7 @@ def test_every_setting_is_explained_and_in_a_group():
 
 
 @pytest.mark.parametrize("key, value", [
-    ("blocked_as_do_not_contact", "yes"), ("campaign_fatigue_days", -1), ("campaign_fatigue_days", 9999),
+    ("blocked_as_do_not_contact", "yes"), ("people_list_everyone", "sim"), ("campaign_fatigue_days", -1), ("campaign_fatigue_days", 9999),
     ("campaign_fatigue_days", "trinta"), ("campaign_channels", ["email", "pombo"]), ("apps_left", "orkut"),
     ("language", "klingon"), ("default_region", "Brasil"), ("me", ["não é e-mail"]), ("nope", 1),
     ("mailing_list_domains", ["sem ponto"]),
@@ -205,10 +206,12 @@ def test_the_routes_show_and_save_settings():
     assert [g["key"] for g in page["groups"]][:2] == ["voce", "fora"]
     item = next(s for s in page["settings"] if s["key"] == "exclude_past_romance")
     assert item["value"] is True and item["is_default"] and "ex-parceiros" in item["label"]
-    saved = settings_api.post_settings(None, {}, {"values": {"exclude_past_romance": False, "circle_min_members": 12}})
-    assert saved["changed"] == ["exclude_past_romance", "circle_min_members"] and saved["apply"] == ["contacts circulos"]
+    saved = settings_api.post_settings(None, {}, {"values": {"exclude_past_romance": False, "people_list_everyone": True, "circle_min_members": 12}})
+    assert saved["changed"] == ["exclude_past_romance", "people_list_everyone", "circle_min_members"] and saved["apply"] == ["contacts circulos"]
     item = next(s for s in saved["settings"] if s["key"] == "exclude_past_romance")
     assert item["value"] is False and not item["is_default"]
+    everyone_item = next(s for s in saved["settings"] if s["key"] == "people_list_everyone")
+    assert everyone_item["value"] is True and not everyone_item["is_default"] and everyone_item["apply"] is None
     with pytest.raises(actions.BadRequest):
         settings_api.post_settings(None, {}, {"values": {"max_groups": 99}})
     with pytest.raises(actions.BadRequest):
@@ -432,7 +435,7 @@ def test_closeness_circles_and_academic_domains_apply_live_without_restart():
 
     con = sqlite3.connect(":memory:")
     db.ddl(con, db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA + db.PEOPLE_SCHEMA + closeness.SCHEMA)
-    con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (1, 'p1', 'Ana', 0, 'pessoa')")
+    con.execute("INSERT INTO people(id, uid, name, is_me, kind, n_in_personal, n_out) VALUES (1, 'p1', 'Ana', 0, 'pessoa', 5, 5)")
     con.execute("INSERT INTO closeness VALUES (1, 15.0, 15.0, '2025-01', '2026-01', '2025-01-01', '2026-01-01', 10)")
     assert server.get_meta(con, {}, {})["circles"] == {"close": 14, "present": 5, "past_peak": 10}
     assert data.map_points(con)["circles"] == {"close": 14, "present": 5, "past_peak": 10}
@@ -464,6 +467,9 @@ def test_settings_and_closeness_labels_translate_to_english(monkeypatch):
             "auto": "automatic", "pt": "Portuguese", "en": "English", "it": "Italian", "es": "Spanish"}
         assert described["online.gravatar"]["label"] == "Gravatar"
         assert described["online.website"]["label"] == "Personal website"
+        assert described["people_list_everyone"]["label"] == (
+            "In the people list, also show contacts who never exchanged direct messages with you"
+        )
 
         with pytest.raises(ValueError, match=r"^unknown setting: nope$"):
             settings.validate("nope", 1)
