@@ -136,6 +136,26 @@ def is_sha256(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA256_RE.match(value))
 
 
+def is_readable_audio_header(head: bytes | bytearray) -> bool:
+    """True when `head` (at least the first 12-16 bytes) matches a known unencrypted audio container.
+
+    Used to distinguish readable Signal Desktop voice attachments from encrypted ciphertext blobs.
+    """
+    b = bytes(head)
+    if len(b) < 4:
+        return False
+    if b.startswith((b"OggS", b"ID3", b"ADIF", b"#!AMR", b"caff")):
+        return True
+    if len(b) >= 8 and b[4:8] == b"ftyp":
+        return True
+    if len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WAVE":
+        return True
+    # MPEG audio or AAC ADTS frame sync word (11 leading 1-bits: 0xFFE0..0xFFFE, layer != 00 for MP3 or == 00 for ADTS)
+    if b[0] == 0xFF and (b[1] & 0xE0) == 0xE0 and (b[1] & 0x18) != 0x08 and b[1] != 0xFF:
+        return True
+    return False
+
+
 def normalize_sha256(sha256: str) -> str:
     if not isinstance(sha256, str):
         raise ValueError("invalid sha256")

@@ -196,7 +196,7 @@ def test_message_kinds():
         return fb._message(fb.parse_html(html).find_all("section", "_a6-g")[0])
 
     audio = '<audio src="m/audio/1.mp4" controls><a href="m/audio/1.mp4">Clique para o áudio</a></audio>'
-    assert kind(message("Ana Souza", D1, media=audio)) == ("media", None, 1)
+    assert kind(message("Ana Souza", D1, media=audio)) == ("voice", None, 1)
     assert kind(message("Ana Souza", D1, media='<a href="m/files/a.pdf">a.pdf</a>')) == ("media", None, 1)
     share = ('<section class="_a6-g"><h2 class="_2ph_ _a6-h _a6-i">Ana Souza</h2><div class="_2ph_ _a6-p"><div><div></div>'
              '<div></div><div><div><div>Um artigo</div><div><a href="https://example.com/a">https://example.com/a</a>'

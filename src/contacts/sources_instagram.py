@@ -36,6 +36,7 @@ Console output prints aggregate counts only, never personal names, handles, or t
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import time
 import unicodedata
@@ -45,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import db, i18n, paths, sources_facebook as fb
+from . import db, i18n, paths, sources_facebook as fb, voice
 from .phones import normalize_phone
 
 _DEFAULT_SOURCES = paths.SOURCES
@@ -494,6 +495,62 @@ class Export:
     def page(self, cpath: str) -> fb.Node | None:
         raw = self.read_bytes(cpath)
         return fb.parse_html(raw) if raw is not None else None
+
+    def store_voice_uri(
+        self, uri: str | None, page_cpath: str | None, sources_dir: Path
+    ) -> tuple[str, str, str, int] | None:
+        """Resolve an audio `uri` (from JSON `audio_files` or HTML `<audio src>`) inside the export zips."""
+        if not isinstance(uri, str) or not uri.strip() or "\x00" in uri:
+            return None
+        raw = uri.strip().split("?", 1)[0].split("#", 1)[0].replace("\\", "/")
+        if raw.startswith(("http://", "https://", "data:")):
+            return None
+        ext = voice.ext_for(name=raw)
+        if ext is None:
+            return None
+        norm = posixpath.normpath(raw).lstrip("/")
+        if not norm or norm == "." or norm.startswith("../"):
+            return None
+
+        candidates: list[str] = []
+        canon = canonical_member_path(norm)
+        if canon:
+            candidates.append(canon)
+        if norm not in candidates:
+            candidates.append(norm)
+        if norm.startswith("your_instagram_activity/"):
+            stripped = norm.removeprefix("your_instagram_activity/")
+            if stripped and stripped not in candidates:
+                candidates.append(stripped)
+        else:
+            pref = f"your_instagram_activity/{norm}"
+            if pref not in candidates:
+                candidates.append(pref)
+        if page_cpath:
+            rel_to_page = posixpath.normpath(posixpath.join(posixpath.dirname(page_cpath), raw)).lstrip("/")
+            if rel_to_page and not rel_to_page.startswith("../") and rel_to_page not in candidates:
+                candidates.append(rel_to_page)
+
+        hit: tuple[zipfile.ZipFile, str] | None = None
+        for cand in candidates:
+            hit = self._where.get(cand)
+            if hit is not None:
+                break
+        if hit is None:
+            low_cands = {c.lower() for c in candidates}
+            hit = next((v for k, v in self._where.items() if k.lower() in low_cands), None)
+        if hit is None:
+            return None
+
+        z, raw_member = hit
+        try:
+            info = z.getinfo(raw_member)
+            if not (0 < info.file_size <= voice.MAX_FILE_BYTES):
+                return None
+            with z.open(info) as zfp:
+                return voice.try_store(zfp, ext, sources_dir=sources_dir)
+        except (KeyError, OSError, zipfile.BadZipFile):
+            return None
 
     def _timezone(self):
         root = self.page("logged_information/location/timezone.html")
@@ -1128,9 +1185,16 @@ _KNOWN_LEGACY_MSG_KEYS = frozenset({
 })
 
 
-def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
-    """Classify one Layout A JSON message object -> `(kind, text, n_att, n_reactions)`,
-    or `None` when it is a reaction/system bookkeeping notice."""
+_IG_SENT_VOICE_RE = re.compile(
+    r"^(?:.{1,80}\s+)?(?:enviou (?:um|uma) (?:áudio|mensagem de voz)|sent an? (?:audio|voice (?:message|clip)))\.?$",
+    re.I,
+)
+
+
+def _classify_json_message_with_voice(
+    m: dict, unknown_keys: _KeyNames | None = None
+) -> tuple[str, str | None, int, int, str | None] | None:
+    """Classify one Layout A JSON message -> `(kind, text, n_att, n_reactions, voice_uri)` or `None`."""
     if unknown_keys is not None:
         for k in m:
             if k not in _KNOWN_JSON_MSG_KEYS:
@@ -1138,11 +1202,20 @@ def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tu
 
     n_reactions = len(m.get("reactions") or ()) if isinstance(m.get("reactions"), list) else 0
     if m.get("is_unsent"):
-        return "deleted", None, 0, n_reactions
+        return "deleted", None, 0, n_reactions, None
 
     text = fix_text(m.get("content") or "").strip()
     share = m.get("share") if isinstance(m.get("share"), dict) else {}
     share_link = fix_text(share.get("link") or "").strip() or None
+    audio_list = m.get("audio_files") if isinstance(m.get("audio_files"), list) else []
+    voice_uri = next(
+        (
+            str(a.get("uri")).strip()
+            for a in audio_list
+            if isinstance(a, dict) and isinstance(a.get("uri"), str) and a.get("uri").strip()
+        ),
+        None,
+    )
     n_att = sum(
         len(m.get(k) or ())
         for k in ("photos", "videos", "audio_files", "gifs", "files")
@@ -1156,8 +1229,8 @@ def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tu
         except (TypeError, ValueError):
             dur = 0
         if dur > 0 and not (text and (_IG_MISSED_CALL_RE.match(text) or fb._MISSED.match(text))):
-            return "call", None, 0, n_reactions
-        return "other", None, 0, n_reactions
+            return "call", None, 0, n_reactions, None
+        return "other", None, 0, n_reactions, None
 
     if text and len(text) < 300:
         if _IG_REACTION_RE.match(text) or fb._SYSTEM.match(text) or _IG_GROUP_SYSTEM_RE.match(text):
@@ -1165,25 +1238,39 @@ def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tu
         if _IG_CALL_START_RE.match(text):
             return None
         if _IG_MISSED_CALL_RE.match(text) or fb._MISSED.match(text):
-            return "other", None, 0, n_reactions
+            return "other", None, 0, n_reactions, None
         if _IG_CALL_END_RE.match(text) or fb._CALL.match(text):
-            return "call", None, 0, n_reactions
+            return "call", None, 0, n_reactions, None
         if _IG_SENT_MEDIA_RE.match(text) or fb._SENT.match(text):
-            return "media", share_link, max(n_att, 1), n_reactions
+            if audio_list or voice_uri is not None or (
+                n_att == 0 and not share_link and not has_sticker and (_IG_SENT_VOICE_RE.match(text) or fb._SENT_VOICE.match(text))
+            ):
+                return "voice", None, max(n_att, 1), n_reactions, voice_uri
+            return "media", share_link, max(n_att, 1), n_reactions, None
 
     if text:
-        return "text", text, n_att, n_reactions
+        return "text", text, n_att, n_reactions, None
     if has_sticker:
-        return "sticker", None, max(n_att, 1), n_reactions
+        return "sticker", None, max(n_att, 1), n_reactions, None
+    if audio_list or voice_uri is not None:
+        return "voice", None, max(n_att, 1), n_reactions, voice_uri
     if n_att:
-        return "media", None, n_att, n_reactions
+        return "media", None, n_att, n_reactions, None
     if share_link:
-        return "media", share_link, 1, n_reactions
-    return "other", None, 0, n_reactions
+        return "media", share_link, 1, n_reactions, None
+    return "other", None, 0, n_reactions, None
 
 
-def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
-    """Classify one Layout B (`messages.json`) message object -> `(kind, text, n_att, n_reactions)` or `None`."""
+def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
+    """Classify one Layout A JSON message object -> `(kind, text, n_att, n_reactions)` or `None`."""
+    res = _classify_json_message_with_voice(m, unknown_keys)
+    return res[:4] if res is not None else None
+
+
+def _classify_legacy_message_with_voice(
+    m: dict, unknown_keys: _KeyNames | None = None
+) -> tuple[str, str | None, int, int, str | None] | None:
+    """Classify one Layout B (`messages.json`) message -> `(kind, text, n_att, n_reactions, voice_uri)` or `None`."""
     if unknown_keys is not None:
         for k in m:
             if k not in _KNOWN_LEGACY_MSG_KEYS:
@@ -1195,13 +1282,19 @@ def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> 
         dur = vca.get("duration", 1) if isinstance(vca, dict) else 1
         action_txt = str(vca.get("action") or "").lower() if isinstance(vca, dict) else ""
         if "missed" in action_txt or dur == 0:
-            return "other", None, 0, n_reactions
-        return "call", None, 0, n_reactions
+            return "other", None, 0, n_reactions, None
+        return "call", None, 0, n_reactions, None
 
     text = fix_text(m.get("text") or "").strip()
-    share_url = fix_text(m.get("media_share_url") or m.get("media") or m.get("voice_media") or m.get("link") or "").strip() or None
+    raw_voice = m.get("voice_media")
+    voice_uri = None
+    if isinstance(raw_voice, str) and raw_voice.strip() and not raw_voice.strip().startswith(("http://", "https://")):
+        voice_uri = raw_voice.strip()
+    elif isinstance(raw_voice, dict) and isinstance(raw_voice.get("uri"), str):
+        voice_uri = raw_voice["uri"].strip() or None
+    share_url = fix_text(m.get("media_share_url") or m.get("media") or m.get("link") or "").strip() or None
     has_anim = bool(m.get("animated_media_images"))
-    has_media = bool(m.get("media") or m.get("media_share_url") or m.get("voice_media"))
+    has_media = bool(m.get("media") or m.get("media_share_url") or raw_voice)
 
     if text and len(text) < 300:
         if _IG_REACTION_RE.match(text) or fb._SYSTEM.match(text) or _IG_GROUP_SYSTEM_RE.match(text):
@@ -1209,17 +1302,25 @@ def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> 
         if _IG_CALL_START_RE.match(text):
             return None
         if _IG_MISSED_CALL_RE.match(text) or fb._MISSED.match(text):
-            return "other", None, 0, n_reactions
+            return "other", None, 0, n_reactions, None
         if _IG_CALL_END_RE.match(text) or fb._CALL.match(text):
-            return "call", None, 0, n_reactions
+            return "call", None, 0, n_reactions, None
 
     if text:
-        return "text", text, int(has_media), n_reactions
+        return "text", text, int(has_media), n_reactions, None
     if has_anim:
-        return "sticker", None, 1, n_reactions
+        return "sticker", None, 1, n_reactions, None
+    if raw_voice:
+        return "voice", None, 1, n_reactions, voice_uri
     if has_media or share_url or m.get("story_share"):
-        return "media", (share_url if share_url and share_url.startswith(("http://", "https://")) else None), 1, n_reactions
-    return "other", None, 0, n_reactions
+        return "media", (share_url if share_url and share_url.startswith(("http://", "https://")) else None), 1, n_reactions, None
+    return "other", None, 0, n_reactions, None
+
+
+def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
+    """Classify one Layout B (`messages.json`) message object -> `(kind, text, n_att, n_reactions)` or `None`."""
+    res = _classify_legacy_message_with_voice(m, unknown_keys)
+    return res[:4] if res is not None else None
 
 
 def _participant_keys(raw_name: str) -> set[str]:
@@ -1321,10 +1422,24 @@ def _resolve_participant(
     return f"name:{fb.fb_key(cleaned)}", cleaned, ""
 
 
-def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> tuple[list[dict], Counter]:
+def parse_raw_threads(
+    export: Export,
+    unknown_keys: _KeyNames | None = None,
+    *,
+    store_voice_dir: Path | None = None,
+) -> tuple[list[dict], Counter]:
     """Read raw threads from Layout A (JSON), Layout B (`messages.json`), and Layout C (HTML)."""
     raw_threads: list[dict] = []
     counts: Counter = Counter()
+
+    def _resolve_vmeta(kind: str, v_uri: str | None, page_cpath: str | None) -> tuple | None:
+        if kind != "voice":
+            return None
+        if store_voice_dir is not None and v_uri:
+            stored = export.store_voice_uri(v_uri, page_cpath, store_voice_dir)
+            if stored is not None:
+                return (*stored, None)
+        return (None, None, None, None, None)
 
     # 1. Layout A JSON threads
     json_files: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -1336,7 +1451,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
         title = ""
         participants: list[str] = []
         seen_p: set[str] = set()
-        raw_msgs: list[tuple[int | None, str, str, str | None, int, int]] = []
+        raw_msgs: list[tuple] = []
         seen_msg_keys: set[tuple] = set()
         for _n, fname in sorted(pages):
             data = export.read_json(fname)
@@ -1354,18 +1469,19 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
             for m_obj in reversed(page_msgs) if isinstance(page_msgs, list) else ():
                 if not isinstance(m_obj, dict):
                     continue
-                classified = _classify_json_message(m_obj, unknown_keys)
+                classified = _classify_json_message_with_voice(m_obj, unknown_keys)
                 if classified is None:
                     counts["system_notices"] += 1
                     continue
-                kind, text, n_att, n_react = classified
+                kind, text, n_att, n_react, v_uri = classified
                 sender = fix_text(str(m_obj.get("sender_name") or "")).strip()
                 ts = _ms_ts(m_obj.get("timestamp_ms"))
-                dedup_k = (ts, fb.fb_key(sender), kind, text or "", n_att)
+                dedup_k = (ts, fb.fb_key(sender), kind, text or "", n_att, v_uri or "")
                 if dedup_k in seen_msg_keys:
                     continue
                 seen_msg_keys.add(dedup_k)
-                raw_msgs.append((ts, sender, kind, text, n_att, n_react))
+                vmeta = _resolve_vmeta(kind, v_uri, fname)
+                raw_msgs.append((ts, sender, kind, text, n_att, n_react, vmeta))
         raw_msgs.sort(key=lambda r: (r[0] is None, r[0] or 0))
         raw_threads.append({
             "ext_id": ext_id,
@@ -1392,14 +1508,15 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
             for m_obj in reversed(items) if isinstance(items, list) else ():
                 if not isinstance(m_obj, dict):
                     continue
-                classified = _classify_legacy_message(m_obj, unknown_keys)
+                classified = _classify_legacy_message_with_voice(m_obj, unknown_keys)
                 if classified is None:
                     counts["system_notices"] += 1
                     continue
-                kind, text, n_att, n_react = classified
+                kind, text, n_att, n_react, v_uri = classified
                 sender = clean_username(str(m_obj.get("sender") or "")) or fix_text(str(m_obj.get("sender") or "")).strip()
                 ts = _iso_ts(str(m_obj.get("created_at") or ""))
-                raw_msgs.append((ts, sender, kind, text, n_att, n_react))
+                vmeta = _resolve_vmeta(kind, v_uri, "messages.json")
+                raw_msgs.append((ts, sender, kind, text, n_att, n_react, vmeta))
             sig = ",".join(sorted(set(parts))) or f"unnamed-{idx}"
             slot = by_legacy_key.get(sig)
             if slot is None:
@@ -1412,7 +1529,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
                     "raw_messages": raw_msgs,
                 }
             else:
-                existing_seen = {(ts, s, k, txt or "", na) for ts, s, k, txt, na, _ in slot["raw_messages"]}
+                existing_seen = {(rm[0], rm[1], rm[2], rm[3] or "", rm[4]) for rm in slot["raw_messages"]}
                 for rm in raw_msgs:
                     dk = (rm[0], rm[1], rm[2], rm[3] or "", rm[4])
                     if dk not in existing_seen:
@@ -1433,7 +1550,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
         title = ""
         participants: list[str] = []
         is_group_hint = False
-        sections: list[fb.Node] = []
+        sections: list[tuple[str, fb.Node]] = []
         for _n, fname in sorted(pages):
             root = export.page(fname)
             if root is None:
@@ -1445,7 +1562,7 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
                 if h2 is None:
                     continue
                 if "_a6-i" in h2.classes:
-                    sections.append(sec)
+                    sections.append((fname, sec))
                     continue
                 line = h2.text().strip()
                 if line.startswith(("Participantes:", "Participants:")):
@@ -1459,29 +1576,33 @@ def parse_raw_threads(export: Export, unknown_keys: _KeyNames | None = None) -> 
             title = ""
         raw_msgs = []
         seen_html_keys: set[tuple] = set()
-        for sec in reversed(sections):
+        for page_fname, sec in reversed(sections):
             sender = sec.child("h2").text().strip()
-            parsed = fb._message(sec)
+            parsed = fb._message_with_voice(sec)
             if parsed is None:
                 counts["system_notices"] += 1
                 continue
-            kind, text, n_att = parsed
+            kind, text, n_att, v_uri = parsed
             if kind == "text" and text and len(text) < 300:
                 if _IG_REACTION_RE.match(text) or _IG_CALL_START_RE.match(text) or _IG_GROUP_SYSTEM_RE.match(text):
                     counts["system_notices"] += 1
                     continue
                 if _IG_MISSED_CALL_RE.match(text):
-                    kind, text, n_att = "other", None, 0
+                    kind, text, n_att, v_uri = "other", None, 0, None
                 elif _IG_CALL_END_RE.match(text):
-                    kind, text, n_att = "call", None, 0
+                    kind, text, n_att, v_uri = "call", None, 0, None
                 elif _IG_SENT_MEDIA_RE.match(text):
-                    kind, text, n_att = "media", None, max(n_att, 1)
+                    if v_uri is not None or (n_att == 0 and (_IG_SENT_VOICE_RE.match(text) or fb._SENT_VOICE.match(text))):
+                        kind, text, n_att = "voice", None, max(n_att, 1)
+                    else:
+                        kind, text, n_att, v_uri = "media", None, max(n_att, 1), None
             ts = _record_ts(sec, export.tz) or fb._footer_ts(sec, export.tz)
-            dk = (ts, fb.fb_key(sender), kind, text or "", n_att)
+            dk = (ts, fb.fb_key(sender), kind, text or "", n_att, v_uri or "")
             if dk in seen_html_keys:
                 continue
             seen_html_keys.add(dk)
-            raw_msgs.append((ts, sender, kind, text, n_att, 0))
+            vmeta = _resolve_vmeta(kind, v_uri, page_fname)
+            raw_msgs.append((ts, sender, kind, text, n_att, 0, vmeta))
         raw_msgs.sort(key=lambda r: (r[0] is None, r[0] or 0))
         raw_threads.append({
             "ext_id": ext_id,
@@ -1564,12 +1685,15 @@ def build_threads(
             if by_handle and ext_id.startswith("legacy:"):
                 ext_id = f"group:{','.join(sorted(dict.fromkeys(member_vals)))}"
             msgs = []
-            for ts, sender, kind, text, n_att, n_react in rt["raw_messages"]:
+            voice_media: dict[int, tuple] = {}
+            for ts, sender, kind, text, n_att, n_react, *rest in rt["raw_messages"]:
                 mine = int(is_owner(sender))
                 s_val = None
                 if not mine and is_other_person(sender):
                     sk = clean_username(sender) if by_handle else fb.fb_key(sender)
                     s_val = name_to_val.get(sk)
+                if kind == "voice":
+                    voice_media[len(msgs)] = rest[0] if rest and rest[0] is not None else (None, None, None, None, None)
                 msgs.append((ts, s_val, mine, kind, text, n_att, n_react))
             threads.append({
                 "ext_id": ext_id,
@@ -1577,6 +1701,7 @@ def build_threads(
                 "is_group": 1,
                 "members": list(dict.fromkeys(member_vals)),
                 "messages": msgs,
+                "voice_media": voice_media,
             })
         else:
             partner_name = (
@@ -1591,8 +1716,11 @@ def build_threads(
             if by_handle and ext_id.startswith("legacy:"):
                 ext_id = f"dm:{partner_val}"
             msgs = []
-            for ts, sender, kind, text, n_att, n_react in rt["raw_messages"]:
+            voice_media = {}
+            for ts, sender, kind, text, n_att, n_react, *rest in rt["raw_messages"]:
                 mine = int(is_owner(sender))
+                if kind == "voice":
+                    voice_media[len(msgs)] = rest[0] if rest and rest[0] is not None else (None, None, None, None, None)
                 msgs.append((ts, None if mine else partner_val, mine, kind, text, n_att, n_react))
             threads.append({
                 "ext_id": ext_id,
@@ -1600,6 +1728,7 @@ def build_threads(
                 "is_group": 0,
                 "members": [partner_val],
                 "messages": msgs,
+                "voice_media": voice_media,
             })
 
     return threads, participant_cards
@@ -1664,7 +1793,9 @@ def _shown_key_names(found: _KeyNames) -> tuple[list[str], int]:
     return sorted(shown), hidden
 
 
-def parse_export(export: Export, region: str = "BR") -> dict:
+def parse_export(
+    export: Export, region: str = "BR", *, store_voice_dir: Path | None = None
+) -> dict:
     """Parse an `Export` completely into memory without touching SQLite."""
     unknown_keys = _KeyNames()
     profile = parse_owner_profile(export, unknown_keys)
@@ -1673,7 +1804,9 @@ def parse_export(export: Export, region: str = "BR") -> dict:
 
     events, ignored_social = parse_social(export, owner_username=owner_username, unknown_keys=unknown_keys)
     uploaded, skipped_contacts = parse_uploaded_contacts(export, region, unknown_keys=unknown_keys)
-    raw_threads, msg_counts = parse_raw_threads(export, unknown_keys=unknown_keys)
+    raw_threads, msg_counts = parse_raw_threads(
+        export, unknown_keys=unknown_keys, store_voice_dir=store_voice_dir
+    )
 
     owner_keys: set[str] = set()
     if owner_username:
@@ -1767,6 +1900,7 @@ def measure_archive(target: Path | list[Path] | None = None, *, region: str = "B
     n_mine = sum(m[2] for t in parsed["threads"] for m in t["messages"])
     n_total_msgs = sum(len(t["messages"]) for t in parsed["threads"])
     n_calls = sum(1 for t in parsed["threads"] for m in t["messages"] if m[3] == "call")
+    n_voice = sum(1 for t in parsed["threads"] for m in t["messages"] if m[3] == "voice")
     n_media = sum(1 for t in parsed["threads"] for m in t["messages"] if m[3] in ("media", "sticker"))
     n_deleted = sum(1 for t in parsed["threads"] for m in t["messages"] if m[3] == "deleted")
 
@@ -1806,6 +1940,7 @@ def measure_archive(target: Path | list[Path] | None = None, *, region: str = "B
             "mine": n_mine,
             "received": n_total_msgs - n_mine,
             "calls": n_calls,
+            "voice": n_voice,
             "media": n_media,
             "deleted": n_deleted,
         },
@@ -1835,7 +1970,9 @@ def import_instagram(con, path: Path | None = None) -> dict | None:
         with Export(zip_paths) as export:
             source_name = export.path.name
             n_read_zips = len(export.zips)
-            parsed = parse_export(export, region=_sources._region())
+            parsed = parse_export(
+                export, region=_sources._region(), store_voice_dir=_sources_dir()
+            )
     except (zipfile.BadZipFile, OSError):
         print(i18n.t("Instagram: um zip não abre (download incompleto?); mantendo o que já foi importado"))
         return None
@@ -1957,17 +2094,15 @@ def import_instagram(con, path: Path | None = None) -> dict | None:
         n_groups += int(bool(t["is_group"]))
         n_direct += int(not t["is_group"])
         con.executemany("INSERT INTO chat_members VALUES (?, ?)", [(tid, iid) for iid in member_iids])
-        for ts, sender_val, from_me, kind, text, n_att, n_react in t["messages"]:
+        vmedia_map = t.get("voice_media") or {}
+        for msg_idx, (ts, sender_val, from_me, kind, text, n_att, n_react) in enumerate(t["messages"]):
             sender_id = None if from_me or not sender_val else ids.get(sender_val)
-            msg_rows.append((tid, ts, sender_id, from_me, kind, text, n_att, n_react))
+            vmeta = vmedia_map.get(msg_idx) if kind == "voice" else None
+            msg_rows.append((tid, ts, sender_id, from_me, kind, text, n_att, n_react, vmeta))
             if ts:
                 by_year[(datetime.fromtimestamp(ts, timezone.utc).year, from_me)] += 1
 
-    con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        msg_rows,
-    )
+    voice.insert_chat_messages_with_media(con, msg_rows)
 
     # 4. Social events (deduplicated; weak signals attach to known accounts only)
     social_rows: list[tuple] = []

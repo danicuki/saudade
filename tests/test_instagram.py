@@ -739,7 +739,7 @@ def test_html_export_in_the_div_markup_meta_writes_today(con, tmp_path):
     assert rows == [
         (_utc(2022, 3, 5, 15, 4), 1, "text", "Olá Ana, quanto tempo!"),
         (_utc(2022, 3, 5, 15, 10), 0, "text", "Oi pela caixa nova!"),
-        (_utc(2022, 3, 5, 15, 10), 1, "media", None),
+        (_utc(2022, 3, 5, 15, 10), 1, "voice", None),
         (_utc(2023, 12, 31, 0, 5), 0, "media", "https://www.instagram.com/reel/Zz9/"),
     ]
     assert con.execute("SELECT COUNT(*) FROM chat_messages WHERE ts IS NULL").fetchone()[0] == 0

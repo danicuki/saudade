@@ -243,10 +243,28 @@ def import_signal(con) -> bool | None:
             from_me = item.WhichOneof("directionalDetails") == "outgoing"
             what = item.WhichOneof("item")
             text, n_att, n_reactions = None, 0, 0
+            vmeta = None
             if what == "standardMessage":
                 m = item.standardMessage
                 text, n_att, n_reactions = m.text.body or None, len(m.attachments), len(m.reactions)
-                kind = "text" if text else "media"
+                voice_att = next(
+                    (
+                        a for a in m.attachments
+                        if a.flag == pb.MessageAttachment.VOICE_MESSAGE
+                        and (not a.pointer.contentType or a.pointer.contentType.lower().startswith("audio/"))
+                    ),
+                    None,
+                )
+                if not text and voice_att is not None:
+                    kind = "voice"
+                    secs = voice.clean_seconds(
+                        voice_att.pointer.audioDurationSeconds
+                        if voice_att.pointer.HasField("audioDurationSeconds")
+                        else None
+                    )
+                    vmeta = (None, None, None, None, secs)
+                else:
+                    kind = "text" if text else "media"
             elif what == "directStoryReplyMessage":
                 text = item.directStoryReplyMessage.textReply.text.body or item.directStoryReplyMessage.emoji or None
                 kind = "text"
@@ -269,7 +287,7 @@ def import_signal(con) -> bool | None:
                     "remoteDeletedMessage": "deleted", "adminDeletedMessage": "deleted",
                 }.get(what, "other")
             sender = None if from_me else recipients.get(item.authorId, ("other", None))[1]
-            rows.append((thread, item.dateSent // 1000, sender, int(from_me), kind, text, n_att, n_reactions))
+            rows.append((thread, item.dateSent // 1000, sender, int(from_me), kind, text, n_att, n_reactions, vmeta))
             counts["suas" if from_me else "recebidas"] += 1
 
     for chat_id, thread in list(threads.items()):
@@ -279,11 +297,7 @@ def import_signal(con) -> bool | None:
     if desktop is not None:
         rows += _signal_desktop(con, desktop, private, by_ref, by_aci, Counter(_signal_mark(r) for r in rows), counts)
     rows.sort(key=lambda r: r[1])
-    con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
+    voice.insert_chat_messages_with_media(con, rows)
     con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
                     events)
     _done(con, "signal")
@@ -351,11 +365,7 @@ def _signal_desktop_on_top(con, path) -> bool:
     counts: Counter[str] = Counter()
     rows = _signal_desktop(con, path, private, by_ref, by_aci, have, counts, legacy)
     rows.sort(key=lambda r: r[1])
-    con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
+    voice.insert_chat_messages_with_media(con, rows)
     _done(con, "signal")
     if counts["grupos reconhecidos"]:
         print(t(
@@ -393,6 +403,81 @@ def _legacy_group(src, conv_id: str, legacy: dict) -> int | None:
     last = max(k[0] for k in legacy[best])
     covered = sum(c for k, c in mine.items() if k[0] <= last)
     return best if shared >= 3 and shared >= covered / 2 else None
+
+
+def _is_signal_voice_attachment(att: dict) -> bool:
+    """True when a Signal Desktop attachment dict carries `audio/*` and the voice-message mark."""
+    ctype = str(att.get("contentType") or att.get("content_type") or "").strip().lower()
+    if not ctype.startswith("audio/"):
+        return False
+    if att.get("voiceNote") or att.get("isVoiceNote") or att.get("voice_note"):
+        return True
+    flags = att.get("flags")
+    if isinstance(flags, int) and not isinstance(flags, bool) and (flags & 1) != 0:
+        return True
+    flag = att.get("flag")
+    return flag in (1, "VOICE_MESSAGE", "voice_message")
+
+
+def _signal_attachment_seconds(att: dict) -> int | None:
+    for key in ("audioDurationSeconds", "durationSeconds", "duration_seconds", "seconds"):
+        if att.get(key) is not None:
+            return voice.clean_seconds(att.get(key))
+    if att.get("durationMs") is not None:
+        try:
+            return voice.clean_seconds(float(att["durationMs"]) / 1000.0)
+        except (TypeError, ValueError):
+            return None
+    if att.get("duration") is not None:
+        return voice.clean_seconds(att.get("duration"))
+    return None
+
+
+def _store_signal_desktop_audio(base_dir, att: dict) -> tuple[str, str, str, int] | None:
+    """Store a Signal Desktop voice file if it sits unencrypted inside `base_dir`."""
+    from pathlib import Path
+
+    # Newer Signal Desktop versions encrypt attachments on disk (`localKey` / random ciphertext):
+    # never attempt decryption here and never store unreadable ciphertext bytes as audio.
+    if att.get("localKey") or att.get("encryptionKey"):
+        return None
+    raw_rel = att.get("path") or att.get("file")
+    if not isinstance(raw_rel, str) or not raw_rel.strip() or "\x00" in raw_rel:
+        return None
+    rel = raw_rel.strip().replace("\\", "/").lstrip("/")
+    if not rel:
+        return None
+    root = Path(base_dir).resolve()
+    search_bases = [
+        Path(base_dir) / "attachments.noindex",
+        Path(base_dir) / "attachments",
+        Path(base_dir),
+    ]
+    ext = voice.ext_for(
+        name=str(att.get("fileName") or att.get("filename") or rel),
+        mime=str(att.get("contentType") or att.get("content_type") or ""),
+    )
+    if ext is None:
+        return None
+    for sbase in search_bases:
+        try:
+            sbase_root = sbase.resolve()
+            if sbase != Path(base_dir) and root not in sbase_root.parents:
+                continue
+            cand = (sbase / rel).resolve()
+            if sbase_root not in cand.parents or not cand.is_file():
+                continue
+            st = cand.stat()
+            if not (0 < st.st_size <= voice.MAX_FILE_BYTES):
+                continue
+            with open(cand, "rb") as fp:
+                head = fp.read(16)
+            if not voice.is_readable_audio_header(head):
+                continue
+            return voice.try_store(cand, ext, sources_dir=SOURCES)
+        except OSError:
+            continue
+    return None
 
 
 def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: Counter, counts: Counter,
@@ -462,16 +547,54 @@ def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: 
                 if iid is not None and (thread, iid) not in membership:
                     membership.add((thread, iid))
                     con.execute("INSERT INTO chat_members VALUES (?, ?)", (thread, iid))
+        msg_cols = {r[1] for r in src.execute("PRAGMA table_info(messages)")}
+        sel_att = "attachments" if "attachments" in msg_cols else ("json" if "json" in msg_cols else "NULL")
+        sel_sec = "seconds" if "seconds" in msg_cols else ("duration_seconds" if "duration_seconds" in msg_cols else "NULL")
+        sel_vpath = "voice_path" if "voice_path" in msg_cols else ("file" if "file" in msg_cols else "NULL")
+        base_dir = path.parent
         rows = []
-        for conv_id, sent_at, from_me, author, kind, text, n_att, n_reactions in src.execute(
-                "SELECT conv_id, sent_at, from_me, author_aci, kind, text, n_att, n_reactions FROM messages"):
+        for conv_id, sent_at, from_me, author, kind, text, n_att, n_reactions, raw_att, raw_sec, raw_vpath in src.execute(
+                f"SELECT conv_id, sent_at, from_me, author_aci, kind, text, n_att, n_reactions,"
+                f" {sel_att}, {sel_sec}, {sel_vpath} FROM messages"):
             thread = conv_thread.get(conv_id)
             if thread is None or not sent_at:
                 continue
             from_me = int(bool(from_me))
             sender = None if from_me else (by_aci.get((author or "").lower()) or partner_of.get(conv_id))
-            row = (thread, int(sent_at) // 1000, sender, from_me, kind or "other", text or None,
-                   int(n_att or 0), int(n_reactions or 0))
+            eff_kind = kind or "other"
+            eff_text = text or None
+            eff_n_att = int(n_att or 0)
+            vmeta = None
+
+            att_list: list[dict] = []
+            if isinstance(raw_att, str) and raw_att.strip():
+                try:
+                    loaded_att = json.loads(raw_att)
+                    if isinstance(loaded_att, dict) and isinstance(loaded_att.get("attachments"), list):
+                        att_list = [a for a in loaded_att["attachments"] if isinstance(a, dict)]
+                    elif isinstance(loaded_att, list):
+                        att_list = [a for a in loaded_att if isinstance(a, dict)]
+                except ValueError:
+                    att_list = []
+
+            voice_att = next((a for a in att_list if _is_signal_voice_attachment(a)), None)
+            if not eff_text and (eff_kind == "voice" or voice_att is not None):
+                eff_kind = "voice"
+                eff_n_att = max(eff_n_att, 1)
+                secs = voice.clean_seconds(raw_sec)
+                if secs is None and voice_att is not None:
+                    secs = _signal_attachment_seconds(voice_att)
+                stored_v = None
+                if voice_att is not None:
+                    stored_v = _store_signal_desktop_audio(base_dir, voice_att)
+                elif isinstance(raw_vpath, str) and raw_vpath.strip():
+                    stored_v = _store_signal_desktop_audio(
+                        base_dir, {"contentType": "audio/ogg", "voiceNote": True, "path": raw_vpath}
+                    )
+                vmeta = (*stored_v, secs) if stored_v is not None else (None, None, None, None, secs)
+
+            row = (thread, int(sent_at) // 1000, sender, from_me, eff_kind, eff_text,
+                   eff_n_att, int(n_reactions or 0), vmeta)
             if have[_signal_mark(row)] > 0:
                 have[_signal_mark(row)] -= 1
                 counts["repetidas"] += 1
@@ -1321,17 +1444,88 @@ def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
 
 
 def _telegram_result(folder) -> dict | None:
-    import zipfile
-
-    files = sorted(folder.rglob("result.json"))
+    files = sorted(folder.rglob("result.json")) if folder.is_dir() else []
     if files:
         return json.loads(files[-1].read_text(encoding="utf-8"))
-    for path in sorted(folder.glob("*.zip"), reverse=True):
+    for path in (sorted(folder.glob("*.zip"), reverse=True) if folder.is_dir() else ()):
         with zipfile.ZipFile(path) as z:
             inner = [n for n in z.namelist() if n.endswith("result.json") and not n.startswith("__MACOSX")]
             if inner:
                 return json.loads(z.read(sorted(inner)[-1]))
     return None
+
+
+def _telegram_open_export(folder):
+    """Open the newest Telegram export (unpacked `result.json` or `.zip`) -> `(data, store_rel_fn, close_fn)`."""
+    import posixpath
+
+    files = sorted(folder.rglob("result.json")) if folder.is_dir() else []
+    if files:
+        result_path = files[-1]
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        base_dir = result_path.parent
+        base_root = base_dir.resolve()
+
+        def _store_from_dir(rel_path: str, ext: str) -> tuple[str, str, str, int] | None:
+            clean = rel_path.strip().replace("\\", "/").lstrip("/")
+            if not clean or "\x00" in clean:
+                return None
+            try:
+                cand = (base_dir / clean).resolve()
+                if base_root not in cand.parents or not cand.is_file():
+                    return None
+            except (OSError, ValueError):
+                return None
+            return voice.try_store(cand, ext, sources_dir=SOURCES)
+
+        return data, _store_from_dir, lambda: None
+
+    for path in (sorted(folder.glob("*.zip"), reverse=True) if folder.is_dir() else ()):
+        z = zipfile.ZipFile(path)
+        try:
+            inner = [n for n in z.namelist() if n.endswith("result.json") and not n.startswith("__MACOSX")]
+            if not inner:
+                z.close()
+                continue
+            chosen = sorted(inner)[-1]
+            data = json.loads(z.read(chosen))
+            prefix = chosen[: -len("result.json")]
+            by_norm = {
+                info.filename.replace("\\", "/").lstrip("/"): info
+                for info in z.infolist()
+                if not info.filename.endswith("/") and not info.filename.startswith("__MACOSX/")
+            }
+
+            def _store_from_zip(rel_path: str, ext: str, _z=z, _prefix=prefix, _map=by_norm):
+                clean = posixpath.normpath(rel_path.strip().replace("\\", "/")).lstrip("/")
+                if not clean or clean == "." or clean.startswith("../") or "\x00" in clean:
+                    return None
+                cands = [f"{_prefix}{clean}", clean] if _prefix else [clean]
+                for c in cands:
+                    info = _map.get(c)
+                    if info is not None and 0 < info.file_size <= voice.MAX_FILE_BYTES:
+                        try:
+                            with _z.open(info) as zfp:
+                                return voice.try_store(zfp, ext, sources_dir=SOURCES)
+                        except (OSError, zipfile.BadZipFile):
+                            return None
+                return None
+
+            return data, _store_from_zip, z.close
+        except BaseException:
+            z.close()
+            raise
+    return None, None, lambda: None
+
+
+def _is_telegram_missing_file_marker(raw_file: object) -> bool:
+    if not isinstance(raw_file, str):
+        return True
+    s = raw_file.strip()
+    if not s:
+        return True
+    low = s.lower()
+    return low.startswith("(file not included") or (s.startswith("(") and "not included" in low)
 
 
 def _telegram_call(action: str) -> tuple[str, int | None] | None:
@@ -1356,90 +1550,101 @@ def _telegram_peer(value) -> str | None:
 def import_telegram(con) -> bool | None:
     region = _region()
     try:
-        data = _telegram_result(SOURCES / "telegram")
+        data, store_tg_file, close_tg = _telegram_open_export(SOURCES / "telegram")
     except (OSError, ValueError, zipfile.BadZipFile):
         print(t("Telegram: o export não abre (download incompleto?); mantendo o que já foi importado"))
         return None
     if data is None:
         print(t("Telegram: nenhum result.json (nem zip com ele) em sources/telegram/"))
         return None
-    db.clear_chats(con, "telegram")
-    db.clear_cards(con, "telegram")
-    me = _telegram_peer(data.get("personal_information", {}).get("user_id"))
+    try:
+        db.clear_chats(con, "telegram")
+        db.clear_cards(con, "telegram")
+        me = _telegram_peer(data.get("personal_information", {}).get("user_id"))
 
-    def is_me(peer) -> bool:
-        return me is not None and _telegram_peer(peer) == me
+        def is_me(peer) -> bool:
+            return me is not None and _telegram_peer(peer) == me
 
-    # The contact list has phones but no Telegram ids; a chat has the id and the name the
-    # owner saved, so the name is the bridge. In one's own address book a name saved twice
-    # is almost always one person with two numbers, so the chat takes all of them. But a
-    # name that two chats carry (two people, or a stranger's self-chosen name) bridges
-    # neither: the card would join them unchecked; the name matching of `contacts people`,
-    # with its vetoes and the review queue, decides instead.
-    chat_names = Counter((chat.get("name") or "").strip() for chat in data.get("chats", {}).get("list", [])
-                         if chat.get("type") == "personal_chat")
-    phones_by_name: dict[str, set[str]] = {}
-    n_contacts = 0
-    for c in data.get("contacts", {}).get("list", []):
-        name = " ".join(x for x in (c.get("first_name", "").strip(), c.get("last_name", "").strip()) if x)
-        phone = normalize_phone(c.get("phone_number") or "", region)
-        if not phone:
-            continue
-        n_contacts += 1
-        db.add_card(con, "telegram", "contacts", [("phone", phone, "telegram", c["phone_number"])],
-                    name=name, given=c.get("first_name", "").strip(), family=c.get("last_name", "").strip())
-        if name:
-            phones_by_name.setdefault(name, set()).add(phone)
-
-    rows, counts = [], Counter()
-    for chat in data.get("chats", {}).get("list", []):
-        if chat.get("type") != "personal_chat" or not chat.get("messages"):
-            continue
-        name = (chat.get("name") or "").strip()
-        if name == "Deleted Account":
-            continue
-        identities = [("telegram", str(chat["id"]), "", "")]
-        phones = sorted(phones_by_name.get(name, ())) if chat_names[name] == 1 else []
-        if 0 < len(phones) <= 3:
-            identities += [("phone", phone, "telegram", "") for phone in phones]
-            counts["com telefone"] += 1
-        db.add_card(con, "telegram", "chats", identities, name=name)
-        partner = db.identity_id(con, "telegram", str(chat["id"]))
-        cur = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('telegram', ?, NULL, 0)",
-                          (str(chat["id"]),))
-        con.execute("INSERT INTO chat_members VALUES (?, ?)", (cur.lastrowid, partner))
-        counts["conversas"] += 1
-        for m in chat["messages"]:
-            ts = int(m["date_unixtime"]) if m.get("date_unixtime") else None
-            if m.get("type") == "service":
-                action = m.get("action") or ""
-                if action == "phone_call":  # Telegram Desktop: the caller in actor_id, how it ended
-                    kind = "other" if m.get("discard_reason") in ("missed", "busy") else "call"
-                    from_me = int(is_me(m.get("actor_id")))
-                else:
-                    call = _telegram_call(action)
-                    if call is None:
-                        continue  # "joined Telegram", auto-delete settings
-                    kind, from_me = call
-                    from_me = 0 if from_me is None else from_me
-                rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, None, 0, 0))
-                counts["ligações"] += kind == "call"
+        # The contact list has phones but no Telegram ids; a chat has the id and the name the
+        # owner saved, so the name is the bridge. In one's own address book a name saved twice
+        # is almost always one person with two numbers, so the chat takes all of them. But a
+        # name that two chats carry (two people, or a stranger's self-chosen name) bridges
+        # neither: the card would join them unchecked; the name matching of `contacts people`,
+        # with its vetoes and the review queue, decides instead.
+        chat_names = Counter((chat.get("name") or "").strip() for chat in data.get("chats", {}).get("list", [])
+                             if chat.get("type") == "personal_chat")
+        phones_by_name: dict[str, set[str]] = {}
+        n_contacts = 0
+        for c in data.get("contacts", {}).get("list", []):
+            name = " ".join(x for x in (c.get("first_name", "").strip(), c.get("last_name", "").strip()) if x)
+            phone = normalize_phone(c.get("phone_number") or "", region)
+            if not phone:
                 continue
-            from_me = int(is_me(m.get("from_id")))
-            text = m.get("text")
-            if isinstance(text, list):  # official Desktop export: list of strings and entities
-                text = "".join(x if isinstance(x, str) else x.get("text", "") for x in text)
-            text = (text or "").strip() or None
-            kind = "text" if text else "media"
-            rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, text,
-                         int(kind == "media"), len(m.get("reactions") or [])))
-            counts["suas" if from_me else "recebidas"] += 1
-    con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
-    _done(con, "telegram")
+            n_contacts += 1
+            db.add_card(con, "telegram", "contacts", [("phone", phone, "telegram", c["phone_number"])],
+                        name=name, given=c.get("first_name", "").strip(), family=c.get("last_name", "").strip())
+            if name:
+                phones_by_name.setdefault(name, set()).add(phone)
+
+        rows, counts = [], Counter()
+        for chat in data.get("chats", {}).get("list", []):
+            if chat.get("type") != "personal_chat" or not chat.get("messages"):
+                continue
+            name = (chat.get("name") or "").strip()
+            if name == "Deleted Account":
+                continue
+            identities = [("telegram", str(chat["id"]), "", "")]
+            phones = sorted(phones_by_name.get(name, ())) if chat_names[name] == 1 else []
+            if 0 < len(phones) <= 3:
+                identities += [("phone", phone, "telegram", "") for phone in phones]
+                counts["com telefone"] += 1
+            db.add_card(con, "telegram", "chats", identities, name=name)
+            partner = db.identity_id(con, "telegram", str(chat["id"]))
+            cur = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('telegram', ?, NULL, 0)",
+                              (str(chat["id"]),))
+            con.execute("INSERT INTO chat_members VALUES (?, ?)", (cur.lastrowid, partner))
+            counts["conversas"] += 1
+            for m in chat["messages"]:
+                ts = int(m["date_unixtime"]) if m.get("date_unixtime") else None
+                if m.get("type") == "service":
+                    action = m.get("action") or ""
+                    if action == "phone_call":  # Telegram Desktop: the caller in actor_id, how it ended
+                        kind = "other" if m.get("discard_reason") in ("missed", "busy") else "call"
+                        from_me = int(is_me(m.get("actor_id")))
+                    else:
+                        call = _telegram_call(action)
+                        if call is None:
+                            continue  # "joined Telegram", auto-delete settings
+                        kind, from_me = call
+                        from_me = 0 if from_me is None else from_me
+                    rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, None, 0, 0, None))
+                    counts["ligações"] += kind == "call"
+                    continue
+                from_me = int(is_me(m.get("from_id")))
+                text = m.get("text")
+                if isinstance(text, list):  # official Desktop export: list of strings and entities
+                    text = "".join(x if isinstance(x, str) else x.get("text", "") for x in text)
+                text = (text or "").strip() or None
+                vmeta = None
+                if m.get("media_type") == "voice_message" and not text:
+                    kind = "voice"
+                    secs = voice.clean_seconds(m.get("duration_seconds"))
+                    raw_file = m.get("file")
+                    stored_v = None
+                    if not _is_telegram_missing_file_marker(raw_file) and store_tg_file is not None:
+                        ext = voice.ext_for(name=str(raw_file), mime=str(m.get("mime_type") or ""))
+                        if ext is not None:
+                            stored_v = store_tg_file(str(raw_file), ext)
+                    vmeta = (*stored_v, secs) if stored_v is not None else (None, None, None, None, secs)
+                else:
+                    kind = "text" if text else "media"
+                rows.append((cur.lastrowid, ts, None if from_me else partner, from_me, kind, text,
+                             int(kind in ("media", "voice")), len(m.get("reactions") or []), vmeta))
+                counts["suas" if from_me else "recebidas"] += 1
+        voice.insert_chat_messages_with_media(con, rows)
+        _done(con, "telegram")
+    finally:
+        close_tg()
     print(t(
         "Telegram: {contacts} contatos com telefone, {direct} conversas individuais "
         "({with_phone} ligadas a um telefone pelo nome), {mine} mensagens suas, "

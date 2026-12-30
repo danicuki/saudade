@@ -561,3 +561,290 @@ def test_whatsapp_sqlite_voice_duration_jail_and_mac_local_copy_option(tmp_path,
     finally:
         con.close()
 
+
+def test_signal_desktop_voice_readable_vs_encrypted_and_reimport(isolated_env):
+    import json
+
+    from contacts import sources
+
+    sig_dir = isolated_env / "sources" / "relay" / "signal"
+    (sig_dir / "attachments.noindex" / "ab").mkdir(parents=True)
+
+    readable_wav = make_wav_bytes(160)
+    sha_wav = hashlib.sha256(readable_wav).hexdigest()
+    (sig_dir / "attachments.noindex" / "ab" / "readable_voice.wav").write_bytes(readable_wav)
+
+    # Simulated encrypted Signal Desktop v7+ attachment (random non-audio ciphertext bytes)
+    (sig_dir / "attachments.noindex" / "ab" / "encrypted_voice.aac").write_bytes(b"\x8a\x19\x3c\x71" * 40)
+
+    aci_ana = "aaaaaaaa-0000-4000-8000-000000000001"
+    sig_db = sqlite3.connect(sig_dir / "signal-desktop.sqlite")
+    sig_db.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE contacts (conv_id TEXT, aci TEXT, e164 TEXT, name TEXT, profile_name TEXT);
+        CREATE TABLE groups (conv_id TEXT, ref TEXT, title TEXT, members TEXT);
+        CREATE TABLE messages (
+            id TEXT, conv_id TEXT, sent_at INTEGER, from_me INTEGER, author_aci TEXT,
+            kind TEXT, text TEXT, n_att INTEGER, n_reactions INTEGER, attachments TEXT
+        );
+        INSERT INTO meta VALUES ('format', '1');
+        """
+    )
+    sig_db.execute(
+        "INSERT INTO contacts VALUES ('c-ana', ?, '+5511977771234', 'Ana Exemplo', 'Ana')",
+        (aci_ana,),
+    )
+    sig_db.executemany(
+        "INSERT INTO messages VALUES (?, 'c-ana', ?, ?, ?, ?, ?, ?, 0, ?)",
+        [
+            (
+                "m1", 1710000100000, 0, aci_ana, "media", None, 1,
+                json.dumps([{"contentType": "audio/wav", "flags": 1, "durationSeconds": 28, "path": "ab/readable_voice.wav"}]),
+            ),
+            (
+                "m2", 1710000200000, 1, None, "media", None, 1,
+                json.dumps([{"contentType": "audio/aac", "voiceNote": True, "durationSeconds": 14, "path": "ab/encrypted_voice.aac"}]),
+            ),
+            (
+                "m3", 1710000300000, 0, aci_ana, "media", None, 1,
+                json.dumps([{"contentType": "audio/mpeg", "flags": 0, "path": "ab/song.mp3"}]),  # regular music attachment -> stays media
+            ),
+        ],
+    )
+    sig_db.commit()
+    sig_db.close()
+
+    con = db.connect()
+    try:
+        assert sources.import_signal(con) is True
+        assert sources.import_signal(con) is True  # idempotent re-import
+
+        rows = con.execute(
+            "SELECT m.kind, cm.sha256, cm.ext, cm.seconds"
+            " FROM chat_messages m LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " ORDER BY m.ts"
+        ).fetchall()
+        assert rows == [
+            ("voice", sha_wav, "wav", 28),   # readable voice attachment stored
+            ("voice", None, None, 14),       # encrypted attachment -> voice without file, duration preserved
+            ("media", None, None, None),     # audio/* without voice mark -> stays media
+        ]
+        assert voice.stats(con)["signal"] == {
+            "messages": 2, "with_file": 1, "without_file": 1, "seconds": 42, "transcribed": 0,
+        }
+    finally:
+        con.close()
+
+
+def test_telegram_voice_message_video_message_missing_marker_and_reimport(isolated_env):
+    import json
+    import zipfile
+
+    from contacts import sources
+
+    tg_dir = isolated_env / "sources" / "telegram"
+    tg_dir.mkdir(parents=True)
+    clip_ogg = b"OggS" + make_wav_bytes(130)
+    sha_ogg = hashlib.sha256(clip_ogg).hexdigest()
+
+    export = {
+        "personal_information": {"user_id": 100},
+        "contacts": {"list": [{"first_name": "Beto", "last_name": "Exemplo", "phone_number": "+5511966661111"}]},
+        "chats": {
+            "list": [
+                {
+                    "id": 200,
+                    "name": "Beto Exemplo",
+                    "type": "personal_chat",
+                    "messages": [
+                        {
+                            "id": 1,
+                            "type": "message",
+                            "date_unixtime": "1720000100",
+                            "from_id": "user200",
+                            "media_type": "voice_message",
+                            "file": "chats/chat_01/voice_messages/audio_1.ogg",
+                            "mime_type": "audio/ogg",
+                            "duration_seconds": 33,
+                            "text": "",
+                        },
+                        {
+                            "id": 2,
+                            "type": "message",
+                            "date_unixtime": "1720000200",
+                            "from_id": "user100",
+                            "media_type": "voice_message",
+                            "file": "(File not included. Change data exporting settings to download.)",
+                            "duration_seconds": 17,
+                            "text": "",
+                        },
+                        {
+                            "id": 3,
+                            "type": "message",
+                            "date_unixtime": "1720000300",
+                            "from_id": "user200",
+                            "media_type": "video_message",
+                            "file": "chats/chat_01/round_video_messages/video_1.mp4",
+                            "duration_seconds": 9,
+                            "text": "",
+                        },
+                    ],
+                }
+            ]
+        },
+    }
+    with zipfile.ZipFile(tg_dir / "tg_export.zip", "w") as zf:
+        zf.writestr("ChatExport/result.json", json.dumps(export))
+        zf.writestr("ChatExport/chats/chat_01/voice_messages/audio_1.ogg", clip_ogg)
+
+    con = db.connect()
+    try:
+        assert sources.import_telegram(con) is True
+        assert sources.import_telegram(con) is True  # idempotent
+
+        rows = con.execute(
+            "SELECT m.from_me, m.kind, cm.sha256, cm.ext, cm.seconds"
+            " FROM chat_messages m LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " ORDER BY m.ts"
+        ).fetchall()
+        assert rows == [
+            (0, "voice", sha_ogg, "ogg", 33),
+            (1, "voice", None, None, 17),     # "(File not included...)" -> voice without file
+            (0, "media", None, None, None),   # video_message -> stays media
+        ]
+        assert voice.stats(con)["telegram"] == {
+            "messages": 2, "with_file": 1, "without_file": 1, "seconds": 50, "transcribed": 0,
+        }
+    finally:
+        con.close()
+
+
+def test_facebook_and_instagram_audio_files_from_zip_missing_and_reimport(isolated_env):
+    import json
+    import zipfile
+
+    from contacts import sources_facebook as fb, sources_instagram as ig
+
+    fb_clip = b"\x00\x00\x00\x18ftypM4A " + make_wav_bytes(110)
+    ig_clip = b"\x00\x00\x00\x18ftypmp42" + make_wav_bytes(140)
+    sha_fb = hashlib.sha256(fb_clip).hexdigest()
+    sha_ig = hashlib.sha256(ig_clip).hexdigest()
+
+    # 1. Facebook export with both HTML `<audio src>` and JSON `audio_files: [{"uri": ".../audio/....mp4"}]`
+    fb_dir = isolated_env / "sources" / "facebook"
+    fb_dir.mkdir(parents=True)
+    fb_profile_html = (
+        "<html><body><table><tr><th>Nome</th><td>Dono Exemplo</td></tr></table></body></html>"
+    )
+    fb_msg_html = (
+        '<html><body><h1>Carla Exemplo</h1>'
+        '<section class="_a6-g"><h2 class="_a6-h _a6-i">Carla Exemplo</h2>'
+        '<div class="_a6-p"><div><div></div><div>Carla Exemplo enviou um áudio.</div><div></div><div></div>'
+        '<div><audio src="your_facebook_activity/messages/inbox/carla_10/audio/clip1.mp4" controls></audio></div>'
+        '</div></div><footer><div class="_a72d">mar 05, 2024 3:04:05 da tarde/noite</div></footer></section>'
+        '<section class="_a6-g"><h2 class="_a6-h _a6-i">Dono Exemplo</h2>'
+        '<div class="_a6-p"><div><div></div><div></div><div></div><div></div>'
+        '<div><audio src="your_facebook_activity/messages/inbox/carla_10/audio/missing.mp4" controls></audio></div>'
+        '</div></div><footer><div class="_a72d">mar 05, 2024 3:06:00 da tarde/noite</div></footer></section>'
+        '</body></html>'
+    )
+    fb_json_thread = {
+        "participants": [{"name": "Diego Exemplo"}, {"name": "Dono Exemplo"}],
+        "title": "Diego Exemplo",
+        "messages": [
+            {
+                "sender_name": "Diego Exemplo",
+                "timestamp_ms": 1715000100000,
+                "content": "Diego Exemplo enviou um áudio.",
+                "audio_files": [{"uri": "your_facebook_activity/messages/inbox/diego_20/audio/clip_json.mp4"}],
+            }
+        ],
+    }
+    fb_zip = fb_dir / "fb_voice.zip"
+    with zipfile.ZipFile(fb_zip, "w") as zf:
+        zf.writestr("personal_information/profile_information/profile_information.html", fb_profile_html)
+        zf.writestr("your_facebook_activity/messages/inbox/carla_10/message_1.html", fb_msg_html)
+        zf.writestr("your_facebook_activity/messages/inbox/carla_10/audio/clip1.mp4", fb_clip)
+        zf.writestr("your_facebook_activity/messages/inbox/diego_20/message_1.json", json.dumps(fb_json_thread))
+        zf.writestr("your_facebook_activity/messages/inbox/diego_20/audio/clip_json.mp4", fb_clip)
+
+    # 2. Instagram JSON export with `audio_files: [{"uri": ".../audio/....mp4"}]` (present and absent)
+    ig_dir = isolated_env / "sources" / "instagram"
+    ig_dir.mkdir(parents=True)
+    ig_profile = {
+        "profile_user": [
+            {
+                "string_map_data": {
+                    "Username": {"value": "dono.exemplo"},
+                    "Name": {"value": "Dono Exemplo"},
+                }
+            }
+        ]
+    }
+    ig_thread = {
+        "participants": [{"name": "Elena Exemplo"}, {"name": "Dono Exemplo"}],
+        "title": "Elena Exemplo",
+        "messages": [
+            {
+                "sender_name": "Dono Exemplo",
+                "timestamp_ms": 1725000200000,
+                "audio_files": [{"uri": "your_instagram_activity/messages/inbox/elena.exemplo_99/audio/missing_ig.mp4"}],
+            },
+            {
+                "sender_name": "Elena Exemplo",
+                "timestamp_ms": 1725000100000,
+                "content": "Elena Exemplo sent an audio.",
+                "audio_files": [{"uri": "your_instagram_activity/messages/inbox/elena.exemplo_99/audio/voice_ig.mp4"}],
+            },
+        ],
+    }
+    ig_zip = ig_dir / "ig_voice.zip"
+    with zipfile.ZipFile(ig_zip, "w") as zf:
+        zf.writestr("personal_information/personal_information/personal_information.json", json.dumps(ig_profile))
+        zf.writestr("your_instagram_activity/messages/inbox/elena.exemplo_99/message_1.json", json.dumps(ig_thread))
+        zf.writestr("your_instagram_activity/messages/inbox/elena.exemplo_99/audio/voice_ig.mp4", ig_clip)
+
+    con = db.connect()
+    try:
+        assert fb.import_facebook(con) is not None
+        assert fb.import_facebook(con) is not None  # idempotent
+        assert ig.import_instagram(con) is not None
+        assert ig.import_instagram(con) is not None  # idempotent
+
+        fb_rows = con.execute(
+            "SELECT m.from_me, m.kind, cm.sha256, cm.ext"
+            " FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+            " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " WHERE t.source = 'facebook' ORDER BY m.ts"
+        ).fetchall()
+        assert fb_rows == [
+            (0, "voice", sha_fb, "mp4"),
+            (1, "voice", None, None),
+            (0, "voice", sha_fb, "mp4"),
+        ]
+
+        ig_rows = con.execute(
+            "SELECT m.from_me, m.kind, cm.sha256, cm.ext"
+            " FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+            " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " WHERE t.source = 'instagram' ORDER BY m.ts"
+        ).fetchall()
+        assert ig_rows == [
+            (0, "voice", sha_ig, "mp4"),
+            (1, "voice", None, None),
+        ]
+
+        st = voice.stats(con)
+        assert st["facebook"] == {
+            "messages": 3, "with_file": 2, "without_file": 1, "seconds": 0, "transcribed": 0,
+        }
+        assert st["instagram"] == {
+            "messages": 2, "with_file": 1, "without_file": 1, "seconds": 0, "transcribed": 0,
+        }
+        stored_names = sorted(p.name for p in (isolated_env / "sources" / "voice").rglob("*") if p.is_file())
+        assert stored_names == sorted([f"{sha_fb}.mp4", f"{sha_ig}.mp4"])
+    finally:
+        con.close()
+
+
