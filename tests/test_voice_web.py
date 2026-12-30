@@ -1,0 +1,674 @@
+"""Tests for background voice transcription routes (`web/voice_api.py`) and opt-in anonymous
+Whisper model downloads (`voice_models.py`).
+
+Zero network access: external sockets are blocked, the transcription engine is a synthetic double,
+and Hugging Face Hub responses are served from an in-memory transport double.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+import wave
+
+import pytest
+
+from contacts import db, demo_mode, enrich, memoria, paths, settings, voice, voice_engine, voice_models
+from contacts.web import data as web_data, server, voice_api
+
+
+def _wav_bytes(tag: int = 1, duration_ms: int = 120, rate: int = 8000) -> bytes:
+    buf = io.BytesIO()
+    n_frames = max(1, int(rate * duration_ms / 1000))
+    sample = int(16 + (tag % 30000)).to_bytes(2, "little", signed=True)
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(sample * n_frames)
+    return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def block_external_network(monkeypatch):
+    """Forbid any non-loopback network connection in every test of this module."""
+    real_connect = socket.socket.connect
+
+    def guarded_connect(self, address):
+        host = address[0] if isinstance(address, tuple) and address else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"forbidden external network connection to {address!r}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+
+
+@pytest.fixture()
+def env_with_server(tmp_path, monkeypatch):
+    orig_root, orig_real, orig_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+    snap_attrs = {k: getattr(paths, k) for k in (
+        "ROOT", "REAL_ROOT", "DEMO_MODE", "DEMO_DIR", "DATA", "SOURCES", "TAKEOUT", "MBOX", "DB", "DEMO_DB", "CONFIG",
+    )}
+    snap_db = (db.DATA, db.DB, db.SOURCES)
+    for var in (
+        "CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO",
+        "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB",
+        "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    root = tmp_path / "home"
+    hf_home = tmp_path / "hf_home"
+    (root / "data").mkdir(parents=True)
+    (root / "sources").mkdir(parents=True)
+    hf_home.mkdir(parents=True)
+    monkeypatch.setenv("HF_HOME", str(hf_home))
+    paths.activate_root(root, demo=False)
+    settings._PATH_CACHE.clear()
+    settings.reset_cache()
+
+    srv = server.make_server(0)
+    port = srv.server_address[1]
+    assert port not in (8765, 8766, 8767)
+    t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+    t_srv.start()
+
+    def api_call(method: str, path: str, body: dict | None = None, *, lang: str | None = None) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            headers = {
+                "Host": f"127.0.0.1:{port}",
+                "X-Contatos-Key": srv.key,
+                "Origin": f"http://127.0.0.1:{port}",
+            }
+            if lang:
+                headers["X-Contatos-Lang"] = lang
+            payload = None
+            if method == "POST":
+                headers["Content-Type"] = "application/json"
+                payload = json.dumps(body if body is not None else {}).encode("utf-8")
+            conn.request(method, path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, json.loads(raw.decode("utf-8") or "{}")
+        finally:
+            conn.close()
+
+    try:
+        yield root, hf_home, srv, api_call
+    finally:
+        # Wait for any background job to finish before closing server or cleaning tmp_path (Windows safety).
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and server.JOBS.running() is not None:
+            time.sleep(0.05)
+        srv.shutdown()
+        srv.server_close()
+        paths.activate_root(orig_root, demo=orig_demo, real_root=orig_real)
+        for k, v in snap_attrs.items():
+            setattr(paths, k, v)
+        db.DATA, db.DB, db.SOURCES = snap_db
+        settings._PATH_CACHE.clear()
+        settings.reset_cache()
+
+
+def _seed_voice_archive(clips: list[tuple[bytes, int | None]], *, without_file: int = 1) -> list[str]:
+    """Populate `chat_threads`, `chat_messages`, and `chat_media` with synthetic voice clips."""
+    con = db.connect()
+    shas: list[str] = []
+    try:
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "cards" not in have:
+            db.ddl(con, db.CARD_SCHEMA + db.PEOPLE_SCHEMA)
+            con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (1, 'me', 'Dono Exemplo', 1, 'pessoa')")
+            con.execute("INSERT INTO people(id, uid, name, is_me, kind) VALUES (2, 'u-ana', 'Ana Exemplo', 0, 'pessoa')")
+            iid = db.identity_id(con, "phone", "+5511911112222")
+            con.execute("INSERT INTO person_identities VALUES (2, ?)", (iid,))
+            tid = con.execute(
+                "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 'wa-1', 'Ana Exemplo', 0)"
+            ).lastrowid
+            con.execute("INSERT INTO chat_members VALUES (?, ?)", (tid, iid))
+        else:
+            iid = db.identity_id(con, "phone", "+5511911112222")
+            tid = con.execute("SELECT id FROM chat_threads LIMIT 1").fetchone()[0]
+
+        rows: list[tuple] = []
+        base_ts = 1740000000
+        for idx, (raw, secs) in enumerate(clips, start=1):
+            sha, size = voice.store(raw, "wav")
+            shas.append(sha)
+            rows.append((
+                tid,
+                base_ts + idx * 60,
+                iid,
+                0,
+                "voice",
+                None,
+                1,
+                0,
+                (sha, "wav", "audio/wav", size, secs),
+            ))
+        for k in range(without_file):
+            rows.append((
+                tid,
+                base_ts + (len(clips) + k + 1) * 60,
+                None,
+                1,
+                "voice",
+                None,
+                1,
+                0,
+                (None, None, None, None, 20),
+            ))
+        voice.insert_chat_messages_with_media(con, rows)
+        con.commit()
+    finally:
+        con.close()
+    return shas
+
+
+def _wait_voice_idle(api_call, timeout_s: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    last = {}
+    while time.monotonic() < deadline:
+        st, payload = api_call("GET", "/api/voice/status")
+        assert st == 200
+        last = payload
+        job = payload.get("job")
+        if not job or job["status"] not in ("running", "stopping"):
+            return payload
+        time.sleep(0.04)
+    raise AssertionError(f"voice job did not finish in time: {last!r}")
+
+
+def test_voice_status_returns_codes_and_numbers_only_and_pending_hours_when_known(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+
+    # 1. No engine installed: status reports `why == "no_engine"`, identical in PT and EN (no translated prose!).
+    class MissingEngine:
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_engine"}
+
+        def installed_models(self):
+            return []
+
+    monkeypatch.setattr(voice_api, "_ENGINE", MissingEngine())
+    # First seed clips WITHOUT known durations -> `pending_hours` is None!
+    _seed_voice_archive([(_wav_bytes(1), None), (_wav_bytes(2), None)], without_file=1)
+
+    st_pt, body_pt = api_call("GET", "/api/voice/status", lang="pt")
+    st_en, body_en = api_call("GET", "/api/voice/status", lang="en")
+    assert st_pt == 200 and st_en == 200
+    assert body_pt == body_en  # zero translated text in `/api/voice/status`!
+    assert body_pt["messages"] == 3
+    assert body_pt["with_file"] == 2
+    assert body_pt["without_file"] == 1
+    assert body_pt["transcribed"] == 0
+    assert body_pt["pending"] == 2
+    assert body_pt["pending_seconds"] is None
+    assert body_pt["pending_hours"] is None
+    assert body_pt["engine"] == {
+        "name": "faster-whisper",
+        "ok": False,
+        "why": "no_engine",
+        "installed_models": [],
+        "configured_model": "auto",
+        "active_model": None,
+    }
+
+    # Refuses starting transcription when engine or model is missing, with exact error code.
+    code_no_eng, err_no_eng = api_call("POST", "/api/voice/transcribe")
+    assert code_no_eng == 400 and err_no_eng["code"] == "no_engine"
+
+    # 2. Engine present, no model installed -> `why == "no_model"`
+    class NoModelEngine:
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+
+        def installed_models(self):
+            return []
+
+    monkeypatch.setattr(voice_api, "_ENGINE", NoModelEngine())
+    _, body_nm = api_call("GET", "/api/voice/status")
+    assert body_nm["engine"]["why"] == "no_model"
+    code_no_mod, err_no_mod = api_call("POST", "/api/voice/transcribe")
+    assert code_no_mod == 400 and err_no_mod["code"] == "no_model"
+
+    # 3. Add known duration on one pending clip -> `pending_hours` becomes known!
+    con = db.connect()
+    try:
+        con.execute("UPDATE chat_media SET seconds = 1800 WHERE sha256 IS NOT NULL")
+        con.commit()
+    finally:
+        con.close()
+    _, body_hrs = api_call("GET", "/api/voice/status")
+    assert body_hrs["pending_seconds"] == 3600
+    assert body_hrs["pending_hours"] == 1.0
+    assert body_hrs["pending_known_files"] == 2
+
+
+def test_transcribe_one_at_a_time_stop_preserves_progress_refreshes_ask_and_resumes_cleanly(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    shas = _seed_voice_archive([
+        (_wav_bytes(10), 30),
+        (_wav_bytes(11), 45),
+        (_wav_bytes(12), 60),
+    ], without_file=0)
+
+    # Create Ask's word index beforehand so `memoria.refresh` updates passages with new transcripts!
+    con = db.connect()
+    try:
+        memoria.index(con=con, quiet=True)
+    finally:
+        con.close()
+
+    first_done = threading.Event()
+    release_second = threading.Event()
+    logged_lines: list[str] = []
+    monkeypatch.setattr(web_data, "log", lambda msg: logged_lines.append(str(msg)))
+
+    class ControlledEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small", "tiny"]
+
+        def __init__(self):
+            self.calls: list[str] = []
+
+        def transcribe(self, audio_path):
+            p_str = str(audio_path)
+            self.calls.append(p_str)
+            if len(self.calls) == 1:
+                return {"text": "segredo exclusivo de voz um", "language": "pt", "seconds": 30}
+            first_done.set()
+            release_second.wait(timeout=10)
+            return {"text": f"fala transcrita numero {len(self.calls)}", "language": "pt", "seconds": 45}
+
+        def close(self):
+            pass
+
+    eng = ControlledEngine()
+    monkeypatch.setattr(voice_api, "_ENGINE", eng)
+
+    # Start round 1
+    st_start, started = api_call("POST", "/api/voice/transcribe")
+    assert st_start == 200 and started["total"] == 3 and started["model"] == "small"
+
+    # Wait until file 1 is committed and file 2 is in flight
+    assert first_done.wait(timeout=10)
+
+    # Starting a second transcription run concurrently is refused (`code == "busy"`)
+    st_busy, err_busy = api_call("POST", "/api/voice/transcribe")
+    assert st_busy == 400 and err_busy["code"] == "busy"
+
+    # Live status shows `running` with progress
+    _, live = api_call("GET", "/api/voice/status")
+    assert live["job"]["status"] == "running"
+    assert live["job"]["total"] == 3
+    assert live["job"]["done"] == 1
+
+    # Request cooperative stop (`should_stop`) while file 2 is finishing; file 3 must NOT run!
+    st_stop, stop_res = api_call("POST", "/api/voice/stop")
+    assert st_stop == 200 and stop_res["stopping"] is True
+    release_second.set()
+
+    after_stop = _wait_voice_idle(api_call)
+    assert after_stop["job"]["status"] == "stopped"
+    assert after_stop["job"]["result"]["done"] == 2
+    assert after_stop["job"]["result"]["pending"] == 1
+    assert after_stop["job"]["result"]["stopped"] is True
+    assert after_stop["job"]["result"]["refreshed_ask"] is True
+    assert after_stop["transcribed"] == 2
+    assert after_stop["pending"] == 1
+    assert len(eng.calls) == 2
+
+    # Ask (`memoria`) already contains the newly transcribed speech from the stopped round!
+    mem_con = memoria.connect()
+    try:
+        hit = mem_con.execute(
+            "SELECT COUNT(*) FROM passages_fts WHERE passages_fts MATCH '\"segredo\"'"
+        ).fetchone()[0]
+        assert hit >= 1
+    finally:
+        mem_con.close()
+
+    # Never log transcript content!
+    for line in logged_lines:
+        assert "segredo" not in line.lower()
+        assert "transcrita numero" not in line.lower()
+
+    # Simulate closing/reopening the app (clearing in-memory job pointer) and continuing:
+    # round 2 processes ONLY the 1 remaining file!
+    voice_api._LAST_JOB_BY_DB.clear()
+    st_resume, resumed = api_call("POST", "/api/voice/transcribe")
+    assert st_resume == 200 and resumed["total"] == 1
+    final_st = _wait_voice_idle(api_call)
+    assert final_st["job"]["status"] == "done"
+    assert final_st["transcribed"] == 3
+    assert final_st["pending"] == 0
+    assert len(eng.calls) == 3
+    assert len(shas) == 3
+
+
+def test_failed_files_retry_failed_and_engine_failing_status(env_with_server, monkeypatch):
+    _root, _hf_home, _srv, api_call = env_with_server
+    shas = _seed_voice_archive([(_wav_bytes(i), 15) for i in range(1, 10)], without_file=0)
+
+    # 1. One bad file fails; subsequent plain run skips it; `retry_failed=True` retries and succeeds!
+    should_fail_first = True
+
+    class FlakyOneEngine:
+        name = "fake-fw"
+        model = "small"
+
+        def transcribe(self, audio_path):
+            nonlocal should_fail_first
+            if should_fail_first and shas[-1] in str(audio_path):
+                raise RuntimeError("corrupt frame")
+            return {"text": "audio recuperado", "language": "pt", "seconds": 15}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", FlakyOneEngine())
+    st, _ = api_call("POST", "/api/voice/transcribe")
+    assert st == 200
+    done1 = _wait_voice_idle(api_call)
+    assert done1["transcribed"] == 8
+    assert done1["failed"] == 1
+    assert done1["pending"] == 0
+
+    # Plain run now has 0 pending (does not retry the failed file without `retry_failed=True`)
+    should_fail_first = False
+    _, started_plain = api_call("POST", "/api/voice/transcribe")
+    assert started_plain["total"] == 0
+    _wait_voice_idle(api_call)
+    _, still_failed = api_call("GET", "/api/voice/status")
+    assert still_failed["failed"] == 1
+
+    # `retry_failed=True` retries the 1 failed file and clears `failed`!
+    _, started_retry = api_call("POST", "/api/voice/transcribe", {"retry_failed": True})
+    assert started_retry["total"] == 1
+    done_retry = _wait_voice_idle(api_call)
+    assert done_retry["transcribed"] == 9
+    assert done_retry["failed"] == 0
+
+    # 2. Broken engine (`FAIL_STREAK` failures + failing probe) reports `why == "engine_failing"` and leaves files pending!
+    shas_more = _seed_voice_archive([(_wav_bytes(100 + i), 10) for i in range(voice.FAIL_STREAK + 1)], without_file=0)
+    assert len(shas_more) == voice.FAIL_STREAK + 1
+
+    class BrokenEngine:
+        name = "fake-fw"
+        model = "small"
+
+        def transcribe(self, _audio_path):
+            raise RuntimeError("engine crashed")
+
+    monkeypatch.setattr(voice_api, "_ENGINE", BrokenEngine())
+    st_b, _ = api_call("POST", "/api/voice/transcribe")
+    assert st_b == 200
+    broken_st = _wait_voice_idle(api_call)
+    assert broken_st["job"]["status"] == "error"
+    assert broken_st["job"]["why"] == "engine_failing"
+    assert broken_st["job"]["result"]["why"] == "engine_failing"
+    assert broken_st["failed"] == 0
+    assert broken_st["pending"] == voice.FAIL_STREAK + 1
+
+
+def test_hardware_recommendation_by_ram_and_cores():
+    assert voice_models.recommend_model(ram_bytes=16 * 1024**3, cpu_cores=8) == {
+        "ram_gb": 16.0, "cpu_cores": 8, "recommended": "large-v3-turbo", "reason": "strong_machine",
+    }
+    assert voice_models.recommend_model(ram_bytes=8 * 1024**3, cpu_cores=4) == {
+        "ram_gb": 8.0, "cpu_cores": 4, "recommended": "small", "reason": "medium_machine",
+    }
+    assert voice_models.recommend_model(ram_bytes=4 * 1024**3, cpu_cores=2) == {
+        "ram_gb": 4.0, "cpu_cores": 2, "recommended": "base", "reason": "modest_machine",
+    }
+    assert voice_models.recommend_model(ram_bytes=2 * 1024**3, cpu_cores=2) == {
+        "ram_gb": 2.0, "cpu_cores": 2, "recommended": "tiny", "reason": "low_memory",
+    }
+
+
+def test_model_download_consent_outbound_log_anonymity_cancel_resume_and_hf_cache_compatibility(
+    env_with_server, monkeypatch
+):
+    root, hf_home, srv, api_call = env_with_server
+
+    # Plant secret HF tokens in env and `$HF_HOME/token` to PROVE `token=False` never sends them!
+    secret_token = "hf_SuperSecretUserTokenDoNotSend999"
+    monkeypatch.setenv("HF_TOKEN", secret_token)
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", secret_token)
+    (hf_home / "token").write_text(secret_token, encoding="utf-8")
+    settings.save({"me": ["secreto.dono@privado.example"]})
+
+    commit_sha = "c" * 40
+    cfg_bytes = b'{"architectures": ["WhisperForConditionalGeneration"]}'
+    tok_bytes = b'{"version": "1.0"}'
+    voc_bytes = b"ola\nmundo\n"
+    # 3 chunks of 65536 bytes + tail so cancellation mid-stream leaves a real partial `.incomplete` blob!
+    model_bin_bytes = (b"CT2-WEIGHTS-BLOCK-" * 12000)[: 65536 * 3 + 12345]
+    model_bin_sha = hashlib.sha256(model_bin_bytes).hexdigest()
+
+    repo_files = {
+        "config.json": ("a1" * 20, cfg_bytes, None),
+        "tokenizer.json": ("a2" * 20, tok_bytes, None),
+        "vocabulary.txt": ("a3" * 20, voc_bytes, None),
+        "model.bin": (model_bin_sha, model_bin_bytes, model_bin_sha),
+    }
+    tree_payload = [
+        {
+            "type": "file",
+            "path": fname,
+            "oid": ("b0" * 20) if lfs_sha else oid,
+            "size": 130 if lfs_sha else len(raw),
+            **({"lfs": {"oid": lfs_sha, "size": len(raw)}} if lfs_sha else {}),
+        }
+        for fname, (oid, raw, lfs_sha) in repo_files.items()
+    ] + [
+        # Ignored non-CTranslate2 file in repo: must not be downloaded
+        {"type": "file", "path": "README.md", "oid": "f0" * 20, "size": 999},
+    ]
+
+    transport_calls: list[dict] = []
+    outbound_rows_at_first_request: list[tuple] = []
+    pause_after_first_model_chunk = threading.Event()
+    allow_more_chunks = threading.Event()
+    enable_pause = True
+
+    class ControlledStream:
+        def __init__(self, payload: bytes, *, slow_model: bool = False):
+            self._buf = io.BytesIO(payload)
+            self._slow = slow_model
+            self._reads = 0
+            self.closed = False
+
+        def read(self, n: int = -1) -> bytes:
+            data_chunk = self._buf.read(n)
+            self._reads += 1
+            if self._slow and enable_pause and self._reads == 1 and data_chunk:
+                pause_after_first_model_chunk.set()
+                allow_more_chunks.wait(timeout=10)
+            return data_chunk
+
+        def close(self) -> None:
+            self.closed = True
+
+    def fake_transport(method: str, url: str, headers: dict[str, str]) -> voice_models.StreamResponse:
+        # 1. Prove `outbound_log` was ALREADY committed BEFORE the very first outbound request!
+        if not transport_calls:
+            check_con = db.connect()
+            try:
+                outbound_rows_at_first_request.extend(
+                    check_con.execute(
+                        "SELECT provider, what, person_uid, status FROM outbound_log"
+                    ).fetchall()
+                )
+            finally:
+                check_con.close()
+
+        # 2. Prove request is 100% anonymous: no token, no cookie, no owner email, fixed HF host!
+        assert url.startswith("https://huggingface.co/Systran/faster-whisper-tiny/") or (
+            url == "https://huggingface.co/api/models/Systran/faster-whisper-tiny/tree/main"
+        )
+        lower_hdrs = {k.lower(): v for k, v in headers.items()}
+        assert "authorization" not in lower_hdrs
+        assert "cookie" not in lower_hdrs
+        for hval in list(headers.values()) + [url]:
+            assert secret_token not in hval
+            assert "secreto.dono" not in hval
+        assert os.environ.get("HF_HUB_DISABLE_TELEMETRY") == "1"
+
+        transport_calls.append({"method": method, "url": url, "headers": dict(headers)})
+
+        if url.endswith("/tree/main"):
+            return voice_models.StreamResponse(
+                status=200,
+                headers={"x-repo-commit": commit_sha, "content-type": "application/json"},
+                stream=ControlledStream(json.dumps(tree_payload).encode("utf-8")),
+            )
+
+        fname = url.rsplit("/", 1)[-1]
+        _oid, full_bytes, _lfs = repo_files[fname]
+        range_hdr = lower_hdrs.get("range")
+        if range_hdr:
+            assert range_hdr.startswith("bytes=") and range_hdr.endswith("-")
+            offset = int(range_hdr[6:-1])
+            sliced = full_bytes[offset:]
+            return voice_models.StreamResponse(
+                status=206,
+                headers={"content-length": str(len(sliced)), "content-range": f"bytes {offset}-{len(full_bytes)-1}/{len(full_bytes)}"},
+                stream=ControlledStream(sliced, slow_model=(fname == "model.bin")),
+            )
+        return voice_models.StreamResponse(
+            status=200,
+            headers={"content-length": str(len(full_bytes))},
+            stream=ControlledStream(full_bytes, slow_model=(fname == "model.bin")),
+        )
+
+    monkeypatch.setattr(voice_models, "_TRANSPORT", fake_transport)
+
+    # --- A. Without explicit consent (`accept: True`), NOTHING leaves and NOTHING is logged! ---
+    for bad_body in (
+        {"model": "tiny"},
+        {"model": "tiny", "accept": False},
+        {"model": "tiny", "accept": "true"},
+        {"model": "tiny", "accept": 1},
+    ):
+        st_code, err = api_call("POST", "/api/voice/models/download", bad_body)
+        assert st_code == 400 and err["code"] == "consent_required"
+    assert transport_calls == []
+    con = db.connect()
+    try:
+        has_ob = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbound_log'").fetchone()
+        if has_ob:
+            assert con.execute("SELECT COUNT(*) FROM outbound_log").fetchone()[0] == 0
+    finally:
+        con.close()
+
+    # Unknown model or arbitrary repo ID injected from client -> refused before any log or request!
+    for bad_model in ("evil/custom-repo", "https://evil.example/m.bin", "whisper:cloud", ""):
+        st_code, err = api_call("POST", "/api/voice/models/download", {"model": bad_model, "accept": True})
+        assert st_code == 400 and err["code"] == "invalid_model"
+    assert transport_calls == []
+
+    # --- B. Demo mode refuses downloading before any log or request! ---
+    demo_dir = root / "demo"
+    (demo_dir / "data").mkdir(parents=True)
+    (demo_dir / "sources").mkdir(parents=True)
+    paths.activate_root(demo_dir, demo=True, real_root=root)
+    srv.demo_mode = True
+    try:
+        assert demo_mode.active() is True
+        _, st_demo = api_call("GET", "/api/voice/status")
+        assert st_demo["download"]["available"] is False
+        st_dl_demo, err_demo = api_call("POST", "/api/voice/models/download", {"model": "tiny", "accept": True})
+        assert st_dl_demo == 400 and err_demo["code"] == "demo_mode"
+        assert transport_calls == []
+    finally:
+        paths.activate_root(root, demo=False)
+        srv.demo_mode = False
+
+    # --- C. Start download with `accept: True`, cancel mid-way, verify partial download is NOT ready! ---
+    st_dl1, dl1 = api_call("POST", "/api/voice/models/download", {"model": "tiny", "accept": True})
+    assert st_dl1 == 200 and dl1["model"] == "tiny"
+    assert pause_after_first_model_chunk.wait(timeout=10)
+
+    # `outbound_log` was already written with status='enviando' and person_uid=None BEFORE first HTTP call!
+    assert outbound_rows_at_first_request == [
+        ("whisper_model", "modelo Whisper tiny (huggingface.co/Systran/faster-whisper-tiny)", None, "enviando")
+    ]
+
+    # Cancel the download!
+    st_cancel, cancel_res = api_call("POST", "/api/voice/models/cancel")
+    assert st_cancel == 200 and cancel_res["cancelling"] is True
+    allow_more_chunks.set()
+
+    after_cancel = _wait_voice_idle(api_call)
+    assert after_cancel["job"]["status"] == "stopped"
+    assert after_cancel["job"]["why"] == "cancelled"
+
+    # Partial `.incomplete` bytes exist in standard `$HF_HOME/hub`, and the model is NOT treated as installed!
+    tiny_entry = next(m for m in after_cancel["download"]["models"] if m["name"] == "tiny")
+    assert tiny_entry["installed"] is False
+    assert tiny_entry["partial_bytes"] == 65536
+    assert voice_engine.status("tiny")["ok"] is False
+    assert voice_engine.status("tiny")["why"] == "no_model"
+    assert "tiny" not in voice_engine.installed_models()
+
+    # `outbound_log` status was updated to 'cancelado'
+    con = db.connect()
+    try:
+        rows_log = con.execute("SELECT provider, person_uid, status FROM outbound_log ORDER BY id").fetchall()
+        assert rows_log == [("whisper_model", None, "cancelado")]
+    finally:
+        con.close()
+
+    # --- D. Resume the interrupted download: sends `Range: bytes=65536-` and completes in standard HF cache! ---
+    enable_pause = False
+    transport_calls.clear()
+    st_dl2, _ = api_call("POST", "/api/voice/models/download", {"model": "tiny", "accept": True})
+    assert st_dl2 == 200
+    after_done = _wait_voice_idle(api_call)
+    assert after_done["job"]["status"] == "done"
+    assert after_done["job"]["why"] == "ok"
+
+    # Only `tree/main` and `model.bin` (with `Range: bytes=65536-`) needed to be fetched on resume!
+    model_bin_reqs = [c for c in transport_calls if c["url"].endswith("/model.bin")]
+    assert len(model_bin_reqs) == 1
+    assert model_bin_reqs[0]["headers"].get("Range") == "bytes=65536-"
+
+    # Standard HF cache (`$HF_HOME/hub/models--Systran--faster-whisper-tiny`) now has the complete model,
+    # NO custom project folder was created, and real `voice_engine` resolves it strictly offline (`HF_HUB_OFFLINE=1`)!
+    expected_repo_dir = hf_home / "hub" / "models--Systran--faster-whisper-tiny"
+    assert expected_repo_dir.is_dir()
+    assert not list((root / "data").rglob("*whisper*"))
+    assert not list((root / "sources").rglob("*whisper*"))
+
+    st_tiny = voice_engine.status("tiny")
+    assert os.environ.get("HF_HUB_OFFLINE") == "1"
+    if st_tiny["why"] != "no_engine":  # when `faster_whisper` is installed in `.venv`, proves full HF compatibility!
+        assert st_tiny == {"engine": "faster-whisper", "model": "tiny", "ok": True, "why": "ok"}
+        assert "tiny" in voice_engine.installed_models()
+
+    _, final_api_status = api_call("GET", "/api/voice/status")
+    tiny_done = next(m for m in final_api_status["download"]["models"] if m["name"] == "tiny")
+    assert tiny_done["installed"] is True
+    assert tiny_done["partial_bytes"] == 0
+
+    con = db.connect()
+    try:
+        rows_log2 = con.execute("SELECT provider, person_uid, status FROM outbound_log ORDER BY id").fetchall()
+        assert rows_log2 == [
+            ("whisper_model", None, "cancelado"),
+            ("whisper_model", None, "200"),
+        ]
+    finally:
+        con.close()

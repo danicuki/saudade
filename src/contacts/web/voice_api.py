@@ -1,0 +1,416 @@
+"""HTTP routes for local voice transcription and opt-in Whisper model downloads.
+
+All responses from `/api/voice/*` return **codes, booleans, and numbers only** — never
+translated prose and never transcript text. Background work runs one job at a time through
+`server.JOBS`, supporting cooperative cancellation (`should_stop`) so already-transcribed
+files (or partial model blobs) stay intact on disk.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from typing import Any
+
+from .. import demo_mode, settings, voice, voice_engine, voice_models
+from ..i18n import t
+from . import actions, data
+from .server import JOBS, route
+
+# Test seam: monkeypatched in unit/browser tests so no real Whisper runtime or audio decoding runs.
+_ENGINE: Any = None
+
+_LOCK = threading.Lock()
+_CONTROLS: dict[str, dict[str, Any]] = {}
+_LAST_JOB_BY_DB: dict[str, str] = {}
+
+
+def _db_key(con: sqlite3.Connection | None) -> str:
+    if con is not None:
+        try:
+            row = con.execute("PRAGMA database_list").fetchone()
+            if row and row[2]:
+                return str(row[2])
+        except sqlite3.Error:
+            pass
+    from .. import db
+
+    return str(db.DB)
+
+
+def _disk_file_counts(con: sqlite3.Connection, eng_status: dict) -> dict[str, Any]:
+    """Count distinct voice files on disk: total, pending, failed, and known pending duration."""
+    have = data.tables(con)
+    if "chat_media" not in have:
+        return {
+            "files": 0,
+            "pending": 0,
+            "failed": 0,
+            "pending_seconds": 0,
+            "pending_hours": 0.0,
+            "pending_known_files": 0,
+        }
+    has_vt = "voice_transcripts" in have
+    vt_select = (
+        "vt.sha256 IS NOT NULL, vt.text, COALESCE(vt.engine, ''), COALESCE(vt.model, '')"
+        if has_vt
+        else "0, NULL, '', ''"
+    )
+    vt_join = "LEFT JOIN voice_transcripts vt ON vt.sha256 = cm.sha256" if has_vt else ""
+    rows = con.execute(
+        f"""
+        SELECT cm.sha256, MIN(cm.ext), MAX(cm.seconds), {vt_select}
+        FROM chat_media cm
+        {vt_join}
+        WHERE cm.kind = 'voice' AND cm.sha256 IS NOT NULL AND cm.sha256 != ''
+        GROUP BY cm.sha256
+        """
+    ).fetchall()
+
+    root = voice.voice_dir().resolve()
+    eng_ok = bool(eng_status.get("ok"))
+    eng_pair = (
+        str(eng_status.get("engine") or "").strip(),
+        str(eng_status.get("model") or "").strip(),
+    )
+
+    n_files = 0
+    n_pending = 0
+    n_failed = 0
+    known_secs: list[int] = []
+
+    for sha, ext, seconds, has_row, txt, vt_eng, vt_mod in rows:
+        if not voice.is_sha256(sha) or not isinstance(ext, str) or ext not in voice.MIME_BY_EXT:
+            continue
+        try:
+            fpath = voice.path(sha, ext).resolve()
+            if root not in fpath.parents or not fpath.is_file():
+                continue
+        except (OSError, ValueError):
+            continue
+
+        n_files += 1
+        row_present = bool(has_row)
+        is_failed_row = row_present and txt is None
+
+        if eng_ok:
+            same_engine = (str(vt_eng or "").strip(), str(vt_mod or "").strip()) == eng_pair
+            is_pending = (not row_present) or (is_failed_row and not same_engine)
+            is_failed = is_failed_row and same_engine
+        else:
+            is_pending = not row_present
+            is_failed = is_failed_row
+
+        if is_pending:
+            n_pending += 1
+            if seconds is not None and int(seconds) > 0:
+                known_secs.append(int(seconds))
+        elif is_failed:
+            n_failed += 1
+
+    if n_pending == 0:
+        pend_sec: int | None = 0
+        pend_hrs: float | None = 0.0
+    elif known_secs:
+        pend_sec = sum(known_secs)
+        pend_hrs = round(pend_sec / 3600.0, 2)
+    else:
+        pend_sec = None
+        pend_hrs = None
+
+    return {
+        "files": n_files,
+        "pending": n_pending,
+        "failed": n_failed,
+        "pending_seconds": pend_sec,
+        "pending_hours": pend_hrs,
+        "pending_known_files": len(known_secs),
+    }
+
+
+def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool]:
+    """Return `(voice_job_codes_or_None, other_job_running)` without any translated text."""
+    running = JOBS.running()
+    other_running = False
+    chosen: dict[str, Any] | None = None
+    if running is not None:
+        r_kind = (running.get("meta") or {}).get("kind")
+        if r_kind in ("voice_transcribe", "voice_download"):
+            chosen = running
+        else:
+            other_running = True
+
+    if chosen is None:
+        with _LOCK:
+            last_id = _LAST_JOB_BY_DB.get(_db_key(con))
+        if last_id:
+            cand = JOBS.get(last_id)
+            if cand is not None and (cand.get("meta") or {}).get("kind") in ("voice_transcribe", "voice_download"):
+                chosen = cand
+
+    if chosen is None:
+        return None, other_running
+
+    jid = chosen["id"]
+    meta = chosen.get("meta") or {}
+    kind = str(meta.get("kind") or "")
+    raw_status = str(chosen.get("status") or "")
+    with _LOCK:
+        ctl = _CONTROLS.get(jid)
+        stop_asked = bool(ctl and ctl["stop"].is_set())
+
+    res = chosen.get("result") if raw_status == "done" and isinstance(chosen.get("result"), dict) else None
+    if raw_status == "running":
+        status_code = "stopping" if stop_asked else "running"
+    elif raw_status == "done":
+        if res and (res.get("stopped") or res.get("cancelled")):
+            status_code = "stopped"
+        elif res and res.get("why") == "engine_failing":
+            status_code = "error"
+        else:
+            status_code = "done"
+    else:
+        status_code = "error"
+
+    why_code = meta.get("why")
+    if not why_code and res:
+        why_code = res.get("why")
+    if not why_code and status_code == "error":
+        why_code = meta.get("error_code") or "job_failed"
+
+    return {
+        "id": jid,
+        "kind": kind,
+        "status": status_code,
+        "done": int(chosen.get("done") or 0),
+        "total": int(chosen["total"]) if chosen.get("total") is not None else None,
+        "model": meta.get("model"),
+        "retry_failed": bool(meta.get("retry_failed")),
+        "why": why_code,
+        "result": res,
+    }, other_running
+
+
+def voice_status(con: sqlite3.Connection) -> dict[str, Any]:
+    """Full voice status payload containing strictly codes, booleans, and numbers."""
+    st_by_source = voice.stats(con)
+    total_msgs = sum(s["messages"] for s in st_by_source.values())
+    with_file = sum(s["with_file"] for s in st_by_source.values())
+    without_file = max(0, total_msgs - with_file)
+    transcribed = sum(s["transcribed"] for s in st_by_source.values())
+
+    cfg_raw = str(settings.get("voice_model") or "auto").strip() or "auto"
+    installed = voice_engine.installed_models(engine=_ENGINE)
+    eng_st = voice_engine.status(engine=_ENGINE)
+    disk = _disk_file_counts(con, eng_st)
+    dl = voice_models.catalog_status(installed=installed)
+    vjob, other_busy = _voice_job_snapshot(con)
+
+    return {
+        "messages": total_msgs,
+        "with_file": with_file,
+        "without_file": without_file,
+        "transcribed": transcribed,
+        "files": disk["files"],
+        "pending": disk["pending"],
+        "failed": disk["failed"],
+        "pending_seconds": disk["pending_seconds"],
+        "pending_hours": disk["pending_hours"],
+        "pending_known_files": disk["pending_known_files"],
+        "engine": {
+            "name": str(eng_st.get("engine") or voice_engine.DEFAULT_ENGINE),
+            "ok": bool(eng_st.get("ok")),
+            "why": str(eng_st.get("why") or "no_engine"),
+            "installed_models": installed,
+            "configured_model": cfg_raw,
+            "active_model": eng_st.get("model"),
+        },
+        "download": dl,
+        "job": vjob,
+        "other_job_running": other_busy,
+    }
+
+
+@route("GET", "/api/voice/status")
+def get_voice_status(con, query, body):
+    return voice_status(con)
+
+
+@route("POST", "/api/voice/transcribe")
+def post_voice_transcribe(con, query, body):
+    retry_failed = body.get("retry_failed", False)
+    if not isinstance(retry_failed, bool):
+        raise actions.BadRequest(t("refazer falhas: sim ou não"), code="invalid_retry_failed")
+
+    raw_limit = body.get("limit")
+    limit: int | None = None
+    if raw_limit is not None:
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit <= 0:
+            raise actions.BadRequest(t("limite inválido"), code="invalid_limit")
+        limit = int(raw_limit)
+
+    eng = _ENGINE
+    eng_st = voice_engine.status(engine=eng)
+    if not eng_st["ok"]:
+        why = str(eng_st.get("why") or "no_engine")
+        if why == "no_engine":
+            raise actions.BadRequest(t("motor de transcrição ausente"), code="no_engine")
+        raise actions.BadRequest(t("nenhum modelo Whisper instalado neste computador"), code="no_model")
+
+    busy = JOBS.running()
+    if busy is not None:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+
+    retry_key = ("", "") if retry_failed else (eng_st["engine"], eng_st["model"])
+    initial_todo = voice.pending(con, retry=retry_key, newest_first=True)
+    if limit is not None:
+        initial_todo = initial_todo[:limit]
+    initial_total = len(initial_todo)
+
+    stop_event = threading.Event()
+    active_model = eng_st["model"]
+    db_k = _db_key(con)
+    job_meta: dict[str, Any] = {
+        "kind": "voice_transcribe",
+        "model": active_model,
+        "retry_failed": retry_failed,
+        "why": None,
+    }
+
+    def work(job_con, progress):
+        from .. import memoria
+
+        progress(0, initial_total, t("Transcrevendo mensagens de voz…"))
+        try:
+            res = voice.transcribe_pending(
+                job_con,
+                engine=eng,
+                model=active_model,
+                limit=limit,
+                progress=lambda d, tot: progress(d, tot, t("Transcrevendo mensagens de voz…")),
+                should_stop=stop_event.is_set,
+                retry_failed=retry_failed,
+            )
+            refreshed = False
+            if res.get("done", 0) > 0:
+                memoria.refresh(con=job_con, quiet=True)
+                refreshed = True
+            why_code = str(res.get("why") or "ok")
+            was_stopped = bool(stop_event.is_set() and res.get("pending", 0) > 0 and why_code == "ok")
+            job_meta["why"] = "stopped" if was_stopped else why_code
+            return {
+                "done": int(res.get("done", 0)),
+                "empty": int(res.get("empty", 0)),
+                "failed": int(res.get("failed", 0)),
+                "pending": int(res.get("pending", 0)),
+                "audio_seconds": int(res.get("audio_seconds", 0)),
+                "run_seconds": float(res.get("run_seconds", 0.0)),
+                "stopped": was_stopped,
+                "why": why_code,
+                "refreshed_ask": refreshed,
+            }
+        finally:
+            with _LOCK:
+                _CONTROLS.pop(job["id"], None)
+
+    job = JOBS.start(t("transcrever mensagens de voz"), work, meta=job_meta)
+    job["total"] = initial_total
+    with _LOCK:
+        _CONTROLS[job["id"]] = {"kind": "voice_transcribe", "stop": stop_event}
+        _LAST_JOB_BY_DB[db_k] = job["id"]
+    return {"job": job["id"], "total": initial_total, "model": active_model}
+
+
+@route("POST", "/api/voice/stop")
+def post_voice_stop(con, query, body):
+    running = JOBS.running()
+    if running is None or (running.get("meta") or {}).get("kind") != "voice_transcribe":
+        return {"ok": True, "stopping": False, "job": None}
+    jid = running["id"]
+    with _LOCK:
+        ctl = _CONTROLS.get(jid)
+        if ctl is not None:
+            ctl["stop"].set()
+            return {"ok": True, "stopping": True, "job": jid}
+    return {"ok": True, "stopping": False, "job": jid}
+
+
+@route("POST", "/api/voice/models/download")
+def post_voice_model_download(con, query, body):
+    if demo_mode.active():
+        raise actions.BadRequest(demo_mode.outbound_error(), code="demo_mode")
+    if body.get("accept") is not True:
+        raise actions.BadRequest(
+            t("confirme o download do modelo antes de iniciar"),
+            code="consent_required",
+        )
+    raw_model = body.get("model")
+    if not isinstance(raw_model, str) or raw_model.strip() not in voice_models.MODEL_BY_NAME:
+        raise actions.BadRequest(t("modelo Whisper inválido"), code="invalid_model")
+    model_name = raw_model.strip()
+
+    busy = JOBS.running()
+    if busy is not None:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+
+    stop_event = threading.Event()
+    db_k = _db_key(con)
+    spec = voice_models.MODEL_BY_NAME[model_name]
+    approx = int(spec["approx_bytes"])
+    job_meta: dict[str, Any] = {
+        "kind": "voice_download",
+        "model": model_name,
+        "why": None,
+    }
+
+    def work(job_con, progress):
+        progress(0, approx, t("Baixando modelo Whisper {model}…", model=model_name))
+        try:
+            res = voice_models.download_model(
+                model_name,
+                accept=True,
+                con=job_con,
+                on_progress=lambda d, tot: progress(
+                    int(d),
+                    int(tot) if tot is not None else approx,
+                    t("Baixando modelo Whisper {model}…", model=model_name),
+                ),
+                should_stop=stop_event.is_set,
+            )
+            cancelled = bool(isinstance(res, dict) and res.get("cancelled"))
+            job_meta["why"] = "cancelled" if cancelled else "ok"
+            return {
+                "model": model_name,
+                "cancelled": cancelled,
+                "bytes": int(res.get("bytes") or 0) if isinstance(res, dict) else 0,
+                "partial_bytes": int(res.get("partial_bytes") or 0) if isinstance(res, dict) else 0,
+                "why": "cancelled" if cancelled else "ok",
+            }
+        except voice_models.ModelDownloadError as exc:
+            job_meta["error_code"] = exc.code
+            job_meta["why"] = exc.code
+            raise
+        finally:
+            with _LOCK:
+                _CONTROLS.pop(job["id"], None)
+
+    job = JOBS.start(t("baixar modelo Whisper {model}", model=model_name), work, meta=job_meta)
+    job["total"] = approx
+    with _LOCK:
+        _CONTROLS[job["id"]] = {"kind": "voice_download", "stop": stop_event}
+        _LAST_JOB_BY_DB[db_k] = job["id"]
+    return {"job": job["id"], "model": model_name, "approx_bytes": approx}
+
+
+@route("POST", "/api/voice/models/cancel")
+def post_voice_model_cancel(con, query, body):
+    running = JOBS.running()
+    if running is None or (running.get("meta") or {}).get("kind") != "voice_download":
+        return {"ok": True, "cancelling": False, "job": None}
+    jid = running["id"]
+    with _LOCK:
+        ctl = _CONTROLS.get(jid)
+        if ctl is not None:
+            ctl["stop"].set()
+            return {"ok": True, "cancelling": True, "job": jid}
+    return {"ok": True, "cancelling": False, "job": jid}

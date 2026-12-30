@@ -625,7 +625,7 @@ def get_person_photo(con, query, body, uid):
     return RawResponse(payload=raw, content_type=ctype, cache="private, max-age=86400", headers={"ETag": f'"{sha}"'})
 
 
-@route("GET", r"/api/voice/(?P<sha256>.+)")
+@route("GET", r"/api/voice/(?!status$)(?P<sha256>.+)")
 def get_voice(con, query, body, sha256):
     """Serve a stored voice audio file by SHA-256 (authenticated, read-only, Range-capable).
 
@@ -1594,3 +1594,4 @@ from . import settings_api  # noqa: E402,F401  (registers the preferences routes
 from . import ties_api  # noqa: E402,F401  (registers the routes of the ties between people)
 from . import updates_api  # noqa: E402,F401  (registers the Sources update panel routes)
 from . import intake_api  # noqa: E402,F401  (registers the first-run intake routes)
+from . import voice_api  # noqa: E402,F401  (registers the voice transcription and model routes)

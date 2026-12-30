@@ -13,5 +13,15 @@
   "mensagens de voz novas (voice_auto)": "new voice messages (voice_auto)",
   "transcrição automática de voz falhou ({error})": "automatic voice transcription failed ({error})",
   "Transcrevendo mensagens de voz novas…": "Transcribing new voice messages…",
-  "índice após transcrição de voz falhou ({error})": "search index refresh after voice transcription failed ({error})"
+  "índice após transcrição de voz falhou ({error})": "search index refresh after voice transcription failed ({error})",
+  "refazer falhas: sim ou não": "retry failed: yes or no",
+  "limite inválido": "invalid limit",
+  "motor de transcrição ausente": "transcription engine not installed",
+  "nenhum modelo Whisper instalado neste computador": "no Whisper model installed on this computer",
+  "Transcrevendo mensagens de voz…": "Transcribing voice messages…",
+  "transcrever mensagens de voz": "transcribe voice messages",
+  "confirme o download do modelo antes de iniciar": "confirm the model download before starting",
+  "modelo Whisper inválido": "invalid Whisper model",
+  "Baixando modelo Whisper {model}…": "Downloading Whisper model {model}…",
+  "baixar modelo Whisper {model}": "download Whisper model {model}"
 }
