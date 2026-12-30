@@ -1,5 +1,12 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.6**
+
+- **Where someone lives and their gender, at the top of the profile.** Both now show in the first lines of a profile, with what your archive says (or that nothing is known) and a button each to say it or correct it yourself. The side panel of People shows the same, so you can go down the list of the people close to you and fill them in.
+- **Find your voice messages.** Messages has a Voice filter: "Voice only" keeps the conversations that have voice messages and walks through them one by one, and "With audio" keeps the ones you can play here. On Sources, each source's count of voice messages leads to it.
+- **Signal from a second computer: photos, files and voice messages arrive as what they are.** Recent versions of Signal Desktop keep attachments where the relay did not look, so those messages showed as "other item". With the relay updated (`python3 relay/mac_relay.py update` on the Mac), the messages already here are corrected in place and nothing comes in twice.
+- **A fix:** in the side panel of People, Escape closes the editor that is open, not the panel.
+
 **New in 0.1.5**
 
 - **Where your people are, on a map.** A new Places page shows the people of your archive on a world map, by country and city. It is worked out on your computer from phone numbers, address-book cards and the profiles you already have: no network request is made. People has a country and city filter, and each profile says where the person lives (as "likely" when the evidence is thin), where that came from, and lets you correct it by hand.
