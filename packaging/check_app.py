@@ -86,15 +86,26 @@ def ask(port: int, key: str, path: str, post: bool = False, body: dict | None = 
         return json.load(response)
 
 
+def expect_voice_engine(env=None, *, find_spec=importlib.util.find_spec) -> bool:
+    """Whether the built app must carry the bundled voice transcription runtime."""
+    active_env = os.environ if env is None else env
+    return active_env.get("SAUDADE_EXPECT_VOICE") == "1" or find_spec("faster_whisper") is not None
+
+
+def voice_status_ok(voice_payload: dict | None, *, expect_voice: bool) -> bool:
+    """With an empty isolated `HF_HOME`, a bundled engine must answer `why == 'no_model'`."""
+    if not expect_voice:
+        return True
+    voice_eng = (voice_payload or {}).get("engine") or {}
+    return voice_eng.get("why") == "no_model"
+
+
 def plain_start(app: str, out: Path) -> bool:
     home = Path(tempfile.mkdtemp(prefix="saudade-first-"))
     env = {**os.environ, "SAUDADE_HOME": str(home), "HF_HOME": str(home / "hf")}
     for inherited in ("CONTACTS_ROOT", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
         env.pop(inherited, None)
-    expect_voice = (
-        importlib.util.find_spec("faster_whisper") is not None
-        or os.environ.get("SAUDADE_EXPECT_VOICE") == "1"
-    )
+    expect_voice = expect_voice_engine()
     first = subprocess.Popen([app], env=env)
     try:
         state = home / "data" / "app.json"
@@ -120,7 +131,7 @@ def plain_start(app: str, out: Path) -> bool:
               f"setup = {meta.get('setup')}; voice = {voice_eng}")
         chosen = home / "data" / "config.json"   # what the first start took from the system
         print("plain start: first settings =", chosen.read_text(encoding="utf-8") if chosen.is_file() else "none")
-        voice_ok = (not expect_voice) or voice_eng.get("why") == "no_model"
+        voice_ok = voice_status_ok(voice, expect_voice=expect_voice)
         if not voice_ok:
             print(f"plain start: expected bundled voice engine to answer 'no_model', got {voice_eng}")
         ok = (pong.get("app") == "saudade" and second.returncode == 0 and code == 0

@@ -223,17 +223,6 @@ anonymous Whisper model download into `~/.cache/huggingface/hub` with `outbound_
 `Range` resume, `voice_model` and `voice_auto` preferences, and PyInstaller bundling hooks in
 `packaging/saudade.spec` + `packaging/check_app.py`) are built. Remaining steps:
 
-- **Locking the Intel macOS `onnxruntime` wheel and adding `faster-whisper` to the `desktop`
-  group.** `onnxruntime 1.32.0` in `uv.lock` ships Python 3.13 wheels for Apple silicon
-  (`macos-arm64`) and Windows (`windows-x64`) with no source tarball, whereas upstream
-  `onnxruntime` stopped publishing Intel macOS (`macosx_*_x86_64`) wheels after `1.23.2` (which
-  has a `cp313` wheel on PyPI and satisfies `faster-whisper`'s `onnxruntime<2,>=1.14`). Add
-  `faster-whisper>=1.1`, `av<19`, and
-  `onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'` to
-  `[dependency-groups] desktop` in `pyproject.toml`, run `uv lock` online, and verify all three
-  `release.yml` installers (including macOS `codesign --verify --deep --strict` over the bundled
-  `av`, `ctranslate2`, and `onnxruntime` dynamic libraries; on Linux the runtime adds ~95 MB
-  `.tar.gz` / ~152 MB `.zip` / ~293 MB unpacked).
 - **Importing a Whisper model folder from disk on offline or firewalled machines.** People
   behind strict firewalls that block Hugging Face can already place a CTranslate2 Whisper folder
   in `~/.cache/huggingface/hub`, but the download panel on **Sources** has no button to pick a

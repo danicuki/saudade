@@ -57,14 +57,20 @@ jobs:
         run: sh packaging/macos/icns.sh
 
       - name: Build the app
+        env:
+          SAUDADE_EXPECT_VOICE: "1"
         run: uv run --no-sync pyinstaller packaging/saudade.spec --noconfirm --log-level WARN
 
       - name: Check the built app (macOS)
         if: runner.os == 'macOS'
+        env:
+          SAUDADE_EXPECT_VOICE: "1"
         run: uv run --no-sync python packaging/check_app.py dist/Saudade.app/Contents/MacOS/Saudade results
 
       - name: Check the built app (Windows)
         if: runner.os == 'Windows'
+        env:
+          SAUDADE_EXPECT_VOICE: "1"
         run: uv run --no-sync python packaging/check_app.py dist\Saudade\Saudade.exe results
 
       - name: The app asked nothing of the local network (macOS)

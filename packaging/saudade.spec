@@ -8,6 +8,7 @@ Output: dist/Saudade/ (the app's folder: the windowed program `Saudade` and the 
 `saudade-cli` side by side) and, on macOS, dist/Saudade.app. See docs/DESKTOP.md.
 """
 import importlib.util
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -46,7 +47,10 @@ excludes = ["tkinter", "pytest", "_pytest", "IPython", "matplotlib", "PyQt5", "P
             "laya", "torch", "hf_xet"]
 
 binaries = []
-if importlib.util.find_spec("faster_whisper") is not None:
+has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
+if os.environ.get("SAUDADE_EXPECT_VOICE") == "1" and not has_faster_whisper:
+    raise SystemExit("SAUDADE_EXPECT_VOICE=1 requires faster_whisper in the build environment")
+if has_faster_whisper:
     datas += collect_data_files("faster_whisper")   # silero_vad_v6.onnx used by vad_filter=True
     for dist_name in ("faster-whisper", "huggingface-hub", "tokenizers", "tqdm"):
         datas += copy_metadata(dist_name)

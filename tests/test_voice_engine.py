@@ -376,3 +376,79 @@ def test_status_reports_no_engine_when_vad_asset_or_onnxruntime_missing(tmp_path
     monkeypatch.setattr(builtins, "__import__", block_ort)
     assert voice_engine.status()["why"] == "no_engine"
 
+
+def test_installer_voice_guard_in_release_workflow_spec_and_check_app(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    import re
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1. `.github/workflows/release.yml` sets `SAUDADE_EXPECT_VOICE: "1"` in Build and both Check steps.
+    workflow_text = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for step_name in (
+        "Build the app",
+        "Check the built app (macOS)",
+        "Check the built app (Windows)",
+    ):
+        pattern = rf"- name: {re.escape(step_name)}\n(?:        .*\n)+"
+        m = re.search(pattern, workflow_text)
+        assert m is not None, f"missing workflow step {step_name!r}"
+        assert 'SAUDADE_EXPECT_VOICE: "1"' in m.group(0), f"{step_name!r} lacks SAUDADE_EXPECT_VOICE"
+
+    # 2. `packaging/saudade.spec` fails when `SAUDADE_EXPECT_VOICE=1` and `faster_whisper` is absent.
+    spec_path = repo_root / "packaging" / "saudade.spec"
+    spec_code = compile(spec_path.read_text(encoding="utf-8"), str(spec_path), "exec")
+
+    fake_hooks = types.ModuleType("PyInstaller.utils.hooks")
+    fake_hooks.collect_data_files = lambda *a, **kw: []
+    fake_hooks.collect_dynamic_libs = lambda *a, **kw: []
+    fake_hooks.collect_submodules = lambda *a, **kw: []
+    fake_hooks.copy_metadata = lambda *a, **kw: []
+    fake_pyi = types.ModuleType("PyInstaller")
+    fake_pyi_utils = types.ModuleType("PyInstaller.utils")
+    monkeypatch.setitem(sys.modules, "PyInstaller", fake_pyi)
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils", fake_pyi_utils)
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", fake_hooks)
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: None if name == "faster_whisper" else real_find_spec(name, *a, **kw),
+    )
+
+    def make_spec_ns():
+        return {
+            "SPECPATH": str(spec_path.parent),
+            "Analysis": lambda *a, **kw: SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[]),
+            "PYZ": lambda *a, **kw: SimpleNamespace(),
+            "EXE": lambda *a, **kw: SimpleNamespace(),
+            "COLLECT": lambda *a, **kw: SimpleNamespace(),
+            "BUNDLE": lambda *a, **kw: SimpleNamespace(),
+        }
+
+    # Without SAUDADE_EXPECT_VOICE, building from source without faster_whisper still succeeds.
+    monkeypatch.delenv("SAUDADE_EXPECT_VOICE", raising=False)
+    exec(spec_code, make_spec_ns())
+
+    # With SAUDADE_EXPECT_VOICE=1, missing faster_whisper aborts the build!
+    monkeypatch.setenv("SAUDADE_EXPECT_VOICE", "1")
+    with pytest.raises(SystemExit, match="faster_whisper"):
+        exec(spec_code, make_spec_ns())
+
+    # 3. `packaging/check_app.py` requires `why == "no_model"` when `SAUDADE_EXPECT_VOICE=1`,
+    #    even if `faster_whisper` were missing from the test runner environment.
+    check_path = repo_root / "packaging" / "check_app.py"
+    mod_spec = importlib.util.spec_from_file_location("_check_app_test", check_path)
+    assert mod_spec is not None and mod_spec.loader is not None
+    check_mod = importlib.util.module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(check_mod)
+
+    assert check_mod.expect_voice_engine({"SAUDADE_EXPECT_VOICE": "1"}, find_spec=lambda _: None) is True
+    assert check_mod.expect_voice_engine({}, find_spec=lambda _: None) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "no_engine"}}, expect_voice=True) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "ok"}}, expect_voice=True) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "no_model"}}, expect_voice=True) is True
+    assert check_mod.voice_status_ok({"engine": {"why": "no_engine"}}, expect_voice=False) is True
+
