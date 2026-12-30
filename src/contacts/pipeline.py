@@ -164,6 +164,24 @@ def _call(main, argv: list[str]) -> str | None:
     return None
 
 
+def _refresh_indexes(main, gpu: bool) -> None:
+    """After the steps, the two search indexes follow the base they were built from: the one of
+    Messages, and the one Ask answers from (its words always; its vectors only on a run that
+    may use the model, and only when the owner already has them). For the real command on a
+    database file only: a test's recorder ran no step."""
+    if getattr(main, "__module__", "") != "contacts.cli":
+        return
+    from pathlib import Path
+
+    from . import db, memoria, text_index
+
+    if str(db.DB) == ":memory:" or not Path(db.DB).is_file():
+        return
+    text_index.sync()
+    print("\n=== " + t("índice de busca do Perguntar"), flush=True)
+    memoria.refresh(vectors=gpu, quiet=False)
+
+
 def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, backup: bool = True,
             start: int = 1, relations_model: bool = False) -> None:
     from . import settings
@@ -235,13 +253,7 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
         print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
     if not gpu and settings.get("story_auto"):
         _auto_refresh_stories(main)
-    if getattr(main, "__module__", "") == "contacts.cli":
-        from pathlib import Path
-
-        from . import db, text_index
-
-        if str(db.DB) != ":memory:" and Path(db.DB).is_file():
-            text_index.sync()
+    _refresh_indexes(main, gpu)
     minutes = (time.monotonic() - started) / 60
     if import_failed:
         lead = "" if surface.on_screen() else "\n"

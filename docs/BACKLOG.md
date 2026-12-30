@@ -128,6 +128,34 @@ wave 3.
   addresses with a strong candidate.
 - Remove one imported address from a list (a typo in the file), without re-importing the list.
 
+### Memory and Ask stream (`memoria.py`, `web/memoria_api.py`, `views/ask.js`)
+
+The pilot of `docs/PERSONAL-MEMORY.md` is built (passages, word search, optional search by
+meaning, fixed tools, a short answering loop) and its index now follows every update. What it
+still lacks to be trusted on a real archive:
+
+- **Search by meaning is off until asked for, and its default model was trained on English.**
+  Without it a question finds only the messages that use its own words. Compare multilingual
+  embedding models on the owner's own questions (the index keeps several settings side by side
+  for this), choose a default, and offer the first build in plain words on the Ask screen with
+  the time it takes.
+- **No answer is ever marked right or wrong.** Add the owner's verdict to each answer on the
+  Ask screen (kept on the computer, like every word of theirs) and let `memory evaluate` run the
+  marked questions again, so every change to the search is measured on real questions and
+  prints only numbers.
+- **A second reading before the model answers.** The search hands the model its first eight
+  passages as ranked by word and vector fusion. Reorder a wider set first (the local model's
+  yes/no score in `evaluate.noul`, or a small reranking model) and measure the gain.
+- **A vector is thrown away when only the passage's header changed.** The header names the
+  people, so a person renamed or joined to another makes every passage of theirs lose its
+  vector. Measure how many passages an ordinary update redoes and, if many, give the embedding
+  a text that changes less.
+- **Voice transcripts in the passages** (after the voice stream's step 2). `chat_passages`
+  skips messages without text: a transcribed voice message should enter its session as a line
+  marked as transcribed.
+- **Questions that name Instagram or ICQ.** A question that names one of them is not narrowed
+  to that channel: the lexicon's `channel.words` and `memoria.CHANNEL_ORDER` do not know them.
+
 ### Messages stream (`web/messages_api.py`, `views/messages.js`)
 
 - Split a Gmail thread (`gm_thrid`) in which the user wrote one-to-one messages separately to
@@ -383,6 +411,18 @@ Remaining ideas:
   to be said on the screen; a page that changes breaks the reader until the next version; and
   whether this belongs in the app, in a separate add-on that writes the same files, or stays a
   guided manual step (the app lists whom to look up, the person pastes what they find).
+
+- **How far Ask goes beyond finding one passage.** Today an answer reads at most fourteen
+  passages in three steps: right for "what did X tell me about Y", out of reach for "what was
+  that year about", "how did this relationship change" or "who talked with me about this
+  subject". `docs/PERSONAL-MEMORY.md` lists the layers that would cover them, each costing
+  nights of the local model: notes written by the model from the passages (one per person and
+  year, one per year, one per phase of life), every line pointing at the passages it came from
+  and searchable like them; dated facts (who worked where and when, moves, trips) that the
+  owner can correct; a research mode that runs many searches for one question and shows its
+  path, taking minutes; and lists by subject built on these, each suggestion with the passage
+  that justifies it. Which layers to build, in which order, and how much model time they may
+  take each night wait for the owner's decision.
 
 - **Several bases, or choosing the data folder on a screen.** The desktop app keeps one base
   per user of the computer, in the system's place for it; another folder is possible only

@@ -537,6 +537,13 @@ def _run_identify(con) -> None:
             raise
 
 
+def _refresh_ask(con) -> None:
+    """Ask's index follows the base a step just rebuilt (its words only: no model here)."""
+    from .. import memoria
+
+    memoria.refresh(con=con)
+
+
 def _main_base() -> bool:
     """Is the web on the owner's own base? Only that one imports the files in sources/:
     a demo or scratch base must never receive the real archive."""
@@ -610,6 +617,7 @@ def run_step(con, key: str, on_progress=None) -> None:
         _run_identify(con)
         cli.main(["people"])
         text_index.sync(con)
+        _refresh_ask(con)
     elif key == "pessoas":
         from .. import text_index
 
@@ -619,10 +627,12 @@ def run_step(con, key: str, on_progress=None) -> None:
                 _run_identify(con)
         cli.main(["people"])
         text_index.sync(con)
+        _refresh_ask(con)
     elif key == "matches":
         if data.optional("resolve") is not None:
             cli.main(["matches"])
             cli.main(["people"])   # with the links just made, as `contacts atualizar` does
+            _refresh_ask(con)      # people were joined: the passages name who they are now
     elif key in ("emails", "emails_dns"):
         if data.optional("deliverability") is not None:
             use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
@@ -666,6 +676,7 @@ def run_step(con, key: str, on_progress=None) -> None:
         from .. import text_index
 
         text_index.sync(con)
+        _refresh_ask(con)
     elif key == "enrich_gravatar":
         cli.main(["enrich", "--provider", "gravatar"])
     elif key == "enrich_github":

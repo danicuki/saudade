@@ -176,9 +176,10 @@ In the web interface:
   X?", "who did I talk to the most in 2012?", "what did X tell me about Y?"). Counts and dates
   come straight from SQLite; open-ended questions are answered by the local model reading
   retrieved passages, citing every passage used (or stating nothing was found). On any profile,
-  use **Ask about this person**. Build the search index first with
-  `uv run contacts memory index` (takes minutes for keywords; add `--vectors` for semantic
-  search on the GPU). Evaluate with `uv run contacts memory evaluate` (counts only).
+  use **Ask about this person**. The keyword index is built with the first import and kept
+  up to date by `uv run contacts update`; `uv run contacts memory index` rebuilds it by hand
+  (add `--vectors` for semantic search on the GPU). Evaluate with
+  `uv run contacts memory evaluate` (counts only).
 
 ### The `update` command
 
