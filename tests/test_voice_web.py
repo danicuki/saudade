@@ -1551,3 +1551,95 @@ def test_voice_status_uses_disk_cache_and_in_memory_counters_during_running_job(
     _, st_after_import = api_call("GET", "/api/voice/status")
     assert st_after_import["files"] == 3 and st_after_import["pending"] == 1
     assert scan_calls == 2
+
+
+def test_stop_and_cancel_remain_active_after_sqlite_locked_retry(
+    env_with_server, monkeypatch
+):
+    import sqlite3
+
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(901), 10), (_wav_bytes(902), 10), (_wav_bytes(903), 10)], without_file=0)
+    monkeypatch.setattr(server, "RETRY_BASE_SECONDS", 0.02)
+
+    # 1. Transcription hits `OperationalError("database is locked")` on attempt 0, retries on attempt 1,
+    #    and `POST /api/voice/stop` STILL stops the job!
+    second_attempt_clip2 = threading.Event()
+    release_clip2 = threading.Event()
+    real_tp = voice.transcribe_pending
+    tp_attempts = 0
+
+    def flaky_lock_tp(con, **kwargs):
+        nonlocal tp_attempts
+        tp_attempts += 1
+        if tp_attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_tp(con, **kwargs)
+
+    class RetryStopEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def __init__(self):
+            self.n = 0
+
+        def transcribe(self, _path):
+            self.n += 1
+            if self.n == 2:
+                second_attempt_clip2.set()
+                release_clip2.wait(timeout=10)
+            return {"text": f"apos retry {self.n}", "language": "pt", "seconds": 10}
+
+    retry_eng = RetryStopEngine()
+    monkeypatch.setattr(voice, "transcribe_pending", flaky_lock_tp)
+    monkeypatch.setattr(voice_api, "_ENGINE", retry_eng)
+
+    st_tr, started_tr = api_call("POST", "/api/voice/transcribe")
+    assert st_tr == 200
+    assert second_attempt_clip2.wait(timeout=10)
+    assert tp_attempts == 2
+
+    st_stop, stop_payload = api_call("POST", "/api/voice/stop")
+    assert st_stop == 200 and stop_payload == {"ok": True, "stopping": True, "job": started_tr["job"]}
+    release_clip2.set()
+
+    done_tr = _wait_voice_idle(api_call)
+    assert done_tr["job"]["status"] == "stopped"
+    assert retry_eng.n == 2
+    assert done_tr["transcribed"] == 2 and done_tr["pending"] == 1
+    assert voice_api._CONTROLS == {}
+
+    # 2. Model download hits `OperationalError("database is locked")` on attempt 0, retries on attempt 1,
+    #    and `POST /api/voice/models/cancel` STILL cancels the download!
+    dl_attempts = 0
+    second_dl_in_flight = threading.Event()
+    release_dl = threading.Event()
+
+    def flaky_lock_downloader(model_name, *, repo, cache_dir, token, on_progress, should_stop):
+        nonlocal dl_attempts
+        dl_attempts += 1
+        if dl_attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
+        if on_progress:
+            on_progress(10_000, 75_000_000)
+        second_dl_in_flight.set()
+        release_dl.wait(timeout=10)
+        if should_stop and should_stop():
+            return {"model": model_name, "repo": repo, "cancelled": True, "partial_bytes": 10_000}
+        return {"model": model_name, "repo": repo, "bytes": 75_000_000}
+
+    monkeypatch.setattr(voice_models, "_DOWNLOADER", flaky_lock_downloader)
+    st_dl, started_dl = api_call("POST", "/api/voice/models/download", {"model": "tiny", "accept": True})
+    assert st_dl == 200
+    assert second_dl_in_flight.wait(timeout=10)
+    assert dl_attempts == 2
+
+    st_can, can_payload = api_call("POST", "/api/voice/models/cancel")
+    assert st_can == 200 and can_payload == {"ok": True, "cancelling": True, "job": started_dl["job"]}
+    release_dl.set()
+
+    done_dl = _wait_voice_idle(api_call)
+    assert done_dl["job"]["status"] == "stopped"
+    assert done_dl["job"]["why"] == "cancelled"
+    assert voice_api._CONTROLS == {}

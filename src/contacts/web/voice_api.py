@@ -290,6 +290,22 @@ def _compute_or_cached_counts(con: sqlite3.Connection, eng_st: dict) -> dict[str
     return counts
 
 
+def _reset_live_tracker(live: dict[str, Any], base_counts: dict[str, Any] | None = None) -> None:
+    with _LOCK:
+        if base_counts is not None:
+            live["base"] = dict(base_counts)
+        live["transcribed_delta"] = 0
+        live["pending_delta"] = 0
+        live["failed_delta"] = 0
+        live["known_secs_delta"] = 0
+        live["known_files_delta"] = 0
+
+
+def _drop_control(job_id: str) -> None:
+    with _LOCK:
+        _CONTROLS.pop(job_id, None)
+
+
 def _make_live_tracker(
     base_counts: dict[str, Any],
     engine_payload: dict[str, Any],
@@ -587,8 +603,6 @@ def post_voice_transcribe(con, query, body):
         "_live": live_tracker,
     }
 
-    job_id_holder: list[str] = []
-
     def _count_saved_transcripts(c: sqlite3.Connection) -> int:
         if "voice_transcripts" not in data.tables(c):
             return 0
@@ -602,6 +616,7 @@ def post_voice_transcribe(con, query, body):
 
         job_meta["error_code"] = None
         job_meta["why"] = None
+        _reset_live_tracker(live_tracker, _compute_or_cached_counts(job_con, eng_st))
         before_saved = _count_saved_transcripts(job_con)
         progress(0, initial_total, t("Transcrevendo mensagens de voz…"))
         try:
@@ -658,13 +673,14 @@ def post_voice_transcribe(con, query, body):
             except Exception:
                 pass
             raise
-        finally:
-            if job_id_holder:
-                with _LOCK:
-                    _CONTROLS.pop(job_id_holder[0], None)
 
-    job = VOICE_JOBS.start(t("transcrever mensagens de voz"), work, meta=job_meta)
-    job_id_holder.append(job["id"])
+    job = VOICE_JOBS.start(
+        t("transcrever mensagens de voz"),
+        work,
+        meta=job_meta,
+        stop_event=stop_event,
+        on_finish=lambda j: _drop_control(j["id"]),
+    )
     job["total"] = initial_total
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_transcribe", "stop": stop_event}
@@ -830,9 +846,9 @@ def post_voice_model_download(con, query, body):
         "_live": dl_live,
     }
 
-    dl_id_holder: list[str] = []
-
     def work(job_con, progress):
+        job_meta["error_code"] = None
+        job_meta["why"] = None
         progress(0, approx, t("Baixando modelo Whisper {model}…", model=model_name))
         try:
             res = voice_models.download_model(
@@ -864,13 +880,14 @@ def post_voice_model_download(con, query, body):
         except BaseException:
             invalidate_status_cache()
             raise
-        finally:
-            if dl_id_holder:
-                with _LOCK:
-                    _CONTROLS.pop(dl_id_holder[0], None)
 
-    job = VOICE_JOBS.start(t("baixar modelo Whisper {model}", model=model_name), work, meta=job_meta)
-    dl_id_holder.append(job["id"])
+    job = VOICE_JOBS.start(
+        t("baixar modelo Whisper {model}", model=model_name),
+        work,
+        meta=job_meta,
+        stop_event=stop_event,
+        on_finish=lambda j: _drop_control(j["id"]),
+    )
     job["total"] = approx
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_download", "stop": stop_event}

@@ -73,6 +73,9 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 
 # ---------------------------------------------------------------- background jobs
 
+RETRY_BASE_SECONDS = 5.0
+
+
 class Jobs:
     """Background work with progress, one model job at a time (the GPU is shared)."""
 
@@ -84,7 +87,7 @@ class Jobs:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
-              *, stop_event: threading.Event | None = None) -> dict:
+              *, stop_event: threading.Event | None = None, on_finish=None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
@@ -121,7 +124,7 @@ class Jobs:
                             raise
                         con.rollback()
                         job["label"] = t("{label} (base ocupada pela atualização; tentando de novo)", label=label)
-                        time.sleep(5 + 5 * attempt)
+                        ev.wait(RETRY_BASE_SECONDS + RETRY_BASE_SECONDS * attempt)
                 job["label"] = label
                 job["status"] = "done"
             except BaseException as exc:  # SystemExit too (e.g. "rode contacts identify"): never a job stuck "running"
@@ -132,6 +135,9 @@ class Jobs:
             finally:
                 job["finished"] = time.time()
                 con.close()
+                if on_finish is not None:
+                    with contextlib.suppress(Exception):
+                        on_finish(job)
 
         # The job speaks the language of the request that started it (threads do not inherit it).
         threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True,
