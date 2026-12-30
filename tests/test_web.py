@@ -3287,9 +3287,14 @@ def test_api_sweep_never_returns_terminal_wording(tmp_path, monkeypatch):
             assert ("Indexar e-mail" in j_id_run["error"]) if lang == "pt" else ("Index email" in j_id_run["error"])
 
         # --- Phase 2: populated synthetic database for Ask, Dossier, Campaigns, Relations, Stale mail ---
-        demo.generate(db_file, n_people=20, quiet=True)
+        # In a file of its own: a job that has just reported its end may still be closing its
+        # connection to the first base, and Windows does not let an open file be replaced.
+        db_file = data_dir / "contacts-populated.db"
         monkeypatch.setattr(paths, "DB", db_file)
         monkeypatch.setattr(db, "DB", db_file)
+        monkeypatch.setenv("CONTACTS_DB", str(db_file))
+        db.invalidate_init_cache()
+        demo.generate(db_file, n_people=20, quiet=True)
         settings.save({"me": ["alex.prado@pessoal.example"]})
 
         con = db.connect()
