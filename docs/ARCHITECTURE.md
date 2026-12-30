@@ -142,10 +142,13 @@ chat exports (`sources/whatsapp/exports/`, parsed by `whatsapp_export.py` from i
 file, multiline bodies, system notices, voice notes vs. generic media, and sticker/deleted markers). Inside the macOS
 desktop app, `GET /api/intake/whatsapp-local` counts local voice files and total audio bytes in
 `Message/` before copying, and `POST /api/intake/whatsapp-local` copies `ChatStorage.sqlite`,
-`ContactsV2.sqlite`, `Media/Profile` (`sources/whatsapp/Profile/`), and — when `include_voice` is
-enabled (the default) — only the audio files referenced by `ZWAMESSAGE.ZMESSAGETYPE = 3` strictly
+`ContactsV2.sqlite`, `Media/Profile` (`sources/whatsapp/Profile/`), and — only when the request
+says `include_voice: true` — the audio files referenced by `ZWAMESSAGE.ZMESSAGETYPE = 3` strictly
 inside `Message/` (`sources/whatsapp/Message/`), leaving photos and videos untouched, straight from WhatsApp for
-Mac using SQLite's online backup API while macOS prompts for cross-app data access.
+Mac using SQLite's online backup API while macOS prompts for cross-app data access. The screen
+touches the WhatsApp folder only after the person clicks **Trazer do WhatsApp deste Mac** (so the
+macOS prompt never appears just because a card opened): it counts first, shows how many voice
+messages there are and their size, and copies audio only when the person then chooses to.
 
 **Voice messages** (`voice.py`, Step 1 — no model) are stored as first-class `chat_messages` rows
 with `kind = 'voice'` (counted identically to `media` by `interactions`, `closeness`,
@@ -156,13 +159,17 @@ the readable audio file — WhatsApp `ChatStorage.sqlite` (`ZMESSAGETYPE = 3`, `
 `ZMEDIALOCALPATH` jailed inside `Message/`) and exported `.zip` chats (`PTT-*`, `AUD-*`,
 `*-AUDIO-*`), Telegram (`media_type == "voice_message"`, `duration_seconds`, `file`; round
 `video_message` stays `media`), Instagram and Facebook (`audio_files` in JSON and `<audio src>`
-in HTML), Signal Android backups (`VOICE_MESSAGE`), and unencrypted Signal Desktop voice
-attachments (`audio/*` with voice flag, verified by magic header so encrypted v7+ blobs stay
-`sha256 = NULL`) — `voice.store` writes it content-addressed under
+in HTML) — `voice.store` writes it content-addressed under
 `<sources>/voice/<sha256[:2]>/<sha256>.<ext>` (mode `0600`, closed extension set
 `opus ogg oga m4a mp4 aac mp3 amr wav caf`, 50 MB per-file cap; erased with `<sources>/` on
-**Start over**). Duplicate copies of the same voice message merge duration and `sha256` without
-duplicating the message or the blob. Transcriptions live separately in durable
+**Start over**). An audio file that cannot be read (damaged, protected by a password, too big)
+costs that one audio, never the import: the message stays a voice message without a file
+(`voice.try_store_member`). Signal brings no audio file yet: an Android backup says which
+messages are voice messages (`VOICE_MESSAGE`) and how long they are, and the Mac relay does not
+say even that. Duplicate copies of the same voice message merge duration and `sha256` without
+duplicating the message or the blob; an Android WhatsApp export without media writes the same
+"media omitted" line for a photo and for a voice message, so such a line is taken as the same
+message as a voice message another copy knows at that minute. Transcriptions live separately in durable
 `voice_transcripts(sha256 PRIMARY KEY, text, language, engine, model, seconds, created_ts)`,
 keyed by content hash so re-importing sources never discards a transcription. In exported
 WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
@@ -751,9 +758,10 @@ where the index is absent, mid-build, dirty, or unsupported by SQLite — fall b
 to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=&person=&all=`
 returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
 cursors, active months, and in-thread search match positions; each `voice` message carries
-`seconds`, `has_file`, `sha256`, `mime`, and `transcript`, rendering an inline
-`<audio controls preload="none">` player (never autoplay, with an **Open audio** link when the
-browser's `canPlayType` returns empty for that MIME type, a quiet notice when the export omitted
+`seconds`, `has_file`, `sha256`, `ext`, `mime`, and `transcript`, rendering an inline
+`<audio controls preload="none">` player (never autoplay, with a **Download audio** link when the
+browser's `canPlayType` returns empty for that MIME type: a download, not a new tab, because the
+desktop app has one window only; a quiet notice when the export omitted
 the audio file, and any local transcript underneath). `GET /api/voice/<sha256>` streams stored
 voice files with HTTP `Range` (`206 Partial Content`) only when `sha256` exists in the active
 database's `chat_media` table, never using the request as a filesystem path. On **Sources**

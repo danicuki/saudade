@@ -193,10 +193,27 @@ with HTTP `Range`, inline player on **Messages**, and per-source audio counts an
   decode Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
   models refused, another machine only by the same consent as the other steps, one
   `outbound_log` line per run when remote, nothing transcribed without the person asking.
-- **Encrypted Signal Desktop attachments.** Recent Signal Desktop versions encrypt files inside
-  `attachments.noindex` with per-attachment keys stored in the encrypted Signal SQLite database;
-  have the relay decrypt voice attachments when reading Signal Desktop so their audio files come
-  along too.
+- **Search in transcripts needs an index (part of Step 2).** `web/messages_api.py` folds every
+  row of `voice_transcripts` in Python on each search, twice per request, and binds the matching
+  hashes into each per-thread query. Harmless while the table is empty; with tens of thousands of
+  transcripts each search would take about a second. Keep a folded copy of the text (or a word
+  index) written when the transcript is stored, and search it in SQL.
+- **Audio files no message points to.** A file stays under `<sources>/voice/` after its message
+  is gone (an archive re-imported without media, or an import that stops at the "incomplete
+  download" check after storing some audio). Remove, at the end of an import that finished, the
+  files whose `sha256` no `chat_media` row has, as the photo cache already does.
+- **Voice files through the Mac relay.** The relay sends the WhatsApp Desktop database only, so
+  on a machine fed by it every WhatsApp voice message shows its length and "audio not included".
+  Have the relay send the voice files too (audio only, opt-in, with the count and size said
+  first), into the same content-addressed folder.
+- **Signal voice messages.** No Signal audio is stored from any kind of copy. An Android backup
+  says which messages are voice messages and how long they are, without the file. The importer
+  can also read voice attachments from a Signal Desktop copy (`attachments`/`json`, `seconds`,
+  `voice_path` columns of `messages`), but the Mac relay writes none of them, so through the
+  relay Signal voice messages still arrive as plain media. Have the relay say which messages are
+  voice messages and how long they are, and decrypt their files: recent Signal Desktop versions
+  encrypt what is inside `attachments.noindex` with per-attachment keys kept in the encrypted
+  Signal database.
 - **Audio files attached to emails.** Recognize voice notes and personal audio attachments in
   email `.mbox` archives separately from generic file attachments.
 
