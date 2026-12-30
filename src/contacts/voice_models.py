@@ -39,6 +39,7 @@ CHUNK_BYTES = 65536
 HTTP_TIMEOUT = 30.0
 MAX_REDIRECTS = 5
 REDIRECT_CODES = (301, 302, 303, 307, 308)
+DISK_HEADROOM_BYTES = 100_000_000
 
 MODEL_CATALOG: tuple[dict[str, Any], ...] = (
     {"name": "tiny", "repo": "Systran/faster-whisper-tiny", "approx_bytes": 75_000_000},
@@ -65,10 +66,11 @@ class DownloadCancelled(Exception):
 
 
 class ModelDownloadError(RuntimeError):
-    """Structured model download error carrying a stable `code` for the API and UI."""
+    """Structured model download error carrying a stable `code` and optional numeric `extra`."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", *, extra: dict[str, Any] | None = None) -> None:
         self.code = code
+        self.extra: dict[str, Any] = dict(extra) if extra else {}
         super().__init__(message or code)
 
 
@@ -166,6 +168,71 @@ def is_cached_complete(name: str, *, cache_dir: Path | str | None = None) -> boo
         return snap_dir.is_dir() and mbin.is_file() and mbin.stat().st_size > 0
     except OSError:
         return False
+
+
+def cache_free_bytes(cache_dir: Path | str | None = None) -> int | None:
+    """Available free bytes on the filesystem that holds (or will hold) `cache_dir`."""
+    raw = Path(cache_dir) if cache_dir is not None else voice_engine.hf_cache_dir()
+    cur = Path(os.path.abspath(os.path.expanduser(str(raw))))
+    while True:
+        try:
+            if cur.exists():
+                return int(shutil.disk_usage(cur).free)
+        except OSError:
+            pass
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def check_cache_space(
+    model: str,
+    *,
+    cache_dir: Path | str | None = None,
+    remaining_bytes: int | None = None,
+    headroom_bytes: int = DISK_HEADROOM_BYTES,
+) -> dict[str, int | None]:
+    """Ensure the cache volume has at least `remaining_bytes + headroom_bytes` free; else raise `no_space`."""
+    clean_name = str(model or "").strip()
+    spec = MODEL_BY_NAME.get(clean_name)
+    if spec is None:
+        raise ModelDownloadError("invalid_model", f"unknown Whisper model: {clean_name!r}")
+    target_cache = Path(cache_dir) if cache_dir is not None else voice_engine.hf_cache_dir()
+    already_complete = remaining_bytes is None and is_cached_complete(clean_name, cache_dir=target_cache)
+    if remaining_bytes is None:
+        if already_complete:
+            rem = 0
+        else:
+            approx = int(spec["approx_bytes"])
+            partial = partial_download_bytes(clean_name, cache_dir=target_cache)
+            rem = max(0, approx - min(approx, partial))
+    else:
+        rem = max(0, int(remaining_bytes))
+    margin = max(0, int(headroom_bytes))
+    needed = 0 if (already_complete and rem == 0) else (rem + margin)
+    free = cache_free_bytes(target_cache)
+    if free is not None and needed > 0 and free < needed:
+        missing = int(needed - free)
+        raise ModelDownloadError(
+            "no_space",
+            f"insufficient disk space for {clean_name}: need {needed} bytes, {free} free ({missing} missing)",
+            extra={
+                "free_bytes": int(free),
+                "needed_bytes": int(needed),
+                "remaining_bytes": int(rem),
+                "headroom_bytes": margin,
+                "missing_bytes": missing,
+            },
+        )
+    return {
+        "free_bytes": free,
+        "needed_bytes": needed,
+        "remaining_bytes": rem,
+        "headroom_bytes": margin,
+        "missing_bytes": 0,
+    }
 
 
 def catalog_status(
@@ -273,7 +340,8 @@ def _default_transport(method: str, url: str, headers: dict[str, str]) -> Stream
 
 
 def _link_or_copy_blob(blob_path: Path, dst_path: Path) -> None:
-    """Point `snapshots/<commit>/<filename>` at `../../blobs/<oid>`, falling back to copy on Windows."""
+    """Point `snapshots/<commit>/<filename>` at `../../blobs/<oid>`, falling back to hard link (`os.link`)
+    on Windows without symlink privileges, and only copying when hard links are unavailable too."""
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         if dst_path.is_symlink() or dst_path.exists():
@@ -281,16 +349,23 @@ def _link_or_copy_blob(blob_path: Path, dst_path: Path) -> None:
     try:
         rel = os.path.relpath(str(blob_path), str(dst_path.parent))
         os.symlink(rel, str(dst_path))
+        return
     except OSError:
-        tmp = dst_path.with_name(f".{dst_path.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
-        try:
-            shutil.copyfile(blob_path, tmp)
-            with contextlib.suppress(OSError):
-                os.chmod(tmp, 0o600)
-            os.replace(tmp, dst_path)
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
+        pass
+    try:
+        os.link(str(blob_path), str(dst_path))
+        return
+    except OSError:
+        pass
+    tmp = dst_path.with_name(f".{dst_path.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
+    try:
+        shutil.copyfile(blob_path, tmp)
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, dst_path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def _sha256_file(path: Path) -> str:
@@ -446,21 +521,28 @@ def _download_snapshot(
     blobs_dir = repo_dir / "blobs"
     snap_dir = repo_dir / "snapshots" / commit
     refs_dir = repo_dir / "refs"
+
+    # Initial progress accounting for already-complete or partially-downloaded blobs,
+    # verified against available disk space BEFORE creating snapshot folders or writing blobs.
+    completed_before = 0
+    if blobs_dir.is_dir():
+        for f in files:
+            bp = blobs_dir / f["blob_id"]
+            inc = blobs_dir / f"{f['blob_id']}.incomplete"
+            if bp.is_file() and bp.stat().st_size == f["size"]:
+                completed_before += f["size"]
+            elif inc.is_file():
+                sz = inc.stat().st_size
+                if 0 < sz <= f["size"]:
+                    completed_before += sz
+
+    exact_remaining = max(0, total_bytes - min(total_bytes, completed_before))
+    if exact_remaining > 0 or not is_cached_complete(spec["name"], cache_dir=cache_dir):
+        check_cache_space(spec["name"], cache_dir=cache_dir, remaining_bytes=exact_remaining)
+
     blobs_dir.mkdir(parents=True, exist_ok=True)
     snap_dir.mkdir(parents=True, exist_ok=True)
     refs_dir.mkdir(parents=True, exist_ok=True)
-
-    # Initial progress accounting for already-complete or partially-downloaded blobs.
-    completed_before = 0
-    for f in files:
-        bp = blobs_dir / f["blob_id"]
-        inc = blobs_dir / f"{f['blob_id']}.incomplete"
-        if bp.is_file() and bp.stat().st_size == f["size"]:
-            completed_before += f["size"]
-        elif inc.is_file():
-            sz = inc.stat().st_size
-            if 0 < sz <= f["size"]:
-                completed_before += sz
     if on_progress is not None:
         on_progress(min(completed_before, total_bytes), total_bytes)
 
@@ -620,6 +702,9 @@ def download_model(
     if spec is None:
         raise ModelDownloadError("invalid_model", f"unknown Whisper model: {clean_name!r}")
 
+    target_cache = Path(cache_dir) if cache_dir is not None else voice_engine.hf_cache_dir()
+    check_cache_space(clean_name, cache_dir=target_cache)
+
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
 
@@ -635,7 +720,6 @@ def download_model(
             what = f"modelo Whisper {spec['name']} (huggingface.co/{spec['repo']})"
             log_row = enrich.log_outbound(con, OUTBOUND_PROVIDER, what, uid=None)
 
-        target_cache = Path(cache_dir) if cache_dir is not None else voice_engine.hf_cache_dir()
         chosen_downloader = downloader if downloader is not None else _DOWNLOADER
         if chosen_downloader is not None:
             res = chosen_downloader(

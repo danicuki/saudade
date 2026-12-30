@@ -144,6 +144,23 @@ function transcribeErrorSentence(job, st) {
   );
 }
 
+function noSpaceSentence(modelName, missingBytes) {
+  const missing = Math.max(0, Number(missingBytes || 0));
+  if (missing > 0 && modelName) {
+    return t(
+      "Espaço livre insuficiente em disco para baixar o modelo {model}: faltam {missing}.",
+      { model: modelName, missing: fmtBytesProgress(missing) },
+    );
+  }
+  if (missing > 0) {
+    return t(
+      "Espaço livre insuficiente em disco para baixar o modelo: faltam {missing}.",
+      { missing: fmtBytesProgress(missing) },
+    );
+  }
+  return t("Espaço livre insuficiente em disco para baixar o modelo.");
+}
+
 export const VOICE_POLL_MS = 1500;
 
 export function mountVoiceCard(container, signal, { mode = "card", onDone = null, pollMs = VOICE_POLL_MS } = {}) {
@@ -155,6 +172,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
   let dialogOpen = false;
   let selectedModel = "";
   let lastNotifiedJobId = "";
+  let downloadErr = null;
 
   function clearPoll() {
     if (pollTimer) {
@@ -211,12 +229,17 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
         if (prevActive && curJob && curJob.id && curJob.id !== lastNotifiedJobId) {
           lastNotifiedJobId = curJob.id;
           if (curJob.kind === "voice_download" && curJob.status === "done") {
+            downloadErr = null;
             toast(t("Modelo Whisper {model} pronto neste computador.", { model: curJob.model || "" }));
           } else if (curJob.kind === "voice_download" && curJob.status === "error") {
-            toast(
-              t("Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou."),
-              "bad",
-            );
+            if (curJob.why === "no_space") {
+              toast(noSpaceSentence(curJob.model || "", curJob.missing_bytes), "bad");
+            } else {
+              toast(
+                t("Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou."),
+                "bad",
+              );
+            }
           } else if (curJob.kind === "voice_transcribe" && (curJob.status === "done" || curJob.status === "stopped")) {
             if (curJob.status === "done") {
               toast(t("Transcrição de voz concluída."));
@@ -289,6 +312,11 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       </div>
 
       <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+        ${downloadErr?.code === "no_space"
+          ? html`<p class="tag-note voice-dl-error" data-voice-dl-error role="alert" style="width:100%;margin:0 0 4px">${
+              noSpaceSentence(downloadErr.model, downloadErr.missingBytes)
+            }</p>`
+          : ""}
         <button class="btn" type="submit" value="cancel" data-voice-dl-cancel>${t("Cancelar")}</button>
         <button class="btn primary" type="submit" value="go" id="voice-dl-confirm" data-voice-dl-confirm
           ${chosen.installed ? "disabled" : ""}>
@@ -332,6 +360,10 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     const job = st.job;
     const dlRunning = job?.kind === "voice_download" && (job.status === "running" || job.status === "stopping");
     const trRunning = job?.kind === "voice_transcribe" && (job.status === "running" || job.status === "stopping");
+    const noSpaceFromJob = job?.kind === "voice_download" && job?.status === "error" && job?.why === "no_space"
+      ? { model: job.model || "", missingBytes: Number(job.missing_bytes || 0) }
+      : null;
+    const activeNoSpace = downloadErr?.code === "no_space" ? downloadErr : noSpaceFromJob;
 
     // 1. Model download in progress
     if (dlRunning) {
@@ -468,11 +500,13 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     if (st.engine?.why === "no_model") {
       const cfg = st.engine?.configured_model;
       const hasMissingPref = Boolean(cfg && cfg !== "auto");
-      const note = hasMissingPref
-        ? isCatalogModel(cfg)
-          ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
-          : t("O modelo {model} escolhido nas Preferências não está neste computador; escolha e baixe um dos modelos abaixo.", { model: cfg })
-        : t("Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.");
+      const note = activeNoSpace
+        ? noSpaceSentence(activeNoSpace.model, activeNoSpace.missingBytes)
+        : hasMissingPref
+          ? isCatalogModel(cfg)
+            ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
+            : t("O modelo {model} escolhido nas Preferências não está neste computador; escolha e baixe um dos modelos abaixo.", { model: cfg })
+          : t("Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.");
       const actions = html`<div class="row voice-actions-row">
         ${st.download?.available
           ? html`<button class="btn sm" type="button" data-voice-open-models="${hasMissingPref && isCatalogModel(cfg) ? cfg : ""}">
@@ -485,6 +519,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       </div>`;
       return {
         state: "no_model",
+        bad: Boolean(activeNoSpace),
         headline: countsHeadline(st),
         meta,
         note,
@@ -533,7 +568,9 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     const missingCfg = fallbackActive ? st.engine.configured_model : "";
 
     let note = "";
-    if (fallbackActive) {
+    if (activeNoSpace) {
+      note = noSpaceSentence(activeNoSpace.model, activeNoSpace.missingBytes);
+    } else if (fallbackActive) {
       note = t(
         "O modelo {configured} escolhido nas Preferências não está mais neste computador; usando {active}.",
         { configured: missingCfg, active: st.engine.active_model },
@@ -614,7 +651,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
 
     return {
       state: st.pending === 0 ? "done" : "ready",
-      bad: Boolean(job?.kind === "voice_download" && job.status === "error"),
+      bad: Boolean(activeNoSpace || (job?.kind === "voice_download" && job.status === "error")),
       headline: countsHeadline(st),
       meta,
       note,
@@ -675,6 +712,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
   }
 
   async function startTranscribe(retryFailed = false) {
+    downloadErr = null;
     try {
       await api.post("/api/voice/transcribe", { retry_failed: retryFailed });
       await refresh({ quiet: true });
@@ -694,13 +732,32 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
   }
 
   async function startDownload(modelName) {
-    dialogOpen = false;
-    const dialog = $("[data-voice-models-dialog]", container);
-    if (dialog?.open) dialog.close();
     try {
       await api.post("/api/voice/models/download", { model: modelName, accept: true });
+      downloadErr = null;
+      dialogOpen = false;
+      const dialog = $("[data-voice-models-dialog]", container);
+      if (dialog?.open) dialog.close();
       await refresh({ quiet: true });
     } catch (err) {
+      if (err.code === "no_space") {
+        downloadErr = {
+          code: "no_space",
+          model: modelName,
+          missingBytes: Number(err.data?.missing_bytes || 0),
+        };
+        const msg = noSpaceSentence(modelName, downloadErr.missingBytes);
+        toast(msg, "bad");
+        draw();
+        const dialog = $("[data-voice-models-dialog]", container);
+        if (dialog?.open) {
+          mount(dialog, renderDialogContent());
+        }
+        return;
+      }
+      dialogOpen = false;
+      const dialog = $("[data-voice-models-dialog]", container);
+      if (dialog?.open) dialog.close();
       toast(err.message, "bad");
       await refresh({ quiet: true });
     }
@@ -729,6 +786,9 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     const radio = e.target;
     if (radio?.name === "voice-whisper-model") {
       selectedModel = radio.value;
+      if (downloadErr && downloadErr.model !== selectedModel) {
+        downloadErr = null;
+      }
       const dialog = $("[data-voice-models-dialog]", container);
       if (dialog?.open) {
         mount(dialog, renderDialogContent());

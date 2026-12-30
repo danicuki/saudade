@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from typing import Any, Callable
 
-from .. import demo_mode, settings, voice, voice_engine, voice_models
+from .. import demo_mode, i18n, settings, voice, voice_engine, voice_models
 from ..i18n import t
 from . import actions, data
 from .server import JOBS, VOICE_JOBS, route
@@ -313,6 +313,17 @@ def _drop_control(job_id: str) -> None:
         _CONTROLS.pop(job_id, None)
 
 
+def _fmt_bytes(n: int) -> str:
+    b = max(0, int(n))
+    if b >= 1_000_000_000:
+        return t("{n} GB", n=i18n.fmt_num(b / 1_000_000_000, 2))
+    if b >= 1_000_000:
+        val = round(b / 1_000_000, 1)
+        digits = 0 if val == int(val) else 1
+        return t("{n} MB", n=i18n.fmt_num(val, digits))
+    return t("{n} KB", n=i18n.fmt_num(max(1, round(b / 1_000)), 0))
+
+
 def _make_live_tracker(
     base_counts: dict[str, Any],
     engine_payload: dict[str, Any],
@@ -478,7 +489,7 @@ def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None,
     if not why_code and status_code == "error":
         why_code = meta.get("error_code") or "job_failed"
 
-    return {
+    out_job: dict[str, Any] = {
         "id": jid,
         "kind": kind,
         "status": status_code,
@@ -488,7 +499,11 @@ def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None,
         "retry_failed": bool(meta.get("retry_failed")),
         "why": why_code,
         "result": res,
-    }, other_running
+    }
+    for num_key in ("missing_bytes", "free_bytes", "needed_bytes"):
+        if meta.get(num_key) is not None:
+            out_job[num_key] = int(meta[num_key])
+    return out_job, other_running
 
 
 def _active_live_tracker(con: sqlite3.Connection, vjob: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -835,6 +850,24 @@ def post_voice_model_download(con, query, body):
             code="busy",
         )
 
+    try:
+        voice_models.check_cache_space(model_name)
+    except voice_models.ModelDownloadError as exc:
+        if exc.code == "no_space":
+            extra = dict(exc.extra or {})
+            missing_b = int(extra.get("missing_bytes") or 0)
+            msg = (
+                t(
+                    "Espaço livre insuficiente em disco para baixar o modelo {model}: faltam {missing}.",
+                    model=model_name,
+                    missing=_fmt_bytes(missing_b),
+                )
+                if missing_b > 0
+                else t("Espaço livre insuficiente em disco para baixar o modelo.")
+            )
+            raise actions.BadRequest(msg, code="no_space", **extra) from None
+        raise actions.BadRequest(t("modelo Whisper inválido"), code=exc.code) from None
+
     eng_st, engine_payload, dl_payload = _build_engine_and_download_payloads()
     base_counts = _compute_or_cached_counts(con, eng_st)
     dl_live = _make_live_tracker(base_counts, engine_payload, dl_payload, retry_failed=False)
@@ -853,6 +886,8 @@ def post_voice_model_download(con, query, body):
     def work(job_con, progress):
         job_meta["error_code"] = None
         job_meta["why"] = None
+        for k in ("missing_bytes", "free_bytes", "needed_bytes"):
+            job_meta.pop(k, None)
         progress(0, approx, t("Baixando modelo Whisper {model}…", model=model_name))
         try:
             res = voice_models.download_model(
@@ -880,6 +915,9 @@ def post_voice_model_download(con, query, body):
             invalidate_status_cache()
             job_meta["error_code"] = exc.code
             job_meta["why"] = exc.code
+            for k in ("missing_bytes", "free_bytes", "needed_bytes"):
+                if (exc.extra or {}).get(k) is not None:
+                    job_meta[k] = int(exc.extra[k])
             raise
         except BaseException:
             invalidate_status_cache()

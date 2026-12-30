@@ -611,3 +611,80 @@ def test_voice_card_reschedules_poll_with_backoff_after_failed_status_checks(voi
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []
+
+
+def test_voice_download_no_space_displays_missing_bytes_and_allows_smaller_model(
+    voice_app, monkeypatch
+):
+    from contacts import voice_models
+    from contacts.web import voice_api
+
+    browser, _root, _hf_home, _srv = voice_app
+    _add_voice_messages(3, 1)
+
+    installed_set: list[str] = []
+
+    class NoModelEngine:
+        def status(self, req=None):
+            if installed_set:
+                return {"engine": "faster-whisper", "model": installed_set[0], "ok": True, "why": "ok"}
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+
+        def installed_models(self):
+            return list(installed_set)
+
+    monkeypatch.setattr(voice_api, "_ENGINE", NoModelEngine())
+    # 900 MB free: `large-v3-turbo` (1.6 GB + 100 MB headroom = 1.7 GB) is 800 MB short,
+    # whereas `small` (480 MB + 100 MB headroom = 580 MB) fits!
+    monkeypatch.setattr(voice_models, "cache_free_bytes", lambda cache_dir=None: 900_000_000)
+
+    downloaded: list[str] = []
+
+    def fake_downloader(model_name, *, repo, cache_dir, token, on_progress, should_stop):
+        downloaded.append(model_name)
+        installed_set.append(model_name)
+        if on_progress:
+            on_progress(480_000_000, 480_000_000)
+        return {"model": model_name, "repo": repo, "bytes": 480_000_000}
+
+    monkeypatch.setattr(voice_models, "_DOWNLOADER", fake_downloader)
+
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-open-models]')")
+    _click(browser, "#src-voice-card [data-voice-open-models]")
+    browser.wait("document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+
+    # Select `large-v3-turbo` and attempt download -> refuses with `no_space` and displays `800 MB` missing!
+    browser.run("""(() => {
+      const r = document.querySelector('#src-voice-card input[name="voice-whisper-model"][value="large-v3-turbo"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    })()""")
+    browser.wait("document.querySelector('#voice-dl-confirm').textContent.includes('large-v3-turbo')")
+    _click(browser, "#voice-dl-confirm")
+    browser.wait("document.querySelector('[data-voice-dl-error]')", timeout=10)
+
+    dlg_err = _text(browser, "[data-voice-dl-error]")
+    assert "large-v3-turbo" in dlg_err
+    assert "800" in dlg_err and "MB" in dlg_err
+    assert downloaded == []
+
+    # Card note underneath ALSO reflects the missing space (`is-bad`), and dialog stayed open so user can pick `small`!
+    card_note = _text(browser, "#src-voice-card .voice-note")
+    assert "large-v3-turbo" in card_note and "800" in card_note and "MB" in card_note
+    assert browser.run("document.querySelector('#src-voice-card').classList.contains('is-bad')")
+
+    # Pick `small` (fits in 900 MB!) -> error banner clears and download succeeds!
+    browser.run("""(() => {
+      const r = document.querySelector('#src-voice-card input[name="voice-whisper-model"][value="small"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    })()""")
+    browser.wait("!document.querySelector('[data-voice-dl-error]')")
+    _click(browser, "#voice-dl-confirm")
+    browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"ready\"]')", timeout=20)
+    assert downloaded == ["small"]
+    assert not browser.run("document.querySelector('#src-voice-card').classList.contains('is-bad')")
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+

@@ -1713,3 +1713,92 @@ def test_concurrent_post_race_always_returns_busy_code_and_registers_control_bef
     assert saw_control_on_entry == [True]
     assert saw_total_on_entry == [1]
     assert voice_api._CONTROLS == {}
+
+
+def test_windows_hardlink_fallback_before_copy_and_cache_disk_space_check(
+    env_with_server, monkeypatch
+):
+    _root, hf_home, _srv, api_call = env_with_server
+    cache_dir = hf_home / "hub"
+
+    # --- 1. `_link_or_copy_blob`: when `os.symlink` raises `OSError` (Windows without Developer Mode),
+    # `os.link` is used before `shutil.copyfile`, sharing the exact same inode without duplicating 1.6 GB!
+    blob = cache_dir / "models--test" / "blobs" / ("a" * 64)
+    dst = cache_dir / "models--test" / "snapshots" / ("b" * 40) / "model.bin"
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(b"whisper-weights-" * 64)
+
+    def no_symlink(*_a, **_kw):
+        raise OSError("WinError 1314: symlink privilege not held")
+
+    copy_calls: list[tuple] = []
+    real_copyfile = voice_models.shutil.copyfile
+
+    def tracked_copyfile(src, dest, *a, **kw):
+        copy_calls.append((str(src), str(dest)))
+        return real_copyfile(src, dest, *a, **kw)
+
+    monkeypatch.setattr(voice_models.os, "symlink", no_symlink)
+    monkeypatch.setattr(voice_models.shutil, "copyfile", tracked_copyfile)
+
+    voice_models._link_or_copy_blob(blob, dst)
+    assert dst.is_file() and not dst.is_symlink()
+    assert dst.stat().st_ino == blob.stat().st_ino
+    assert copy_calls == []
+
+    # And when `os.link` ALSO fails (e.g. exFAT external drive), it still falls back cleanly to copy!
+    dst2 = cache_dir / "models--test" / "snapshots" / ("b" * 40) / "config.json"
+    monkeypatch.setattr(voice_models.os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("exFAT")))
+    voice_models._link_or_copy_blob(blob, dst2)
+    assert dst2.is_file()
+    assert dst2.read_bytes() == blob.read_bytes()
+    assert len(copy_calls) == 1
+
+    # --- 2. Pre-download free-space check (`remaining + headroom`): refuses with `code == "no_space"`
+    # and exact `missing_bytes` BEFORE touching `outbound_log` or the network!
+    # `large-v3-turbo` is 1_600_000_000 bytes + 100_000_000 headroom = 1_700_000_000 needed.
+    # With 900_000_000 free -> 800_000_000 missing!
+    monkeypatch.setattr(voice_models, "cache_free_bytes", lambda cache_dir=None: 900_000_000)
+
+    transport_hits: list[str] = []
+
+    def forbidden_transport(method, url, headers):
+        transport_hits.append(url)
+        raise AssertionError("network must not be touched when disk space is insufficient")
+
+    monkeypatch.setattr(voice_models, "_TRANSPORT", forbidden_transport)
+
+    with pytest.raises(voice_models.ModelDownloadError) as exc_info:
+        voice_models.download_model("large-v3-turbo", accept=True)
+    assert exc_info.value.code == "no_space"
+    assert exc_info.value.extra["missing_bytes"] == 800_000_000
+    assert exc_info.value.extra["needed_bytes"] == 1_700_000_000
+    assert exc_info.value.extra["free_bytes"] == 900_000_000
+    assert transport_hits == []
+
+    code_api, body_api = api_call(
+        "POST",
+        "/api/voice/models/download",
+        {"model": "large-v3-turbo", "accept": True},
+    )
+    assert code_api == 400
+    assert body_api["code"] == "no_space"
+    assert body_api["missing_bytes"] == 800_000_000
+    assert "800" in body_api["error"] and "MB" in body_api["error"]
+
+    con = db.connect()
+    try:
+        has_ob = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbound_log'").fetchone()
+        if has_ob:
+            assert con.execute("SELECT COUNT(*) FROM outbound_log").fetchone()[0] == 0
+    finally:
+        con.close()
+
+    # Partial `.incomplete` bytes reduce `remaining_bytes`: if 1_000_000_000 bytes are already on disk,
+    # remaining is 600_000_000 + 100_000_000 headroom = 700_000_000 <= 900_000_000 free -> check passes!
+    monkeypatch.setattr(voice_models, "partial_download_bytes", lambda name, *, cache_dir=None: 1_000_000_000)
+    space_ok = voice_models.check_cache_space("large-v3-turbo", cache_dir=cache_dir)
+    assert space_ok["remaining_bytes"] == 600_000_000
+    assert space_ok["needed_bytes"] == 700_000_000
+    assert space_ok["missing_bytes"] == 0
+
