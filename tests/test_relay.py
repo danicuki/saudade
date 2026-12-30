@@ -490,6 +490,69 @@ def test_copy_app_copies_only_whatsapp_while_it_is_being_written(copy_app, relay
     live.close()
 
 
+def _system_sqlite_says(path):
+    """What the system's own SQLite answers when asked to read this database, for the message of
+    an assertion that failed on a system this was not written on."""
+    import ctypes
+    import ctypes.util
+
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("sqlite3") or "libsqlite3.dylib")
+        lib.sqlite3_libversion.restype = lib.sqlite3_errmsg.restype = ctypes.c_char_p
+        handle, statement = ctypes.c_void_p(), ctypes.c_void_p()
+        said = [lib.sqlite3_libversion().decode()]
+        for flags in (0x1, 0x1 | 0x01000000):                   # read only; read only, no links followed
+            code = lib.sqlite3_open_v2(str(path).encode(), ctypes.byref(handle), flags, None)
+            if code == 0:
+                code = lib.sqlite3_prepare_v2(handle, b"SELECT COUNT(*) FROM sqlite_master", -1, ctypes.byref(statement), None)
+                code = code or lib.sqlite3_step(statement)
+                lib.sqlite3_finalize(statement)
+            said.append(f"{code}: {lib.sqlite3_errmsg(handle).decode()}")
+            lib.sqlite3_close(handle)
+        return said + sorted(p.name for p in Path(path).parent.iterdir())
+    except Exception as error:                                  # a message only: never the reason a test fails
+        return repr(error)
+
+
+def test_copy_app_copies_the_database_whatsapp_left_closed(copy_app, relay):
+    """WhatsApp keeps its database in write-ahead mode. Closed, with no write-ahead file beside
+    it, the database cannot be opened for reading alone where its helper file cannot be made:
+    the app then reads the one file as it stands."""
+    home, run = copy_app
+    src, out = _desktop(home)
+    live = sqlite3.connect(src / "ChatStorage.sqlite")
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("INSERT INTO ZWAMESSAGE VALUES (2, 1, 700000060, 1, 0, 'oi', NULL, 'A2')")
+    live.commit()
+    live.close()
+    assert not (src / "ChatStorage.sqlite-wal").exists()
+    assert run() == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+    assert relay._whatsapp_counts(out) == (1, 2)
+
+    # The same with WhatsApp's folder closed to writing: nothing can be made beside the database.
+    shutil.rmtree(out)
+    for extra in src.glob("ChatStorage.sqlite-*"):
+        extra.unlink()
+    src.chmod(0o500)
+    try:
+        if os.access(src, os.W_OK):
+            pytest.skip("running as root")
+        assert run() == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+        assert relay._whatsapp_counts(out) == (1, 2) and (out / "status.txt").read_text() == "ok\n"
+        assert sorted(p.name for p in src.iterdir()) == ["ChatStorage.sqlite", "ContactsV2.sqlite", "Media"]
+    finally:
+        src.chmod(0o700)
+
+    # Something waiting in a write-ahead file that cannot be read: no copy made of half the story.
+    shutil.rmtree(out)
+    (src / "ChatStorage.sqlite-wal").write_bytes(b"not a write-ahead file, but not empty")
+    src.chmod(0o500)
+    try:
+        assert run() == 1 and not (out / "ChatStorage.sqlite").exists()
+    finally:
+        src.chmod(0o700)
+
+
 def test_copy_app_cannot_be_led_to_write_elsewhere(copy_app, tmp_path):
     home, run = copy_app
     _src, out = _desktop(home)
@@ -639,7 +702,9 @@ def test_copy_app_built_for_voice_brings_only_the_audio_of_voice_messages(copy_a
     assert all(p.stat().st_mode & 0o077 == 0 for p in (out / "Message").rglob("*"))    # nobody else reads them
     assert _files(outside) == ["secret.opus"] and not (out.parent / "upwards").exists()
     first = note.stat()
-    assert run() == 0 and note.stat().st_ino == first.st_ino       # an unchanged file is not copied again
+    again = run()
+    assert again == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+    assert note.stat().st_ino == first.st_ino                      # an unchanged file is not copied again
 
     # What a delivery took is written down (media row, size, date) and stays out from then on...
     (out / relay.WA_SENT).write_text(f"1 {first.st_size} {int(first.st_mtime)}\nnot a line of numbers\n\n7 8\n")
