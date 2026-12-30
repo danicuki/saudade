@@ -407,3 +407,157 @@ def test_disguised_demo_transcript_leak_detection_and_no_audio_or_sha256_crossin
         assert shape.leaks(ro_src, demo_dir) == 0
     finally:
         ro_src.close()
+
+
+def test_whatsapp_export_voice_variants_zip_storage_missing_file_and_reimport(isolated_env):
+    import zipfile
+
+    from contacts import sources
+
+    exports_dir = isolated_env / "sources" / "whatsapp" / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    audio_opus = make_wav_bytes(110)
+    audio_m4a = make_wav_bytes(220)
+    sha_opus = hashlib.sha256(audio_opus).hexdigest()
+    sha_m4a = hashlib.sha256(audio_m4a).hexdigest()
+
+    chat_txt = "\n".join([
+        "[10/05/2024, 09:00:00] Dono Exemplo: Bom dia!",
+        "[10/05/2024, 09:01:00] Ana Exemplo: <attached: 00000010-AUDIO-2024-05-10-09-01-00.opus>",
+        "[10/05/2024, 09:02:00] Dono Exemplo: <anexado: PTT-20240510-WA0002.opus>",
+        "[10/05/2024, 09:03:00] Ana Exemplo: AUD-20240510-WA0003.m4a (file attached)",
+        "[10/05/2024, 09:04:00] Ana Exemplo: AUD-20240510-WA0004.aac (arquivo anexado)",  # cited in txt, missing in zip!
+        "[10/05/2024, 09:05:00] Ana Exemplo: audio omitted",
+        "[10/05/2024, 09:06:00] Ana Exemplo: áudio ocultado",
+        "[10/05/2024, 09:07:00] Ana Exemplo: <Media omitted>",
+        "[10/05/2024, 09:08:00] Ana Exemplo: <Mídia oculta>",
+        "[10/05/2024, 09:09:00] Ana Exemplo: cancao-banda.mp3 (file attached)",  # music sent as document -> media!
+    ])
+    zpath = exports_dir / "WhatsApp Chat - Ana Exemplo.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("_chat.txt", chat_txt)
+        zf.writestr("00000010-AUDIO-2024-05-10-09-01-00.opus", audio_opus)
+        zf.writestr("PTT-20240510-WA0002.opus", audio_opus)  # identical bytes -> deduplicated to 1 file on disk!
+        zf.writestr("AUD-20240510-WA0003.m4a", audio_m4a)
+        zf.writestr("cancao-banda.mp3", b"music-document-bytes")
+
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        # Re-importing the exact same source does not duplicate messages or audio files
+        assert sources.import_whatsapp(con) is True
+
+        msgs = con.execute(
+            "SELECT m.id, m.from_me, m.kind, m.text, cm.sha256, cm.ext, cm.mime, cm.bytes, cm.seconds"
+            " FROM chat_messages m LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " ORDER BY m.ts, m.id"
+        ).fetchall()
+        assert len(msgs) == 10
+        assert [r[2] for r in msgs] == [
+            "text", "voice", "voice", "voice", "voice", "voice", "voice", "media", "media", "media",
+        ]
+        # Stored files
+        assert msgs[1][4:8] == (sha_opus, "opus", "audio/ogg", len(audio_opus))
+        assert msgs[2][4:8] == (sha_opus, "opus", "audio/ogg", len(audio_opus))
+        assert msgs[3][4:8] == (sha_m4a, "m4a", "audio/mp4", len(audio_m4a))
+        # Cited & missing, and omitted audio markers -> voice with sha256=None, never an error
+        for idx in (4, 5, 6):
+            assert msgs[idx][4:] == (None, None, None, None, None)
+        # Music sent as document was NOT stored in sources/voice/
+        stored_files = sorted(p.name for p in (isolated_env / "sources" / "voice").rglob("*") if p.is_file())
+        assert stored_files == sorted([f"{sha_opus}.opus", f"{sha_m4a}.m4a"])
+        assert voice.stats(con)["whatsapp"] == {
+            "messages": 6, "with_file": 3, "without_file": 3, "seconds": 0, "transcribed": 0,
+        }
+    finally:
+        con.close()
+
+
+def test_whatsapp_sqlite_voice_duration_jail_and_mac_local_copy_option(tmp_path, isolated_env, monkeypatch):
+    from contacts import intake, sources
+
+    # Simulate WhatsApp for Mac container with ChatStorage.sqlite, ContactsV2.sqlite, Media/Profile, and Message/
+    mac_wa = tmp_path / "mac_whatsapp_container"
+    (mac_wa / "Media" / "Profile").mkdir(parents=True)
+    (mac_wa / "Message" / "Media" / "5511987654321@s.whatsapp.net").mkdir(parents=True)
+    outside_secret = tmp_path / "outside_secret.opus"
+    outside_secret.write_bytes(make_wav_bytes(100))
+
+    voice_clip = make_wav_bytes(250)
+    sha_clip = hashlib.sha256(voice_clip).hexdigest()
+    (mac_wa / "Message" / "Media" / "5511987654321@s.whatsapp.net" / "note1.opus").write_bytes(voice_clip)
+    # Photo inside Message/ (ZMESSAGETYPE = 1): must NEVER be copied by copy_whatsapp_desktop!
+    (mac_wa / "Message" / "Media" / "5511987654321@s.whatsapp.net" / "photo1.jpg").write_bytes(b"\xff\xd8\xffphoto")
+
+    chat_db = sqlite3.connect(mac_wa / "ChatStorage.sqlite")
+    chat_db.executescript(
+        """
+        CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+        CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+        CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+        CREATE TABLE ZWAMESSAGE (
+            Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+            ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER,
+            ZMEDIAITEM INTEGER, ZSTANZAID TEXT
+        );
+        CREATE TABLE ZWAMEDIAITEM (
+            Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZMETADATA BLOB,
+            ZMOVIEDURATION REAL, ZMEDIALOCALPATH TEXT
+        );
+        INSERT INTO ZWACHATSESSION VALUES (1, '5511987654321@s.whatsapp.net', 'Ana Exemplo');
+        INSERT INTO ZWAMEDIAITEM VALUES
+            (1, 1, NULL, 42.2, 'Media/5511987654321@s.whatsapp.net/note1.opus'),
+            (2, 2, NULL, 19.0, 'Media/5511987654321@s.whatsapp.net/missing.opus'),
+            (3, 3, NULL, 11.0, '../../outside_secret.opus'),
+            (4, 4, NULL, 0.0, 'Media/5511987654321@s.whatsapp.net/photo1.jpg');
+        INSERT INTO ZWAMESSAGE VALUES
+            (1, 1, 700000100, 0, 3, NULL, NULL, 1, 'st-1'),
+            (2, 1, 700000200, 1, 3, NULL, NULL, 2, 'st-2'),
+            (3, 1, 700000300, 0, 3, NULL, NULL, 3, 'st-3'),
+            (4, 1, 700000400, 0, 1, NULL, NULL, 4, 'st-4');
+        """
+    )
+    chat_db.commit()
+    chat_db.close()
+
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: mac_wa)
+
+    # 1. Inspect counts before copying: counts ONLY the 1 valid in-jail voice file (never photo or traversal)
+    inspected = intake.inspect_whatsapp_desktop()
+    assert inspected == {"voice_files": 1, "voice_bytes": len(voice_clip)}
+
+    # 2. Copy with include_voice=False: copies SQLite DBs only, no Message/ folder
+    res_no_voice = intake.copy_whatsapp_desktop(include_voice=False)
+    assert "voice" not in res_no_voice
+    assert not (isolated_env / "sources" / "whatsapp" / "Message").exists()
+
+    # 3. Copy with include_voice=True (the default): copies ONLY the 1 audio file, never photo1.jpg or outside_secret
+    res_with_voice = intake.copy_whatsapp_desktop()
+    assert res_with_voice["voice"] == 1
+    assert res_with_voice["voice_bytes"] == len(voice_clip)
+    copied_msg_files = [p.name for p in (isolated_env / "sources" / "whatsapp" / "Message").rglob("*") if p.is_file()]
+    assert copied_msg_files == ["note1.opus"]
+
+    # Also plant a traversal target outside `sources/whatsapp/Message` to test `import_whatsapp`'s own jail check
+    (isolated_env / "sources" / "outside_secret.opus").write_bytes(make_wav_bytes(90))
+
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        rows = con.execute(
+            "SELECT m.kind, cm.sha256, cm.ext, cm.seconds"
+            " FROM chat_messages m LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
+            " ORDER BY m.ts"
+        ).fetchall()
+        assert rows == [
+            ("voice", sha_clip, "opus", 42),   # in-jail audio stored + duration kept
+            ("voice", None, None, 19),         # missing file -> voice without sha256, duration kept
+            ("voice", None, None, 11),         # path traversal `../../outside_secret.opus` REFUSED!
+            ("media", None, None, None),       # ZMESSAGETYPE=1 photo stays media
+        ]
+        assert voice.stats(con)["whatsapp"] == {
+            "messages": 3, "with_file": 1, "without_file": 2, "seconds": 72, "transcribed": 0,
+        }
+    finally:
+        con.close()
+

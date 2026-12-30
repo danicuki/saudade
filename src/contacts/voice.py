@@ -307,6 +307,76 @@ def format_duration(seconds: int | float | None) -> str:
     return f"{mins}:{secs:02d}"
 
 
+def resolve_wa_voice_file(folder: Path | str, local_path: str | None) -> tuple[Path, str] | None:
+    """Resolve `ZWAMEDIAITEM.ZMEDIALOCALPATH` strictly inside `<folder>/Message/`.
+
+    Refuses any path or symlink target escaping `<folder>/Message/`, non-regular files,
+    and extensions outside `ALLOWED_EXTS` (so photos and videos are never touched).
+    Returns `(resolved_file, relative_posix_inside_Message)` or `None`.
+    """
+    if not isinstance(local_path, str) or not local_path.strip() or "\x00" in local_path:
+        return None
+    msg_dir = Path(folder) / "Message"
+    try:
+        if not msg_dir.is_dir():
+            return None
+        msg_root = msg_dir.resolve()
+    except OSError:
+        return None
+
+    rel_raw = local_path.strip().replace("\\", "/").lstrip("/")
+    if not rel_raw:
+        return None
+    candidates = [rel_raw]
+    if rel_raw.startswith("Message/"):
+        stripped = rel_raw.removeprefix("Message/").lstrip("/")
+        if stripped:
+            candidates.append(stripped)
+
+    for rel in candidates:
+        try:
+            cand = (msg_dir / rel).resolve()
+            if msg_root not in cand.parents or not cand.is_file():
+                continue
+        except (OSError, ValueError):
+            continue
+        if ext_for(name=cand.name) is None:
+            continue
+        rel_clean = cand.relative_to(msg_root).as_posix()
+        return cand, rel_clean
+    return None
+
+
+def insert_chat_messages_with_media(con: sqlite3.Connection, rows: list[tuple]) -> None:
+    """Bulk-insert `(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions[, voice_meta])`
+    rows into `chat_messages` and any `kind == 'voice'` rows into `chat_media` in one transaction."""
+    ensure_schema(con)
+    if not rows:
+        return
+    base_id = int(con.execute("SELECT COALESCE(MAX(id), 0) FROM chat_messages").fetchone()[0] or 0)
+    msg_rows: list[tuple] = []
+    media_rows: list[tuple] = []
+    for idx, row in enumerate(rows, start=1):
+        mid = base_id + idx
+        msg_rows.append((mid, *row[:8]))
+        kind = row[4]
+        vmeta = row[8] if len(row) > 8 else None
+        if kind == "voice" or vmeta is not None:
+            sha, ext, mime, n_bytes, secs = vmeta if vmeta is not None else (None, None, None, None, None)
+            media_rows.append((mid, "voice", sha, ext, mime, n_bytes, secs))
+    con.executemany(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        msg_rows,
+    )
+    if media_rows:
+        con.executemany(
+            "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            media_rows,
+        )
+
+
 def _tables(con: sqlite3.Connection) -> set[str]:
     return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 

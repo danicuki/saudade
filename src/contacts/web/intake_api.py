@@ -284,6 +284,18 @@ def post_intake_whatsapp_me(con, query, body):
     return {"ok": True, "state": intake.state(con, job_running=running is not None)}
 
 
+@route("GET", "/api/intake/whatsapp-local")
+def get_intake_whatsapp_local(con, query, body):
+    _require_main_base()
+    if not intake.whatsapp_local_available():
+        return {"available": False, "voice_files": None, "voice_bytes": None}
+    try:
+        counts = intake.inspect_whatsapp_desktop()
+    except intake.IntakeError:
+        return {"available": True, "voice_files": None, "voice_bytes": None}
+    return {"available": True, **counts}
+
+
 @route("POST", "/api/intake/whatsapp-local")
 def post_intake_whatsapp_local(con, query, body):
     _require_main_base()
@@ -296,11 +308,12 @@ def post_intake_whatsapp_local(con, query, body):
     if busy:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
 
-    job_meta: dict = {"kind": "whatsapp_local"}
+    include_voice = bool(body.get("include_voice", True))
+    job_meta: dict = {"kind": "whatsapp_local", "include_voice": include_voice}
 
     def work(_job_con, progress):
         try:
-            return intake.copy_whatsapp_desktop(on_progress=progress)
+            return intake.copy_whatsapp_desktop(on_progress=progress, include_voice=include_voice)
         except intake.IntakeError as exc:
             job_meta["error_code"] = exc.code
             raise SystemExit(exc.code) from None

@@ -163,7 +163,12 @@ def test_media_sticker_deleted_and_unknown_markers():
     ]
     chat = wa.parse("\n".join(lines))
     kinds_texts = [(m[2], m[3]) for m in chat["messages"]]
-    assert kinds_texts[:13] == [("media", None)] * 13
+    assert kinds_texts[:6] == [("media", None)] * 6
+    assert kinds_texts[6] == ("voice", None)  # áudio ocultado
+    assert kinds_texts[7:10] == [("media", None)] * 3
+    assert kinds_texts[10] == ("voice", None)  # <attached: 00000002-AUDIO-...opus>
+    assert chat["voice_attachments"] == {10: "00000002-AUDIO-2024-03-15-10-10-00.opus"}
+    assert kinds_texts[11:13] == [("media", None)] * 2
     assert kinds_texts[13:15] == [("sticker", None)] * 2
     assert kinds_texts[15:19] == [("deleted", None)] * 4
     assert kinds_texts[19] == ("text", "<marcador inventado desconhecido>")

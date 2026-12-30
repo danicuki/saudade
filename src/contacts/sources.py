@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from collections import Counter, defaultdict
 
-from . import db, i18n, markers
+from . import db, i18n, markers, voice
 from .i18n import N_, t
 from .paths import SOURCES
 from .phones import normalize_phone
@@ -488,7 +488,7 @@ def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: 
 
 APPLE_EPOCH = 978307200  # Core Data timestamps count from 2001-01-01
 # ZMESSAGETYPE values; anything not listed is kept as "other".
-_WA_KINDS = {0: "text", 7: "text", 1: "media", 2: "media", 3: "media", 8: "media", 11: "media",
+_WA_KINDS = {0: "text", 7: "text", 1: "media", 2: "media", 3: "voice", 8: "media", 11: "media",
              4: "contact", 14: "deleted", 15: "sticker"}
 _WA_SYSTEM = (6, 10)  # group events and system notices: not interaction
 _WA_CALL = 59  # a voice or video call; how it ended is in its media item's metadata
@@ -667,12 +667,26 @@ def import_whatsapp(con) -> bool | None:
         # one, by what the message is), and by its text, because one message can carry one id in the
         # phone's copy and another in the Mac's, a second or two apart.
         earlier: Counter[tuple] = Counter()
+        earlier_row_idx: dict[tuple, list[int]] = defaultdict(list)
         earlier_text: dict[tuple, list[tuple]] = defaultdict(list)  # (chat, side, kind, sender, text) -> [(ts, mark)]
         # Messages available to deduplicate exported chats (90 s window: Android exports drop seconds).
-        earlier_export: dict[tuple, list[tuple[int]]] = defaultdict(list)
+        earlier_export: dict[tuple, list[tuple[int, int | None]]] = defaultdict(list)
         counts: Counter[str] = Counter()
+
+        def _merge_voice_meta(old_meta, new_meta):
+            if old_meta is None:
+                return new_meta
+            if new_meta is None:
+                return old_meta
+            o_sha, o_ext, o_mime, o_bytes, o_sec = old_meta
+            n_sha, n_ext, n_mime, n_bytes, n_sec = new_meta
+            sha, ext, mime, n_b = (o_sha, o_ext, o_mime, o_bytes) if o_sha else (n_sha, n_ext, n_mime, n_bytes)
+            sec = o_sec if o_sec is not None else n_sec
+            return (sha, ext, mime, n_b, sec)
+
         for _folder, src in srcs:
             this_copy: Counter[tuple] = Counter()
+            this_copy_idx: dict[tuple, list[int]] = defaultdict(list)
             this_copy_text: dict[tuple, list[tuple]] = defaultdict(list)
             threads: dict[int, tuple[int, int | None]] = {}  # session pk -> (thread id, partner identity)
             for pk, jid, title in src.execute("SELECT Z_PK, ZCONTACTJID, ZPARTNERNAME FROM ZWACHATSESSION"):
@@ -705,11 +719,33 @@ def import_whatsapp(con) -> bool | None:
             src_tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             columns = {r[1] for r in src.execute("PRAGMA table_info(ZWAMESSAGE)")}
             has_media = "ZWAMEDIAITEM" in src_tables and "ZMEDIAITEM" in columns
-            for session, date, from_me, mtype, text, author, metadata, stanza in src.execute(
+            media_cols = {r[1] for r in src.execute("PRAGMA table_info(ZWAMEDIAITEM)")} if has_media else set()
+            sel_meta = f"CASE WHEN m.ZMESSAGETYPE = {_WA_CALL} THEN mi.ZMETADATA END" if (has_media and "ZMETADATA" in media_cols) else "NULL"
+            sel_dur = "CASE WHEN m.ZMESSAGETYPE = 3 THEN mi.ZMOVIEDURATION END" if (has_media and "ZMOVIEDURATION" in media_cols) else "NULL"
+            sel_lpath = "CASE WHEN m.ZMESSAGETYPE = 3 THEN mi.ZMEDIALOCALPATH END" if (has_media and "ZMEDIALOCALPATH" in media_cols) else "NULL"
+            voice_file_cache: dict[str, tuple[str, str, str, int] | None] = {}
+
+            def _store_wa_local_voice(raw_lpath: str | None) -> tuple[str, str, str, int] | None:
+                if not raw_lpath or not isinstance(raw_lpath, str):
+                    return None
+                if raw_lpath in voice_file_cache:
+                    return voice_file_cache[raw_lpath]
+                resolved = voice.resolve_wa_voice_file(_folder, raw_lpath)
+                if resolved is None:
+                    voice_file_cache[raw_lpath] = None
+                    return None
+                cand_path, _ = resolved
+                stored = voice.try_store(cand_path, voice.ext_for(name=cand_path.name), sources_dir=SOURCES)
+                voice_file_cache[raw_lpath] = stored
+                return stored
+
+            for session, date, from_me, mtype, text, author, metadata, stanza, duration, local_path in src.execute(
                 f"""
                 SELECT m.ZCHATSESSION, m.ZMESSAGEDATE, m.ZISFROMME, m.ZMESSAGETYPE, m.ZTEXT, gm.ZMEMBERJID,
-                       {f"CASE WHEN m.ZMESSAGETYPE = {_WA_CALL} THEN mi.ZMETADATA END" if has_media else "NULL"},
-                       {"m.ZSTANZAID" if "ZSTANZAID" in columns else "NULL"}
+                       {sel_meta},
+                       {"m.ZSTANZAID" if "ZSTANZAID" in columns else "NULL"},
+                       {sel_dur},
+                       {sel_lpath}
                 FROM ZWAMESSAGE m LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
                 {"LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM" if has_media else ""}
                 ORDER BY m.ZMESSAGEDATE
@@ -719,12 +755,27 @@ def import_whatsapp(con) -> bool | None:
                     continue
                 thread, partner = threads[session]
                 ts = int(date) + APPLE_EPOCH if date else None
+                kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
+                vmeta = None
+                if kind == "voice":
+                    secs = voice.clean_seconds(duration)
+                    stored_v = _store_wa_local_voice(local_path)
+                    if stored_v is not None:
+                        vmeta = (*stored_v, secs)
+                    else:
+                        vmeta = (None, None, None, None, secs)
+
                 # The same message in an earlier copy: by WhatsApp's own id, or by what it is. Only
                 # across copies, and as many times as it was there: two alike in one copy are two.
                 mark = (thread, "id", stanza) if stanza else (thread, ts, bool(from_me), mtype, text)
                 said = (thread, bool(from_me), mtype, author, text) if text and ts is not None else None
                 if earlier[mark] > 0:
                     earlier[mark] -= 1
+                    if earlier_row_idx.get(mark):
+                        r_idx = earlier_row_idx[mark].pop(0)
+                        if vmeta is not None:
+                            prev = rows[r_idx]
+                            rows[r_idx] = (*prev[:8], _merge_voice_meta(prev[8], vmeta))
                     if said:
                         _wa_take(earlier_text, said, lambda e: e[1] == mark)
                     counts["repetidas"] += 1
@@ -736,14 +787,18 @@ def import_whatsapp(con) -> bool | None:
                 this_copy[mark] += 1
                 if said:
                     this_copy_text[said].append((ts, mark))
-                kind = _wa_call_kind(metadata) if mtype == _WA_CALL else _WA_KINDS.get(mtype, "other")
                 counts["ligações"] += kind == "call"
                 sender = None if from_me else (partner if partner is not None else identity(author))
-                rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None, int(kind == "media"), 0))
+                row_idx = len(rows)
+                this_copy_idx[mark].append(row_idx)
+                rows.append((thread, ts, sender, int(bool(from_me)), kind, text or None,
+                             int(kind in ("media", "voice")), 0, vmeta))
                 if ts is not None:
-                    earlier_export[(thread, bool(from_me), kind, text or "")].append((ts,))
+                    earlier_export[(thread, bool(from_me), kind, text or "")].append((ts, row_idx))
                 counts["suas" if from_me else "recebidas"] += 1
             earlier += this_copy
+            for mk, idxs in this_copy_idx.items():
+                earlier_row_idx[mk].extend(idxs)
             for said, entries in this_copy_text.items():
                 earlier_text[said].extend(entries)
 
@@ -854,31 +909,68 @@ def import_whatsapp(con) -> bool | None:
                         if (iid := export_sender_identity(s, exp_path.name)) is not None:
                             members.add((thread, iid))
 
-                this_export_seen: list[tuple[tuple, int]] = []
-                for ts, raw_sender, kind, text in chat["messages"]:
-                    from_me = whatsapp_export.wa_key(raw_sender) in export_owner_keys
-                    ekey = (thread, bool(from_me), kind, text or "")
-                    if _wa_take(earlier_export, ekey, lambda e: abs(e[0] - ts) <= 90, near=ts) is not None:
-                        counts["repetidas_exports"] += 1
-                        continue
-                    sender_iid = (
-                        None
-                        if from_me
-                        else (partner if partner is not None else export_sender_identity(raw_sender, exp_path.name))
-                    )
-                    rows.append((thread, ts, sender_iid, int(from_me), kind, text, int(kind == "media"), 0))
-                    this_export_seen.append((ekey, ts))
-                    counts["suas" if from_me else "recebidas"] += 1
-                for ekey, ts in this_export_seen:
-                    earlier_export[ekey].append((ts,))
+                voice_att_map = chat.get("voice_attachments") or {}
+                exp_zip: zipfile.ZipFile | None = None
+                zip_members_by_leaf: dict[str, zipfile.ZipInfo] = {}
+                if voice_att_map and exp_path.is_file() and exp_path.suffix.lower() == ".zip":
+                    try:
+                        exp_zip = zipfile.ZipFile(exp_path)
+                        for zinfo in exp_zip.infolist():
+                            norm_z = zinfo.filename.replace("\\", "/")
+                            if zinfo.filename.endswith("/") or norm_z.startswith("__MACOSX/"):
+                                continue
+                            zleaf = whatsapp_export.strip_bidi(norm_z.rsplit("/", 1)[-1]).strip()
+                            if zleaf and not zleaf.startswith("._"):
+                                zip_members_by_leaf.setdefault(zleaf, zinfo)
+                    except (OSError, zipfile.BadZipFile):
+                        exp_zip = None
+
+                try:
+                    this_export_seen: list[tuple[tuple, int, int]] = []
+                    for msg_idx, (ts, raw_sender, kind, text) in enumerate(chat["messages"]):
+                        from_me = whatsapp_export.wa_key(raw_sender) in export_owner_keys
+                        vmeta = None
+                        if kind == "voice":
+                            vleaf = voice_att_map.get(msg_idx)
+                            stored_v = None
+                            if vleaf and exp_zip is not None and (zinfo := zip_members_by_leaf.get(vleaf)) is not None:
+                                if 0 < zinfo.file_size <= voice.MAX_FILE_BYTES:
+                                    try:
+                                        with exp_zip.open(zinfo) as zfp:
+                                            stored_v = voice.try_store(
+                                                zfp, voice.ext_for(name=vleaf), sources_dir=SOURCES
+                                            )
+                                    except (OSError, zipfile.BadZipFile):
+                                        stored_v = None
+                            vmeta = (*stored_v, None) if stored_v is not None else (None, None, None, None, None)
+
+                        ekey = (thread, bool(from_me), kind, text or "")
+                        matched = _wa_take(earlier_export, ekey, lambda e: abs(e[0] - ts) <= 90, near=ts)
+                        if matched is not None:
+                            if matched[1] is not None and vmeta is not None:
+                                prev = rows[matched[1]]
+                                rows[matched[1]] = (*prev[:8], _merge_voice_meta(prev[8], vmeta))
+                            counts["repetidas_exports"] += 1
+                            continue
+                        sender_iid = (
+                            None
+                            if from_me
+                            else (partner if partner is not None else export_sender_identity(raw_sender, exp_path.name))
+                        )
+                        row_idx = len(rows)
+                        rows.append((thread, ts, sender_iid, int(from_me), kind, text,
+                                     int(kind in ("media", "voice")), 0, vmeta))
+                        this_export_seen.append((ekey, ts, row_idx))
+                        counts["suas" if from_me else "recebidas"] += 1
+                    for ekey, ts, r_idx in this_export_seen:
+                        earlier_export[ekey].append((ts, r_idx))
+                finally:
+                    if exp_zip is not None:
+                        exp_zip.close()
 
         con.executemany("INSERT INTO chat_members VALUES (?, ?)", sorted(members))
         rows.sort(key=lambda r: (r[1] is None, r[1] or 0))
-        con.executemany(
-            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        )
+        voice.insert_chat_messages_with_media(con, rows)
 
         # Numbers the owner blocked, as the newest copy that keeps the list says. Only someone already
         # known (an identity from any source) is linked; a blocked stranger's hidden id would make

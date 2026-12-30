@@ -123,6 +123,9 @@ export async function render(el, _params, ctx) {
   let activeJob = d.running_job || null;
   let buildNotice = null;
   let waLocalNotice = null;
+  let waIncludeVoice = true;
+  let waLocalInfo = null;
+  let waLocalProbing = false;
   let followingId = null;
 
   const qStep = Number(hashQuery().get("step") || 0);
@@ -156,6 +159,18 @@ export async function render(el, _params, ctx) {
 
   const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
   const sourceTitle = (key) => sourceByKey(key)?.name || key;
+
+  function ensureWaLocalLoaded() {
+    if (!d.whatsapp_local?.available || waLocalInfo || waLocalProbing || ac.signal.aborted) return;
+    waLocalProbing = true;
+    api.get("/api/intake/whatsapp-local", null, { signal: ac.signal }).then((info) => {
+      waLocalInfo = info || { voice_files: null, voice_bytes: null };
+      waLocalProbing = false;
+      if (el.isConnected && !ac.signal.aborted && openCards.has("whatsapp")) draw();
+    }).catch(() => {
+      waLocalProbing = false;
+    });
+  }
 
   function ensureAiLoaded(force = false) {
     if ((!force && aiInfo) || aiLoading || ac.signal.aborted) return;
@@ -444,17 +459,34 @@ export async function render(el, _params, ctx) {
           <span><strong>${t("Arraste o arquivo para cá ou escolha no computador")}</strong></span>
         </label>
 
-        ${s.key === "whatsapp" && d.whatsapp_local?.available ? html`<div class="intake-wa-mac-box">
+        ${s.key === "whatsapp" && d.whatsapp_local?.available ? (() => {
+          ensureWaLocalLoaded();
+          const hasCounts = waLocalInfo && typeof waLocalInfo.voice_files === "number";
+          const voiceLabel = hasCounts
+            ? tn(
+                waLocalInfo.voice_files,
+                "Trazer também as mensagens de voz ({n} arquivo, {size})",
+                "Trazer também as mensagens de voz ({n} arquivos, {size})",
+                { size: fmtSize(waLocalInfo.voice_bytes || 0) },
+              )
+            : t("Trazer também as mensagens de voz");
+          return html`<div class="intake-wa-mac-box">
           <span class="section-title">${t("Deste Mac")}</span>
           <p class="small">${t("O macOS vai perguntar se o Saudade pode acessar dados de outros apps: clique em Permitir.")}</p>
           <p class="tag-note">${t("Vem o que o WhatsApp deste Mac guarda: as conversas desde que ele foi instalado e parte do histórico anterior. Para conversas antigas importantes, exporte-as também do celular; mensagens repetidas contam uma vez só.")}</p>
+          <label class="check-row small" for="intake-wa-include-voice">
+            <input type="checkbox" id="intake-wa-include-voice" ${waIncludeVoice ? "checked" : ""} ${busy ? "disabled" : ""}>
+            <span>${voiceLabel}</span>
+          </label>
+          <p class="small muted">${t("Só os áudios das conversas são copiados; fotos e vídeos ficam de fora.")}</p>
           <div class="row">
             <button class="btn sm" type="button" id="intake-wa-local-btn" ${busy ? "disabled" : ""}>
               ${icon("whatsapp")}${t("Trazer do WhatsApp deste Mac")}
             </button>
           </div>
           <div id="intake-wa-local-job">${jobMarkup(activeJob?.meta?.kind === "whatsapp_local" ? activeJob : null, waLocalNotice)}</div>
-        </div>` : ""}
+        </div>`;
+        })() : ""}
 
         ${s.key === "whatsapp" ? html`<details class="how-it-works intake-wa-advanced">
           <summary>${t("Outro jeito (avançado)")}</summary>
@@ -995,10 +1027,16 @@ export async function render(el, _params, ctx) {
       if (wasWaLocal) {
         if (finished.status === "done") {
           const r = finished.result || {};
-          const msg = t("Conversas copiadas do WhatsApp deste Mac: {threads} e {messages}.", {
-            threads: tn(r.threads || 0, "{n} conversa", "{n} conversas"),
-            messages: tn(r.messages || 0, "{n} mensagem", "{n} mensagens"),
-          });
+          const msg = r.voice > 0
+            ? t("Conversas copiadas do WhatsApp deste Mac: {threads}, {messages} e {voice}.", {
+                threads: tn(r.threads || 0, "{n} conversa", "{n} conversas"),
+                messages: tn(r.messages || 0, "{n} mensagem", "{n} mensagens"),
+                voice: tn(r.voice || 0, "{n} áudio de voz", "{n} áudios de voz"),
+              })
+            : t("Conversas copiadas do WhatsApp deste Mac: {threads} e {messages}.", {
+                threads: tn(r.threads || 0, "{n} conversa", "{n} conversas"),
+                messages: tn(r.messages || 0, "{n} mensagem", "{n} mensagens"),
+              });
           waLocalNotice = { bad: false, text: msg };
           toast(msg);
         } else {
@@ -1093,6 +1131,10 @@ export async function render(el, _params, ctx) {
     if (radio) {
       const item = recognizedItems.find((r) => r.id === radio.dataset.gmailAcct);
       if (item) item.accountChoice = radio.value;
+    }
+    const waVoiceChk = e.target.closest("#intake-wa-include-voice");
+    if (waVoiceChk) {
+      waIncludeVoice = Boolean(waVoiceChk.checked);
     }
   });
 
@@ -1290,12 +1332,15 @@ export async function render(el, _params, ctx) {
 
     if (e.target.closest("#intake-wa-local-btn")) {
       const btn = e.target.closest("#intake-wa-local-btn");
+      const chk = $("#intake-wa-include-voice", el);
+      if (chk) waIncludeVoice = Boolean(chk.checked);
       btn.disabled = true;
       waLocalNotice = null;
       try {
-        const started = await api.post("/api/intake/whatsapp-local", {});
+        const started = await api.post("/api/intake/whatsapp-local", { include_voice: waIncludeVoice });
         const labelText = t("Copiando conversas do WhatsApp deste Mac…");
-        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: 2, meta: { kind: "whatsapp_local" } };
+        const tot = waIncludeVoice ? 3 : 2;
+        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: tot, meta: { kind: "whatsapp_local", include_voice: waIncludeVoice } };
         draw();
         followJob(started.job, false);
       } catch (err) {
