@@ -144,10 +144,12 @@ function transcribeErrorSentence(job, st) {
   );
 }
 
-export function mountVoiceCard(container, signal, { mode = "card", onDone = null } = {}) {
+export function mountVoiceCard(container, signal, { mode = "card", onDone = null, pollMs = 450 } = {}) {
+  const basePollMs = Math.max(100, Number(pollMs) || 450);
   let st = null;
   let loadErr = "";
   let pollTimer = null;
+  let errStreak = 0;
   let dialogOpen = false;
   let selectedModel = "";
   let lastNotifiedJobId = "";
@@ -157,6 +159,15 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+  }
+
+  function schedulePoll(delayMs) {
+    clearPoll();
+    if (signal?.aborted) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      refresh({ quiet: true });
+    }, delayMs);
   }
 
   function isJobActive(data) {
@@ -186,15 +197,12 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       if (signal?.aborted) return;
       st = next;
       loadErr = "";
+      errStreak = 0;
       selectedModel = pickDefaultModel(st);
       draw();
 
       if (isJobActive(st)) {
-        clearPoll();
-        pollTimer = setTimeout(() => {
-          pollTimer = null;
-          refresh({ quiet: true });
-        }, 450);
+        schedulePoll(basePollMs);
       } else {
         clearPoll();
         const curJob = st?.job;
@@ -221,8 +229,13 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       }
     } catch (err) {
       if (signal?.aborted) return;
+      errStreak += 1;
       loadErr = err.message || t("erro");
       if (!quiet) draw();
+      if (isJobActive(st) || !st) {
+        const backoffMs = Math.min(15_000, basePollMs * (2 ** Math.min(errStreak, 4)));
+        schedulePoll(backoffMs);
+      }
     }
   }
 

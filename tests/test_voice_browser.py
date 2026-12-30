@@ -517,3 +517,71 @@ def test_voice_card_surfaces_transcription_error_state_and_actions(voice_app, mo
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []
+
+
+def test_voice_card_reschedules_poll_with_backoff_after_failed_status_checks(voice_app, monkeypatch):
+    from contacts.web import voice_api
+
+    browser, _root, _hf_home, _srv = voice_app
+    browser.run("window.__errors = []")
+    _add_voice_messages(1, 0, tag_base=2400)
+
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    class GatedEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, _path):
+            in_flight.set()
+            release.wait(timeout=10)
+            return {"text": "voltou depois de dormir", "language": "pt", "seconds": 20}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", GatedEngine())
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-start]')")
+    _click(browser, "#src-voice-card [data-voice-start]")
+    assert in_flight.wait(timeout=10)
+    browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"running\"]')", timeout=10)
+
+    # Simulate laptop sleep (network TypeError) followed by a transient HTTP 500 on `/api/voice/status`,
+    # while recording timestamps of each status poll attempt!
+    browser.run("""(() => {
+      window.__origFetchVoice = window.fetch.bind(window);
+      window.__voicePollTimes = [];
+      let failuresLeft = 2;
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.includes('/api/voice/status')) {
+          window.__voicePollTimes.push(performance.now());
+          if (failuresLeft === 2) {
+            failuresLeft -= 1;
+            throw new TypeError('Failed to fetch');
+          }
+          if (failuresLeft === 1) {
+            failuresLeft -= 1;
+            return new Response(JSON.stringify({ error: 'InternalError' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+        return window.__origFetchVoice(input, init);
+      };
+    })()""")
+    try:
+        release.set()
+        # Without user action, exponential backoff retries and unfreezes the card to `"done"`!
+        browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"done\"]')", timeout=15)
+        times = browser.run("window.__voicePollTimes")
+        assert len(times) >= 3
+        first_gap = times[1] - times[0]
+        second_gap = times[2] - times[1]
+        # Backoff doubles the retry interval after consecutive failures!
+        assert second_gap > first_gap * 1.4, (first_gap, second_gap)
+    finally:
+        browser.run("if (window.__origFetchVoice) { window.fetch = window.__origFetchVoice; delete window.__origFetchVoice; }")
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
