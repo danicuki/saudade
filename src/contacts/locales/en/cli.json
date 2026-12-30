@@ -367,6 +367,10 @@
   "Do Signal Desktop: {desktop} mensagens a mais ({repeated} já estavam no backup).": "From Signal Desktop: {desktop} extra messages ({repeated} already in backup).",
   "Signal: do Signal Desktop, {desktop} mensagens novas e {contacts} contatos novos ({repeated} mensagens já estavam aqui; {known} grupos de antes reconhecidos).": "Signal: from Signal Desktop, {desktop} new messages and {contacts} new contacts ({repeated} messages already present; {known} earlier groups matched).",
   "Signal: do Signal Desktop, {desktop} mensagens novas e {contacts} contatos novos ({repeated} mensagens já estavam aqui).": "Signal: from Signal Desktop, {desktop} new messages and {contacts} new contacts ({repeated} messages already present).",
+  "Signal: {n} mensagem que já estava aqui ganhou o tipo certo (foto, arquivo ou mensagem de voz).|Signal: {n} mensagens que já estavam aqui ganharam o tipo certo (foto, arquivo ou mensagem de voz).": {
+    "one": "Signal: {n} message already here got its right kind (photo, file or voice message).",
+    "other": "Signal: {n} messages already here got their right kind (photo, file or voice message)."
+  },
   "WhatsApp: nenhum ChatStorage.sqlite em sources/whatsapp/ (nem do sincronizador)": "WhatsApp: no ChatStorage.sqlite in sources/whatsapp/ (or from the relay)",
   "WhatsApp: {cards} contatos ({in_book} com nome na agenda), {direct} conversas individuais, {groups} grupos, {mine} mensagens suas e {received} recebidas, {calls} ligações.": "WhatsApp: {cards} contacts ({in_book} named in address book), {direct} direct chats, {groups} groups, {mine} sent and {received} received messages, {calls} calls.",
   "{copies} cópias lidas; {repeated} mensagens estavam nas duas.": "{copies} copies read; {repeated} messages appeared in both.",

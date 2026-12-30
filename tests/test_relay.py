@@ -86,7 +86,7 @@ def _signal_tables():
 def test_signal_desktop_becomes_the_small_format_without_secrets(relay, tmp_path):
     target = tmp_path / "signal" / "signal-desktop.sqlite"
     counts = relay.signal_normalize(_signal_tables(), target)
-    assert counts == {"contacts": 3, "groups": 1, "messages": 7}
+    assert counts == {"contacts": 3, "groups": 1, "messages": 7, "with_files": 1, "voice": 0}
     out = sqlite3.connect(target)
     assert dict(out.execute("SELECT key, value FROM meta"))["format"] == sources.SIGNAL_DESKTOP_FORMAT
     assert out.execute("SELECT conv_id, aci, e164, name, profile_name FROM contacts ORDER BY conv_id").fetchall() == [
@@ -104,6 +104,85 @@ def test_signal_desktop_becomes_the_small_format_without_secrets(relay, tmp_path
     assert {r[0] for r in out.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
         "meta", "contacts", "groups", "messages"}
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def _signal_tables_with_attachment_table():
+    """A recent Signal Desktop: the message rows say nothing about attachments, a table does."""
+    tables = _signal_tables()
+    tables["messages"] = [m for m in tables["messages"] if m["id"] in ("m1", "m2")] + [
+        {"id": "p1", "conversationId": "c-ana", "type": "incoming", "sent_at": 1_700_001_000_000, "body": None,
+         "sourceServiceId": ANA, "json": "{}"},                                   # a photo
+        {"id": "v1", "conversationId": "c-ana", "type": "incoming", "sent_at": 1_700_001_060_000, "body": None,
+         "sourceServiceId": ANA, "json": "{}"},                                   # a voice message, 12.4 s
+        {"id": "v2", "conversationId": "c-ana", "type": "outgoing", "sent_at": 1_700_001_120_000, "body": "",
+         "json": "{}"},                                                           # one with no length kept
+        {"id": "a1", "conversationId": "c-ana", "type": "incoming", "sent_at": 1_700_001_180_000, "body": None,
+         "sourceServiceId": ANA, "json": "{}"},                                   # a song sent as a file
+        {"id": "t1", "conversationId": "c-ana", "type": "incoming", "sent_at": 1_700_001_240_000,
+         "body": "olha essa foto", "sourceServiceId": ANA, "json": "{}"},         # text with two photos
+        {"id": "o1", "conversationId": "c-ana", "type": "incoming", "sent_at": 1_700_001_300_000, "body": None,
+         "sourceServiceId": ANA, "json": "{}"},                                   # nothing known about it
+    ]
+    tables["attachments"] = [
+        {"messageId": "p1", "contentType": "image/jpeg", "flags": 0, "duration": None},
+        {"messageId": "v1", "contentType": "audio/aac", "flags": 1, "duration": 12.4},
+        {"messageId": "v2", "contentType": "audio/aac", "flags": 1},
+        {"messageId": "a1", "contentType": "audio/mpeg", "flags": None, "duration": 201.0},
+        {"messageId": "t1", "contentType": "image/jpeg", "flags": None},
+        {"messageId": "t1", "contentType": "image/png", "flags": None},
+        {"messageId": "gone", "contentType": "image/png", "flags": None},
+    ]
+    return tables
+
+
+def test_signal_desktop_reads_attachments_from_their_own_table(relay, tmp_path):
+    """Recent Signal Desktop versions moved attachments out of the message row: without the
+    table every photo and voice message arrived as an "other item"."""
+    target = tmp_path / "signal" / "signal-desktop.sqlite"
+    counts = relay.signal_normalize(_signal_tables_with_attachment_table(), target)
+    assert (counts["messages"], counts["with_files"], counts["voice"]) == (8, 5, 2)
+    out = sqlite3.connect(target)
+    rows = out.execute("SELECT id, kind, n_att, seconds FROM messages ORDER BY sent_at").fetchall()
+    assert rows == [("m1", "text", 0, None), ("m2", "text", 0, None), ("p1", "media", 1, None),
+                    ("v1", "voice", 1, 12), ("v2", "voice", 1, None), ("a1", "media", 1, None),
+                    ("t1", "text", 2, None), ("o1", "other", 0, None)]
+    # Still only counts, kinds and lengths: no attachment table, path, name or key goes along.
+    assert {r[0] for r in out.execute("SELECT name FROM sqlite_master WHERE type = 'table'")} == {
+        "meta", "contacts", "groups", "messages"}
+    assert [r[1] for r in out.execute("PRAGMA table_info(messages)")] == [
+        "id", "conv_id", "sent_at", "from_me", "author_aci", "kind", "text", "n_att", "n_reactions", "seconds"]
+
+
+def test_signal_desktop_names_better_the_messages_an_older_relay_sent(relay, tmp_path, monkeypatch):
+    """The backup no longer opens, and an older relay sent photos and voice messages as "other
+    item". The next copy corrects those rows in place: nothing doubles, nothing is lost."""
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    target = tmp_path / "relay" / "signal" / "signal-desktop.sqlite"
+    blind = _signal_tables_with_attachment_table()
+    blind["attachments"] = []                       # what the older relay saw
+    relay.signal_normalize(blind, target)
+    con = _base()
+    assert sources.import_signal(con) is True
+    kinds = "SELECT m.kind, m.n_att, cm.seconds FROM chat_messages m LEFT JOIN chat_media cm ON cm.message_id = m.id ORDER BY m.ts"
+    assert [r[0] for r in con.execute(kinds)] == ["text", "text", "other", "other", "other", "other", "text", "other"]
+    ids = [r[0] for r in con.execute("SELECT id FROM chat_messages ORDER BY ts")]
+
+    relay.signal_normalize(_signal_tables_with_attachment_table(), target)
+    assert sources._signal_desktop_on_top(con, target) is True
+    assert con.execute(kinds).fetchall() == [
+        ("text", 0, None), ("text", 0, None), ("media", 1, None), ("voice", 1, 12), ("voice", 1, None),
+        ("media", 1, None), ("text", 0, None), ("other", 0, None)]
+    assert [r[0] for r in con.execute("SELECT id FROM chat_messages ORDER BY ts")] == ids   # the same rows
+    # A third copy, the same as the second, changes nothing more.
+    assert sources._signal_desktop_on_top(con, target) is True
+    assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 8
+    assert con.execute("SELECT COUNT(*) FROM chat_media").fetchone()[0] == 2
+    # A length learnt later reaches the voice message that had none.
+    longer = _signal_tables_with_attachment_table()
+    longer["attachments"][2]["duration"] = 7.6
+    relay.signal_normalize(longer, target)
+    sources._signal_desktop_on_top(con, target)
+    assert [r[2] for r in con.execute(kinds)][3:5] == [12, 8]
 
 
 def test_signal_desktop_alone_imports(relay, tmp_path, monkeypatch):
@@ -528,6 +607,27 @@ def test_signal_read_takes_only_the_tables_it_needs(relay, tmp_path, monkeypatch
     assert [r["id"] for r in tables["messages"]] == ["m1"]
     assert [r["id"] for r in tables["items"]] == ["uuid_id"]
     assert tables["calls"] == []  # an older Desktop without call history: nothing, no failure
+    assert tables["attachments"] == [] and "attachments_basic" not in tables   # nor an attachments table
+
+    # A recent Desktop: attachments in a table of their own, first without the length column.
+    app = sqlite3.connect(folder / "sql" / "db.sqlite")
+    app.executescript("""
+        CREATE TABLE message_attachments (messageId TEXT, editHistoryIndex INTEGER, attachmentType TEXT,
+            contentType TEXT, flags INTEGER, path TEXT, localKey TEXT);
+        INSERT INTO message_attachments VALUES
+            ('m1', -1, 'attachment', 'audio/aac', 1, 'ab/abcdef', 'a-key'),
+            ('m1', 0, 'attachment', 'audio/aac', 1, 'ab/older', 'a-key'),
+            ('m1', -1, 'preview', 'image/png', 0, 'cd/cdefab', 'a-key');
+    """)
+    app.commit()
+    tables = relay.signal_read(folder, "ab" * 32, work)
+    assert tables["attachments"] == [{"messageId": "m1", "contentType": "audio/aac", "flags": 1}]
+    app.executescript("ALTER TABLE message_attachments ADD COLUMN duration REAL;"
+                      " UPDATE message_attachments SET duration = 3.5;")
+    app.commit()
+    app.close()
+    tables = relay.signal_read(folder, "ab" * 32, work)
+    assert tables["attachments"] == [{"messageId": "m1", "contentType": "audio/aac", "flags": 1, "duration": 3.5}]
     with pytest.raises(relay.Problem):
         relay.signal_read(folder, "not-hex", work)
 
