@@ -52,7 +52,8 @@ _ALLOW_FILE_RE = re.compile(
     r"^(?:config\.json|preprocessor_config\.json|model\.bin|tokenizer\.json|vocabulary\.[^/\\]+)$"
 )
 _HEX_40_RE = re.compile(r"^[0-9a-f]{40}$")
-_HEX_BLOB_RE = re.compile(r"^[0-9a-f]{40,64}$")
+_HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTENT_RANGE_RE = re.compile(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", re.I)
 
 # Test seams (monkeypatched in unit and browser tests so no test ever touches the network).
 _TRANSPORT: Callable[[str, str, dict[str, str]], "StreamResponse"] | None = None
@@ -303,6 +304,36 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _git_blob_sha1_file(path: Path, size: int) -> str:
+    h = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _content_range_starts_at(headers: dict[str, str] | None, start: int, expected_total: int) -> bool:
+    raw = ""
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "content-range":
+            raw = str(v)
+            break
+    m = _CONTENT_RANGE_RE.match(raw)
+    if m is None:
+        return False
+    got_start = int(m.group(1))
+    got_end = int(m.group(2))
+    got_total = m.group(3)
+    if got_start != start or got_end < start or got_end >= expected_total:
+        return False
+    if got_total != "*" and int(got_total) != expected_total:
+        return False
+    return True
+
+
 def _write_atomic_text(dest: Path, text: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
@@ -361,9 +392,18 @@ def _fetch_repo_manifest(
         lfs_sha = str(lfs.get("oid") or "").strip().lower() if lfs else ""
         if lfs_sha and lfs_sha.startswith("sha256:"):
             lfs_sha = lfs_sha.removeprefix("sha256:")
-        raw_oid = lfs_sha or str(item.get("oid") or "").strip().lower()
-        if not _HEX_BLOB_RE.fullmatch(raw_oid):
-            raise ModelDownloadError("invalid_manifest", f"invalid blob oid for {rel_path}")
+        if lfs_sha:
+            if not _HEX_64_RE.fullmatch(lfs_sha):
+                raise ModelDownloadError("invalid_manifest", f"invalid LFS sha256 for {rel_path}")
+            raw_oid = lfs_sha
+            git_sha1: str | None = None
+            sha256_val: str | None = lfs_sha
+        else:
+            raw_oid = str(item.get("oid") or "").strip().lower()
+            if not _HEX_40_RE.fullmatch(raw_oid):
+                raise ModelDownloadError("invalid_manifest", f"invalid git blob sha1 for {rel_path}")
+            git_sha1 = raw_oid
+            sha256_val = None
         raw_size = lfs.get("size") if (lfs and lfs.get("size") is not None) else item.get("size")
         try:
             size = int(raw_size)
@@ -375,7 +415,8 @@ def _fetch_repo_manifest(
             "filename": rel_path,
             "blob_id": raw_oid,
             "size": size,
-            "sha256": lfs_sha if len(lfs_sha) == 64 else None,
+            "sha256": sha256_val,
+            "git_sha1": git_sha1,
         })
 
     if not any(f["filename"] == "model.bin" for f in files):
@@ -432,6 +473,7 @@ def _download_snapshot(
         blob_id = f["blob_id"]
         expected = int(f["size"])
         want_sha256 = f["sha256"]
+        want_git_sha1 = f.get("git_sha1")
         blob_path = blobs_dir / blob_id
         inc_path = blobs_dir / f"{blob_id}.incomplete"
 
@@ -447,6 +489,19 @@ def _download_snapshot(
                 req_hdr = _anonymous_headers({"Range": f"bytes={have}-"} if have > 0 else None)
                 resp = send("GET", file_url, req_hdr)
                 if resp.status == 416 and have > 0:
+                    close_fn = getattr(resp.stream, "close", None)
+                    if callable(close_fn):
+                        with contextlib.suppress(Exception):
+                            close_fn()
+                    with contextlib.suppress(OSError):
+                        inc_path.unlink(missing_ok=True)
+                    have = 0
+                    resp = send("GET", file_url, _anonymous_headers())
+                elif resp.status == 206 and have > 0 and not _content_range_starts_at(resp.headers, have, expected):
+                    close_fn = getattr(resp.stream, "close", None)
+                    if callable(close_fn):
+                        with contextlib.suppress(Exception):
+                            close_fn()
                     with contextlib.suppress(OSError):
                         inc_path.unlink(missing_ok=True)
                     have = 0
@@ -465,6 +520,7 @@ def _download_snapshot(
                     raise ModelDownloadError("http_error", f"HTTP {resp.status}")
 
                 stream = resp.stream
+                oversized = False
                 try:
                     with open(inc_path, mode) as out:
                         with contextlib.suppress(OSError):
@@ -480,6 +536,7 @@ def _download_snapshot(
                             b = bytes(chunk)
                             written += len(b)
                             if written > expected:
+                                oversized = True
                                 raise ModelDownloadError("size_mismatch", f"{fname} exceeded expected size")
                             out.write(b)
                             if on_progress is not None:
@@ -493,6 +550,9 @@ def _download_snapshot(
                     if callable(close_fn):
                         with contextlib.suppress(Exception):
                             close_fn()
+                    if oversized:
+                        with contextlib.suppress(OSError):
+                            inc_path.unlink(missing_ok=True)
 
             actual_size = inc_path.stat().st_size if inc_path.is_file() else -1
             if actual_size != expected:
@@ -503,6 +563,12 @@ def _download_snapshot(
                     with contextlib.suppress(OSError):
                         inc_path.unlink(missing_ok=True)
                     raise ModelDownloadError("checksum_mismatch", f"{fname}: sha256 mismatch")
+            elif want_git_sha1 is not None:
+                got_git = _git_blob_sha1_file(inc_path, expected)
+                if got_git != want_git_sha1:
+                    with contextlib.suppress(OSError):
+                        inc_path.unlink(missing_ok=True)
+                    raise ModelDownloadError("checksum_mismatch", f"{fname}: git blob sha1 mismatch")
             os.replace(inc_path, blob_path)
 
         # Do NOT expose `model.bin` inside `snapshots/<commit>/` until every check passed (already verified above).

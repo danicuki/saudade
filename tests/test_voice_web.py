@@ -488,9 +488,9 @@ def test_model_download_consent_outbound_log_anonymity_cancel_resume_and_hf_cach
     model_bin_sha = hashlib.sha256(model_bin_bytes).hexdigest()
 
     repo_files = {
-        "config.json": ("a1" * 20, cfg_bytes, None),
-        "tokenizer.json": ("a2" * 20, tok_bytes, None),
-        "vocabulary.txt": ("a3" * 20, voc_bytes, None),
+        "config.json": (_git_blob_sha1(cfg_bytes), cfg_bytes, None),
+        "tokenizer.json": (_git_blob_sha1(tok_bytes), tok_bytes, None),
+        "vocabulary.txt": (_git_blob_sha1(voc_bytes), voc_bytes, None),
         "model.bin": (model_bin_sha, model_bin_bytes, model_bin_sha),
     }
     tree_payload = [
@@ -897,3 +897,111 @@ def test_model_download_preserves_lf_and_crlf_bytes_without_windows_text_fd_tran
     assert (snap / "config.json").read_bytes() == cfg_bytes
     assert (snap / "vocabulary.txt").read_bytes() == voc_bytes
     assert (snap / "model.bin").read_bytes() == model_bytes
+
+
+def test_small_file_git_sha1_verification_and_wrong_206_content_range_restarts_from_zero(
+    env_with_server,
+):
+    _root, hf_home, _srv, _api_call = env_with_server
+    cache_dir = hf_home / "hub"
+    commit_sha = "e" * 40
+    cfg_bytes = b'{"architectures": ["WhisperForConditionalGeneration"]}'
+    tampered_cfg = b'{"architectures": ["TamperedSameLengthModelXXXXXXXX"]}'
+    assert len(tampered_cfg) == len(cfg_bytes)
+    cfg_oid = _git_blob_sha1(cfg_bytes)
+
+    model_bytes = (b"WEIGHT-DATA-SEGMENT-" * 4500)[: 65536 + 10000]
+    model_sha = hashlib.sha256(model_bytes).hexdigest()
+
+    tree_payload = [
+        {"type": "file", "path": "config.json", "oid": cfg_oid, "size": len(cfg_bytes)},
+        {
+            "type": "file",
+            "path": "model.bin",
+            "oid": "f1" * 20,
+            "size": 128,
+            "lfs": {"oid": model_sha, "size": len(model_bytes)},
+        },
+    ]
+
+    # 1. Tampered small file (`config.json`) with matching length MUST fail git blob SHA-1 check
+    #    with `checksum_mismatch`, erase `.incomplete`, and leave `refs/main` absent!
+    serve_tampered_cfg = True
+    bad_206_modes = ["wrong_start", "missing_header"]
+    seen_model_ranges: list[str | None] = []
+
+    def transport(method: str, url: str, headers: dict[str, str]) -> voice_models.StreamResponse:
+        if url.endswith("/tree/main"):
+            return voice_models.StreamResponse(
+                status=200,
+                headers={"x-repo-commit": commit_sha, "content-type": "application/json"},
+                stream=io.BytesIO(json.dumps(tree_payload).encode("utf-8")),
+            )
+        fname = url.rsplit("/", 1)[-1]
+        if fname == "config.json":
+            body = tampered_cfg if serve_tampered_cfg else cfg_bytes
+            return voice_models.StreamResponse(
+                status=200,
+                headers={"content-length": str(len(body))},
+                stream=io.BytesIO(body),
+            )
+        assert fname == "model.bin"
+        rng = {k.lower(): v for k, v in headers.items()}.get("range")
+        seen_model_ranges.append(rng)
+        if rng and bad_206_modes:
+            bad_kind = bad_206_modes.pop(0)
+            # Server returns 206 with mismatched Content-Range (starts at 0 instead of `have`, or missing)!
+            hdrs = {"content-length": str(len(model_bytes))}
+            if bad_kind == "wrong_start":
+                hdrs["content-range"] = f"bytes 0-{len(model_bytes) - 1}/{len(model_bytes)}"
+            return voice_models.StreamResponse(
+                status=206,
+                headers=hdrs,
+                stream=io.BytesIO(model_bytes),
+            )
+        if rng:
+            off = int(rng[6:-1])
+            part = model_bytes[off:]
+            return voice_models.StreamResponse(
+                status=206,
+                headers={"content-length": str(len(part)), "content-range": f"bytes {off}-{len(model_bytes) - 1}/{len(model_bytes)}"},
+                stream=io.BytesIO(part),
+            )
+        return voice_models.StreamResponse(
+            status=200,
+            headers={"content-length": str(len(model_bytes))},
+            stream=io.BytesIO(model_bytes),
+        )
+
+    with pytest.raises(voice_models.ModelDownloadError) as exc_info:
+        voice_models.download_model("tiny", accept=True, cache_dir=cache_dir, transport=transport)
+    assert exc_info.value.code == "checksum_mismatch"
+
+    repo_dir = voice_models.repo_cache_folder("Systran/faster-whisper-tiny", cache_dir=cache_dir)
+    assert not (repo_dir / "blobs" / f"{cfg_oid}.incomplete").exists()
+    assert not (repo_dir / "blobs" / cfg_oid).exists()
+    assert not (repo_dir / "refs" / "main").exists()
+
+    # 2. Seed a partial `model.bin.incomplete` (10,000 bytes of garbage from a stale/broken range) and
+    #    test BOTH wrong-offset `Content-Range` and missing `Content-Range` on 206: both restart cleanly from 0!
+    serve_tampered_cfg = False
+    for expected_bad in ("wrong_start", "missing_header"):
+        # Reset repo cache with a partial `.incomplete` blob whose bytes would corrupt the SHA-256 if appended!
+        if repo_dir.exists():
+            import shutil
+
+            shutil.rmtree(repo_dir)
+        blobs_dir = repo_dir / "blobs"
+        blobs_dir.mkdir(parents=True)
+        (blobs_dir / f"{model_sha}.incomplete").write_bytes(b"STALE-GARBAGE" * 800)
+        seen_model_ranges.clear()
+
+        res = voice_models.download_model("tiny", accept=True, cache_dir=cache_dir, transport=transport)
+        assert res["model"] == "tiny", expected_bad
+        # First tried Range, got bogus 206 Content-Range, then restarted from 0 with no Range header!
+        assert len(seen_model_ranges) == 2, expected_bad
+        assert seen_model_ranges[0] is not None and seen_model_ranges[0].startswith("bytes=")
+        assert seen_model_ranges[1] is None
+        snap = repo_dir / "snapshots" / commit_sha
+        assert (snap / "config.json").read_bytes() == cfg_bytes
+        assert (snap / "model.bin").read_bytes() == model_bytes
