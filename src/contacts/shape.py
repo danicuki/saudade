@@ -136,6 +136,7 @@ _UTF8_RUN = re.compile(_UTF8_CHAR + rb"+")
 _MAX_NEEDLE_WORDS = 12       # words in a name, title or address looked up inside an invented text
 _NAME_WORDS = 4              # a candidate of up to this many words is asked about as a name
 _PHONE_LIKE = re.compile(r"\+?\d[\d ().\-/]{5,}\d")   # one phone number as people write it
+_PHONE_MAX_DIGITS = 15   # the longest a phone number can be (E.164)
 _MAX_SENTENCE_WORDS = 60     # a sentence is cut at 120 characters
 _STARTS_UTF8_CHAR = re.compile(rb"^" + _UTF8_CHAR)
 _CHUNK_SIZE = 8 * 1024 * 1024
@@ -1209,6 +1210,9 @@ def _clean_subject(subj: str) -> str:
     return s
 
 
+_SENTENCE_LETTERS = 6
+
+
 def _iter_long_sentences(text: str):
     if not text or len(text) < 25:
         return
@@ -1217,7 +1221,9 @@ def _iter_long_sentences(text: str):
         while line.startswith(">"):
             line = line[1:].lstrip()
         line = _WS_RE.sub(" ", line).strip()
-        if len(line) >= 25 and sum(ch.isalnum() for ch in line) >= 12:
+        # A sentence has words. A row of numbers and signs ("2019, 2020, 2021, 2022", a list
+        # of ids) is no one's sentence, and any base holds such rows by chance.
+        if len(line) >= 25 and sum(ch.isalnum() for ch in line) >= 12 and sum(ch.isalpha() for ch in line) >= _SENTENCE_LETTERS:
             yield line[:120]
 
 
@@ -1510,7 +1516,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
             if subj:
                 cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                     _add_sentence(cs[:120])
             txt = b_new if b_new else body
             if txt:
@@ -1713,12 +1719,69 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
 # ------------------------------------------------------------------ byte-level leak scan (`leaks`)
 
 
+_SIGN_PATTERNS: tuple[tuple[re.Pattern[bytes], bytes], ...] | None = None
+
+
+def _byte_class(values) -> bytes:
+    """A regular-expression class for a set of byte values."""
+    ordered = sorted(values)
+    out = b"["
+    start = prev = ordered[0]
+    for val in ordered[1:] + [None]:
+        if val is not None and val == prev + 1:
+            prev = val
+            continue
+        out += b"\\x%02x" % start if start == prev else b"\\x%02x-\\x%02x" % (start, prev)
+        if val is not None:
+            start = prev = val
+    return out + b"]"
+
+
+def _sign_patterns() -> tuple[tuple[re.Pattern[bytes], bytes], ...]:
+    """For each UTF-8 length (2, 3, 4 bytes), the pattern of the characters outside ASCII that
+    are signs (punctuation, symbols, spaces, control and format characters: an ellipsis, a
+    curly quote, a dash, a no-break space, an emoji) and as many spaces to put in their place.
+    Read from the Unicode tables of the Python that runs; letters, digits and the marks written
+    on a letter are not signs."""
+    global _SIGN_PATTERNS
+    if _SIGN_PATTERNS is None:
+        tails: dict[int, dict[bytes, set[int]]] = {2: {}, 3: {}, 4: {}}
+        for code in range(0x80, 0x20000):
+            cat = unicodedata.category(chr(code))
+            if cat[0] in "PSZ" or cat in ("Cc", "Cf"):
+                enc = chr(code).encode("utf-8")
+                tails[len(enc)].setdefault(enc[:-1], set()).add(enc[-1])
+        built = []
+        for size in (2, 3, 4):
+            # Heads that take the same last bytes share one branch.
+            by_class: dict[tuple[bytes, bytes], set[int]] = {}
+            for head, lasts in tails[size].items():
+                by_class.setdefault((head[:-1], _byte_class(lasts)), set()).add(head[-1])
+            by_start: dict[bytes, list[bytes]] = {}
+            for (start, last_class), mids in sorted(by_class.items()):
+                by_start.setdefault(start, []).append(_byte_class(mids) + last_class)
+            branches = [
+                b"".join(b"\\x%02x" % val for val in start) + (alts[0] if len(alts) == 1 else b"(?:" + b"|".join(alts) + b")")
+                for start, alts in sorted(by_start.items())
+            ]
+            built.append((re.compile(b"|".join(branches)), b" " * size))
+        _SIGN_PATTERNS = tuple(built)
+    return _SIGN_PATTERNS
+
+
 def _fold_utf8_lower(data: bytes) -> bytes:
-    """Lowercase ASCII `A-Z` and UTF-8 Latin-1 accented uppercase (`À..Þ`, `\xc3[\x80-\x9e]`)."""
+    """`data` as it is compared: ASCII `A-Z` and UTF-8 Latin-1 accented capitals (`À..Þ`,
+    `\xc3[\x80-\x9e]`) in lower case, and each sign outside ASCII turned into spaces of the
+    same length, so that a word next to an ellipsis, a curly quote or an emoji ends there, as
+    it does next to a comma. The length never changes."""
     low = data.lower()
-    if b"\xc3" not in low:
+    if low.isascii():
         return low
-    return _UTF8_LATIN_UPPER.sub(lambda m: b"\xc3" + bytes([m.group(1)[0] + 0x20]), low)
+    if b"\xc3" in low:
+        low = _UTF8_LATIN_UPPER.sub(lambda m: b"\xc3" + bytes([m.group(1)[0] + 0x20]), low)
+    for pattern, blank in _sign_patterns():
+        low = pattern.sub(blank, low)
+    return low
 
 
 # Words SQLite itself writes in a schema (its search indexes, counters and automatic indexes).
@@ -2132,13 +2195,20 @@ def _passes_index_filter(
     return True
 
 
+def _is_word_char(ch: str) -> bool:
+    """A letter, a digit, or a mark written over or after a letter (a vowel sign, an accent
+    typed apart): the mark belongs to the word it is written on."""
+    return ch.isalnum() or unicodedata.category(ch).startswith("M")
+
+
 def _without_edge_signs(text: str) -> str:
-    """`text` without the signs before its first and after its last letter or digit."""
+    """`text` without the signs before its first and after its last letter or digit. A mark
+    written on the last letter stays: it is part of the word."""
     core = text.strip()
     start, end = 0, len(core)
     while start < end and not core[start].isalnum():
         start += 1
-    while end > start and not core[end - 1].isalnum():
+    while end > start and not _is_word_char(core[end - 1]):
         end -= 1
     return core[start:end]
 
@@ -2164,7 +2234,12 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 return None
             if len(core.encode("utf-8", "ignore")) >= 4:
                 raw_str = core
+        # Signs outside ASCII fold to spaces: the ones at the edges are not part of the value,
+        # unless what they leave is too short to be looked for alone (three letters between
+        # emojis): that one is looked for as it is written, signs and all.
         b = _fold_utf8_lower(raw_str.encode("utf-8", "ignore"))
+        if len(b.strip()) >= 4:
+            b = b.strip()
         if len(b) < 4:
             return None
         item = (nkind, b)
@@ -2224,11 +2299,19 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     def _from_phone(ph: str | None):
         if not ph:
             return
+        if "," in ph or ";" in ph:
+            # A comma or a semicolon stands between numbers, never inside one: each part is a
+            # number of its own, and a row of short numbers ("2019, 2020, 2021") is none.
+            for part in re.split(r"[,;]", ph):
+                yield from _from_phone(part)
+            return
         s = ph.strip()
+        digits = _DIGITS_ONLY.sub("", s)
+        if len(digits) > _PHONE_MAX_DIGITS and not any(c.isalpha() for c in s):
+            return   # more digits than any phone number has: a row of numbers, not a phone
         if len(s) >= 8 and any(not c.isdigit() for c in s) and not (s[0] == "+" and s[1:].isdigit()):
             if it := _emit("sub", s):
                 yield it
-        digits = _DIGITS_ONLY.sub("", s)
         if len(digits) >= 8:
             if it := _emit("phone", digits):
                 yield it
@@ -2402,7 +2485,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
             if subj:
                 cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                     if it := _emit("sub", cs[:120]):
                         yield it
             txt = b_new if b_new else body
@@ -2520,7 +2603,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                             yield from _from_phone(val)
                 if rec.get("subject"):
                     cs = _clean_subject(rec["subject"])
-                    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                         if it := _emit("sub", cs[:120]):
                             yield it
                 for tk in ("draft", "note"):

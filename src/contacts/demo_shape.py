@@ -49,6 +49,19 @@ def _parse_ym(ym: str | None, fallback_year: int, fallback_month: int) -> tuple[
     return max(1990, min(base_demo.NOW.year, fallback_year)), max(1, min(12, fallback_month))
 
 
+def _free_second(ts: int, refused: Callable[[str], bool]) -> int:
+    """`ts`, or the first later second whose digits the filter does not refuse. A time is
+    also written as text here and there (the key of a search passage), ten digits in a row
+    like a phone number: a message never gets a second that reads as a number of the source.
+    After an hour of refused seconds (never seen) the last one tried is returned, and the
+    final check decides."""
+    for _ in range(3600):
+        if not refused(str(ts)):
+            return ts
+        ts += 1
+    return ts
+
+
 def _ts_in_person_year(year: int, first_ym: tuple[int, int], last_ym: tuple[int, int], rnd: random.Random) -> int:
     y = max(1990, min(base_demo.NOW.year, year))
     m_lo = first_ym[1] if y == first_ym[0] else 1
@@ -1244,6 +1257,19 @@ def generate_from_shape(
                 is_mine = (not uniq_iids) or (rnd.random() < mine_ratio)
                 sender = None if is_mine else uniq_iids[(g_idx + k) % len(uniq_iids)]
                 chat_rows.append((gid, ts, sender, int(is_mine), "text", dlg[k % len(dlg)], 0, 0))
+
+    # No message is written at a second whose digits read as a number of the source.
+    free_seconds: dict[int, int] = {}
+
+    def free_second(ts: int) -> int:
+        got = free_seconds.get(ts)
+        if got is None:
+            got = free_seconds[ts] = _free_second(ts, is_bad)
+        return got
+
+    if avoid is not None:
+        messages_rows = [(*r[:4], free_second(r[4]), free_second(r[5]), *r[6:]) for r in messages_rows]
+        chat_rows = [(r[0], free_second(r[1]), *r[2:]) for r in chat_rows]
 
     # Flush addresses, messages, chat_messages, then build indexes once!
     con.executemany(

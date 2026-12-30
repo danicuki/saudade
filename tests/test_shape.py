@@ -830,6 +830,174 @@ def test_generate_from_shape_stops_with_clear_kind_error_when_avoid_rejects_ever
     assert "+" not in str(exc_ph.value)
 
 
+def test_a_one_word_name_that_ends_in_a_combining_mark_is_looked_for_whole(tmp_path, isolated_paths):
+    """In many alphabets a word ends in a mark that is written over or after its last letter
+    (a vowel sign, an accent typed apart). The mark is part of the word, not a sign stuck to
+    it: a person known by one such word is still found where the name stands."""
+    assert shape._without_edge_signs("(ज़ारबो)") == "ज़ारबो"
+    assert shape._without_edge_signs("*Quorvine\u0301*") == "Quorvine\u0301"
+    assert shape._without_edge_signs("«Zurpel!»") == "Zurpel"
+
+    src_db = _build_small_synthetic_db(tmp_path / "mark-src", n_people=70)
+    con = db.connect()
+    try:
+        db.add_card(con, "agenda", "mark.vcf", [("email", "zarbo.marca@mail.example", "", "")], name="ज़ारबो")
+        db.add_card(con, "agenda", "mark.vcf", [("email", "quorvine.marca@mail.example", "", "")], name="Quorvine\u0301")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        for n, written in enumerate(("ज़ारबो", "oi, ज़ारबो!", "Quorvine\u0301")):
+            gen = _generated_db(tmp_path / f"mark-gen-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) > 0, n
+        clean = _generated_db(tmp_path / "mark-clean", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'depois')", ()),
+        ])
+        assert shape.leaks(ro, clean) == 0
+    finally:
+        ro.close()
+
+
+def test_a_name_next_to_a_sign_outside_ascii_is_found(tmp_path, isolated_paths):
+    """A word ends at an ellipsis, a curly quote, a dash, a no-break space or an emoji just as
+    it ends at a comma. A name of the source written next to one of them is found, and a name
+    decorated with signs is found where it is written whole; a longer word that only starts
+    with the name is another word."""
+    fold = shape._fold_utf8_lower
+    assert fold("“Zurpel”…".encode()) == b"   zurpel      "
+    assert fold("Sr.\u00a0Zurpel".encode()) == b"sr.  zurpel"
+    assert fold("Zurpelão ÀÉ".encode()) == "zurpelão àé".encode()
+    assert fold("ज़ारबो".encode()) == "ज़ारबो".encode()
+    # The length never changes, in text or among bytes that are not text.
+    for raw in ("— Zurpel ✨".encode(), "名前、です。".encode(), "a\u200cb × ÷".encode(), b"\x00\xff\xc2 raw \xe2\x80"):
+        assert len(fold(raw)) == len(raw)
+
+    src_db = _build_small_synthetic_db(tmp_path / "sign-src", n_people=70)
+    con = db.connect()
+    try:
+        db.add_card(con, "agenda", "sign.vcf", [("email", "zurpel.sinal@mail.example", "", "")], name="Zurpel")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "quorvina.sinal@mail.example", "", "")], name="Quorvina Zarbel")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "enfeite.sinal@mail.example", "", "")], name="Z!ur♦Pe!l∀")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "curto.sinal@mail.example", "", "")], name="Pessoa Curta", nickname="✨ Qzv ✨✨")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        found = (
+            "“Zurpel” respondeu", "Zurpel… até amanhã", "— Zurpel —", "oi Zurpel✨", "¿Zurpel?",
+            "Sra.\u00a0Quorvina Zarbel…", "«Quorvina Zarbel»", "é o Z!ur♦Pe!l∀ de sempre",
+            # Three letters are too few to look for alone, but not with the signs around them.
+            "✨ Qzv ✨✨", "oi ✨ Qzv ✨✨ tudo bem",
+        )
+        for n, written in enumerate(found):
+            gen = _generated_db(tmp_path / f"sign-gen-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) > 0, n
+        for n, written in enumerate(("Zurpelão chegou", "o Zurpelé…", "Quorvinazarbel", "tudo certo… até já — abraço", "o qzv de sempre")):
+            gen = _generated_db(tmp_path / f"sign-clean-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) == 0, n
+    finally:
+        ro.close()
+
+
+def test_a_row_of_numbers_is_no_sentence_and_no_phone(tmp_path, isolated_paths):
+    """Any base holds rows of short numbers (years, ids in a list). A message of the source
+    that is only such a row, or a "phone" field that holds one, is not looked for; a phone
+    number as it is written still is, and two numbers in one field count one by one."""
+    assert list(shape._iter_long_sentences("2019, 2020, 2021, 2022, 2023, 2024")) == []
+    assert list(shape._iter_long_sentences("1012, 1013, 1014, 1015, 1016 e 1017")) == []
+    assert list(shape._iter_long_sentences("Em 2019, 2020 e 2021 fomos juntos ao sítio.")) != []
+
+    src_db = _build_small_synthetic_db(tmp_path / "rows-src", n_people=70)
+    con = db.connect()
+    try:
+        tid = con.execute("SELECT id FROM chat_threads LIMIT 1").fetchone()[0]
+        con.execute(
+            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, 1700000000, NULL, 1, 'text', '1012, 1013, 1014, 1015, 1016, 1017, 1018', 0, 0)",
+            (tid,),
+        )
+        db.add_card(
+            con, "agenda", "rows.vcf",
+            [("phone", "2019, 2020, 2021, 2022, 2023", "", "2019, 2020, 2021, 2022, 2023"),
+             ("phone", "+351210000071", "", "+351 21 000 0071, +351 21 000 0072")],
+            name="Zarbo Quimel",
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        rows = _generated_db(tmp_path / "rows-gen", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, ?)",
+             ("[1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019]", "[2018, 2019, 2020, 2021, 2022, 2023, 2024]")),
+        ])
+        assert shape.leaks(ro, rows) == 0
+        written = _generated_db(tmp_path / "rows-phone", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', ?)", ("ligar para +351 21 000 0072",)),
+        ])
+        assert shape.leaks(ro, written) > 0
+        digits = _generated_db(tmp_path / "rows-digits", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', ?)", ("tel 351210000071 fixo",)),
+        ])
+        assert shape.leaks(ro, digits) > 0
+    finally:
+        ro.close()
+
+
+def test_no_message_is_written_at_a_second_that_reads_as_a_number_of_the_source(tmp_path, isolated_paths):
+    """A time is ten digits in a row where it is written as text (the key of a search
+    passage), and so is a phone number. The generator moves a message to the next second
+    when the filter refuses the digits of its time."""
+    from contacts import demo_shape, relations
+
+    assert demo_shape._free_second(1700000000, lambda v: False) == 1700000000
+    assert demo_shape._free_second(1700000000, lambda v: v in ("1700000000", "1700000001")) == 1700000002
+
+    src_db = _build_small_synthetic_db(tmp_path / "sec-src", n_people=75)
+    ro = db.read_only(src_db)
+    try:
+        extracted = shape.extract(ro)
+        real_avoid = shape.build_avoid(ro)
+    finally:
+        ro.close()
+
+    asked: list[str] = []
+
+    def avoid(value: str) -> bool:
+        # As if a third of all seconds were numbers of the source (a time before 2001 has
+        # nine digits).
+        if value.isdigit() and len(value) in (9, 10):
+            asked.append(value)
+            return int(value) % 3 == 0
+        return real_avoid(value)
+
+    disg_root = tmp_path / "sec-disg"
+    paths.activate_root(disg_root, demo=True, real_root=tmp_path / "sec-src")
+    relations._READY.clear()
+    demo.generate_from_shape(disg_root / "data" / "contacts.db", extracted, seed=31, avoid=avoid, quiet=True)
+    assert asked
+    con_d = db.connect()
+    try:
+        n_mail = con_d.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        n_chat = con_d.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0]
+        assert n_mail > 50 and n_chat > 50
+        assert con_d.execute("SELECT COUNT(*) FROM messages WHERE ts % 3 = 0 OR internal_ts % 3 = 0").fetchone()[0] == 0
+        assert con_d.execute("SELECT COUNT(*) FROM chat_messages WHERE ts % 3 = 0").fetchone()[0] == 0
+    finally:
+        con_d.close()
+
+
 def test_public_place_names_are_not_forbidden_and_the_disguised_map_keeps_its_cities(tmp_path, isolated_paths):
     """The name of a city, region or country of the program's public tables is public
     geography: a source whose cards hold the very cities the generator draws from still gets
