@@ -17,7 +17,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from .. import closeness, interactions, text_index
+from .. import closeness, interactions, text_index, voice
 from ..i18n import t
 from ..people import own_text
 from . import actions, context, data
@@ -526,6 +526,76 @@ def json_dumps_sorted(items) -> str:
     return json.dumps(sorted(set(items)))
 
 
+def _matching_transcript_shas(con, have: set[str], q: str) -> dict[str, str]:
+    """Return `{sha256: transcript_text}` for `voice_transcripts` rows matching `q`
+    (accent- and case-insensitive)."""
+    if not q or not {"chat_media", "voice_transcripts"} <= have:
+        return {}
+    rows = con.execute(
+        "SELECT sha256, text FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+    ).fetchall()
+    if not rows:
+        return {}
+    q_fold = text_index.fold_text(q)
+    if q_fold:
+        return {sha: txt for sha, txt in rows if sha and q_fold in text_index.fold_text(txt)}
+    q_low = q.lower()
+    return {sha: txt for sha, txt in rows if sha and q_low in txt.lower()}
+
+
+def _merge_transcript_chat_groups(
+    con,
+    base_rows: list[tuple],
+    *,
+    tr_shas: dict[str, str],
+    t_where: list[str],
+    t_args: list,
+    m_where: list[str],
+    m_args: list,
+    exclude_sql: str = "",
+    exclude_args: list | None = None,
+    q_fold: str = "",
+) -> list[tuple]:
+    """Merge voice messages matching via `voice_transcripts` into `(src, tid, is_grp, title, cnt, f_ts, l_ts)`."""
+    if not tr_shas:
+        return base_rows
+    by_tid: dict[int, list] = {
+        row[1]: [row[0], row[1], row[2], row[3], row[4], row[5], row[6]]
+        for row in base_rows
+    }
+    where_parts = [
+        "cm.kind = 'voice'",
+        "cm.sha256 IN (SELECT value FROM json_each(?))",
+        *m_where,
+        *t_where,
+    ]
+    args: list = [json_dumps_sorted(tr_shas.keys()), *m_args, *t_args]
+    if exclude_sql:
+        where_parts.append(exclude_sql)
+        if exclude_args:
+            args.extend(exclude_args)
+    sql = f"""
+        SELECT t.source, m.thread_id, t.is_group, t.title, m.ts, m.text
+        FROM chat_media cm
+        JOIN chat_messages m ON m.id = cm.message_id
+        JOIN chat_threads t ON t.id = m.thread_id
+        WHERE {' AND '.join(where_parts)}
+    """
+    for src, tid, is_grp, raw_title, ts_val, msg_txt in con.execute(sql, args):
+        if q_fold and msg_txt and q_fold in text_index.fold_text(msg_txt):
+            continue
+        entry = by_tid.get(tid)
+        if entry is None:
+            by_tid[tid] = [src, tid, is_grp, raw_title, 1, ts_val, ts_val]
+        else:
+            entry[4] += 1
+            if ts_val < entry[5]:
+                entry[5] = ts_val
+            if ts_val > entry[6]:
+                entry[6] = ts_val
+    return [tuple(v) for v in by_tid.values()]
+
+
 def _query_chat_groups(
     con,
     *,
@@ -538,6 +608,7 @@ def _query_chat_groups(
     patterns: list[str],
     fts_q: str | None,
     q: str = "",
+    tr_shas: dict[str, str] | None = None,
 ) -> list[tuple]:
     t_where = [f"t.source IN ({','.join('?' * len(CHAT_SOURCES))})"]
     t_args: list = list(CHAT_SOURCES)
@@ -575,6 +646,8 @@ def _query_chat_groups(
                 return []
             n_person_msgs = cnt_p
             id_bounds = (lo_p, hi_p)
+
+    tr_map = tr_shas if tr_shas is not None else (_matching_transcript_shas(con, have, q) if q else {})
 
     # Fast path for person-filtered FTS queries when the person has very few messages
     # (< 1,000) scattered across a wide ID span: scan only those messages via idx_cm_thread.
@@ -615,7 +688,30 @@ def _query_chat_groups(
                     item[5] = ts_val
                 if ts_val > item[6]:
                     item[6] = ts_val
-        return [tuple(v) for v in agg.values()]
+        base_fast = [tuple(v) for v in agg.values()]
+        if not tr_map:
+            return base_fast
+        fast_m_where = ["m.ts IS NOT NULL", "m.ts > 0"]
+        fast_m_args: list = []
+        if dir_flag is not None:
+            fast_m_where.append("m.from_me = ?")
+            fast_m_args.append(dir_flag)
+        if ts_from is not None:
+            fast_m_where.append("m.ts >= ?")
+            fast_m_args.append(ts_from)
+        if ts_to is not None:
+            fast_m_where.append("m.ts < ?")
+            fast_m_args.append(ts_to)
+        return _merge_transcript_chat_groups(
+            con,
+            base_fast,
+            tr_shas=tr_map,
+            t_where=t_where,
+            t_args=t_args,
+            m_where=fast_m_where,
+            m_args=fast_m_args,
+            q_fold=q_fold,
+        )
 
     m_where = ["m.ts IS NOT NULL", "m.ts > 0"]
     m_args: list = []
@@ -653,15 +749,35 @@ def _query_chat_groups(
             JOIN chat_threads t ON t.id = g.thread_id
             WHERE {' AND '.join(t_where)}
         """
-        return con.execute(chat_sql, [*inner_args, *t_args]).fetchall()
+        fts_rows = con.execute(chat_sql, [*inner_args, *t_args]).fetchall()
+        if not tr_map:
+            return fts_rows
+        return _merge_transcript_chat_groups(
+            con,
+            fts_rows,
+            tr_shas=tr_map,
+            t_where=t_where,
+            t_args=t_args,
+            m_where=m_where,
+            m_args=m_args,
+            exclude_sql=(
+                "(m.text IS NULL OR m.text = '' OR NOT EXISTS ("
+                "SELECT 1 FROM chat_text_fts fts WHERE chat_text_fts MATCH ? AND fts.rowid = m.id))"
+            ),
+            exclude_args=[fts_q],
+        )
 
     c_where = [*m_where, *t_where]
     c_args = [*m_args, *t_args]
+    excl_sql = ""
+    excl_args: list[str] = []
     if patterns:
         like_sql, like_args = _like_clause("m.text", patterns)
         c_where.append("m.text IS NOT NULL")
         c_where.append(like_sql)
         c_args.extend(like_args)
+        excl_sql = f"(m.text IS NULL OR NOT ({like_sql}))"
+        excl_args = list(like_args)
     chat_sql = f"""
         SELECT t.source, m.thread_id, t.is_group, t.title, COUNT(*), MIN(m.ts), MAX(m.ts)
         FROM chat_messages m
@@ -669,7 +785,20 @@ def _query_chat_groups(
         WHERE {' AND '.join(c_where)}
         GROUP BY m.thread_id
     """
-    return con.execute(chat_sql, c_args).fetchall()
+    like_rows = con.execute(chat_sql, c_args).fetchall()
+    if not tr_map or not patterns:
+        return like_rows
+    return _merge_transcript_chat_groups(
+        con,
+        like_rows,
+        tr_shas=tr_map,
+        t_where=t_where,
+        t_args=t_args,
+        m_where=m_where,
+        m_args=m_args,
+        exclude_sql=excl_sql,
+        exclude_args=excl_args,
+    )
 
 
 def _query_email_groups(
@@ -860,6 +989,7 @@ def list_threads(
     want_sources = set(sources) if sources else set(SOURCES)
 
     # 1. Chat threads (facets for all chat sources + candidate threads for selected chat sources)
+    tr_shas = _matching_transcript_shas(con, have, query_str) if query_str else {}
     if {"chat_threads", "chat_messages"} <= have:
         chat_rows = None
         if use_chat_fts:
@@ -875,6 +1005,7 @@ def list_threads(
                     patterns=patterns,
                     fts_q=fts_q,
                     q=query_str,
+                    tr_shas=tr_shas,
                 )
             except sqlite3.DatabaseError:
                 use_chat_fts = False
@@ -890,6 +1021,8 @@ def list_threads(
                 ts_to=ts_to,
                 patterns=patterns,
                 fts_q=None,
+                q=query_str,
+                tr_shas=tr_shas,
             )
         for src, tid, is_grp, raw_title, cnt, f_ts, l_ts in chat_rows:
             facets[src] = facets.get(src, 0) + cnt
@@ -947,9 +1080,10 @@ def list_threads(
     for l_ts, f_ts, cnt, t_kind, ref, src, is_grp, raw_title, extra in page_slice:
         if t_kind == "chat":
             tid = extra
-            snip, snip_kind, snip_mine = _chat_thread_snippet(
+            snip, snip_kind, snip_mine, snip_secs = _chat_thread_snippet(
                 con,
                 tid,
+                have=have,
                 last_ts=l_ts,
                 dir_flag=dir_flag,
                 ts_from=ts_from,
@@ -957,6 +1091,7 @@ def list_threads(
                 patterns=patterns,
                 q=query_str,
                 fts_q=fts_q if use_chat_fts else None,
+                tr_shas=tr_shas,
             )
             partner = None if is_grp else chat_partners.get(tid)
             title = raw_title if is_grp else ((partner and partner.get("name")) or raw_title or "")
@@ -983,6 +1118,7 @@ def list_threads(
                 "last_day": data.day(l_ts),
                 "snippet": snip,
                 "snippet_kind": snip_kind,
+                "snippet_seconds": snip_secs,
                 "snippet_from_me": snip_mine,
             })
         else:
@@ -1017,6 +1153,7 @@ def list_threads(
                 "last_day": data.day(l_ts),
                 "snippet": e_info["snippet"],
                 "snippet_kind": "text",
+                "snippet_seconds": None,
                 "snippet_from_me": e_info["snippet_from_me"],
             })
 
@@ -1046,6 +1183,7 @@ def _chat_thread_snippet(
     con,
     tid: int,
     *,
+    have: set[str] | None = None,
     last_ts: int | None = None,
     dir_flag: int | None,
     ts_from: int | None,
@@ -1053,26 +1191,38 @@ def _chat_thread_snippet(
     patterns: list[str],
     q: str,
     fts_q: str | None = None,
-) -> tuple[str, str, bool]:
+    tr_shas: dict[str, str] | None = None,
+) -> tuple[str, str, bool, int | None]:
+    have_set = data.tables(con) if have is None else have
+    has_cm = "chat_media" in have_set
+    cm_join = "LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'" if has_cm else ""
+    cm_cols = "cm.sha256, cm.seconds" if has_cm else "NULL, NULL"
+    tr_map = tr_shas if tr_shas is not None else (_matching_transcript_shas(con, have_set, q) if q else {})
+
+    def _sec_of(kind_val: str | None, raw_sec) -> int | None:
+        return int(raw_sec) if (kind_val == "voice" and raw_sec is not None) else None
+
     if last_ts is not None:
-        fast_where = ["thread_id = ?", "ts = ?"]
+        fast_where = ["m.thread_id = ?", "m.ts = ?"]
         fast_args: list = [tid, last_ts]
         if dir_flag is not None:
-            fast_where.append("from_me = ?")
+            fast_where.append("m.from_me = ?")
             fast_args.append(dir_flag)
-        if fts_q is None and patterns:
-            like_sql, like_args = _like_clause("text", patterns)
-            fast_where.append("text IS NOT NULL")
+        if fts_q is None and patterns and not tr_map:
+            like_sql, like_args = _like_clause("m.text", patterns)
+            fast_where.append("m.text IS NOT NULL")
             fast_where.append(like_sql)
             fast_args.extend(like_args)
         rows = con.execute(
-            f"SELECT id, kind, text, from_me FROM chat_messages WHERE {' AND '.join(fast_where)} ORDER BY id DESC",
+            f"SELECT m.id, m.kind, m.text, m.from_me, {cm_cols}"
+            f" FROM chat_messages m {cm_join}"
+            f" WHERE {' AND '.join(fast_where)} ORDER BY m.id DESC",
             fast_args,
         ).fetchall()
-        if fts_q is not None and rows:
+        if q and rows:
             q_fold = text_index.fold_text(q)
-            picked = next((r for r in rows if r[2] and q_fold in text_index.fold_text(r[2])), None)
-            if picked is None:
+            hit_ids: set[int] = set()
+            if fts_q is not None:
                 try:
                     hit_ids = {
                         r[0]
@@ -1082,39 +1232,62 @@ def _chat_thread_snippet(
                             (fts_q, min(r[0] for r in rows), max(r[0] for r in rows)),
                         )
                     }
-                    picked = next((r for r in rows if r[0] in hit_ids), None)
                 except sqlite3.DatabaseError:
-                    picked = None
-            if picked is not None:
-                return (make_snippet(picked[2], q=q), picked[1] or "text", bool(picked[3]))
+                    hit_ids = set()
+            for mid_r, kind_r, txt_r, mine_r, sha_r, sec_r in rows:
+                if txt_r and (
+                    (q_fold and q_fold in text_index.fold_text(txt_r))
+                    or mid_r in hit_ids
+                    or (not q_fold and q.lower() in txt_r.lower())
+                ):
+                    return (make_snippet(txt_r, q=q), kind_r or "text", bool(mine_r), _sec_of(kind_r, sec_r))
+                if sha_r and sha_r in tr_map:
+                    return (make_snippet(tr_map[sha_r], q=q), "voice", bool(mine_r), _sec_of("voice", sec_r))
         elif rows:
-            _, kind, text, from_me = rows[0]
-            return (make_snippet(text, q=q), kind or "text", bool(from_me))
+            _, kind, text, from_me, _sha, secs = rows[0]
+            return (make_snippet(text, q=q), kind or "text", bool(from_me), _sec_of(kind, secs))
 
-    where = ["thread_id = ?", "ts IS NOT NULL", "ts > 0"]
+    where = ["m.thread_id = ?", "m.ts IS NOT NULL", "m.ts > 0"]
     args: list = [tid]
     if dir_flag is not None:
-        where.append("from_me = ?")
+        where.append("m.from_me = ?")
         args.append(dir_flag)
     if ts_from is not None:
-        where.append("ts >= ?")
+        where.append("m.ts >= ?")
         args.append(ts_from)
     if ts_to is not None:
-        where.append("ts < ?")
+        where.append("m.ts < ?")
         args.append(ts_to)
+    base_where = list(where)
+    base_args = list(args)
     if patterns:
-        like_sql, like_args = _like_clause("text", patterns)
-        where.append("text IS NOT NULL")
+        like_sql, like_args = _like_clause("m.text", patterns)
+        where.append("m.text IS NOT NULL")
         where.append(like_sql)
         args.extend(like_args)
     row = con.execute(
-        f"SELECT kind, text, from_me FROM chat_messages WHERE {' AND '.join(where)} ORDER BY ts DESC, id DESC LIMIT 1",
+        f"SELECT m.ts, m.id, m.kind, m.text, m.from_me, {cm_cols}"
+        f" FROM chat_messages m {cm_join}"
+        f" WHERE {' AND '.join(where)} ORDER BY m.ts DESC, m.id DESC LIMIT 1",
         args,
     ).fetchone()
+    tr_row = None
+    if tr_map and has_cm:
+        tr_where = [*base_where, "cm.kind = 'voice'", "cm.sha256 IN (SELECT value FROM json_each(?))"]
+        tr_args = [*base_args, json_dumps_sorted(tr_shas.keys() if tr_shas is not None else tr_map.keys())]
+        tr_row = con.execute(
+            f"SELECT m.ts, m.id, m.from_me, cm.sha256, cm.seconds"
+            f" FROM chat_media cm JOIN chat_messages m ON m.id = cm.message_id"
+            f" WHERE {' AND '.join(tr_where)} ORDER BY m.ts DESC, m.id DESC LIMIT 1",
+            tr_args,
+        ).fetchone()
+    if tr_row and (row is None or (tr_row[0], tr_row[1]) > (row[0], row[1])):
+        _, _, from_me, sha_r, sec_r = tr_row
+        return (make_snippet(tr_map.get(sha_r, ""), q=q), "voice", bool(from_me), _sec_of("voice", sec_r))
     if not row:
-        return ("", "text", False)
-    kind, text, from_me = row
-    return (make_snippet(text, q=q), kind or "text", bool(from_me))
+        return ("", "text", False, None)
+    _, _, kind, text, from_me, _sha, secs = row
+    return (make_snippet(text, q=q), kind or "text", bool(from_me), _sec_of(kind, secs))
 
 
 def _person_msgs_cte(addr_ids: list[int]) -> tuple[str, list[int]]:
@@ -1537,6 +1710,18 @@ def _get_chat_thread(
                 f" ORDER BY ts ASC, id ASC",
                 [tid, *like_args],
             ).fetchall()
+        tr_shas = _matching_transcript_shas(con, have, q)
+        if tr_shas:
+            tr_mrows = con.execute(
+                "SELECT m.ts, m.id FROM chat_media cm"
+                " JOIN chat_messages m ON m.id = cm.message_id"
+                " WHERE cm.kind = 'voice' AND m.thread_id = ?"
+                "   AND m.ts IS NOT NULL AND m.ts > 0"
+                "   AND cm.sha256 IN (SELECT value FROM json_each(?))",
+                (tid, json_dumps_sorted(tr_shas.keys())),
+            ).fetchall()
+            if tr_mrows:
+                mrows = sorted(set(mrows) | set(tr_mrows))
         total_matches = len(mrows)
         matches = [{"ts": r[0], "id": r[1]} for r in mrows[:MAX_MATCHES]]
 
@@ -1644,18 +1829,61 @@ def _get_chat_thread(
                 }
             participants = [partner]
 
+    voice_mids = [r[0] for r in raw_msgs if r[4] == "voice"]
+    voice_by_mid: dict[int, dict] = {}
+    if voice_mids and "chat_media" in have:
+        has_vt = "voice_transcripts" in have
+        vt_join = "LEFT JOIN voice_transcripts vt ON vt.sha256 = cm.sha256" if has_vt else ""
+        vt_sel = "vt.text" if has_vt else "NULL"
+        vroot = None
+        try:
+            vroot = voice.voice_dir().resolve()
+        except OSError:
+            vroot = None
+        for v_mid, v_sha, v_ext, v_mime, v_secs, v_tr in con.execute(
+            f"SELECT cm.message_id, cm.sha256, cm.ext, cm.mime, cm.seconds, {vt_sel}"
+            f" FROM chat_media cm {vt_join}"
+            " WHERE cm.kind = 'voice' AND cm.message_id IN (SELECT value FROM json_each(?))",
+            (data._ids(voice_mids),),
+        ):
+            clean_sha = v_sha if (isinstance(v_sha, str) and voice.is_sha256(v_sha)) else None
+            clean_ext = v_ext if (isinstance(v_ext, str) and v_ext in voice.ALLOWED_EXTS) else None
+            has_file = False
+            if clean_sha and clean_ext and vroot is not None:
+                try:
+                    fp = voice.path(clean_sha, clean_ext).resolve()
+                    has_file = vroot in fp.parents and fp.is_file()
+                except (OSError, ValueError):
+                    has_file = False
+            voice_by_mid[int(v_mid)] = {
+                "seconds": int(v_secs) if v_secs is not None else None,
+                "has_file": has_file,
+                "sha256": clean_sha,
+                "mime": v_mime or (voice.MIME_BY_EXT.get(clean_ext) if clean_ext else None),
+                "transcript": v_tr.strip() if (isinstance(v_tr, str) and v_tr.strip()) else None,
+            }
+
     messages_out = []
     for mid, ts_val, sender_id, from_me, kind, text, n_att in raw_msgs:
         s_info = sender_map.get(sender_id) if (is_group and not from_me and sender_id is not None) else None
-        messages_out.append({
+        msg_kind = kind or "text"
+        msg_obj = {
             "id": mid,
             "ts": ts_val,
             "from_me": bool(from_me),
-            "kind": kind or "text",
+            "kind": msg_kind,
             "text": text or "",
             "n_att": n_att or 0,
             "sender": {"uid": s_info["uid"], "name": s_info["name"]} if s_info else None,
-        })
+        }
+        if msg_kind == "voice":
+            vmeta = voice_by_mid.get(mid)
+            msg_obj["seconds"] = vmeta["seconds"] if vmeta else None
+            msg_obj["has_file"] = vmeta["has_file"] if vmeta else False
+            msg_obj["sha256"] = vmeta["sha256"] if vmeta else None
+            msg_obj["mime"] = vmeta["mime"] if vmeta else None
+            msg_obj["transcript"] = vmeta["transcript"] if vmeta else None
+        messages_out.append(msg_obj)
 
     return {
         "id": f"chat:{tid}",

@@ -67,7 +67,8 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json",
          ".woff2": "font/woff2"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+       "media-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'")
 
 
 # ---------------------------------------------------------------- background jobs
@@ -172,6 +173,58 @@ class RawResponse:
     cache: str = "no-store"
     headers: dict[str, str] = field(default_factory=dict)
     status: int = HTTPStatus.OK
+
+
+@dataclass(frozen=True)
+class FileResponse:
+    """A streamed local file response supporting HTTP byte-range requests (e.g. voice audio)."""
+    path: Path
+    content_type: str
+    cache: str = "no-store"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def _parse_byte_range(raw: str | None, total: int) -> tuple[int, int] | str | None:
+    """Parse a single `Range: bytes=...` header against a file of `total` bytes.
+
+    Returns `(start, end)` inclusive for satisfiable single ranges, `'unsatisfiable'` when a
+    `bytes=` range is invalid or out of bounds (HTTP 416), or `None` when no single byte range
+    applies (serve full HTTP 200).
+    """
+    if not raw:
+        return None
+    s = raw.strip()
+    if not s.lower().startswith("bytes="):
+        return None
+    spec = s[6:].strip()
+    if "," in spec:
+        return None
+    if "-" not in spec or total <= 0:
+        return "unsatisfiable"
+    left, right = spec.split("-", 1)
+    left, right = left.strip(), right.strip()
+    if not left and not right:
+        return "unsatisfiable"
+    if not left:
+        if not right.isdigit():
+            return "unsatisfiable"
+        suffix = int(right)
+        if suffix <= 0:
+            return "unsatisfiable"
+        return (max(0, total - suffix), total - 1)
+    if not left.isdigit():
+        return "unsatisfiable"
+    start = int(left)
+    if start >= total:
+        return "unsatisfiable"
+    if not right:
+        return (start, total - 1)
+    if not right.isdigit():
+        return "unsatisfiable"
+    end = int(right)
+    if end < start:
+        return "unsatisfiable"
+    return (start, min(end, total - 1))
 
 
 # ---------------------------------------------------------------- routes
@@ -558,6 +611,45 @@ def get_person_photo(con, query, body, uid):
         raise actions.NotFound(uid)
     raw, ctype, sha = found
     return RawResponse(payload=raw, content_type=ctype, cache="private, max-age=86400", headers={"ETag": f'"{sha}"'})
+
+
+@route("GET", r"/api/voice/(?P<sha256>.+)")
+def get_voice(con, query, body, sha256):
+    """Serve a stored voice audio file by SHA-256 (authenticated, read-only, Range-capable).
+
+    Only serves hashes recorded in `chat_media` (`kind = 'voice'`) of the active database,
+    never using the request parameter as a filesystem path.
+    """
+    from .. import voice
+
+    con.execute("PRAGMA query_only = ON")
+    if not isinstance(sha256, str) or not voice.is_sha256(sha256) or sha256 != sha256.lower():
+        raise actions.NotFound(sha256)
+    if "chat_media" not in data.tables(con):
+        raise actions.NotFound(sha256)
+    row = con.execute(
+        "SELECT ext, mime FROM chat_media WHERE sha256 = ? AND kind = 'voice' LIMIT 1",
+        (sha256,),
+    ).fetchone()
+    if row is None:
+        raise actions.NotFound(sha256)
+    ext, mime = row
+    if not isinstance(ext, str) or ext not in voice.ALLOWED_EXTS:
+        raise actions.NotFound(sha256)
+    try:
+        root = voice.voice_dir().resolve()
+        audio_path = voice.path(sha256, ext).resolve()
+        if root not in audio_path.parents or not audio_path.is_file():
+            raise actions.NotFound(sha256)
+    except (OSError, ValueError) as exc:
+        raise actions.NotFound(sha256) from exc
+    ctype = mime or voice.MIME_BY_EXT.get(ext, "application/octet-stream")
+    return FileResponse(
+        path=audio_path,
+        content_type=ctype,
+        cache="private, max-age=86400",
+        headers={"ETag": f'"{sha256}"'},
+    )
 
 
 @route("POST", "/api/people/batch")
@@ -1036,6 +1128,69 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(payload)
 
+    def _send_file(self, result: FileResponse) -> None:
+        try:
+            fh = result.path.open("rb")
+        except OSError:
+            self._error(HTTPStatus.NOT_FOUND, "not_found", t("não encontrado"))
+            return
+        with fh:
+            total = os.fstat(fh.fileno()).st_size
+            base_headers = {"Accept-Ranges": "bytes", **result.headers}
+            etag = result.headers.get("ETag")
+            inm = self.headers.get("If-None-Match")
+            range_raw = self.headers.get("Range")
+            if etag and inm and not range_raw and any(
+                tok.strip() in (etag, "*", etag.strip('"')) for tok in inm.split(",")
+            ):
+                self._send(HTTPStatus.NOT_MODIFIED, b"", result.content_type, result.cache, base_headers)
+                return
+            if range_raw and etag:
+                if_range = (self.headers.get("If-Range") or "").strip()
+                if if_range and if_range not in (etag, etag.strip('"')):
+                    range_raw = None
+            parsed = _parse_byte_range(range_raw, total)
+            if parsed == "unsatisfiable":
+                err_headers = {**base_headers, "Content-Range": f"bytes */{total}"}
+                self._send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, b"", result.content_type, "no-store", err_headers)
+                return
+            if parsed is None:
+                status = HTTPStatus.OK
+                start, end = 0, total - 1
+                out_headers = base_headers
+            else:
+                status = HTTPStatus.PARTIAL_CONTENT
+                start, end = parsed
+                out_headers = {**base_headers, "Content-Range": f"bytes {start}-{end}/{total}"}
+            length = max(0, end - start + 1) if total > 0 else 0
+            self.send_response(status)
+            self.send_header("Content-Type", result.content_type)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Content-Language", i18n.TAG.get(self.lang, self.lang))
+            self.send_header("Cache-Control", result.cache)
+            for hk, hv in out_headers.items():
+                self.send_header(hk, hv)
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.end_headers()
+            if self.command == "HEAD" or length <= 0:
+                return
+            fh.seek(start)
+            remaining = length
+            try:
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
     def _json(self, status: int, obj) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
 
@@ -1219,6 +1374,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = self._run_post(con, fn, query, body or {}, m.groupdict())
             else:
                 result = fn(con, query, body or {}, **m.groupdict())
+            if isinstance(result, FileResponse):
+                con.close()
+                self._send_file(result)
+                return
             if isinstance(result, RawResponse):
                 etag = result.headers.get("ETag")
                 inm = self.headers.get("If-None-Match")

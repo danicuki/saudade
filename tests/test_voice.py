@@ -848,3 +848,270 @@ def test_facebook_and_instagram_audio_files_from_zip_missing_and_reimport(isolat
         con.close()
 
 
+def test_voice_http_auth_range_chat_media_guard_and_demo_mode(isolated_env, monkeypatch):
+    import http.client
+    import threading
+
+    from contacts import demo_mode, demo_shape, interactions, people
+    from contacts.web import server
+
+    clip = make_wav_bytes(200)
+    sha_registered, n_bytes = voice.store(clip, "wav")
+    assert n_bytes == len(clip)
+
+    # A second file stored on disk that is NOT referenced in `chat_media`: must never be served!
+    orphan_clip = make_wav_bytes(160)
+    sha_orphan, _ = voice.store(orphan_clip, "wav")
+    assert sha_orphan != sha_registered
+
+    con = db.connect()
+    try:
+        db.ddl(con, db.CARD_SCHEMA)
+        con.execute("INSERT INTO identities(id, kind, value) VALUES (1, 'phone', '+5511988887777')")
+        con.execute(
+            "INSERT INTO cards(id, origin, source, name) VALUES (1, 'whatsapp', 'wa', 'Ana Exemplo')"
+        )
+        con.execute("INSERT INTO card_identities(card_id, identity_id) VALUES (1, 1)")
+        con.execute(
+            "INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'c1', 'Ana Exemplo', 0)"
+        )
+        con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (1, 1)")
+        voice.insert_chat_messages_with_media(
+            con,
+            [(1, 1715000000, 1, 0, "voice", None, 1, 0, (sha_registered, "wav", "audio/wav", len(clip), 42))],
+        )
+        con.commit()
+        people.build_people()
+        interactions.build(con, quiet=True)
+    finally:
+        con.close()
+
+    srv = server.make_server(0)
+    port = srv.server_address[1]
+    assert port not in (8765, 8766, 8767)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+
+    def request(method: str, path: str, headers: dict[str, str] | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            req_headers = {"Host": f"127.0.0.1:{port}", **(headers or {})}
+            conn.request(method, path, headers=req_headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, hdrs, body
+        finally:
+            conn.close()
+
+    auth = {"X-Contatos-Key": srv.key}
+    try:
+        # 1. Missing key -> 401; wrong key -> 401
+        st, _, _ = request("GET", f"/api/voice/{sha_registered}")
+        assert st == 401
+        st, _, _ = request("GET", f"/api/voice/{sha_registered}", {"X-Contatos-Key": "wrong-key"})
+        assert st == 401
+
+        # 2. Path traversal and non-hash paths -> 404
+        for bad in ("../../etc/passwd", "..%2F..%2Fetc%2Fpasswd", "not-a-sha", sha_registered.upper()):
+            st, _, _ = request("GET", f"/api/voice/{bad}", auth)
+            assert st == 404
+
+        # 3. File exists in sources/voice/ but is NOT in `chat_media` -> 404
+        st, _, _ = request("GET", f"/api/voice/{sha_orphan}", auth)
+        assert st == 404
+
+        # 4. Full 200 OK + CSP media-src 'self' + Accept-Ranges + ETag 304 + HEAD
+        st, hdrs, body = request("GET", f"/api/voice/{sha_registered}", auth)
+        assert st == 200
+        assert body == clip
+        assert hdrs["content-type"] == "audio/wav"
+        assert hdrs["accept-ranges"] == "bytes"
+        assert hdrs["content-length"] == str(len(clip))
+        assert "media-src 'self'" in hdrs["content-security-policy"]
+        etag = hdrs["etag"]
+        assert etag == f'"{sha_registered}"'
+
+        st, _, body_304 = request("GET", f"/api/voice/{sha_registered}", {**auth, "If-None-Match": etag})
+        assert st == 304
+        assert body_304 == b""
+
+        st, hdrs_head, body_head = request("HEAD", f"/api/voice/{sha_registered}", auth)
+        assert st == 200
+        assert hdrs_head["content-length"] == str(len(clip))
+        assert body_head == b""
+
+        # 5. HTTP Range (206 Partial Content) for slice, open-ended, and suffix ranges
+        st, hdrs_r1, body_r1 = request("GET", f"/api/voice/{sha_registered}", {**auth, "Range": "bytes=0-15"})
+        assert st == 206
+        assert hdrs_r1["content-range"] == f"bytes 0-15/{len(clip)}"
+        assert hdrs_r1["content-length"] == "16"
+        assert body_r1 == clip[:16]
+
+        st, hdrs_r2, body_r2 = request("GET", f"/api/voice/{sha_registered}", {**auth, "Range": "bytes=40-"})
+        assert st == 206
+        assert hdrs_r2["content-range"] == f"bytes 40-{len(clip) - 1}/{len(clip)}"
+        assert body_r2 == clip[40:]
+
+        st, hdrs_r3, body_r3 = request("GET", f"/api/voice/{sha_registered}", {**auth, "Range": "bytes=-12"})
+        assert st == 206
+        assert hdrs_r3["content-range"] == f"bytes {len(clip) - 12}-{len(clip) - 1}/{len(clip)}"
+        assert body_r3 == clip[-12:]
+
+        # 6. Invalid / out-of-bounds ranges -> 416 Range Not Satisfiable
+        for bad_range in (f"bytes={len(clip)}-{len(clip) + 10}", "bytes=20-5", "bytes=-0"):
+            st, hdrs_416, body_416 = request("GET", f"/api/voice/{sha_registered}", {**auth, "Range": bad_range})
+            assert st == 416
+            assert hdrs_416["content-range"] == f"bytes */{len(clip)}"
+            assert body_416 == b""
+
+        # 7. Demo mode: an active demo root never serves the real archive's sha256
+        demo_dir = isolated_env / "demo"
+        (demo_dir / "data").mkdir(parents=True, exist_ok=True)
+        (demo_dir / "sources").mkdir(parents=True, exist_ok=True)
+        demo.generate(demo_dir / "data" / "contacts.db", n_people=12, quiet=True)
+        paths.activate_root(demo_dir, demo=True)
+        srv.demo_mode = True
+        st_demo, _, _ = request("GET", f"/api/voice/{sha_registered}", auth)
+        assert st_demo == 404
+        paths.activate_root(isolated_env, demo=False)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_messages_api_voice_fields_transcript_search_sources_and_preview(isolated_env):
+    import json
+    import http.client
+    import threading
+
+    from contacts import interactions, people, text_index
+    from contacts.web import server
+
+    clip = make_wav_bytes(180)
+    sha_clip, n_bytes = voice.store(clip, "wav")
+
+    con = db.connect()
+    try:
+        db.ddl(con, db.CARD_SCHEMA)
+        con.execute("INSERT INTO identities(id, kind, value) VALUES (1, 'phone', '+5511955554444')")
+        con.execute("INSERT INTO cards(id, origin, source, name) VALUES (1, 'whatsapp', 'wa', 'Clara Exemplo')")
+        con.execute("INSERT INTO card_identities(card_id, identity_id) VALUES (1, 1)")
+        con.execute(
+            "INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'c1', 'Clara Exemplo', 0)"
+        )
+        con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (1, 1)")
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (1, 1720000100, 1, 0, "text", "Oi, tudo bem?", 0, 0),
+                (1, 1720000200, 1, 0, "voice", None, 1, 0, (sha_clip, "wav", "audio/wav", n_bytes, 42)),
+                (1, 1720000300, None, 1, "voice", None, 1, 0, (None, None, None, None, 18)),
+            ],
+        )
+        # Insert a manual voice transcript row (Step 1 contract: tests insert a row by hand)
+        con.execute(
+            "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+            " VALUES (?, ?, 'pt', 'manual', 'test', 42, 1720000400)",
+            (sha_clip, "Combinamos o almoço de domingo na padaria nova."),
+        )
+        con.commit()
+        people.build_people()
+        interactions.build(con, quiet=True)
+        uid = con.execute("SELECT uid FROM people WHERE is_me = 0 LIMIT 1").fetchone()[0]
+    finally:
+        con.close()
+
+    srv = server.make_server(0)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+
+    def get_json(path: str, lang: str = "pt") -> dict:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request(
+                "GET",
+                path,
+                headers={"Host": f"127.0.0.1:{port}", "X-Contatos-Key": srv.key, "X-Contatos-Lang": lang},
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            assert resp.status == 200, raw
+            return json.loads(raw.decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. Conversation list without search: latest message is `voice` (18s)
+        listing = get_json("/api/messages/threads")
+        assert listing["total"] == 1
+        thr0 = listing["threads"][0]
+        assert thr0["id"] == "chat:1"
+        assert thr0["snippet_kind"] == "voice"
+        assert thr0["snippet_seconds"] == 18
+
+        # 2. Reader payload: per-message `seconds`, `has_file`, `sha256`, `mime`, `transcript`
+        detail = get_json("/api/messages/thread?id=chat:1")
+        by_kind = [m for m in detail["messages"] if m["kind"] == "voice"]
+        assert len(by_kind) == 2
+        assert by_kind[0]["seconds"] == 42
+        assert by_kind[0]["has_file"] is True
+        assert by_kind[0]["sha256"] == sha_clip
+        assert by_kind[0]["mime"] == "audio/wav"
+        assert by_kind[0]["transcript"] == "Combinamos o almoço de domingo na padaria nova."
+
+        assert by_kind[1]["seconds"] == 18
+        assert by_kind[1]["has_file"] is False
+        assert by_kind[1]["sha256"] is None
+        assert by_kind[1]["mime"] is None
+        assert by_kind[1]["transcript"] is None
+
+        # 3. Search finds `voice_transcripts.text` BEFORE `text_index.sync` (LIKE fallback + folded transcript)
+        found_before = get_json("/api/messages/threads?q=almoco")
+        assert found_before["total"] == 1
+        assert found_before["facets"]["whatsapp"] == 1
+        assert "almoço" in found_before["threads"][0]["snippet"]
+
+        # 4. Build FTS5 text_index and verify accent-insensitive transcript search STILL works via FTS path!
+        con = db.connect()
+        try:
+            text_index.sync(con)
+        finally:
+            con.close()
+
+        found_after = get_json("/api/messages/threads?q=almoco")
+        assert found_after["total"] == 1
+        assert found_after["facets"]["whatsapp"] == 1
+        assert "almoço" in found_after["threads"][0]["snippet"]
+
+        detail_hit = get_json("/api/messages/thread?id=chat:1&q=almoco")
+        assert detail_hit["total_matches"] == 1
+        assert detail_hit["matches"][0]["id"] == by_kind[0]["id"]
+        assert detail_hit["focus_id"] == by_kind[0]["id"]
+
+        # 5. Sources endpoint returns voice stats
+        src_data = get_json("/api/sources")
+        wa_src = next(s for s in src_data["sources"] if s["key"] == "whatsapp")
+        assert wa_src["voice"] == {
+            "messages": 2,
+            "with_file": 1,
+            "without_file": 1,
+            "seconds": 60,
+            "transcribed": 1,
+        }
+
+        # 6. Dossier / person preview formats voice sample in PT and EN
+        prev_pt = get_json(f"/api/person/{uid}/preview", lang="pt")
+        assert prev_pt["items"][0]["kind"] == "voice"
+        assert prev_pt["items"][0]["seconds"] == 18
+        assert prev_pt["items"][0]["text"] == "mensagem de voz · 0:18"
+
+        prev_en = get_json(f"/api/person/{uid}/preview", lang="en")
+        assert prev_en["items"][0]["text"] == "voice message · 0:18"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+

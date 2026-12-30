@@ -837,11 +837,19 @@ def sources(con, now: int | None = None) -> dict:
                 out.append({"key": c["origin"], "kind": "cards", "messages": 0, "threads": 0, "groups": 0,
                             "people": c["n"], "first": None, "last": None,
                             "imported_ts": imported_ts, "imported_at": day(imported_ts)})
+    voice_by_source: dict[str, dict] = {}
+    if {"chat_threads", "chat_messages"} <= have:
+        from .. import voice
+
+        voice_by_source = voice.stats(con)
     for s in out:
         s["cards"] = next((c["n"] for c in cards if c["origin"] == s["key"]), 0)
         days = age_days(s.get("imported_ts"), now)
         s["age_days"] = days
         s["age_label"] = age_label(days) or t("sem data")
+        vinfo = voice_by_source.get(s["key"])
+        if vinfo and vinfo["messages"] > 0:
+            s["voice"] = vinfo
     identities = [{"kind": k, "n": n} for k, n in con.execute(
         "SELECT kind, COUNT(*) FROM identities GROUP BY kind ORDER BY COUNT(*) DESC")]
     return {"sources": out, "identities": identities}

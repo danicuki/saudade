@@ -53,6 +53,8 @@
   "foto ou arquivo": "photo or file",
   "ligação": "call",
   "mensagem apagada": "deleted message",
+  "mensagem de voz": "voice message",
+  "mensagem de voz · {duration}": "voice message · {duration}",
   "mostrar": "show",
   "mostrar só as mensagens com {name}": "show only messages with {name}",
   "mês inválido": "invalid month",
