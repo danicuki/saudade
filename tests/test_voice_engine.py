@@ -281,3 +281,59 @@ def test_the_language_of_the_screens_never_decides_the_language_heard(isolated_s
     assert pick({"cy": 0.9}, ("pt", "en")) is None        # nothing about the owner's languages
     assert pick({}, ("pt", "en")) is None                  # nothing heard
     assert pick({}, ("pt",)) == "pt"                       # only one possible: no need to listen
+
+
+def test_installed_models_rejects_partial_directory_and_honors_voice_model_preference(
+    tmp_path, monkeypatch, isolated_settings
+):
+    complete_small = tmp_path / "snap-small"
+    complete_small.mkdir()
+    (complete_small / "model.bin").write_bytes(b"ct2-weights")
+
+    complete_tiny = tmp_path / "snap-tiny"
+    complete_tiny.mkdir()
+    (complete_tiny / "model.bin").write_bytes(b"ct2-tiny")
+
+    # Half-downloaded snapshot: config.json exists, model.bin is missing or 0 bytes!
+    partial_turbo = tmp_path / "snap-turbo"
+    partial_turbo.mkdir()
+    (partial_turbo / "config.json").write_text("{}")
+
+    empty_bin_base = tmp_path / "snap-base"
+    empty_bin_base.mkdir()
+    (empty_bin_base / "model.bin").write_bytes(b"")
+
+    mapping = {
+        "large-v3-turbo": str(partial_turbo),
+        "small": str(complete_small),
+        "base": str(empty_bin_base),
+        "tiny": str(complete_tiny),
+    }
+
+    def fake_download_model(name: str, *, local_files_only: bool = False, cache_dir: str | None = None):
+        assert local_files_only is True
+        if name not in mapping:
+            raise FileNotFoundError(name)
+        return mapping[name]
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = lambda model_path, **kw: SimpleNamespace(
+        model_path=model_path,
+        feature_extractor=SimpleNamespace(sampling_rate=16000),
+        transcribe=lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="pt")),
+    )
+    fake_fw.utils = SimpleNamespace(download_model=fake_download_model)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+
+    # Partial `large-v3-turbo` and 0-byte `base` are rejected; only `small` and `tiny` count!
+    assert voice_engine.installed_models() == ["small", "tiny"]
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+    assert voice_engine.status("large-v3-turbo")["why"] == "no_model"
+    assert voice_engine.status("base")["why"] == "no_model"
+
+    # Setting `voice_model = "tiny"` switches the default model without breaking explicit `model="small"`.
+    settings.save({"voice_model": "tiny"})
+    assert voice_engine.status()["model"] == "tiny"
+    assert voice_engine.status("small")["model"] == "small"
+    with voice_engine.open_engine() as eng:
+        assert eng.model == "tiny"

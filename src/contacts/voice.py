@@ -796,6 +796,90 @@ def transcribe_pending(
     return out
 
 
+def auto_transcribe(
+    con: sqlite3.Connection | None = None,
+    *,
+    engine: Any = None,
+    quiet: bool = False,
+    progress: Callable[[int, int], None] | None = None,
+) -> dict | None:
+    """When `voice_auto` is enabled, transcribe pending voice messages without ever failing an update.
+
+    Runs strictly offline (`voice_engine`), prints aggregate counts only when `not quiet`,
+    and leaves Ask's index refresh to the caller's final indexing step.
+    """
+    from . import settings, voice_engine
+
+    if not settings.get("voice_auto"):
+        return None
+    own_con = con is None
+    if own_con:
+        if str(db.DB) != ":memory:" and not Path(db.DB).is_file():
+            return None
+        try:
+            con = db.connect()
+        except (Exception, SystemExit) as exc:
+            if not quiet:
+                print(
+                    t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__),
+                    flush=True,
+                )
+            return {"error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
+    try:
+        st = voice_engine.status(engine=engine)
+        if not st["ok"]:
+            if not quiet:
+                print(
+                    t("Transcrição automática de voz adiada ({why}).", why=st["why"]),
+                    flush=True,
+                )
+            return {
+                "why": st["why"],
+                "pending": len(pending(con, newest_first=True)),
+                "done": 0,
+                "empty": 0,
+                "failed": 0,
+            }
+        todo = pending(con, retry=(st["engine"], st["model"]), newest_first=True)
+        if not todo:
+            return {"pending": 0, "done": 0, "empty": 0, "failed": 0}
+        if not quiet:
+            label = t("mensagens de voz novas (voice_auto)")
+            print(f"\n=== {label}", flush=True)
+        res = transcribe_pending(con, engine=engine, model=st["model"], progress=progress)
+        if not quiet:
+            print(
+                t(
+                    "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
+                    "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
+                    engine=st["engine"],
+                    model=st["model"],
+                    done=i18n.fmt_num(res["done"]),
+                    empty=i18n.fmt_num(res["empty"]),
+                    failed=i18n.fmt_num(res["failed"]),
+                    pending=i18n.fmt_num(res["pending"]),
+                    audio_s=i18n.fmt_num(res["audio_seconds"]),
+                    run_s=i18n.fmt_num(res["run_seconds"], 1),
+                ),
+                flush=True,
+            )
+        return res
+    except (Exception, SystemExit) as exc:
+        if con is not None and con.in_transaction:
+            with contextlib.suppress(Exception):
+                con.rollback()
+        if not quiet:
+            print(
+                t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__),
+                flush=True,
+            )
+        return {"error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
+    finally:
+        if own_con and con is not None:
+            with contextlib.suppress(Exception):
+                con.close()
+
+
 def stats(con: sqlite3.Connection) -> dict[str, dict]:
     """Per-source voice message counts: `{source: {messages, with_file, without_file, seconds, transcribed}}`."""
     have = _tables(con)

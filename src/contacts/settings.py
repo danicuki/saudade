@@ -46,6 +46,7 @@ LANGUAGES = ("pt", "en", "es", "it", "fr", "de")
 # the languages the archive is read in (docs/I18N.md). "auto" follows `language`.
 INTERFACE_LANGUAGES = ("auto", "pt", "en", "it", "es")
 DATA_LANGUAGES = ("pt", "en", "it", "es")
+VOICE_MODELS = ("auto", "large-v3-turbo", "large-v3", "medium", "small", "base", "tiny")
 DEFAULT_STORY_MODEL = "gemma4:26b-a4b-it-q8_0"
 LABEL = {"email": N_("e-mail"), "whatsapp": "WhatsApp", "signal": "Signal", "telegram": "Telegram", "linkedin": "LinkedIn",
          "sms": "SMS/iMessage", "facebook": "Facebook/Messenger", "twitter": "Twitter/X", "instagram": "Instagram",
@@ -105,6 +106,8 @@ GROUPS = (
      N_("Onde rodam os modelos do Ollama usados pelas histórias, temas, papéis, empresas, rascunhos e perguntas.")),
     ("historias", N_("Histórias"),
      N_("Quantas relações ganham história escrita, quais modelos locais leem e escrevem, e quando atualizar.")),
+    ("voz", N_("Mensagens de voz"),
+     N_("Qual modelo local transcreve os áudios e se os áudios novos são transcritos ao atualizar.")),
     ("online", N_("Consultas online"),
      N_("Nada sai da máquina sem você ligar aqui, provedor por provedor. "
         "Cada consulta fica registrada antes de sair.")),
@@ -300,6 +303,14 @@ SETTINGS: tuple[Setting, ...] = (
             pattern=r"\S+"),
     Setting("story_auto", "bool", False, "historias", N_("Manter as histórias em dia ao fim da atualização rápida"),
             N_("Quando ligado, o fim da atualização sem GPU refaz as histórias que ficaram atrasadas e escreve as que faltam, se o Ollama estiver respondendo; se não estiver, segue sem erro.")),
+    # --- voice
+    Setting("voice_model", "choice", "auto", "voz", N_("Modelo local de transcrição de voz"),
+            N_("Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. "
+               "\"Automática\" escolhe o melhor modelo já presente no disco."),
+            choices=VOICE_MODELS),
+    Setting("voice_auto", "bool", False, "voz", N_("Transcrever mensagens de voz novas a cada atualização"),
+            N_("Quando ligado, o fim da atualização transcreve os áudios novos neste computador antes de atualizar "
+               "o índice do Perguntar. Se faltar motor ou modelo, ou se a transcrição falhar, a atualização segue sem erro.")),
     # --- online
     Setting("online.dns", "bool", False, "online", N_("DNS dos domínios de e-mail"),
             N_("Pergunta ao DNS se os domínios dos e-mails ainda recebem mensagem (só o domínio, em lotes) "

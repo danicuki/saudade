@@ -538,6 +538,9 @@ def post_intake_build(con, query, body):
 
         intake.mark_imported_fingerprints(job_con)
         job_con.commit()
+        if settings.get("voice_auto"):
+            progress(len(ordered), total, t("Transcrevendo mensagens de voz novas…"))
+            updates_api._auto_transcribe_voice(job_con)
         idx_step = len(ordered)
         index_label = t("Índice de busca")
         progress(

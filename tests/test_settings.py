@@ -30,6 +30,7 @@ def test_without_a_file_every_setting_is_its_default():
     assert values["online.dns"] is False and values["online.github"] is False   # nothing leaves by default
     assert values["language"] == "pt" and values["default_region"] == "BR"
     assert values["story_people"] == 300 and values["story_auto"] is False
+    assert values["voice_model"] == "auto" and values["voice_auto"] is False
     assert values["story_reader_model"] == values["story_writer_model"] == settings.DEFAULT_STORY_MODEL
     assert (closeness.CLOSE, closeness.PRESENT, closeness.PAST_PEAK) == (20, 8, 12)
     assert settings.problems() == []
@@ -565,6 +566,34 @@ def test_applying_archive_language_changes_reslices_message_bodies(tmp_path, mon
     assert "Ciao, ci vediamo domani!" in new_body and "Vecchio testo" not in new_body
     assert ingest.body_new_stale(con) is False
     con.close()
+
+
+def test_voice_preferences_default_off_and_only_offer_installed_models(monkeypatch):
+    from contacts import i18n, voice_engine
+
+    assert settings.get("voice_auto") is False
+    assert settings.get("voice_model") == "auto"
+
+    monkeypatch.setattr(voice_engine, "installed_models", lambda **kw: ["small", "tiny"])
+    page = settings_api.get_settings(None, {}, {})
+    vm = next(s for s in page["settings"] if s["key"] == "voice_model")
+    va = next(s for s in page["settings"] if s["key"] == "voice_auto")
+    assert va["value"] is False and va["is_default"] is True
+    assert [c["value"] for c in vm["choices"]] == ["auto", "small", "tiny"]
+    assert "small" in vm["choices"][0]["label"]
+
+    # If the owner previously chose "base" and later deleted it from disk, Preferences keeps showing it as missing
+    settings.save({"voice_model": "base"})
+    page2 = settings_api.get_settings(None, {}, {})
+    vm2 = next(s for s in page2["settings"] if s["key"] == "voice_model")
+    assert [c["value"] for c in vm2["choices"]] == ["auto", "small", "tiny", "base"]
+    assert "não encontrado" in vm2["choices"][-1]["label"]
+
+    with i18n.using("en"):
+        page_en = settings_api.get_settings(None, {}, {})
+        vm_en = next(s for s in page_en["settings"] if s["key"] == "voice_model")
+        assert "Best installed (small)" == vm_en["choices"][0]["label"]
+        assert "not found on this computer" in vm_en["choices"][-1]["label"]
 
 
 # --- nobody's name in the code --------------------------------------------------------------

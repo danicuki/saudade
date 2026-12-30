@@ -1,0 +1,17 @@
+{
+  "Mensagens de voz": "Voice messages",
+  "Qual modelo local transcreve os áudios e se os áudios novos são transcritos ao atualizar.": "Which local model transcribes voice messages, and whether new voice messages are transcribed on every update.",
+  "Modelo local de transcrição de voz": "Local voice transcription model",
+  "Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. \"Automática\" escolhe o melhor modelo já presente no disco.": "Which Whisper model installed on this computer to use when transcribing voice messages. \"Automatic\" picks the best model already present on disk.",
+  "Transcrever mensagens de voz novas a cada atualização": "Transcribe new voice messages on every update",
+  "Quando ligado, o fim da atualização transcreve os áudios novos neste computador antes de atualizar o índice do Perguntar. Se faltar motor ou modelo, ou se a transcrição falhar, a atualização segue sem erro.": "When on, the end of an update transcribes new audio files on this computer before refreshing the Ask index. If the engine or model is missing, or if transcription fails, the update continues without error.",
+  "Melhor instalado ({model})": "Best installed ({model})",
+  "Melhor instalado neste computador": "Best installed on this computer",
+  "{model} (não encontrado neste computador)": "{model} (not found on this computer)",
+  "Transcrição automática de voz adiada ({error}).": "Automatic voice transcription deferred ({error}).",
+  "Transcrição automática de voz adiada ({why}).": "Automatic voice transcription deferred ({why}).",
+  "mensagens de voz novas (voice_auto)": "new voice messages (voice_auto)",
+  "transcrição automática de voz falhou ({error})": "automatic voice transcription failed ({error})",
+  "Transcrevendo mensagens de voz novas…": "Transcribing new voice messages…",
+  "índice após transcrição de voz falhou ({error})": "search index refresh after voice transcription failed ({error})"
+}

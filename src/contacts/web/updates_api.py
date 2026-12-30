@@ -544,6 +544,19 @@ def _refresh_ask(con) -> None:
     memoria.refresh(con=con)
 
 
+def _auto_transcribe_voice(con, on_progress=None) -> dict | None:
+    """Optional end-of-update voice transcription (`voice_auto`): never fails the update chain."""
+    if not settings.get("voice_auto"):
+        return None
+    try:
+        from .. import voice
+
+        return voice.auto_transcribe(con, quiet=True, progress=on_progress)
+    except (Exception, SystemExit) as exc:
+        data.log(t("transcrição automática de voz falhou ({error})", error=type(exc).__name__))
+        return {"error": type(exc).__name__, "done": 0}
+
+
 def _main_base() -> bool:
     """Is the web on the owner's own base? Only that one imports the files in sources/:
     a demo or scratch base must never receive the real archive."""
@@ -675,6 +688,7 @@ def run_step(con, key: str, on_progress=None) -> None:
             cli.main(["relacoes"])
         from .. import text_index
 
+        _auto_transcribe_voice(con)
         text_index.sync(con)
         _refresh_ask(con)
     elif key == "enrich_gravatar":
@@ -732,7 +746,8 @@ def run_backup() -> dict | None:
 
 
 def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False,
-                meta: dict | None = None, do_backup: bool = True) -> dict:
+                meta: dict | None = None, do_backup: bool = True,
+                auto_voice: bool = False) -> dict:
     """Queue a single background job that backs up the database first and runs `steps` in order."""
     ordered = list(dict.fromkeys(steps))
     if not ordered:
@@ -771,6 +786,17 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
             else:
                 run_step(job_con, key, **call_kw)
             done_labels.append(step_label)
+        if auto_voice and settings.get("voice_auto"):
+            progress(total, total, t("Transcrevendo mensagens de voz novas…"))
+            vres = _auto_transcribe_voice(job_con)
+            if (vres or {}).get("done", 0) > 0:
+                try:
+                    from .. import text_index
+
+                    text_index.sync(job_con)
+                    _refresh_ask(job_con)
+                except (Exception, SystemExit) as exc:
+                    data.log(t("índice após transcrição de voz falhou ({error})", error=type(exc).__name__))
         progress(total, total, t("Pronto."))
         done_text = ", ".join(done_labels) if done_labels else t("concluído")
         if warnings:
@@ -810,7 +836,8 @@ def post_sources_run(con, query, body):
             raise actions.BadRequest(t("confirme antes de atualizar tudo"))
         steps_fast = [s for s in FAST_CHAIN if s != "importar"] if demo_mode.active() else list(FAST_CHAIN)
         return start_steps(steps_fast, t("atualizar tudo (passos rápidos)"),
-                           allow_import_warn=True, meta={"kind": "sources", "steps": steps_fast})
+                           allow_import_warn=True, meta={"kind": "sources", "steps": steps_fast},
+                           auto_voice=True)
 
     if demo_mode.active():
         for s in requested:

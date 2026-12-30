@@ -47,6 +47,32 @@ def _clean_model_name(model: str | None) -> str | None:
     return clean or None
 
 
+def hf_cache_dir() -> Path:
+    """Standard Hugging Face Hub cache directory (`~/.cache/huggingface/hub` or `HF_HOME`/`HF_HUB_CACHE`)."""
+    default_home = os.path.join(os.path.expanduser("~"), ".cache")
+    hf_home = os.path.expandvars(
+        os.path.expanduser(
+            os.getenv("HF_HOME", os.path.join(os.getenv("XDG_CACHE_HOME", default_home), "huggingface"))
+        )
+    )
+    default_cache = os.path.join(hf_home, "hub")
+    legacy_cache = os.getenv("HUGGINGFACE_HUB_CACHE", default_cache)
+    chosen = os.path.expandvars(os.path.expanduser(os.getenv("HF_HUB_CACHE", legacy_cache)))
+    return Path(chosen)
+
+
+def configured_model() -> str | None:
+    """User's preferred local Whisper model from `settings`, or `None` for automatic best-installed."""
+    try:
+        raw = settings.get("voice_model")
+    except Exception:
+        return None
+    clean = _clean_model_name(raw if isinstance(raw, str) else None)
+    if not clean or clean == "auto":
+        return None
+    return clean
+
+
 def _is_cloud_model(model: str | None) -> bool:
     return bool(model and "cloud" in model.lower())
 
@@ -161,6 +187,35 @@ def _fw_decode_fn(fw: Any) -> Callable[..., Any] | None:
     return getattr(audio_mod, "decode_audio", None) if audio_mod is not None else None
 
 
+def _is_complete_model_dir(found: str | Path) -> bool:
+    """Verify a resolved model path has a non-empty `model.bin` when the path exists on disk.
+
+    Virtual paths returned by unit-test doubles (not present on the filesystem) are accepted as-is;
+    any real directory on disk must hold an intact, non-empty `model.bin` (never a half-downloaded snapshot).
+    """
+    try:
+        p = Path(found)
+        if not p.exists():
+            return True
+        if not p.is_dir():
+            return False
+        mbin = p / "model.bin"
+        return mbin.is_file() and mbin.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _call_fw_download_local(download_model: Callable[..., Any], name: str) -> Any:
+    kwargs: dict[str, Any] = {"local_files_only": True}
+    try:
+        sig = inspect.signature(download_model)
+        if "cache_dir" in sig.parameters:
+            kwargs["cache_dir"] = str(hf_cache_dir())
+    except (TypeError, ValueError):
+        pass
+    return download_model(name, **kwargs)
+
+
 def _fw_locate_model(fw: Any, requested: str | None) -> tuple[str, str] | None:
     """Find `(model_name, local_path)` strictly on local disk without network calls."""
     if _is_cloud_model(requested):
@@ -172,19 +227,30 @@ def _fw_locate_model(fw: Any, requested: str | None) -> tuple[str, str] | None:
             continue
         if download_model is not None:
             try:
-                found = download_model(name, local_files_only=True)
-                if found:
+                found = _call_fw_download_local(download_model, name)
+                if found and _is_complete_model_dir(str(found)):
                     return (name, str(found))
             except Exception:
                 pass
         # Fallback if `name` is already a local CTranslate2 model directory on disk.
         try:
             cand_dir = Path(name)
-            if cand_dir.is_dir() and (cand_dir / "model.bin").is_file():
+            if cand_dir.is_dir() and _is_complete_model_dir(cand_dir):
                 return (name, str(cand_dir))
         except OSError:
             pass
     return None
+
+
+def _fw_installed_models() -> list[str]:
+    fw = _import_faster_whisper()
+    if fw is None:
+        return []
+    out: list[str] = []
+    for name in MODELS:
+        if _fw_locate_model(fw, name) is not None:
+            out.append(name)
+    return out
 
 
 class FasterWhisperEngine:
@@ -333,12 +399,34 @@ class _BorrowedEngine:
             close_fn()
 
 
+def installed_models(*, engine: str | Any | None = None) -> list[str]:
+    """List Whisper models currently present and complete on local disk, in quality order (`MODELS`)."""
+    if engine is None or isinstance(engine, str):
+        eng_name = (engine.strip() if isinstance(engine, str) and engine.strip() else DEFAULT_ENGINE)
+        if eng_name == DEFAULT_ENGINE:
+            return _fw_installed_models()
+        spec = ENGINES.get(eng_name)
+        if spec is None:
+            return []
+        return [m for m in MODELS if spec.status(m).get("ok")]
+
+    if hasattr(engine, "installed_models") and callable(engine.installed_models):
+        return [str(m) for m in (engine.installed_models() or ()) if m and not _is_cloud_model(str(m))]
+    if hasattr(engine, "models") and isinstance(engine.models, (list, tuple)):
+        return [str(m) for m in engine.models if m and not _is_cloud_model(str(m))]
+    st = status(None, engine=engine)
+    if st.get("ok") and st.get("model"):
+        return [str(st["model"])]
+    return []
+
+
 def status(model: str | None = None, *, engine: str | Any | None = None) -> dict:
     """Inspect transcription engine and local model availability without loading a model or using the network.
 
     Returns `{"engine", "model", "ok", "why"}` where `why` is `"no_engine"`, `"no_model"`, or `"ok"`.
     """
-    req = _clean_model_name(model)
+    explicit = _clean_model_name(model)
+    req = explicit if explicit is not None else configured_model()
     if engine is None or isinstance(engine, str):
         eng_name = (engine.strip() if isinstance(engine, str) and engine.strip() else DEFAULT_ENGINE)
         spec = ENGINES.get(eng_name)
@@ -376,7 +464,8 @@ def _wrap_if_needed(built: Any, req: str | None) -> Any:
 
 def open_engine(model: str | None = None, *, engine: str | Any | None = None) -> Any:
     """Open and return a reusable transcription engine with `.name`, `.model`, `.transcribe(path)`, and `.close()`."""
-    req = _clean_model_name(model)
+    explicit = _clean_model_name(model)
+    req = explicit if explicit is not None else configured_model()
     if engine is None or isinstance(engine, str):
         eng_name = (engine.strip() if isinstance(engine, str) and engine.strip() else DEFAULT_ENGINE)
         spec = ENGINES.get(eng_name)

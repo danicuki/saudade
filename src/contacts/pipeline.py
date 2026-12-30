@@ -150,6 +150,19 @@ def _auto_refresh_stories(main) -> None:
     label = t("histórias atrasadas ou que faltam (story_auto)")
     print(f"\n=== {label}", flush=True)
     _call(main, ["story"])
+
+
+def _auto_transcribe_voice() -> None:
+    """When `voice_auto` is enabled, transcribe new voice messages before Ask's index refresh;
+    never fails the update pipeline if the engine/model is absent or transcription errors."""
+    from . import voice
+
+    try:
+        voice.auto_transcribe(quiet=False)
+    except (Exception, SystemExit) as exc:
+        print(t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__), flush=True)
+
+
 def _call(main, argv: list[str]) -> str | None:
     """Run one command; None when it went well, else a short reason (no names: messages are not printed)."""
     try:
@@ -253,6 +266,8 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
         print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
     if not gpu and settings.get("story_auto"):
         _auto_refresh_stories(main)
+    if settings.get("voice_auto"):
+        _auto_transcribe_voice()
     _refresh_indexes(main, gpu)
     minutes = (time.monotonic() - started) / 60
     if import_failed:

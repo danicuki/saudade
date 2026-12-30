@@ -56,11 +56,37 @@ def _online(cmd: str | None) -> bool:
     return cmd in APPLY_MAP and updates_api.is_online(APPLY_MAP[cmd]["step"])
 
 
+def _voice_model_choices(current_val: str) -> list[dict]:
+    """Narrow `voice_model` choices on Preferences to `"auto"` plus the models installed on this computer."""
+    from .. import voice_engine
+
+    installed = voice_engine.installed_models()
+    auto_label = (
+        t("Melhor instalado ({model})", model=installed[0])
+        if installed
+        else t("Melhor instalado neste computador")
+    )
+    choices = [{"value": "auto", "label": auto_label}]
+    for m in installed:
+        choices.append({"value": m, "label": m})
+    if current_val and current_val != "auto" and current_val not in installed:
+        choices.append({
+            "value": current_val,
+            "label": t("{model} (não encontrado neste computador)", model=current_val),
+        })
+    return choices
+
+
 def _payload(con=None) -> dict:
     cfg = settings.path()
     is_default = cfg.resolve() == (paths.DATA / "config.json").resolve()
     running = _public_job(con, JOBS.running()) if con is not None else None
-    described = [{**item, "online": _online(item.get("apply"))} for item in settings.describe()]
+    described = []
+    for item in settings.describe():
+        entry = {**item, "online": _online(item.get("apply"))}
+        if entry["key"] == "voice_model":
+            entry["choices"] = _voice_model_choices(str(entry.get("value") or "auto"))
+        described.append(entry)
     return {"groups": [{"key": key, "label": t(label), "help": t(help)} for key, label, help in settings.GROUPS],
             "settings": described, "problems": [{"key": k, "message": m} for k, m in settings.problems()],
             "file": "data/config.json" if is_default else cfg.name,
