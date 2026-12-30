@@ -2,6 +2,7 @@
 import {
   $, api, CHANNEL_LABEL, currentTag, date, html, icon, mount, N_, num, renderMsg, t, tHtml, tn, toast, vocab, waitJob,
 } from "../lib.js";
+import { mountVoiceCard } from "./voice_card.js";
 
 const sourceName = (key) => (key === "agenda" ? t("Agenda") : CHANNEL_LABEL[key] || key);
 const KIND_LABEL = vocab({
@@ -71,6 +72,8 @@ function stepRow(s, busy) {
 
 export function jobMarkup(job, notice) {
   if (job && job.status === "running") {
+    const kind = job.meta?.kind || "";
+    if (kind === "voice_transcribe" || kind === "voice_download") return "";
     const frac = job.total ? job.done / job.total : null;
     const text = renderMsg(job.detail || job.label);
     return html`<div class="jobbar" role="status">
@@ -97,6 +100,9 @@ export async function render(el) {
   let activeJob = d.running_job || null;
   let notice = null;
   let following = null;
+
+  const voiceCard = document.createElement("div");
+  let voiceCtl = null;
 
   const draw = () => {
     const busy = Boolean(activeJob && activeJob.status === "running");
@@ -199,6 +205,8 @@ export async function render(el) {
       </section>`;
       })() : ""}
 
+      <div id="src-voice-slot"></div>
+
       ${d.identities.length ? html`<section class="card">
         <div class="card-head"><h2>${t("Formas de contato")}</h2><span class="hint">${t("identidades distintas, por tipo")}</span></div>
         <div class="src-idents">${d.identities.map((i) => html`<span class="src-ident">
@@ -208,7 +216,20 @@ export async function render(el) {
 
       <dialog id="src-gpu-dialog" class="modal-box" aria-labelledby="src-gpu-title"></dialog>
     </div>`);
+    $("#src-voice-slot", el)?.replaceWith(voiceCard);
   };
+
+  voiceCtl = mountVoiceCard(voiceCard, ac.signal, {
+    mode: "card",
+    onDone: async () => {
+      try {
+        d = await api.get("/api/sources", null, { signal: ac.signal });
+        if (ac.signal.aborted) return;
+        activeJob = d.running_job || null;
+        draw();
+      } catch { /* ignore on abort */ }
+    },
+  });
 
   async function follow(id) {
     if (following === id || ac.signal.aborted) return;
@@ -221,18 +242,22 @@ export async function render(el) {
         if (bar) mount(bar, jobMarkup(activeJob, notice));
       }, { every: 600, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
+      const wasVoice = finished.meta?.kind === "voice_transcribe" || finished.meta?.kind === "voice_download";
       activeJob = null;
-      if (finished.status === "done") {
-        notice = { bad: false, text: renderMsg(finished.result?.message) || t("Atualização concluída.") };
-        toast(t("Atualização concluída."));
-      } else {
-        notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
-        toast(notice.text, "bad");
+      if (!wasVoice) {
+        if (finished.status === "done") {
+          notice = { bad: false, text: renderMsg(finished.result?.message) || t("Atualização concluída.") };
+          toast(t("Atualização concluída."));
+        } else {
+          notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
+          toast(notice.text, "bad");
+        }
       }
       d = await api.get("/api/sources");
       if (ac.signal.aborted) return;
       if (d.running_job) activeJob = d.running_job;
       draw();
+      voiceCtl?.refresh();
     } catch (err) {
       if (ac.signal.aborted) return;
       activeJob = null;

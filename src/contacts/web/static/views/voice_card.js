@@ -1,0 +1,680 @@
+// Shared voice transcription card (Sources) and compact filter shortcut (Messages),
+// plus explicit-consent anonymous Whisper model download dialog.
+import {
+  $, api, currentTag, html, icon, inDesktop, mount, num, t, tHtml, tn, toast,
+} from "../lib.js";
+
+function fmtApproxSize(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b >= 1_000_000_000) {
+    const gb = new Intl.NumberFormat(currentTag(), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }).format(b / 1_000_000_000);
+    return t("~{n} GB", { n: gb });
+  }
+  const mb = new Intl.NumberFormat(currentTag(), {
+    maximumFractionDigits: 0,
+  }).format(Math.max(1, Math.round(b / 1_000_000)));
+  return t("~{n} MB", { n: mb });
+}
+
+function fmtBytesProgress(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b >= 1_000_000_000) {
+    const gb = new Intl.NumberFormat(currentTag(), {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(b / 1_000_000_000);
+    return t("{n} GB", { n: gb });
+  }
+  if (b >= 1_000_000) {
+    const mb = new Intl.NumberFormat(currentTag(), {
+      maximumFractionDigits: 1,
+    }).format(b / 1_000_000);
+    return t("{n} MB", { n: mb });
+  }
+  const kb = new Intl.NumberFormat(currentTag(), {
+    maximumFractionDigits: 0,
+  }).format(Math.max(1, Math.round(b / 1_000)));
+  return t("{n} KB", { n: kb });
+}
+
+function fmtHours(hours) {
+  const h = Math.max(0.1, Number(hours || 0));
+  return new Intl.NumberFormat(currentTag(), {
+    maximumFractionDigits: h >= 10 ? 0 : 1,
+  }).format(h >= 10 ? Math.round(h) : Math.round(h * 10) / 10);
+}
+
+function countsHeadline(st) {
+  if (st.transcribed === 1) {
+    return tn(
+      st.messages,
+      "{n} mensagem de voz, 1 transcrita",
+      "{n} mensagens de voz, 1 transcrita",
+    );
+  }
+  return tn(
+    st.messages,
+    "{n} mensagem de voz, {done} transcritas",
+    "{n} mensagens de voz, {done} transcritas",
+    { done: num(st.transcribed) },
+  );
+}
+
+function recommendationSentence(machine) {
+  if (!machine) return "";
+  const model = machine.recommended || "small";
+  const cores = num(machine.cpu_cores || 2);
+  const hasRam = machine.ram_gb != null;
+  const ram = hasRam ? num(machine.ram_gb) : "";
+  switch (machine.reason) {
+    case "strong_machine":
+      return t(
+        "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): entrega a melhor qualidade sem pesar na memória.",
+        { model, ram, cores },
+      );
+    case "medium_machine":
+      return t(
+        "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): equilibra boa qualidade em várias línguas e uso moderado de memória.",
+        { model, ram, cores },
+      );
+    case "unknown_ram":
+      return t(
+        "Recomendamos {model} para este computador ({cores} núcleos): equilibra boa qualidade e tamanho moderado.",
+        { model, cores },
+      );
+    case "low_memory":
+      return t(
+        "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): o menor modelo, para caber com folga na memória disponível.",
+        { model, ram, cores },
+      );
+    default:
+      return hasRam
+        ? t(
+            "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): modelo leve para não travar a máquina.",
+            { model, ram, cores },
+          )
+        : t(
+            "Recomendamos {model} para este computador ({cores} núcleos): modelo leve para poucos núcleos.",
+            { model, cores },
+          );
+  }
+}
+
+function modelQualityHint(name) {
+  switch (name) {
+    case "tiny":
+      return t("Mais rápido e bem leve; erra mais em áudios curtos ou com ruído.");
+    case "base":
+      return t("Leve e rápido para computadores modestos.");
+    case "small":
+      return t("Bom equilíbrio entre precisão e velocidade no processador.");
+    case "large-v3-turbo":
+      return t("Melhor precisão em várias línguas; exige mais memória e tempo.");
+    default:
+      return "";
+  }
+}
+
+export function mountVoiceCard(container, signal, { mode = "card", onDone = null } = {}) {
+  let st = null;
+  let loadErr = "";
+  let pollTimer = null;
+  let dialogOpen = false;
+  let selectedModel = "";
+  let lastNotifiedJobId = "";
+
+  function clearPoll() {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function isJobActive(data) {
+    const js = data?.job?.status;
+    return js === "running" || js === "stopping";
+  }
+
+  function pickDefaultModel(data) {
+    const models = data?.download?.models || [];
+    if (selectedModel && models.some((m) => m.name === selectedModel)) {
+      return selectedModel;
+    }
+    const partial = models.find((m) => !m.installed && m.partial_bytes > 0);
+    if (partial) return partial.name;
+    const rec = models.find((m) => m.recommended && !m.installed) || models.find((m) => m.recommended);
+    if (rec) return rec.name;
+    const firstMissing = models.find((m) => !m.installed);
+    return (firstMissing || models[0])?.name || "small";
+  }
+
+  async function refresh({ quiet = false } = {}) {
+    if (signal?.aborted) return;
+    try {
+      const prevActive = isJobActive(st);
+      const prevJobId = st?.job?.id || "";
+      const next = await api.get("/api/voice/status", null, { signal });
+      if (signal?.aborted) return;
+      st = next;
+      loadErr = "";
+      selectedModel = pickDefaultModel(st);
+      draw();
+
+      if (isJobActive(st)) {
+        clearPoll();
+        pollTimer = setTimeout(() => {
+          pollTimer = null;
+          refresh({ quiet: true });
+        }, 450);
+      } else {
+        clearPoll();
+        const curJob = st?.job;
+        if (prevActive && curJob && curJob.id && curJob.id !== lastNotifiedJobId) {
+          lastNotifiedJobId = curJob.id;
+          if (curJob.kind === "voice_download" && curJob.status === "done") {
+            toast(t("Modelo Whisper {model} pronto neste computador.", { model: curJob.model || "" }));
+          } else if (curJob.kind === "voice_transcribe" && (curJob.status === "done" || curJob.status === "stopped")) {
+            if (curJob.status === "done") {
+              toast(t("Transcrição de voz concluída."));
+            }
+          }
+          if (onDone) onDone(st);
+        } else if (prevJobId && curJob && curJob.id === prevJobId && prevActive && onDone) {
+          onDone(st);
+        }
+      }
+    } catch (err) {
+      if (signal?.aborted) return;
+      loadErr = err.message || t("erro");
+      if (!quiet) draw();
+    }
+  }
+
+  function renderDialogContent() {
+    if (!st?.download) return "";
+    const models = st.download.models || [];
+    const chosen = models.find((m) => m.name === selectedModel) || models[0];
+    if (!chosen) return "";
+    const recLine = recommendationSentence(st.download.machine);
+    const sizeText = fmtApproxSize(chosen.approx_bytes);
+
+    return html`<form method="dialog" class="comment-form voice-dl-form">
+      <div class="card-head">
+        <h2 id="voice-dl-title">${t("Baixar modelo Whisper de transcrição")}</h2>
+      </div>
+
+      <div class="voice-dl-disclosure">
+        <p class="small">${tHtml(
+          "O modelo escolhido será baixado do <b>Hugging Face</b> (repositório público <code>huggingface.co/{repo}</code>, {size}) para o cache padrão deste computador.",
+          { repo: chosen.repo, size: sizeText },
+        )}</p>
+        <p class="small muted">${t(
+          "Nada seu é enviado: pedido anônimo, sem conta nem token, registrado antes de sair. Depois do download, toda a transcrição roda offline neste computador.",
+        )}</p>
+      </div>
+
+      ${recLine ? html`<p class="tag-note voice-dl-rec">${icon("sparkle")} ${recLine}</p>` : ""}
+
+      <div class="voice-dl-options" role="radiogroup" aria-label="${t("Modelos Whisper disponíveis")}">
+        ${models.map((m) => {
+          const checked = m.name === chosen.name;
+          return html`<label class="voice-dl-opt ${checked ? "is-picked" : ""}" data-voice-model-opt="${m.name}">
+            <input type="radio" name="voice-whisper-model" value="${m.name}" ${checked ? "checked" : ""}>
+            <span class="voice-dl-opt-body">
+              <span class="voice-dl-opt-head">
+                <code>${m.name}</code>
+                <span class="num muted small">${fmtApproxSize(m.approx_bytes)}</span>
+                ${m.recommended ? html`<span class="pill src-st st-ok">${t("Recomendado")}</span>` : ""}
+                ${m.installed ? html`<span class="pill src-st st-muted">${t("Já no computador")}</span>` : ""}
+                ${!m.installed && m.partial_bytes > 0
+                  ? html`<span class="pill src-st st-warn">${t("Retoma de {done}", { done: fmtBytesProgress(m.partial_bytes) })}</span>`
+                  : ""}
+              </span>
+              <span class="small muted">${modelQualityHint(m.name)}</span>
+              <span class="tag-note"><code>huggingface.co/${m.repo}</code></span>
+            </span>
+          </label>`;
+        })}
+      </div>
+
+      <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+        <button class="btn" type="submit" value="cancel" data-voice-dl-cancel>${t("Cancelar")}</button>
+        <button class="btn primary" type="submit" value="go" id="voice-dl-confirm" data-voice-dl-confirm
+          ${chosen.installed ? "disabled" : ""}>
+          ${icon("download")}${chosen.installed
+            ? t("Já instalado ({model})", { model: chosen.name })
+            : chosen.partial_bytes > 0
+              ? t("Continuar download de {model} ({size})", { model: chosen.name, size: sizeText })
+              : t("Baixar {model} ({size})", { model: chosen.name, size: sizeText })}
+        </button>
+      </div>
+    </form>`;
+  }
+
+  function openModelsDialog() {
+    if (!st?.download?.available) return;
+    selectedModel = pickDefaultModel(st);
+    const dialog = $("[data-voice-models-dialog]", container);
+    if (!dialog) return;
+    dialogOpen = true;
+    mount(dialog, renderDialogContent());
+    dialog.returnValue = "";
+    dialog.showModal();
+  }
+
+  function stateView() {
+    if (!st) {
+      if (loadErr) {
+        return { state: "error", headline: t("Mensagens de voz"), note: loadErr, actions: "", progress: "" };
+      }
+      return null;
+    }
+
+    const job = st.job;
+    const busyOther = Boolean(st.other_job_running);
+    const dlRunning = job?.kind === "voice_download" && (job.status === "running" || job.status === "stopping");
+    const trRunning = job?.kind === "voice_transcribe" && (job.status === "running" || job.status === "stopping");
+
+    // 1. Model download in progress
+    if (dlRunning) {
+      const doneB = Math.max(0, Number(job.done || 0));
+      const totB = job.total != null && job.total > 0 ? Math.max(doneB, Number(job.total)) : null;
+      const pct = totB ? Math.min(100, (100 * doneB) / totB) : null;
+      const note = job.status === "stopping"
+        ? t("Cancelando download do modelo {model}…", { model: job.model || "" })
+        : totB
+          ? t("Baixando modelo {model}: {done} de {total}", {
+              model: job.model || "",
+              done: fmtBytesProgress(doneB),
+              total: fmtBytesProgress(totB),
+            })
+          : t("Baixando modelo {model}…", { model: job.model || "" });
+      const progress = html`<div class="voice-progress" role="status">
+        <span class="spin" aria-hidden="true"></span>
+        <span class="voice-progress-text num">${note}</span>
+        ${pct != null ? html`<span class="meter"><span style="width:${pct.toFixed(1)}%"></span></span>` : ""}
+      </div>`;
+      const actions = html`<button class="btn sm" type="button" data-voice-cancel-dl ${job.status === "stopping" ? "disabled" : ""}>
+        ${icon("x")}${t("Cancelar")}
+      </button>`;
+      return {
+        state: "downloading",
+        headline: st.messages > 0 ? countsHeadline(st) : t("Mensagens de voz"),
+        meta: [],
+        note: "",
+        progress,
+        actions,
+      };
+    }
+
+    // 2. Transcription in progress (live done / left + Stop)
+    if (trRunning) {
+      const doneN = Math.max(0, Number(job.done || 0));
+      const totN = job.total != null ? Math.max(doneN, Number(job.total)) : null;
+      const leftN = totN != null ? Math.max(0, totN - doneN) : null;
+      const pct = totN && totN > 0 ? Math.min(100, (100 * doneN) / totN) : null;
+      const note = job.status === "stopping"
+        ? t("Parando após o áudio atual ({done} feitas)…", { done: num(doneN) })
+        : leftN != null
+          ? t("Transcrevendo ({model}): {done} feitas · {left} faltam", {
+              model: job.model || st.engine?.active_model || "",
+              done: num(doneN),
+              left: num(leftN),
+            })
+          : t("Transcrevendo mensagens de voz…");
+      const progress = html`<div class="voice-progress" role="status">
+        <span class="spin" aria-hidden="true"></span>
+        <span class="voice-progress-text num">${note}</span>
+        ${pct != null ? html`<span class="meter"><span style="width:${pct.toFixed(1)}%"></span></span>` : ""}
+      </div>`;
+      const actions = html`<button class="btn sm" type="button" data-voice-stop ${job.status === "stopping" ? "disabled" : ""}>
+        ${icon("x")}${t("Parar")}
+      </button>`;
+      return {
+        state: "running",
+        headline: countsHeadline(st),
+        meta: [],
+        note: "",
+        progress,
+        actions,
+      };
+    }
+
+    // 3. No audio files at all
+    if (st.with_file === 0) {
+      const note = st.messages === 0
+        ? t("Nenhuma mensagem de voz importada ainda.")
+        : tn(
+            st.messages,
+            "{n} mensagem de voz importada, sem arquivo de áudio para transcrever.",
+            "{n} mensagens de voz importadas, nenhuma com arquivo de áudio para transcrever.",
+          );
+      const actions = mode === "card"
+        ? html`<a class="btn sm ghost" href="#/sources/add">${icon("plus")}${t("Adicionar dados")}</a>`
+        : "";
+      return {
+        state: "no_audio",
+        headline: st.messages > 0 ? countsHeadline(st) : t("Mensagens de voz"),
+        meta: [],
+        note,
+        progress: "",
+        actions,
+      };
+    }
+
+    // Build secondary metadata chips/fragments when audio files exist
+    const meta = [];
+    if (st.without_file > 0) {
+      meta.push(t("{n} com áudio", { n: num(st.with_file) }));
+    }
+    if (st.pending > 0) {
+      if (st.pending_hours != null && st.pending_hours > 0) {
+        meta.push(
+          tn(
+            st.pending,
+            "{n} pendente (~{hours} h)",
+            "{n} pendentes (~{hours} h)",
+            { hours: fmtHours(st.pending_hours) },
+          ),
+        );
+      } else {
+        meta.push(tn(st.pending, "{n} pendente", "{n} pendentes"));
+      }
+    }
+    if (st.engine?.ok && st.engine.active_model) {
+      meta.push(t("modelo {model}", { model: st.engine.active_model }));
+    }
+
+    // 4. Engine missing (source installs only: show `uv sync --extra voice` ONLY here!)
+    if (st.engine?.why === "no_engine") {
+      const note = inDesktop()
+        ? t("O motor de transcrição não está disponível nesta cópia do aplicativo.")
+        : tHtml(
+            "Esta instalação pelo código-fonte não inclui o motor de transcrição: instale com <code>uv sync --extra voice</code>.",
+          );
+      return {
+        state: "no_engine",
+        headline: countsHeadline(st),
+        meta,
+        note,
+        progress: "",
+        actions: "",
+      };
+    }
+
+    // 5. No local Whisper model on disk -> leads to Item 3 download dialog
+    if (st.engine?.why === "no_model") {
+      const cfg = st.engine?.configured_model;
+      const note = cfg && cfg !== "auto"
+        ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
+        : t("Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.");
+      const actions = st.download?.available
+        ? html`<button class="btn sm" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>
+            ${icon("download")}${t("Escolher e baixar modelo…")}
+          </button>`
+        : html`<span class="muted small">${t("Download desligado na demonstração")}</span>`;
+      return {
+        state: "no_model",
+        headline: countsHeadline(st),
+        meta,
+        note,
+        progress: "",
+        actions,
+      };
+    }
+
+    // 6. Broken engine (`why === "engine_failing"`)
+    if (job?.kind === "voice_transcribe" && job?.why === "engine_failing") {
+      const note = t(
+        "O motor de transcrição parou de funcionar após falhas seguidas. Os áudios continuam na fila e nada foi marcado como perdido.",
+      );
+      const actions = html`<div class="row voice-actions-row">
+        <button class="btn sm" type="button" data-voice-start ${busyOther ? "disabled" : ""}>
+          ${icon("refresh")}${t("Tentar de novo")}
+        </button>
+        ${st.download?.available && mode === "card"
+          ? html`<button class="btn sm ghost" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>${t("Modelos…")}</button>`
+          : ""}
+      </div>`;
+      return {
+        state: "engine_failing",
+        bad: true,
+        headline: countsHeadline(st),
+        meta,
+        note,
+        progress: "",
+        actions,
+      };
+    }
+
+    // 7. Ready / stopped / finished (including failed count & `retry_failed` button)
+    let note = "";
+    if (job?.kind === "voice_download" && job.status === "stopped") {
+      note = t("Download cancelado; você pode retomar de onde parou quando quiser.");
+    } else if (job?.kind === "voice_download" && job.status === "error") {
+      note = t("Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou.");
+    } else if (job?.kind === "voice_transcribe" && job.status === "stopped") {
+      note = t(
+        "Transcrição interrompida: o que já foi transcrito ficou salvo ({done} com fala).",
+        { done: num(job.result?.done || 0) },
+      );
+    } else if (job?.kind === "voice_transcribe" && job.status === "done") {
+      if (st.failed > 0) {
+        note = tn(
+          st.failed,
+          "Transcrição concluída ({done} com fala; {n} áudio falhou).",
+          "Transcrição concluída ({done} com fala; {n} áudios falharam).",
+          { done: num(job.result?.done || 0) },
+        );
+      } else {
+        note = t("Transcrição concluída ({done} com fala).", { done: num(job.result?.done || 0) });
+      }
+    } else if (st.pending === 0 && st.failed === 0) {
+      note = t("Todas as mensagens de voz com áudio já estão transcritas.");
+    } else if (st.failed > 0 && st.pending === 0) {
+      note = tn(
+        st.failed,
+        "{n} áudio falhou na tentativa anterior.",
+        "{n} áudios falharam na tentativa anterior.",
+      );
+    } else if (st.failed > 0) {
+      note = tn(
+        st.failed,
+        "Roda no processador deste computador; {n} áudio falhou antes.",
+        "Roda no processador deste computador; {n} áudios falharam antes.",
+      );
+    } else {
+      note = t("Roda neste computador, sem enviar nenhum áudio.");
+    }
+
+    const actions = html`<div class="row voice-actions-row">
+      ${st.pending > 0
+        ? html`<button class="btn sm" type="button" data-voice-start ${busyOther ? "disabled" : ""}>
+            ${icon("mic")}${t("Transcrever")}
+          </button>`
+        : ""}
+      ${st.failed > 0
+        ? html`<button class="btn sm ghost" type="button" data-voice-retry ${busyOther ? "disabled" : ""}>
+            ${icon("refresh")}${t("Tentar de novo as que falharam")}
+          </button>`
+        : ""}
+      ${st.download?.available && mode === "card"
+        ? html`<button class="btn sm ghost" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>${t("Modelos…")}</button>`
+        : ""}
+      ${mode === "card" && st.transcribed > 0
+        ? html`<a class="btn sm ghost" href="#/messages?voice=1">${t("Ler em Mensagens")}</a>`
+        : ""}
+      ${mode === "strip"
+        ? html`<a class="btn sm ghost" href="#/sources">${t("Fontes")}</a>`
+        : ""}
+    </div>`;
+
+    return {
+      state: st.pending === 0 ? "done" : "ready",
+      bad: Boolean(job?.kind === "voice_download" && job.status === "error"),
+      headline: countsHeadline(st),
+      meta,
+      note,
+      progress: "",
+      actions,
+    };
+  }
+
+  function draw() {
+    if (!container) return;
+    const dialogWasOpen = Boolean($("[data-voice-models-dialog]", container)?.open);
+    const v = stateView();
+    if (!v) {
+      mount(container, "");
+      return;
+    }
+
+    if (mode === "strip") {
+      if (v.state === "no_audio" && (!st || st.messages === 0)) {
+        mount(container, "");
+        return;
+      }
+      mount(container, html`<div class="voice-strip ${v.bad ? "is-bad" : ""}" data-voice-card data-voice-state="${v.state}">
+        <div class="voice-strip-main">
+          <span class="voice-strip-title">${icon("mic")}<strong class="num">${v.headline}</strong></span>
+          ${v.meta?.length ? html`<span class="muted small num">${v.meta.join(" · ")}</span>` : ""}
+          ${v.note ? html`<span class="tag-note voice-note">${v.note}</span>` : ""}
+        </div>
+        ${v.progress}
+        ${v.actions}
+        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
+      </div>`);
+    } else {
+      mount(container, html`<section class="card voice-card ${v.bad ? "is-bad" : ""}" id="src-voice-card" data-voice-card data-voice-state="${v.state}">
+        <div class="voice-card-top">
+          <div class="voice-card-info">
+            <div class="voice-card-head">
+              <h2>${icon("mic")}<span>${t("Transcrição de voz")}</span></h2>
+              ${st && st.messages > 0 ? html`<span class="voice-headline num">${v.headline}</span>` : ""}
+            </div>
+            ${v.meta?.length ? html`<p class="small muted num voice-meta-line">${v.meta.join(" · ")}</p>` : ""}
+            ${v.note ? html`<p class="tag-note voice-note">${v.note}</p>` : ""}
+          </div>
+          ${v.actions ? html`<div class="voice-card-actions">${v.actions}</div>` : ""}
+        </div>
+        ${v.progress}
+        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
+      </section>`);
+    }
+
+    if (dialogWasOpen && dialogOpen && st?.download?.available) {
+      const dialog = $("[data-voice-models-dialog]", container);
+      if (dialog && !dialog.open) {
+        mount(dialog, renderDialogContent());
+        dialog.showModal();
+      }
+    }
+  }
+
+  async function startTranscribe(retryFailed = false) {
+    try {
+      await api.post("/api/voice/transcribe", { retry_failed: retryFailed });
+      await refresh({ quiet: true });
+    } catch (err) {
+      toast(err.message, "bad");
+      await refresh({ quiet: true });
+    }
+  }
+
+  async function stopTranscribe() {
+    try {
+      await api.post("/api/voice/stop", {});
+      await refresh({ quiet: true });
+    } catch (err) {
+      toast(err.message, "bad");
+    }
+  }
+
+  async function startDownload(modelName) {
+    dialogOpen = false;
+    const dialog = $("[data-voice-models-dialog]", container);
+    if (dialog?.open) dialog.close();
+    try {
+      await api.post("/api/voice/models/download", { model: modelName, accept: true });
+      await refresh({ quiet: true });
+    } catch (err) {
+      toast(err.message, "bad");
+      await refresh({ quiet: true });
+    }
+  }
+
+  async function cancelDownload() {
+    try {
+      await api.post("/api/voice/models/cancel", {});
+      await refresh({ quiet: true });
+    } catch (err) {
+      toast(err.message, "bad");
+    }
+  }
+
+  container.addEventListener("change", (e) => {
+    const radio = e.target;
+    if (radio?.name === "voice-whisper-model") {
+      selectedModel = radio.value;
+      const dialog = $("[data-voice-models-dialog]", container);
+      if (dialog?.open) {
+        mount(dialog, renderDialogContent());
+      }
+    }
+  });
+
+  container.addEventListener("close", (e) => {
+    if (e.target?.matches?.("[data-voice-models-dialog]")) {
+      dialogOpen = false;
+    }
+  }, true);
+
+  container.addEventListener("click", (e) => {
+    if (e.target.closest("[data-voice-start]")) {
+      startTranscribe(false);
+      return;
+    }
+    if (e.target.closest("[data-voice-retry]")) {
+      startTranscribe(true);
+      return;
+    }
+    if (e.target.closest("[data-voice-stop]")) {
+      stopTranscribe();
+      return;
+    }
+    if (e.target.closest("[data-voice-open-models]")) {
+      openModelsDialog();
+      return;
+    }
+    if (e.target.closest("[data-voice-cancel-dl]")) {
+      cancelDownload();
+      return;
+    }
+    if (e.target.closest("[data-voice-dl-cancel]")) {
+      e.preventDefault();
+      dialogOpen = false;
+      const dialog = $("[data-voice-models-dialog]", container);
+      if (dialog?.open) dialog.close();
+      return;
+    }
+    if (e.target.closest("[data-voice-dl-confirm]")) {
+      e.preventDefault();
+      if (selectedModel) startDownload(selectedModel);
+    }
+  });
+
+  if (signal) {
+    signal.addEventListener("abort", () => {
+      clearPoll();
+    }, { once: true });
+  }
+
+  refresh();
+
+  return {
+    refresh: () => refresh({ quiet: true }),
+  };
+}

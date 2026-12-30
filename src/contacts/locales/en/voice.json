@@ -23,5 +23,86 @@
   "confirme o download do modelo antes de iniciar": "confirm the model download before starting",
   "modelo Whisper inválido": "invalid Whisper model",
   "Baixando modelo Whisper {model}…": "Downloading Whisper model {model}…",
-  "baixar modelo Whisper {model}": "download Whisper model {model}"
+  "baixar modelo Whisper {model}": "download Whisper model {model}",
+  "~{n} GB": "~{n} GB",
+  "~{n} MB": "~{n} MB",
+  "{n} mensagem de voz, 1 transcrita|{n} mensagens de voz, 1 transcrita": {
+    "one": "{n} voice message, 1 transcribed",
+    "other": "{n} voice messages, 1 transcribed"
+  },
+  "{n} mensagem de voz, {done} transcritas|{n} mensagens de voz, {done} transcritas": {
+    "one": "{n} voice message, {done} transcribed",
+    "other": "{n} voice messages, {done} transcribed"
+  },
+  "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): entrega a melhor qualidade sem pesar na memória.": "We recommend {model} for this computer ({ram} GB memory and {cores} cores): best accuracy without straining memory.",
+  "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): equilibra boa qualidade em várias línguas e uso moderado de memória.": "We recommend {model} for this computer ({ram} GB memory and {cores} cores): balances good multilingual accuracy with moderate memory use.",
+  "Recomendamos {model} para este computador ({cores} núcleos): equilibra boa qualidade e tamanho moderado.": "We recommend {model} for this computer ({cores} cores): balances good accuracy and moderate size.",
+  "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): o menor modelo, para caber com folga na memória disponível.": "We recommend {model} for this computer ({ram} GB memory and {cores} cores): the smallest model, so it fits comfortably in available memory.",
+  "Recomendamos {model} para este computador ({ram} GB de memória e {cores} núcleos): modelo leve para não travar a máquina.": "We recommend {model} for this computer ({ram} GB memory and {cores} cores): a light model that keeps the computer responsive.",
+  "Recomendamos {model} para este computador ({cores} núcleos): modelo leve para poucos núcleos.": "We recommend {model} for this computer ({cores} cores): a light model suited to fewer CPU cores.",
+  "Mais rápido e bem leve; erra mais em áudios curtos ou com ruído.": "Fastest and lightest; makes more mistakes on short or noisy clips.",
+  "Leve e rápido para computadores modestos.": "Light and fast for modest computers.",
+  "Bom equilíbrio entre precisão e velocidade no processador.": "Good balance between accuracy and CPU speed.",
+  "Melhor precisão em várias línguas; exige mais memória e tempo.": "Best multilingual accuracy; uses more memory and CPU time.",
+  "Modelo Whisper {model} pronto neste computador.": "Whisper model {model} is ready on this computer.",
+  "Transcrição de voz concluída.": "Voice transcription finished.",
+  "Baixar modelo Whisper de transcrição": "Download Whisper transcription model",
+  "O modelo escolhido será baixado do <b>Hugging Face</b> (repositório público <code>huggingface.co/{repo}</code>, {size}) para o cache padrão deste computador.": "The selected model will be downloaded from <b>Hugging Face</b> (public repository <code>huggingface.co/{repo}</code>, {size}) into this computer's standard cache.",
+  "Nada seu é enviado: pedido anônimo, sem conta nem token, registrado antes de sair. Depois do download, toda a transcrição roda offline neste computador.": "Nothing of yours is sent: anonymous request with no account or token, logged before leaving. Once downloaded, all transcription runs offline on this computer.",
+  "Modelos Whisper disponíveis": "Available Whisper models",
+  "Recomendado": "Recommended",
+  "Já no computador": "Already on this computer",
+  "Retoma de {done}": "Resumes from {done}",
+  "Já instalado ({model})": "Already installed ({model})",
+  "Continuar download de {model} ({size})": "Resume download of {model} ({size})",
+  "Baixar {model} ({size})": "Download {model} ({size})",
+  "Cancelando download do modelo {model}…": "Cancelling download of model {model}…",
+  "Baixando modelo {model}: {done} de {total}": "Downloading model {model}: {done} of {total}",
+  "Baixando modelo {model}…": "Downloading model {model}…",
+  "Parando após o áudio atual ({done} feitas)…": "Stopping after the current audio ({done} done)…",
+  "Transcrevendo ({model}): {done} feitas · {left} faltam": "Transcribing ({model}): {done} done · {left} left",
+  "Parar": "Stop",
+  "Nenhuma mensagem de voz importada ainda.": "No voice messages imported yet.",
+  "{n} mensagem de voz importada, sem arquivo de áudio para transcrever.|{n} mensagens de voz importadas, nenhuma com arquivo de áudio para transcrever.": {
+    "one": "{n} voice message imported, with no audio file to transcribe.",
+    "other": "{n} voice messages imported, none with an audio file to transcribe."
+  },
+  "{n} com áudio": "{n} with audio",
+  "{n} pendente (~{hours} h)|{n} pendentes (~{hours} h)": {
+    "one": "{n} pending (~{hours} h)",
+    "other": "{n} pending (~{hours} h)"
+  },
+  "modelo {model}": "model {model}",
+  "O motor de transcrição não está disponível nesta cópia do aplicativo.": "The transcription engine is not available in this copy of the app.",
+  "Esta instalação pelo código-fonte não inclui o motor de transcrição: instale com <code>uv sync --extra voice</code>.": "This source installation does not include the transcription engine: install it with <code>uv sync --extra voice</code>.",
+  "O modelo {model} escolhido nas Preferências não está neste computador.": "The model {model} selected in Preferences is not on this computer.",
+  "Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.": "Choose and download a Whisper model to transcribe voice messages on this computer.",
+  "Escolher e baixar modelo…": "Choose and download model…",
+  "Download desligado na demonstração": "Download disabled in demonstration mode",
+  "O motor de transcrição parou de funcionar após falhas seguidas. Os áudios continuam na fila e nada foi marcado como perdido.": "The transcription engine stopped working after repeated failures. Audio files remain in the queue and nothing was marked as lost.",
+  "Modelos…": "Models…",
+  "Download cancelado; você pode retomar de onde parou quando quiser.": "Download cancelled; you can resume from where it stopped at any time.",
+  "Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou.": "Could not finish downloading the model. You can try again and resume from where it stopped.",
+  "Transcrição interrompida: o que já foi transcrito ficou salvo ({done} com fala).": "Transcription stopped: completed transcripts were saved ({done} with speech).",
+  "Transcrição concluída ({done} com fala; {n} áudio falhou).|Transcrição concluída ({done} com fala; {n} áudios falharam).": {
+    "one": "Transcription finished ({done} with speech; {n} audio file failed).",
+    "other": "Transcription finished ({done} with speech; {n} audio files failed)."
+  },
+  "Transcrição concluída ({done} com fala).": "Transcription finished ({done} with speech).",
+  "Todas as mensagens de voz com áudio já estão transcritas.": "All voice messages with audio are already transcribed.",
+  "{n} áudio falhou na tentativa anterior.|{n} áudios falharam na tentativa anterior.": {
+    "one": "{n} audio file failed on the previous attempt.",
+    "other": "{n} audio files failed on the previous attempt."
+  },
+  "Roda no processador deste computador; {n} áudio falhou antes.|Roda no processador deste computador; {n} áudios falharam antes.": {
+    "one": "Runs on this computer's CPU; {n} audio file failed previously.",
+    "other": "Runs on this computer's CPU; {n} audio files failed previously."
+  },
+  "Roda neste computador, sem enviar nenhum áudio.": "Runs on this computer, sending no audio anywhere.",
+  "Transcrever": "Transcribe",
+  "Tentar de novo as que falharam": "Retry failed audio files",
+  "Ler em Mensagens": "Read in Messages",
+  "Transcrição de voz": "Voice transcription",
+  "Transcrever mensagens de voz em Fontes": "Transcribe voice messages in Sources",
+  "Transcrever…": "Transcribe…"
 }

@@ -8,6 +8,7 @@ import {
   hashQuery, html, icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast,
   vocab, voiceSampleLabel,
 } from "../lib.js";
+import { mountVoiceCard } from "./voice_card.js";
 
 const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq"];
 const SOURCE_SET = new Set(SOURCES);
@@ -312,10 +313,12 @@ function filtersCardHtml(st, threadsData) {
           ${st.voz === "audio" || threadsData?.voice?.audio ? html`<button type="button" data-voz="audio" class="${st.voz === "audio" ? "on" : ""}"
             title="${t("Só as mensagens de voz que vieram com o arquivo de áudio e podem ser ouvidas aqui")}">${t("Com áudio")}</button>` : ""}
         </div>
+        ${!st.voz && threadsData?.voice?.audio ? html`<a class="btn ghost sm" id="msg-voice-sources-link" href="#/sources" title="${t("Transcrever mensagens de voz em Fontes")}">${icon("mic")}${t("Transcrever…")}</a>` : ""}
       </div>` : ""}
 
       ${hasAnyFilter(st) ? html`<button type="button" class="btn ghost sm" id="msg-clear-filters">${icon("x")}${t("Limpar filtros")}</button>` : ""}
     </div>
+    ${st.voz ? html`<div id="msg-voice-slot"></div>` : ""}
   </section>`;
 }
 
@@ -642,6 +645,10 @@ export async function render(el) {
 
   let listAc = null;
   let threadAc = null;
+  const viewAc = new AbortController();
+  const voiceStrip = document.createElement("div");
+  let voiceStripMounted = false;
+  let voiceStripCtl = null;
   let personSearchSeq = 0;
   let drawnList = null;   // the threadsData on screen, to keep the list's scroll while it is the same
   let shownAt = "";       // the address's moment the open conversation was loaded at, if any
@@ -694,6 +701,23 @@ export async function render(el) {
     const selStart = document.activeElement?.selectionStart;
     const selEnd = document.activeElement?.selectionEnd;
     mount(slot, filtersCardHtml(state, threadsData));
+    if (state.voz) {
+      const vSlot = $("#msg-voice-slot", slot);
+      if (vSlot) {
+        vSlot.replaceWith(voiceStrip);
+        if (!voiceStripMounted) {
+          voiceStripMounted = true;
+          voiceStripCtl = mountVoiceCard(voiceStrip, viewAc.signal, {
+            mode: "strip",
+            onDone: () => {
+              if (alive) loadList();
+            },
+          });
+        } else {
+          voiceStripCtl?.refresh();
+        }
+      }
+    }
     if (focusedId && (focusedId === "msg-q" || focusedId === "msg-de" || focusedId === "msg-ate")) {
       const input = $(`#${focusedId}`, slot);
       if (input) {
@@ -1150,6 +1174,7 @@ export async function render(el) {
 
   return () => {
     alive = false;
+    viewAc.abort();
     listAc?.abort();
     threadAc?.abort();
     window.removeEventListener("hashchange", onHash);

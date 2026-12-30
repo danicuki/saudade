@@ -59,8 +59,9 @@ def _online(cmd: str | None) -> bool:
 def _voice_model_choices(current_val: str) -> list[dict]:
     """Narrow `voice_model` choices on Preferences to `"auto"` plus the models installed on this computer."""
     from .. import voice_engine
+    from . import voice_api
 
-    installed = voice_engine.installed_models()
+    installed = voice_engine.installed_models(engine=voice_api._ENGINE)
     auto_label = (
         t("Melhor instalado ({model})", model=installed[0])
         if installed

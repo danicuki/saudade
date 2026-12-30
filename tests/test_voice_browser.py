@@ -1,0 +1,427 @@
+"""Browser tests (headless Chromium via CDP) for voice transcription UI on Sources, Messages,
+and Preferences, plus explicit-consent model download dialog and 390 px responsiveness.
+
+Never accesses the internet, never uses a real Whisper engine, and never touches open DB files.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import socket
+import threading
+import time
+import wave
+
+import pytest
+
+cdp = pytest.importorskip("cdp")
+if not cdp.chromium():
+    pytest.skip("sem Chromium nesta máquina", allow_module_level=True)
+
+
+def _wav_bytes(tag: int = 1, duration_ms: int = 120, rate: int = 8000) -> bytes:
+    buf = io.BytesIO()
+    n_frames = max(1, int(rate * duration_ms / 1000))
+    sample = int(20 + (tag % 30000)).to_bytes(2, "little", signed=True)
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(sample * n_frames)
+    return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def block_external_network(monkeypatch):
+    real_connect = socket.socket.connect
+
+    def guarded_connect(self, address):
+        host = address[0] if isinstance(address, tuple) and address else ""
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            raise AssertionError(f"forbidden external network connection to {address!r}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+
+
+@pytest.fixture()
+def voice_app(tmp_path, monkeypatch):
+    import demo
+    from contacts import db, paths, settings
+    from contacts.web import server, voice_api
+
+    orig_root, orig_real, orig_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+    snap_attrs = {k: getattr(paths, k) for k in (
+        "ROOT", "REAL_ROOT", "DEMO_MODE", "DEMO_DIR", "DATA", "SOURCES", "TAKEOUT", "MBOX", "DB", "DEMO_DB", "CONFIG",
+    )}
+    snap_db = (db.DATA, db.DB, db.SOURCES)
+    for var in (
+        "CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO",
+        "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB",
+        "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    root = tmp_path / "home"
+    hf_home = tmp_path / "hf_home"
+    (root / "data").mkdir(parents=True)
+    (root / "sources").mkdir(parents=True)
+    hf_home.mkdir(parents=True)
+    monkeypatch.setenv("HF_HOME", str(hf_home))
+    paths.activate_root(root, demo=False)
+    settings._PATH_CACHE.clear()
+    settings.reset_cache()
+
+    demo.generate(root / "data" / "contacts.db", n_people=24, quiet=True)
+    voice_api._LAST_JOB_BY_DB.clear()
+
+    srv = server.make_server(0)
+    port = srv.server_address[1]
+    assert port not in (8765, 8766, 8767)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    browser = cdp.Browser(1280, 900)
+    browser.go(f"{base}/?t={srv.key}")
+    browser.wait("document.querySelector('#view .page')")
+    try:
+        yield browser, root, hf_home, srv
+    finally:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and server.JOBS.running() is not None:
+            time.sleep(0.05)
+        browser.close()
+        srv.shutdown()
+        srv.server_close()
+        paths.activate_root(orig_root, demo=orig_demo, real_root=orig_real)
+        for k, v in snap_attrs.items():
+            setattr(paths, k, v)
+        db.DATA, db.DB, db.SOURCES = snap_db
+        settings._PATH_CACHE.clear()
+        settings.reset_cache()
+
+
+def _show(browser, hash_url: str, ready_js: str) -> None:
+    browser.run(f"location.hash = {json.dumps(hash_url)}")
+    browser.wait(f"!document.querySelector('#view .loading') && ({ready_js})")
+
+
+def _click(browser, selector: str) -> None:
+    browser.run(f"document.querySelector({json.dumps(selector)}).click()")
+
+
+def _text(browser, selector: str) -> str:
+    return browser.run(f"document.querySelector({json.dumps(selector)})?.textContent || ''")
+
+
+def _add_voice_messages(n_with_audio: int = 3, n_without_audio: int = 1, *, tag_base: int = 500) -> tuple[int, list[str]]:
+    from contacts import db, voice
+
+    con = db.connect()
+    shas: list[str] = []
+    try:
+        row = con.execute("SELECT id FROM chat_threads WHERE is_group = 0 ORDER BY id LIMIT 1").fetchone()
+        if row is not None:
+            tid = int(row[0])
+            row_m = con.execute("SELECT identity_id FROM chat_members WHERE thread_id = ? LIMIT 1", (tid,)).fetchone()
+            iid = int(row_m[0]) if row_m else None
+        else:
+            iid = db.identity_id(con, "phone", "+5511944445555")
+            tid = int(
+                con.execute(
+                    "INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', 'wa-v', 'Voz Exemplo', 0)"
+                ).lastrowid
+            )
+            con.execute("INSERT INTO chat_members VALUES (?, ?)", (tid, iid))
+
+        rows: list[tuple] = []
+        base_ts = 1750000000
+        for i in range(1, n_with_audio + 1):
+            raw = _wav_bytes(tag_base + i)
+            sha, size = voice.store(raw, "wav")
+            shas.append(sha)
+            rows.append((tid, base_ts + i * 60, iid, 0, "voice", None, 1, 0, (sha, "wav", "audio/wav", size, 35)))
+        for k in range(n_without_audio):
+            rows.append((tid, base_ts + (n_with_audio + k + 1) * 60, None, 1, "voice", None, 1, 0, (None, None, None, None, 15)))
+        voice.insert_chat_messages_with_media(con, rows)
+        con.commit()
+        return tid, shas
+    finally:
+        con.close()
+
+
+def test_voice_screen_states_consent_download_live_progress_stop_retry_messages_and_390px(
+    voice_app, monkeypatch
+):
+    from contacts import db, intake, settings, voice, voice_models
+    from contacts.web import desktop_api, voice_api
+
+    browser, _root, _hf_home, _srv = voice_app
+    browser.run("window.__errors = []")
+
+    # Fixed hardware figures for deterministic recommendation sentence on any CI machine
+    monkeypatch.setattr(intake, "system_ram_bytes", lambda: 16 * 1024**3)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+
+    # --- 1. `no_audio` state (0 voice messages in demo archive) ---
+    class NoModelStub:
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+
+        def installed_models(self):
+            return []
+
+    monkeypatch.setattr(voice_api, "_ENGINE", NoModelStub())
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card[data-voice-state=\"no_audio\"]')")
+    assert "Nenhuma mensagem de voz importada ainda." in _text(browser, "#src-voice-card")
+    assert "uv sync" not in _text(browser, "#src-voice-card")
+
+    # Now add 3 voice messages with audio + 1 without audio (4 total)
+    tid, shas = _add_voice_messages(3, 1)
+
+    # --- 2. `no_engine` state: shows `uv sync --extra voice` ONLY on source installs (`!inDesktop()`) ---
+    class NoEngineStub:
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_engine"}
+
+        def installed_models(self):
+            return []
+
+    monkeypatch.setattr(voice_api, "_ENGINE", NoEngineStub())
+    _show(browser, "#/", "document.querySelector('#view .page')")
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card[data-voice-state=\"no_engine\"]')")
+    no_eng_txt = _text(browser, "#src-voice-card")
+    assert "4 mensagens de voz, 0 transcritas" in no_eng_txt
+    assert "uv sync --extra voice" in no_eng_txt
+
+    # Inside the desktop app (`SHELL` set), `uv sync --extra voice` is NEVER shown
+    class FakeWindow:
+        mode = "window"
+
+        def touch(self):
+            pass
+
+    monkeypatch.setattr(desktop_api, "SHELL", FakeWindow())
+    browser.run("fetch('/api/meta').then(r => r.json()).then(m => import('/static/lib.js').then(l => l.setDesktop(m.desktop)))")
+    browser.wait("localStorage.getItem('saudade.desktop') === '1'")
+    _show(browser, "#/", "document.querySelector('#view .page')")
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card[data-voice-state=\"no_engine\"]')")
+    assert "uv sync" not in _text(browser, "#src-voice-card")
+    monkeypatch.setattr(desktop_api, "SHELL", None)
+    browser.run("import('/static/lib.js').then(l => l.setDesktop(null))")
+    browser.wait("localStorage.getItem('saudade.desktop') === null")
+
+    # --- 3. `no_model` state -> explicit consent modal -> cancel sends nothing -> confirm logs & downloads ---
+    installed_set: list[str] = []
+
+    class MutableEngine:
+        name = "fake-fw"
+
+        def __init__(self):
+            self.fail_sha: str | None = shas[0]
+            self.crash_all = False
+            self.gate_first = threading.Event()
+            self.release_second = threading.Event()
+            self.use_gate = True
+            self.seen_count = 0
+
+        def installed_models(self):
+            return list(installed_set)
+
+        def status(self, req=None):
+            if not installed_set:
+                return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+            chosen = req if (req and req in installed_set) else (None if req else installed_set[0])
+            if chosen is None:
+                return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+            return {"engine": "faster-whisper", "model": chosen, "ok": True, "why": "ok"}
+
+        def open(self, req=None):
+            st = self.status(req)
+            if not st["ok"]:
+                raise RuntimeError(st["why"])
+            parent = self
+
+            class _Opened:
+                name = "faster-whisper"
+                model = st["model"]
+
+                def transcribe(self, path):
+                    if parent.crash_all:
+                        raise RuntimeError("engine dead")
+                    p_str = str(path)
+                    parent.seen_count += 1
+                    if parent.use_gate:
+                        if parent.seen_count == 1:
+                            return {"text": "Primeira fala gravada na tela.", "language": "pt", "seconds": 35}
+                        parent.gate_first.set()
+                        parent.release_second.wait(timeout=10)
+                    if parent.fail_sha and parent.fail_sha in p_str:
+                        raise RuntimeError("damaged clip")
+                    return {"text": f"Mensagem falada {parent.seen_count}.", "language": "pt", "seconds": 35}
+
+                def close(self):
+                    pass
+
+            return _Opened()
+
+    eng = MutableEngine()
+    monkeypatch.setattr(voice_api, "_ENGINE", eng)
+
+    download_calls: list[dict] = []
+
+    def fake_downloader(model_name, *, repo, cache_dir, token, on_progress, should_stop):
+        assert token is False
+        download_calls.append({"model": model_name, "repo": repo, "cache_dir": str(cache_dir)})
+        if on_progress:
+            on_progress(240_000_000, 480_000_000)
+        if should_stop and should_stop():
+            return {"model": model_name, "cancelled": True, "partial_bytes": 240_000_000}
+        if model_name not in installed_set:
+            installed_set.append(model_name)
+        if on_progress:
+            on_progress(480_000_000, 480_000_000)
+        return {"model": model_name, "repo": repo, "bytes": 480_000_000}
+
+    monkeypatch.setattr(voice_models, "_DOWNLOADER", fake_downloader)
+
+    _show(browser, "#/", "document.querySelector('#view .page')")
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card[data-voice-state=\"no_model\"]')")
+    nm_txt = _text(browser, "#src-voice-card")
+    assert "4 mensagens de voz, 0 transcritas" in nm_txt
+    assert "Escolher e baixar modelo" in nm_txt
+
+    # Open modal: inspect disclosure BEFORE clicking confirm; cancel sends nothing and logs nothing!
+    _click(browser, "#src-voice-card [data-voice-open-models]")
+    browser.wait("document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+    dlg_txt = _text(browser, "#src-voice-card [data-voice-models-dialog]")
+    assert "Hugging Face" in dlg_txt
+    assert "huggingface.co/" in dlg_txt
+    assert "Nada seu é enviado" in dlg_txt
+    assert "tiny" in dlg_txt and "75 MB" in dlg_txt
+    assert "base" in dlg_txt and "145 MB" in dlg_txt
+    assert "small" in dlg_txt and "480 MB" in dlg_txt
+    assert "large-v3-turbo" in dlg_txt and ("1,6 GB" in dlg_txt or "1.6 GB" in dlg_txt)
+    assert "16 GB" in dlg_txt and "8 núcleos" in dlg_txt  # hardware recommendation with 1-sentence reason
+
+    # Check 390 px viewport while the download modal is open: zero horizontal scroll!
+    browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+    browser.wait("window.innerWidth === 390")
+    assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+    browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+    browser.wait("window.innerWidth === 1280")
+
+    # Cancel dialog -> nothing downloaded, nothing in `outbound_log`!
+    _click(browser, "#src-voice-card [data-voice-dl-cancel]")
+    browser.wait("!document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+    assert download_calls == []
+    con = db.connect()
+    try:
+        has_ob = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbound_log'").fetchone()
+        if has_ob:
+            assert con.execute("SELECT COUNT(*) FROM outbound_log").fetchone()[0] == 0
+    finally:
+        con.close()
+
+    # Re-open dialog, select `small`, and click explicit download confirmation!
+    _click(browser, "#src-voice-card [data-voice-open-models]")
+    browser.wait("document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+    browser.run("""(() => {
+      const r = document.querySelector('#src-voice-card input[name="voice-whisper-model"][value="small"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    })()""")
+    browser.wait("document.querySelector('#voice-dl-confirm').textContent.includes('small')")
+    _click(browser, "#voice-dl-confirm")
+    browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"ready\"]')", timeout=20)
+    assert len(download_calls) == 1 and download_calls[0]["model"] == "small"
+    con = db.connect()
+    try:
+        ob = con.execute("SELECT provider, person_uid, status FROM outbound_log").fetchall()
+        assert ob == [("whisper_model", None, "200")]
+    finally:
+        con.close()
+
+    # --- 4. Live progress (`feitas / faltam`), Stop, and Resume / Retry failed ---
+    _click(browser, "#src-voice-card [data-voice-start]")
+    assert eng.gate_first.wait(timeout=10)
+    browser.wait(
+        "document.querySelector('#src-voice-card[data-voice-state=\"running\"]')?.textContent.includes('1 feitas')",
+        timeout=15,
+    )
+    run_txt = _text(browser, "#src-voice-card")
+    assert "1 feitas" in run_txt and "2 faltam" in run_txt and "Parar" in run_txt
+
+    _click(browser, "#src-voice-card [data-voice-stop]")
+    browser.wait(
+        "document.querySelector('#src-voice-card')?.textContent.includes('Parando')",
+        timeout=10,
+    )
+    eng.release_second.set()
+    browser.wait("document.querySelector('#src-voice-card')?.dataset.voiceState !== 'running'", timeout=15)
+    stopped_txt = _text(browser, "#src-voice-card")
+    assert "4 mensagens de voz, 2 transcritas" in stopped_txt or "interrompida" in stopped_txt
+
+    # Continue remaining clip (which fails once -> surfaces failed count + retry_failed button!)
+    eng.use_gate = False
+    if browser.run("Boolean(document.querySelector('#src-voice-card [data-voice-start]'))"):
+        _click(browser, "#src-voice-card [data-voice-start]")
+        browser.wait("Boolean(document.querySelector('#src-voice-card [data-voice-retry]'))", timeout=15)
+    fail_txt = _text(browser, "#src-voice-card")
+    assert "falhou" in fail_txt
+    assert "Tentar de novo as que falharam" in fail_txt
+
+    # Retry failed (`retry_failed: true`) on Messages screen via the voice filter shortcut!
+    eng.fail_sha = None
+    _show(
+        browser,
+        f"#/messages?voice=audio&thread=chat:{tid}",
+        "document.querySelector('[data-voice-card]') && document.querySelector('#msg-stream .msg-voice')",
+    )
+    strip_txt = _text(browser, "[data-voice-card]")
+    assert "4 mensagens de voz" in strip_txt and "Tentar de novo as que falharam" in strip_txt
+    _click(browser, "[data-voice-card] [data-voice-retry]")
+    browser.wait(
+        "document.querySelector('[data-voice-card]')?.textContent.includes('4 mensagens de voz, 3 transcritas')",
+        timeout=20,
+    )
+    # Open conversation refreshed in place and now displays all 3 transcripts!
+    browser.wait("document.querySelectorAll('#msg-stream .msg-voice-tr-text').length >= 3", timeout=15)
+
+    # --- 5. `engine_failing` state ---
+    _add_voice_messages(voice.FAIL_STREAK + 1, 0, tag_base=1000)
+    eng.crash_all = True
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-start]')")
+    _click(browser, "#src-voice-card [data-voice-start]")
+    browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"engine_failing\"]')", timeout=20)
+    assert "parou de funcionar" in _text(browser, "#src-voice-card")
+
+    # --- 6. Preferences (`#/preferences` -> `grupo-voz`) + English UI + 390 px responsive check ---
+    installed_set.append("tiny")
+    _show(browser, "#/preferences", "document.querySelector('#grupo-voz')")
+    _click(browser, '[data-jump="voz"]')
+    assert browser.run("document.querySelector('#grupo-voz').open") is True
+    opts = browser.run("[...document.querySelectorAll('select[data-key=\"voice_model\"] option')].map(o => o.value)")
+    assert opts == ["auto", "small", "tiny"]
+    assert browser.run("document.querySelector('input[data-key=\"voice_auto\"]').checked") is False
+
+    # Switch interface to English and verify Sources, Messages, and Preferences at 390 px
+    settings.save({"interface_language": "en"})
+    browser.run("window.dispatchEvent(new CustomEvent('set-locale'))")
+    browser.wait("document.documentElement.lang === 'en'")
+
+    browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+    browser.wait("window.innerWidth === 390")
+    for route_hash, ready in (
+        ("#/sources", "document.querySelector('#src-voice-card')"),
+        ("#/messages?voice=audio", "document.querySelector('[data-voice-card]')"),
+        ("#/preferences", "document.querySelector('#grupo-voz')"),
+    ):
+        _show(browser, route_hash, ready)
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth"), route_hash
+    en_voice = _text(browser, "#view")
+    assert "Local voice transcription model" in en_voice
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
