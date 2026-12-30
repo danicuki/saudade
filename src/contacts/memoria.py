@@ -826,6 +826,36 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     return {"space": space, "missing": total, "done": done, "seconds": round(time.monotonic() - started, 1)}
 
 
+def refresh(con=None, mem=None, vectors: bool = False, embedder=None, quiet: bool = True) -> dict | None:
+    """After an update rebuilt the base (`contacts update`, a delivery from the relay, the quick
+    steps of the Sources screen): bring this index in line with it, so a question never
+    searches an older archive. The words index needs no model and takes seconds. With
+    `vectors`, the passages that lost or never had a vector get one, but only when the owner
+    already turned the search by meaning on (there are vectors in the setting in use): an
+    update never starts that first, long run by itself. A problem here is said in one line,
+    with no names, and never fails the update that called. Returns the counts, or None."""
+    own = mem is None
+    try:
+        mem = mem or connect()
+        out = index(con=con, mem=mem, quiet=quiet)
+        space = active_space(mem)
+        if vectors and mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone():
+            try:
+                out["vectors"] = build_vectors(mem, space, embedder=embedder, quiet=quiet)["done"]
+            except OSError as exc:      # no Ollama, or it lacks the model: the words index is up to date
+                print(t("A busca por significado do Perguntar não foi atualizada ({error}): o modelo local não "
+                        "respondeu. A busca por palavras está em dia.", error=type(exc).__name__), flush=True)
+        return out
+    except (sqlite3.Error, OSError) as exc:
+        print(t("O índice de busca do Perguntar não foi atualizado ({error}). Atualize-o pela tela Perguntar.",
+                error=type(exc).__name__), flush=True)
+        return None
+    finally:
+        if own and mem is not None:
+            with contextlib.suppress(sqlite3.Error):
+                mem.close()
+
+
 _MATRIX: dict = {}
 _MATRIX_LOCK = threading.Lock()
 _VECTOR_STAMP_SQL = ("SELECT (SELECT value FROM meta WHERE key = 'vectors_version'),"

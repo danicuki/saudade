@@ -463,6 +463,51 @@ def test_vectors_of_their_own_and_the_hybrid_search(archive):
     assert memoria.build_vectors(m.mem, space, embedder=stub_embed, quiet=True)["done"] == 1
 
 
+def test_refresh_follows_the_base_after_an_update_and_never_fails_it(tmp_path, capsys):
+    """What `contacts update`, a delivery from the relay and the Sources screen call when they
+    are done: the index takes in what changed, the model is asked only when the owner already
+    has the search by meaning, and a problem never stops the update."""
+    con = build(tmp_path / "contacts.db")
+    mem = memoria.connect(":memory:")
+    first = memoria.refresh(con=con, mem=mem, vectors=True, embedder=boom)     # no vectors yet: the model is not asked
+    assert first["passages"] == first["new"] > 0 and "vectors" not in first
+    assert memoria.refresh(con=con, mem=mem)["new"] == 0                        # nothing changed, nothing redone
+
+    chat(con, 2, T(2026, 11, 19, 9, 0), 0, "Achei o telescópio que você procurava")
+    con.commit()
+    assert memoria.refresh(con=con, mem=mem)["new"] == 1
+    m = memoria.Memoria(con=con, mem=mem, now=NOW)
+    assert memoria.fts_search(m, memoria.query_terms("telescópio"), {})
+
+    # With the search by meaning on, a run that may use the model gives the new passage its vector.
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    chat(con, 2, T(2026, 11, 19, 15, 0), 1, "Que bom, levo no sábado de manhã")
+    con.commit()
+    out = memoria.refresh(con=con, mem=mem, vectors=True, embedder=stub_embed)
+    assert out["new"] == 1 and out["vectors"] == 1
+    assert memoria.refresh(con=con, mem=mem, embedder=boom)["new"] == 0         # the fast steps never ask the model
+
+    # The model does not answer: the words are in, one plain line says so, nothing is raised.
+    def off(*args, **kwargs):
+        raise OSError("no model here")
+
+    chat(con, 2, T(2026, 11, 19, 21, 0), 0, "Combinado, até sábado então")
+    con.commit()
+    capsys.readouterr()
+    out = memoria.refresh(con=con, mem=mem, vectors=True, embedder=off)
+    said = capsys.readouterr().out
+    assert out["new"] == 1 and "vectors" not in out
+    assert "OSError" in said and "Beto" not in said and "sábado" not in said
+    assert memoria.fts_search(m, memoria.query_terms("combinado"), {})
+
+    # An index that cannot be written: one line, None, and the update that called goes on.
+    mem.close()
+    assert memoria.refresh(con=con, mem=mem) is None
+    assert "ProgrammingError" in capsys.readouterr().out
+    con.close()
+
+
 # --- evaluation ----------------------------------------------------------------------------------
 
 

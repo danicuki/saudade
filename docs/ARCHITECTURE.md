@@ -1197,7 +1197,12 @@ pipeline.
   screen=…)` keeps CLI messages unchanged while pointing on-screen errors and notices at UI
   screens and steps. At the end of the first-run welcome build (`POST /api/intake/build`), the
   server also builds the Ask word search index (`memoria.index`, no model) on a best-effort
-  basis so **Ask** works immediately without failing the build if indexing fails.
+  basis so **Ask** works immediately without failing the build if indexing fails. After that
+  the index follows the base: `contacts update` (and so a delivery from the relay) and the
+  quick steps of **Sources** that rebuild people or messages end with `memoria.refresh`, which
+  redoes only the passages that changed and never fails the update. Its vectors are brought up
+  to date only on a run that may use the model, and only when the owner already turned the
+  search by meaning on.
 - Console output prints aggregate numbers only, except commands explicitly intended for the
   user (`--show`, `top`, `profile`, `tags`, `memory ask`).
 - Tests never talk to a real Ollama: `tests/conftest.py` sets `CONTACTS_NO_REAL_OLLAMA`

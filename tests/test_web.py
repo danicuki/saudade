@@ -1841,6 +1841,37 @@ def test_with_dns_on_every_step_that_checks_emails_is_marked_online(base):
     assert not any(s["online"] for s in get(base, "/api/sources")["fast_chain"])
 
 
+def test_the_quick_steps_bring_the_ask_index_in_line(monkeypatch):
+    """A step that rebuilds the people or the messages ends by refreshing Ask's index (its words:
+    no model here), so a question never searches the archive as it was before the step."""
+    from contacts import circles, cli, memoria, text_index
+    from contacts.web import updates_api
+
+    seen = []
+    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv[0]))
+    monkeypatch.setattr(circles, "build", lambda *a, **k: None)
+    monkeypatch.setattr(text_index, "sync", lambda *a, **k: seen.append("messages index"))
+    monkeypatch.setattr(memoria, "refresh", lambda **k: seen.append(("ask index", k)))
+    monkeypatch.setattr(updates_api, "_main_base", lambda: True)
+    monkeypatch.setattr(updates_api, "_run_identify", lambda con: seen.append("identify"))
+    monkeypatch.setattr(updates_api.data, "tables", lambda con: set())
+    monkeypatch.setattr(updates_api.data, "optional", lambda name: object())
+    con = object()
+    for key in ("pessoas", "identify", "atualizar_rapido"):
+        seen.clear()
+        updates_api.run_step(con, key)
+        assert seen[-2:] == ["messages index", ("ask index", {"con": con})], key
+        assert "people" in seen[:-2]
+    seen.clear()
+    updates_api.run_step(con, "matches")            # people joined: the passages name who they are now
+    assert seen == ["matches", "people", ("ask index", {"con": con})]
+    monkeypatch.setattr("contacts.ties.build", lambda *a, **k: None)
+    for key in ("emails", "lacos"):                 # steps that leave the messages and the people as they were
+        seen.clear()
+        updates_api.run_step(con, key)
+        assert not any(isinstance(item, tuple) for item in seen), key
+
+
 def test_online_mark_matches_what_each_step_runs(monkeypatch):
     """One rule: a step is marked online exactly when what it runs looks something up outside."""
     from contacts import circles, cli, closeness, orgs, settings, ties

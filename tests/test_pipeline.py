@@ -83,6 +83,44 @@ def test_relations_run_after_the_final_people_and_the_model_only_when_asked(call
     assert seen == [["relacoes-modelo", "--limite", "40"]]
 
 
+def test_the_search_indexes_follow_the_base_after_the_steps(calls, monkeypatch, tmp_path):
+    """Ask searched an older archive when only its own button refreshed its index: an update now
+    ends by bringing both search indexes in line (Ask's vectors only on a run that may use the
+    model)."""
+    from contacts import memoria, text_index
+
+    seen = []
+    monkeypatch.setattr(text_index, "sync", lambda *a, **k: seen.append("messages"))
+    monkeypatch.setattr(memoria, "refresh", lambda **k: seen.append(("ask", k)))
+    base = tmp_path / "contacts.db"
+    base.write_bytes(b"")
+    monkeypatch.setattr(db, "DB", base)
+
+    def real(argv):
+        pass
+
+    real.__module__ = "contacts.cli"
+    pipeline._refresh_indexes(lambda argv: None, gpu=True)      # a test's recorder ran no step: nothing to follow
+    assert seen == []
+    pipeline._refresh_indexes(real, gpu=False)
+    assert seen == ["messages", ("ask", {"vectors": False, "quiet": False})]
+    seen.clear()
+    pipeline._refresh_indexes(real, gpu=True)
+    assert seen == ["messages", ("ask", {"vectors": True, "quiet": False})]
+    seen.clear()
+    monkeypatch.setattr(db, "DB", tmp_path / "missing.db")
+    pipeline._refresh_indexes(real, gpu=True)
+    assert seen == []
+
+    # ... and the update calls it once, after its last step, saying whether the model may be used.
+    got = []
+    monkeypatch.setattr(pipeline, "_refresh_indexes", lambda main, gpu: got.append((len(calls[0]), gpu)))
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    assert got == [(len(calls[0]), False)] and calls[0]
+    pipeline.run_all(gpu=True, skip_import=True, backup=False)
+    assert got[-1] == (len(calls[0]), True)
+
+
 # --- failures ------------------------------------------------------------------------------
 
 def test_a_failed_import_does_not_stop_the_chain(calls, capsys):
