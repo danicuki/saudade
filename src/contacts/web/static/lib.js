@@ -183,6 +183,26 @@ export function initials(name) {
  *  sentence with a count is better written whole: tn(n, "{n} pessoa ...", "{n} pessoas ..."). */
 export const plural = (n, one, many) => `${num(n)} ${tn(n, one, many)}`;
 
+/** Duration in seconds as "0:42" or "1:05:02"; "" when unknown. */
+export function formatVoiceDuration(seconds) {
+  if (seconds == null || typeof seconds === "boolean") return "";
+  const total = Math.round(Number(seconds));
+  if (!Number.isFinite(total) || total < 0) return "";
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+/** Preview label for a voice message in conversation lists and dossiers ("mensagem de voz · 0:42"). */
+export function voiceSampleLabel(seconds) {
+  const duration = formatVoiceDuration(seconds);
+  return duration ? t("mensagem de voz · {duration}", { duration }) : t("mensagem de voz");
+}
+
 // ---------------------------------------------------------------- vocabulary
 
 /** A table of labels kept as msgids (N_) and translated when read, so a language switch shows
@@ -343,6 +363,7 @@ const PATHS = {
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/>',
   comment: '<path d="M4 5h16v11H9l-5 4Z"/><path d="M8 9.5h8"/><path d="M8 12.5h5"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
 };
 

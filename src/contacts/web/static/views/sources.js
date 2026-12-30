@@ -1,6 +1,6 @@
 // Sources: import ages, freshness of every derived step, and one-click local updates (one job at a time).
 import {
-  $, api, CHANNEL_LABEL, date, html, icon, mount, N_, num, renderMsg, t, tHtml, tn, toast, vocab, waitJob,
+  $, api, CHANNEL_LABEL, currentTag, date, html, icon, mount, N_, num, renderMsg, t, tHtml, tn, toast, vocab, waitJob,
 } from "../lib.js";
 
 const sourceName = (key) => (key === "agenda" ? t("Agenda") : CHANNEL_LABEL[key] || key);
@@ -14,6 +14,33 @@ const MSG_SOURCE = {
   facebook: "facebook", instagram: "instagram", linkedin: "linkedin", twitter: "twitter", icq: "icq",
 };
 const msgFilter = (s) => ((s.kind === "email" || s.kind === "chat" || s.messages > 0) ? MSG_SOURCE[s.key] || "" : "");
+const VOICE_MISSING_HINT = vocab({
+  whatsapp: N_("Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp ou mantenha marcada a opção de mensagens de voz ao trazer do WhatsApp deste computador."),
+  telegram: N_("Para trazer os áudios que faltam, marque mensagens de voz ao exportar no Telegram Desktop."),
+  facebook: N_("Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip."),
+  instagram: N_("Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip."),
+  signal: N_("No Signal, os anexos das versões recentes ficam cifrados no computador; cópias abertas do Signal Android trazem o áudio."),
+});
+
+function formatVoiceHours(seconds) {
+  if (!seconds || seconds <= 0) return "";
+  const rawHours = seconds / 3600;
+  const rounded = rawHours >= 10 ? Math.round(rawHours) : Math.max(0.1, Math.round(rawHours * 10) / 10);
+  const formatted = new Intl.NumberFormat(currentTag(), {
+    maximumFractionDigits: rounded >= 10 ? 0 : 1,
+  }).format(rounded);
+  return rounded === 1 ? t("1 hora") : t("{hours} horas", { hours: formatted });
+}
+
+function voiceSummaryLine(v) {
+  const parts = [
+    tn(v.messages, "{n} mensagem de voz", "{n} mensagens de voz"),
+    t("{m} com o áudio", { m: num(v.with_file) }),
+  ];
+  const hrs = formatVoiceHours(v.seconds);
+  if (hrs) parts.push(hrs);
+  return parts.join(" · ");
+}
 
 function statusPill(s) {
   const cls = s.status === "ok" ? "st-ok" : s.status === "desatualizado" ? "st-warn" : "st-muted";
@@ -126,7 +153,9 @@ export async function render(el) {
         </details>
       </section>
 
-      ${d.sources.length ? html`<section class="card flush">
+      ${d.sources.length ? (() => {
+        const voiceSources = d.sources.filter((s) => s.voice && s.voice.messages > 0);
+        return html`<section class="card flush">
         <div class="table-wrap"><table class="data src-table">
           <thead><tr><th>${t("Fonte")}</th><th>${t("Importado")}</th><th class="n">${t("Mensagens")}</th><th class="n">${t("Conversas")}</th><th class="n">${t("Grupos")}</th>
             <th class="n">${t("Pessoas")}</th><th class="n">${t("Fichas")}</th><th>${t("Período")}</th></tr></thead>
@@ -151,7 +180,22 @@ export async function render(el) {
           </tr>`;
           })}</tbody>
         </table></div>
-      </section>` : ""}
+        ${voiceSources.length ? html`<div class="src-voice-list">
+          ${voiceSources.map((s) => {
+            const hint = s.voice.without_file > 0
+              ? (VOICE_MISSING_HINT[s.key] || t("Algumas mensagens de voz vieram sem o arquivo de áudio nesta exportação."))
+              : "";
+            return html`<div class="src-voice-item" data-voice-source="${s.key}">
+              <div class="src-voice-line">
+                <span class="src-name"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</span>
+                <span class="src-voice-stats num">${voiceSummaryLine(s.voice)}</span>
+              </div>
+              ${hint ? html`<p class="src-voice-hint tag-note">${hint}</p>` : ""}
+            </div>`;
+          })}
+        </div>` : ""}
+      </section>`;
+      })() : ""}
 
       ${d.identities.length ? html`<section class="card">
         <div class="card-head"><h2>${t("Formas de contato")}</h2><span class="hint">${t("identidades distintas, por tipo")}</span></div>
