@@ -254,9 +254,17 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     </form>`;
   }
 
-  function openModelsDialog() {
+  function isCatalogModel(name) {
+    return Boolean(name && (st?.download?.models || []).some((m) => m.name === name));
+  }
+
+  function openModelsDialog(preferModel = "") {
     if (!st?.download?.available) return;
-    selectedModel = pickDefaultModel(st);
+    if (preferModel && isCatalogModel(preferModel)) {
+      selectedModel = preferModel;
+    } else {
+      selectedModel = pickDefaultModel(st);
+    }
     const dialog = $("[data-voice-models-dialog]", container);
     if (!dialog) return;
     dialogOpen = true;
@@ -408,17 +416,25 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       };
     }
 
-    // 5. No local Whisper model on disk -> leads to Item 3 download dialog
+    // 5. No local Whisper model on disk -> leads to Item 3 download dialog (and never traps a stale preference)
     if (st.engine?.why === "no_model") {
       const cfg = st.engine?.configured_model;
-      const note = cfg && cfg !== "auto"
-        ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
+      const hasMissingPref = Boolean(cfg && cfg !== "auto");
+      const note = hasMissingPref
+        ? isCatalogModel(cfg)
+          ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
+          : t("O modelo {model} escolhido nas Preferências não está neste computador; escolha e baixe um dos modelos abaixo.", { model: cfg })
         : t("Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.");
-      const actions = st.download?.available
-        ? html`<button class="btn sm" type="button" data-voice-open-models>
-            ${icon("download")}${t("Escolher e baixar modelo…")}
-          </button>`
-        : html`<span class="muted small">${t("Download desligado na demonstração")}</span>`;
+      const actions = html`<div class="row voice-actions-row">
+        ${st.download?.available
+          ? html`<button class="btn sm" type="button" data-voice-open-models="${hasMissingPref && isCatalogModel(cfg) ? cfg : ""}">
+              ${icon("download")}${t("Escolher e baixar modelo…")}
+            </button>`
+          : html`<span class="muted small">${t("Download desligado na demonstração")}</span>`}
+        ${hasMissingPref
+          ? html`<button class="btn sm ghost" type="button" data-voice-use-auto>${t("Usar o melhor instalado")}</button>`
+          : ""}
+      </div>`;
       return {
         state: "no_model",
         headline: countsHeadline(st),
@@ -453,9 +469,20 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       };
     }
 
-    // 7. Ready / stopped / finished (including failed count & `retry_failed` button)
+    // 7. Ready / stopped / finished (including fallback notice when configured model is missing on disk)
+    const fallbackActive = st.engine?.why === "fallback_model"
+      && st.engine?.configured_model
+      && st.engine?.configured_model !== "auto"
+      && st.engine?.active_model;
+    const missingCfg = fallbackActive ? st.engine.configured_model : "";
+
     let note = "";
-    if (job?.kind === "voice_download" && job.status === "stopped") {
+    if (fallbackActive) {
+      note = t(
+        "O modelo {configured} escolhido nas Preferências não está mais neste computador; usando {active}.",
+        { configured: missingCfg, active: st.engine.active_model },
+      );
+    } else if (job?.kind === "voice_download" && job.status === "stopped") {
       note = t("Download cancelado; você pode retomar de onde parou quando quiser.");
     } else if (job?.kind === "voice_download" && job.status === "error") {
       note = t("Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou.");
@@ -509,9 +536,18 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
             ${icon("refresh")}${t("Tentar de novo as que falharam")}
           </button>`
         : ""}
-      ${st.download?.available && mode === "card"
-        ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${t("Modelos…")}</button>`
+      ${fallbackActive
+        ? html`<button class="btn sm ghost" type="button" data-voice-use-auto>
+            ${t("Usar o melhor instalado")}
+          </button>`
         : ""}
+      ${fallbackActive && st.download?.available && isCatalogModel(missingCfg)
+        ? html`<button class="btn sm ghost" type="button" data-voice-open-models="${missingCfg}">
+            ${icon("download")}${t("Baixar {model} de novo…", { model: missingCfg })}
+          </button>`
+        : st.download?.available && mode === "card"
+          ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${t("Modelos…")}</button>`
+          : ""}
       ${mode === "card" && st.transcribed > 0
         ? html`<a class="btn sm ghost" href="#/messages?voice=1">${t("Ler em Mensagens")}</a>`
         : ""}
@@ -614,6 +650,16 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     }
   }
 
+  async function useBestInstalledModel() {
+    try {
+      await api.post("/api/preferences", { values: { voice_model: "auto" } });
+      toast(t("Preferência atualizada para usar o melhor modelo instalado."));
+      await refresh({ quiet: true });
+    } catch (err) {
+      toast(err.message, "bad");
+    }
+  }
+
   async function cancelDownload() {
     try {
       await api.post("/api/voice/models/cancel", {});
@@ -653,8 +699,13 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       stopTranscribe();
       return;
     }
-    if (e.target.closest("[data-voice-open-models]")) {
-      openModelsDialog();
+    const openBtn = e.target.closest("[data-voice-open-models]");
+    if (openBtn) {
+      openModelsDialog(openBtn.dataset.voiceOpenModels || "");
+      return;
+    }
+    if (e.target.closest("[data-voice-use-auto]")) {
+      useBestInstalledModel();
       return;
     }
     if (e.target.closest("[data-voice-cancel-dl]")) {

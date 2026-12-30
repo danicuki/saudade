@@ -488,13 +488,8 @@ def installed_models(*, engine: str | Any | None = None) -> list[str]:
     return []
 
 
-def status(model: str | None = None, *, engine: str | Any | None = None) -> dict:
-    """Inspect transcription engine and local model availability without loading a model or using the network.
-
-    Returns `{"engine", "model", "ok", "why"}` where `why` is `"no_engine"`, `"no_model"`, or `"ok"`.
-    """
-    explicit = _clean_model_name(model)
-    req = explicit if explicit is not None else configured_model()
+def _status_for_single(req: str | None, *, engine: str | Any | None = None) -> dict:
+    """Status check for a single `req` (`None` = best installed) without fallback."""
     if engine is None or isinstance(engine, str):
         eng_name = (engine.strip() if isinstance(engine, str) and engine.strip() else DEFAULT_ENGINE)
         spec = ENGINES.get(eng_name)
@@ -524,16 +519,40 @@ def status(model: str | None = None, *, engine: str | Any | None = None) -> dict
     return {"engine": str(engine), "model": req, "ok": False, "why": "no_engine"}
 
 
+def status(model: str | None = None, *, engine: str | Any | None = None) -> dict:
+    """Inspect transcription engine and local model availability without loading a model or using the network.
+
+    Returns `{"engine", "model", "ok", "why"}` where `why` is `"no_engine"`, `"no_model"`,
+    `"fallback_model"` (when the configured `voice_model` was removed from disk and another local
+    model is used instead), or `"ok"`.
+    """
+    explicit = _clean_model_name(model)
+    pref = configured_model() if explicit is None else None
+    req = explicit if explicit is not None else pref
+    primary = _status_for_single(req, engine=engine)
+    if primary.get("ok") or explicit is not None or pref is None or primary.get("why") != "no_model":
+        return primary
+
+    # Configured preference model is missing on disk: fall back to the best installed local model.
+    fallback = _status_for_single(None, engine=engine)
+    if fallback.get("ok") and fallback.get("model"):
+        return {
+            "engine": fallback["engine"],
+            "model": fallback["model"],
+            "ok": True,
+            "why": "fallback_model",
+            "missing_model": pref,
+        }
+    return primary
+
+
 def _wrap_if_needed(built: Any, req: str | None) -> Any:
     if isinstance(built, (FasterWhisperEngine, _BorrowedEngine)):
         return built
     return _BorrowedEngine(built, req)
 
 
-def open_engine(model: str | None = None, *, engine: str | Any | None = None) -> Any:
-    """Open and return a reusable transcription engine with `.name`, `.model`, `.transcribe(path)`, and `.close()`."""
-    explicit = _clean_model_name(model)
-    req = explicit if explicit is not None else configured_model()
+def _open_for_single(req: str | None, *, engine: str | Any | None = None) -> Any:
     if engine is None or isinstance(engine, str):
         eng_name = (engine.strip() if isinstance(engine, str) and engine.strip() else DEFAULT_ENGINE)
         spec = ENGINES.get(eng_name)
@@ -560,3 +579,19 @@ def open_engine(model: str | None = None, *, engine: str | Any | None = None) ->
         return _BorrowedEngine(engine(req), req)
 
     raise EngineUnavailableError("no_engine", engine=str(engine), model=req)
+
+
+def open_engine(model: str | None = None, *, engine: str | Any | None = None) -> Any:
+    """Open and return a reusable transcription engine with `.name`, `.model`, `.transcribe(path)`, and `.close()`."""
+    explicit = _clean_model_name(model)
+    pref = configured_model() if explicit is None else None
+    req = explicit if explicit is not None else pref
+    try:
+        return _open_for_single(req, engine=engine)
+    except EngineUnavailableError as exc:
+        if explicit is not None or pref is None or exc.why != "no_model":
+            raise
+        fallback_st = _status_for_single(None, engine=engine)
+        if fallback_st.get("ok") and fallback_st.get("model"):
+            return _open_for_single(str(fallback_st["model"]), engine=engine)
+        raise

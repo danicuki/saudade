@@ -1096,6 +1096,13 @@ def stats(con: sqlite3.Connection) -> dict[str, dict]:
 
 def _engine_status_line(eng_status: dict, requested_model: str | None) -> str:
     if eng_status["ok"]:
+        if eng_status.get("why") == "fallback_model" and eng_status.get("missing_model"):
+            return t(
+                "Motor de transcrição neste computador: {engine} (usando {model}; o modelo preferido {missing} não está no disco).",
+                engine=eng_status["engine"],
+                model=eng_status["model"],
+                missing=eng_status["missing_model"],
+            )
         return t(
             "Motor de transcrição neste computador: {engine} (modelo {model}).",
             engine=eng_status["engine"],

@@ -348,6 +348,24 @@ def test_installed_models_rejects_partial_directory_and_honors_voice_model_prefe
     with voice_engine.open_engine() as eng:
         assert eng.model == "tiny"
 
+    # If the configured `voice_model` (e.g. `medium` or `large-v3-turbo`) was removed from disk
+    # while `small` and `tiny` remain installed, `status()` and `open_engine()` fall back to the
+    # best installed model (`small`) and report `why == "fallback_model"`!
+    for gone in ("medium", "large-v3", "large-v3-turbo"):
+        settings.save({"voice_model": gone})
+        st_fb = voice_engine.status()
+        assert st_fb == {
+            "engine": "faster-whisper",
+            "model": "small",
+            "ok": True,
+            "why": "fallback_model",
+            "missing_model": gone,
+        }
+        # Explicit lookup for the missing model still answers `no_model`.
+        assert voice_engine.status(gone)["why"] == "no_model"
+        with voice_engine.open_engine() as fb_eng:
+            assert fb_eng.model == "small"
+
 
 def test_status_reports_no_engine_when_vad_asset_or_onnxruntime_missing(tmp_path, monkeypatch):
     assets_dir = tmp_path / "assets"

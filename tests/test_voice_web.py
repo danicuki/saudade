@@ -1319,3 +1319,79 @@ def test_preferences_and_voice_status_survive_oserror_on_engine_import(
     assert st_p2 == 200
     vm2 = next(s for s in body_p2["settings"] if s["key"] == "voice_model")
     assert vm2["choices"][0]["value"] == "auto"
+
+
+def test_missing_configured_model_falls_back_to_best_installed_and_transcribes(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(601), 12)], without_file=0)
+
+    installed_now: list[str] = []
+
+    class FallbackAwareEngine:
+        name = "faster-whisper"
+
+        def installed_models(self):
+            return list(installed_now)
+
+        def status(self, req=None):
+            if req is not None:
+                if req in installed_now:
+                    return {"engine": "faster-whisper", "model": req, "ok": True, "why": "ok"}
+                return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+            if installed_now:
+                return {"engine": "faster-whisper", "model": installed_now[0], "ok": True, "why": "ok"}
+            return {"engine": "faster-whisper", "model": None, "ok": False, "why": "no_model"}
+
+        def open(self, req=None):
+            st = self.status(req)
+            if not st["ok"]:
+                raise voice_engine.EngineUnavailableError("no_model", engine="faster-whisper", model=req)
+            chosen = st["model"]
+
+            class _Inst:
+                name = "faster-whisper"
+                model = chosen
+
+                def transcribe(self, _path):
+                    return {"text": f"transcrito com {chosen}", "language": "pt", "seconds": 12}
+
+                def close(self):
+                    pass
+
+            return _Inst()
+
+    monkeypatch.setattr(voice_api, "_ENGINE", FallbackAwareEngine())
+
+    # Owner had saved `medium` (not in download catalog!), which is no longer on disk, and 0 models are installed.
+    settings.save({"voice_model": "medium"})
+    _, st0 = api_call("GET", "/api/voice/status")
+    assert st0["engine"]["ok"] is False and st0["engine"]["why"] == "no_model"
+    assert st0["engine"]["configured_model"] == "medium"
+
+    # Once the owner downloads `small`, status IMMEDIATELY leaves `no_model` -> `ok=True`, `why="fallback_model"`,
+    # `active_model="small"`, and transcription succeeds using `small`!
+    installed_now.append("small")
+    _, st1 = api_call("GET", "/api/voice/status")
+    assert st1["engine"]["ok"] is True
+    assert st1["engine"]["why"] == "fallback_model"
+    assert st1["engine"]["configured_model"] == "medium"
+    assert st1["engine"]["active_model"] == "small"
+
+    # Preferences only lists `medium` because it is the currently saved stale value; `large-v3` (not on disk) is omitted.
+    _, prefs = api_call("GET", "/api/preferences")
+    vm = next(s for s in prefs["settings"] if s["key"] == "voice_model")
+    assert [c["value"] for c in vm["choices"]] == ["auto", "small", "medium"]
+
+    code_tr, started = api_call("POST", "/api/voice/transcribe")
+    assert code_tr == 200 and started["model"] == "small"
+    done_st = _wait_voice_idle(api_call)
+    assert done_st["job"]["status"] == "done"
+    assert done_st["transcribed"] == 1
+
+    # Switching preference to `"auto"` clears `fallback_model` -> `why == "ok"`.
+    st_save, _ = api_call("POST", "/api/preferences", {"values": {"voice_model": "auto"}})
+    assert st_save == 200
+    _, st2 = api_call("GET", "/api/voice/status")
+    assert st2["engine"]["why"] == "ok" and st2["engine"]["active_model"] == "small"
