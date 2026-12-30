@@ -1,9 +1,10 @@
-"""Content-addressed voice message storage, schema helpers, and per-source statistics.
+"""Content-addressed voice message storage, transcript persistence, and local transcription job.
 
 Audio files extracted from messenger and social archives live under
 `<sources>/voice/<aa>/<sha256>.<ext>`, where `<aa>` is the first two hex digits of
 `<sha256>` and `<ext>` comes strictly from a closed allowlist (`ALLOWED_EXTS`). Archive
-member names never become filesystem paths. No audio decoding or model calls happen here.
+member names never become filesystem paths. Transcription runs locally through
+`voice_engine` (incremental by `sha256`, newest messages first, counts only).
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import re
 import secrets
 import sqlite3
 import threading
-from typing import BinaryIO
+import time
+from typing import Any, BinaryIO, Callable
 import zipfile
 import zlib
 
@@ -78,6 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_media_sha256 ON chat_media(sha256) WHERE sha
 CREATE TABLE IF NOT EXISTS voice_transcripts (
     sha256 TEXT PRIMARY KEY,
     text TEXT,
+    folded TEXT,
     language TEXT,
     engine TEXT,
     model TEXT,
@@ -87,9 +90,45 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
 """
 
 
+def ensure_folded(con: sqlite3.Connection, *, commit: bool = True) -> bool:
+    """Migrate existing `voice_transcripts` tables to add and backfill `folded` without losing rows."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'voice_transcripts'").fetchone():
+        return False
+    own_tx = commit and not con.in_transaction
+    changed = False
+    cols = {r[1] for r in con.execute("PRAGMA table_info(voice_transcripts)")}
+    if "folded" not in cols:
+        try:
+            con.execute("ALTER TABLE voice_transcripts ADD COLUMN folded TEXT")
+            changed = True
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    db.ddl(
+        con,
+        "CREATE INDEX IF NOT EXISTS idx_voice_transcripts_unfolded"
+        " ON voice_transcripts(sha256) WHERE text IS NOT NULL AND folded IS NULL;",
+    )
+    missing = con.execute(
+        "SELECT sha256, text FROM voice_transcripts WHERE text IS NOT NULL AND folded IS NULL"
+    ).fetchall()
+    if missing:
+        from . import text_index
+
+        con.executemany(
+            "UPDATE voice_transcripts SET folded = ? WHERE sha256 = ?",
+            [(text_index.fold_text(txt), sha) for sha, txt in missing],
+        )
+        changed = True
+    if own_tx and con.in_transaction:
+        con.commit()
+    return changed
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
     """Ensure `chat_media` and `voice_transcripts` exist without committing open transactions."""
     db.ddl(con, VOICE_SCHEMA)
+    ensure_folded(con, commit=False)
 
 
 def voice_dir(sources_dir: Path | str | None = None) -> Path:
@@ -432,23 +471,95 @@ def _tables(con: sqlite3.Connection) -> set[str]:
     return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def pending(con: sqlite3.Connection, *, sources_dir: Path | str | None = None) -> list[dict]:
-    """Distinct voice files present on disk that have no row in `voice_transcripts` yet."""
+def store_transcript(
+    con: sqlite3.Connection,
+    sha256: str,
+    *,
+    text: str | None,
+    language: str | None = None,
+    engine: str | None = None,
+    model: str | None = None,
+    seconds: int | float | None = None,
+) -> None:
+    """Insert or update a `voice_transcripts` row (`created_ts` = now) with its accent-folded copy."""
+    from . import text_index
+
+    clean_sha = normalize_sha256(sha256)
+    own_tx = not con.in_transaction
+    ensure_schema(con)
+    if text is None:
+        clean_text = None
+        folded = None
+    else:
+        clean_text = " ".join(str(text).split())
+        folded = text_index.fold_text(clean_text)
+    clean_lang = (str(language).strip() or None) if isinstance(language, str) else None
+    clean_eng = (str(engine).strip() or None) if isinstance(engine, str) else None
+    clean_mod = (str(model).strip() or None) if isinstance(model, str) else None
+    clean_sec = clean_seconds(seconds)
+    now_ts = int(time.time())
+    con.execute(
+        "INSERT OR REPLACE INTO voice_transcripts"
+        "(sha256, text, folded, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (clean_sha, clean_text, folded, clean_lang, clean_eng, clean_mod, clean_sec, now_ts),
+    )
+    if own_tx:
+        con.commit()
+
+
+def pending(
+    con: sqlite3.Connection,
+    *,
+    sources_dir: Path | str | None = None,
+    retry: tuple[str | None, str | None] | None = None,
+    newest_first: bool = False,
+) -> list[dict]:
+    """Distinct voice files present on disk that need transcription.
+
+    Without `retry`, returns files lacking any row in `voice_transcripts`.
+    With `retry=(engine, model)`, also includes previously failed files (`text IS NULL`)
+    recorded under a different engine or model.
+    """
     have = _tables(con)
     if "chat_media" not in have:
         return []
     has_vt = "voice_transcripts" in have
+    has_cm_msgs = "chat_messages" in have
     vt_join = "LEFT JOIN voice_transcripts vt ON vt.sha256 = cm.sha256" if has_vt else ""
-    vt_where = " AND vt.sha256 IS NULL" if has_vt else ""
+    msg_join = "LEFT JOIN chat_messages m ON m.id = cm.message_id" if (newest_first and has_cm_msgs) else ""
+    args: list[str] = []
+    if not has_vt:
+        vt_where = ""
+    elif retry is None:
+        vt_where = " AND vt.sha256 IS NULL"
+    else:
+        eng_s = str(retry[0] or "").strip()
+        mod_s = str(retry[1] or "").strip()
+        vt_where = (
+            " AND (vt.sha256 IS NULL OR (vt.text IS NULL"
+            " AND (COALESCE(vt.engine, '') != ? OR COALESCE(vt.model, '') != ?)))"
+        )
+        args.extend([eng_s, mod_s])
+    if newest_first:
+        order_sql = (
+            "ORDER BY COALESCE(MAX(m.ts), 0) DESC, MAX(cm.message_id) DESC"
+            if has_cm_msgs
+            else "ORDER BY MAX(cm.message_id) DESC"
+        )
+    else:
+        order_sql = "ORDER BY MIN(cm.message_id)"
     rows = con.execute(
         f"""
         SELECT cm.sha256, MIN(cm.ext), MIN(cm.mime), MAX(cm.bytes), MAX(cm.seconds), COUNT(*)
         FROM chat_media cm
+        {msg_join}
         {vt_join}
         WHERE cm.kind = 'voice' AND cm.sha256 IS NOT NULL AND cm.sha256 != ''{vt_where}
         GROUP BY cm.sha256
-        ORDER BY MIN(cm.message_id)
-        """
+        {order_sql}
+        """,
+        args,
     ).fetchall()
     out: list[dict] = []
     root = voice_dir(sources_dir).resolve()
@@ -471,6 +582,153 @@ def pending(con: sqlite3.Connection, *, sources_dir: Path | str | None = None) -
             "path": file_path,
         })
     return out
+
+
+def _has_valid_header(file_path: Path) -> bool:
+    try:
+        with open(file_path, "rb") as fp:
+            head = fp.read(16)
+    except OSError:
+        return False
+    return is_readable_audio_header(head)
+
+
+def transcribe_pending(
+    con: sqlite3.Connection,
+    *,
+    engine: str | Any | None = None,
+    model: str | None = None,
+    limit: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    sources_dir: Path | str | None = None,
+) -> dict:
+    """Transcribe pending voice files newest-first, committing each result incrementally.
+
+    Returns aggregate counts only: `{"pending", "done", "empty", "failed", "audio_seconds", "run_seconds"}`,
+    plus `"why"` (`"no_engine"` or `"no_model"`) when the local engine or model is absent.
+    Never calls `memoria` directly.
+    """
+    from . import voice_engine
+
+    started = time.monotonic()
+    own_tx = not con.in_transaction
+    ensure_schema(con)
+    if own_tx and con.in_transaction:
+        con.commit()
+
+    st = voice_engine.status(model=model, engine=engine)
+    if not st["ok"]:
+        rem = pending(con, sources_dir=sources_dir, newest_first=True)
+        return {
+            "why": st["why"],
+            "pending": len(rem),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    retry_key = (st["engine"], st["model"])
+    all_todo = pending(con, sources_dir=sources_dir, retry=retry_key, newest_first=True)
+    todo = all_todo[: max(0, int(limit))] if limit is not None else all_todo
+    if not todo:
+        return {
+            "pending": len(all_todo),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    try:
+        eng = voice_engine.open_engine(model=st["model"], engine=engine)
+    except voice_engine.EngineUnavailableError as exc:
+        return {
+            "why": exc.why,
+            "pending": len(all_todo),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    done = empty = failed = audio_seconds = processed = 0
+    try:
+        actual_key = (eng.name, eng.model)
+        if actual_key != retry_key:
+            retry_key = actual_key
+            all_todo = pending(con, sources_dir=sources_dir, retry=retry_key, newest_first=True)
+            todo = all_todo[: max(0, int(limit))] if limit is not None else all_todo
+        total = len(todo)
+        for item in todo:
+            if should_stop is not None and should_stop():
+                break
+            file_path: Path = item["path"]
+            if not _has_valid_header(file_path):
+                store_transcript(
+                    con,
+                    item["sha256"],
+                    text=None,
+                    language=None,
+                    engine=eng.name,
+                    model=eng.model,
+                    seconds=item.get("seconds"),
+                )
+                failed += 1
+            else:
+                try:
+                    res = eng.transcribe(file_path)
+                    raw_txt = res.get("text") if isinstance(res, dict) else None
+                    if raw_txt is None:
+                        raise ValueError("engine returned None text")
+                    txt = " ".join(str(raw_txt).split())
+                    lang = res.get("language") if isinstance(res, dict) else None
+                    secs = clean_seconds(res.get("seconds") if isinstance(res, dict) else None) or item.get("seconds")
+                except Exception:
+                    store_transcript(
+                        con,
+                        item["sha256"],
+                        text=None,
+                        language=None,
+                        engine=eng.name,
+                        model=eng.model,
+                        seconds=item.get("seconds"),
+                    )
+                    failed += 1
+                else:
+                    store_transcript(
+                        con,
+                        item["sha256"],
+                        text=txt,
+                        language=lang if txt else None,
+                        engine=eng.name,
+                        model=eng.model,
+                        seconds=secs,
+                    )
+                    if secs:
+                        audio_seconds += int(secs)
+                    if txt:
+                        done += 1
+                    else:
+                        empty += 1
+            processed += 1
+            if progress is not None:
+                progress(processed, total)
+    finally:
+        eng.close()
+
+    return {
+        "pending": max(0, len(all_todo) - processed),
+        "done": done,
+        "empty": empty,
+        "failed": failed,
+        "audio_seconds": audio_seconds,
+        "run_seconds": round(time.monotonic() - started, 3),
+    }
 
 
 def stats(con: sqlite3.Connection) -> dict[str, dict]:

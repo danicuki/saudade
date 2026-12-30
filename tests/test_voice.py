@@ -1365,3 +1365,192 @@ def test_a_chat_present_in_three_copies_is_kept_once(isolated_env):
         ]
     finally:
         con.close()
+
+
+def test_folded_column_migration_preserves_and_backfills_old_transcripts(isolated_env):
+    db_path = isolated_env / "data" / "contacts.db"
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+    sha_fail = "c" * 64
+
+    # Simulate an existing Step-1 database where `voice_transcripts` lacks `folded`
+    old = sqlite3.connect(db_path)
+    old.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE voice_transcripts (
+            sha256 TEXT PRIMARY KEY,
+            text TEXT,
+            language TEXT,
+            engine TEXT,
+            model TEXT,
+            seconds INTEGER,
+            created_ts INTEGER
+        );
+        """
+    )
+    old.executemany(
+        "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, ?, 'faster-whisper', 'small', 20, 1700000000)",
+        [
+            (sha_a, "São Paulo e João combinam o almoço!", "pt"),
+            (sha_b, "", None),
+            (sha_fail, None, None),
+        ],
+    )
+    old.commit()
+    old.close()
+    db.invalidate_init_cache()
+
+    con = db.connect()
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(voice_transcripts)")]
+        assert "folded" in cols
+        rows = dict(
+            con.execute("SELECT sha256, folded FROM voice_transcripts").fetchall()
+        )
+        assert rows[sha_a] == "sao paulo e joao combinam o almoco!"
+        assert rows[sha_b] == ""
+        assert rows[sha_fail] is None
+    finally:
+        con.close()
+
+
+def test_transcribe_pending_order_dedup_stop_failure_retry_and_missing_engine(isolated_env, monkeypatch):
+    import builtins
+    import sys
+
+    # Store 5 synthetic audio clips: 4 valid WAV headers + 1 damaged payload
+    b_old = make_wav_bytes(110)
+    b_mid_fail = make_wav_bytes(140)
+    b_silent = make_wav_bytes(170)
+    b_newest = make_wav_bytes(210)
+    b_corrupt = b"\x00\x01\x02\x03not-an-audio-container"
+
+    sha_old, sz_old = voice.store(b_old, "wav")
+    sha_fail, sz_fail = voice.store(b_mid_fail, "wav")
+    sha_silent, sz_silent = voice.store(b_silent, "wav")
+    sha_newest, sz_newest = voice.store(b_newest, "wav")
+    sha_corrupt, sz_corrupt = voice.store(b_corrupt, "opus")
+
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'c1', NULL, 0)")
+        # Note: sha_newest is shared by TWO messages (ts=1000 and ts=5000) -> must be transcribed ONCE, first!
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (1, 1000, None, 1, "voice", None, 1, 0, (sha_newest, "wav", "audio/wav", sz_newest, 12)),
+                (1, 2000, None, 0, "voice", None, 1, 0, (sha_old, "wav", "audio/wav", sz_old, 8)),
+                (1, 3000, None, 0, "voice", None, 1, 0, (sha_fail, "wav", "audio/wav", sz_fail, 15)),
+                (1, 3500, None, 0, "voice", None, 1, 0, (sha_corrupt, "opus", "audio/ogg", sz_corrupt, 9)),
+                (1, 4000, None, 1, "voice", None, 1, 0, (sha_silent, "wav", "audio/wav", sz_silent, 5)),
+                (1, 5000, None, 0, "voice", None, 1, 0, (sha_newest, "wav", "audio/wav", sz_newest, 12)),
+            ],
+        )
+        con.commit()
+
+        # 0. Without faster_whisper installed, `transcribe_pending` returns counts + `why="no_engine"` (not an exception).
+        monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+        real_import = builtins.__import__
+
+        def block_fw(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "faster_whisper" or name.startswith("faster_whisper."):
+                raise ModuleNotFoundError("No module named 'faster_whisper'")
+            return real_import(name, globals, locals, fromlist, level)
+
+        monkeypatch.setattr(builtins, "__import__", block_fw)
+        no_eng = voice.transcribe_pending(con)
+        assert no_eng["why"] == "no_engine"
+        assert no_eng["pending"] == 5
+        assert (no_eng["done"], no_eng["empty"], no_eng["failed"]) == (0, 0, 0)
+        monkeypatch.setattr(builtins, "__import__", real_import)
+
+        # 1. Fake engine run #1: stop after 2 files via `should_stop`, verifying newest-first order
+        #    and that already-finished files remain committed!
+        seen_order: list[str] = []
+        progress_events: list[tuple[int, int]] = []
+
+        class FakeEngine:
+            name = "fake-whisper"
+
+            def __init__(self, model_name: str, *, fail_sha: str | None = sha_fail):
+                self.model = model_name
+                self.fail_sha = fail_sha
+
+            def transcribe(self, audio_path: Path) -> dict:
+                sha = Path(audio_path).stem
+                seen_order.append(sha)
+                if sha == self.fail_sha:
+                    raise RuntimeError("decoder error on audio")
+                if sha == sha_silent:
+                    return {"text": "   ", "language": "pt", "seconds": 5}
+                if sha == sha_newest:
+                    return {"text": "Chego em São Paulo amanhã cedo.", "language": "pt", "seconds": 12}
+                return {"text": " Lembra de trazer o café! ", "language": "pt", "seconds": 8}
+
+        res_partial = voice.transcribe_pending(
+            con,
+            engine=FakeEngine("small"),
+            progress=lambda d, tot: progress_events.append((d, tot)),
+            should_stop=lambda: len(seen_order) >= 2,
+        )
+        assert seen_order == [sha_newest, sha_silent]
+        assert progress_events == [(1, 5), (2, 5)]
+        assert "why" not in res_partial
+        assert res_partial["done"] == 1
+        assert res_partial["empty"] == 1
+        assert res_partial["failed"] == 0
+        assert res_partial["pending"] == 3
+        assert res_partial["audio_seconds"] == 17
+
+        # Verify committed state on a brand-new connection (survives interruption!)
+        check_con = db.read_only(isolated_env / "data" / "contacts.db")
+        try:
+            saved_rows = dict(
+                check_con.execute("SELECT sha256, text FROM voice_transcripts").fetchall()
+            )
+            assert saved_rows == {
+                sha_newest: "Chego em São Paulo amanhã cedo.",
+                sha_silent: "",
+            }
+        finally:
+            check_con.close()
+
+        # 2. Resume with the same engine & model: finishes remaining 3 files
+        #    (sha_corrupt fails header check, sha_fail raises in engine, sha_old succeeds).
+        seen_order.clear()
+        res_rest = voice.transcribe_pending(con, engine=FakeEngine("small"))
+        assert seen_order == [sha_fail, sha_old]  # sha_corrupt rejected by header before engine call!
+        assert res_rest["done"] == 1
+        assert res_rest["empty"] == 0
+        assert res_rest["failed"] == 2
+        assert res_rest["pending"] == 0
+        assert res_rest["audio_seconds"] == 8
+
+        # 3. Running AGAIN with the SAME (engine, model) retries NOTHING (not even failed files).
+        seen_order.clear()
+        res_noop = voice.transcribe_pending(con, engine=FakeEngine("small"))
+        assert seen_order == []
+        assert (res_noop["pending"], res_noop["done"], res_noop["failed"]) == (0, 0, 0)
+        assert voice.pending(con) == []
+
+        # 4. Switching to a NEW model ("medium") retries ONLY the failed files (sha_corrupt & sha_fail),
+        #    leaving succeeded and empty-speech rows untouched!
+        assert [p["sha256"] for p in voice.pending(con, retry=("fake-whisper", "medium"), newest_first=True)] == [
+            sha_corrupt,
+            sha_fail,
+        ]
+        seen_order.clear()
+        res_retry = voice.transcribe_pending(con, engine=FakeEngine("medium", fail_sha=None))
+        assert seen_order == [sha_fail]  # sha_corrupt still fails header check; sha_fail now succeeds!
+        assert res_retry["done"] == 1
+        assert res_retry["failed"] == 1
+        assert res_retry["pending"] == 0
+
+        # Empty transcript does NOT count as `transcribed` in stats; 4 messages (2x sha_newest + sha_old + sha_fail) do!
+        st_wa = voice.stats(con)["whatsapp"]
+        assert st_wa["messages"] == 6
+        assert st_wa["transcribed"] == 4
+    finally:
+        con.close()
