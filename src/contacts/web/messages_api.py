@@ -1859,6 +1859,7 @@ def _get_chat_thread(
                 "seconds": int(v_secs) if v_secs is not None else None,
                 "has_file": has_file,
                 "sha256": clean_sha,
+                "ext": clean_ext or None,
                 "mime": v_mime or (voice.MIME_BY_EXT.get(clean_ext) if clean_ext else None),
                 "transcript": v_tr.strip() if (isinstance(v_tr, str) and v_tr.strip()) else None,
             }
@@ -1881,6 +1882,7 @@ def _get_chat_thread(
             msg_obj["seconds"] = vmeta["seconds"] if vmeta else None
             msg_obj["has_file"] = vmeta["has_file"] if vmeta else False
             msg_obj["sha256"] = vmeta["sha256"] if vmeta else None
+            msg_obj["ext"] = vmeta["ext"] if vmeta else None
             msg_obj["mime"] = vmeta["mime"] if vmeta else None
             msg_obj["transcript"] = vmeta["transcript"] if vmeta else None
         messages_out.append(msg_obj)

@@ -366,11 +366,13 @@
   "Etapa {step}/{total}: {label} ({detail})": "Step {step}/{total}: {label} ({detail})",
   "índice de busca ao fim da montagem falhou ({error})": "search index at the end of map build failed ({error})",
   "Copiando mensagens de voz ({done} de {total})…": "Copying voice messages ({done} of {total})…",
-  "Trazer também as mensagens de voz ({n} arquivo, {size})|Trazer também as mensagens de voz ({n} arquivos, {size})": {
-    "one": "Also bring voice messages ({n} file, {size})",
-    "other": "Also bring voice messages ({n} files, {size})"
+  "Este Mac guarda {n} mensagem de voz ({size}). Trazer o áudio também?|Este Mac guarda {n} mensagens de voz ({size}). Trazer os áudios também?": {
+    "one": "This Mac keeps {n} voice message ({size}). Bring the audio too?",
+    "other": "This Mac keeps {n} voice messages ({size}). Bring the audio too?"
   },
-  "Trazer também as mensagens de voz": "Also bring voice messages",
+  "Trazer com os áudios": "Bring with the audio",
+  "Só as conversas": "Chats only",
+  "Conferindo o que o WhatsApp deste Mac guarda…": "Checking what WhatsApp on this Mac keeps…",
   "Só os áudios das conversas são copiados; fotos e vídeos ficam de fora.": "Only voice messages from chats are copied; photos and videos are left out.",
   "Conversas copiadas do WhatsApp deste Mac: {threads}, {messages} e {voice}.": "Copied from WhatsApp on this Mac: {threads}, {messages}, and {voice}.",
   "{n} áudio de voz|{n} áudios de voz": {

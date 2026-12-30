@@ -15,11 +15,11 @@ const MSG_SOURCE = {
 };
 const msgFilter = (s) => ((s.kind === "email" || s.kind === "chat" || s.messages > 0) ? MSG_SOURCE[s.key] || "" : "");
 const VOICE_MISSING_HINT = vocab({
-  whatsapp: N_("Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp ou mantenha marcada a opção de mensagens de voz ao trazer do WhatsApp deste computador."),
+  whatsapp: N_("Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp; no aplicativo para Mac, escolha trazer com os áudios ao trazer do WhatsApp deste Mac."),
   telegram: N_("Para trazer os áudios que faltam, marque mensagens de voz ao exportar no Telegram Desktop."),
   facebook: N_("Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip."),
   instagram: N_("Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip."),
-  signal: N_("No Signal, os anexos das versões recentes ficam cifrados no computador; cópias abertas do Signal Android trazem o áudio."),
+  signal: N_("O áudio das mensagens de voz do Signal ainda não é trazido: ficam a mensagem e a duração."),
 });
 
 function formatVoiceHours(seconds) {

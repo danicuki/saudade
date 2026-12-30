@@ -478,10 +478,13 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
         if (hasAudio) {
           const voiceUrl = `/api/voice/${encodeURIComponent(m.sha256)}`;
           const fallbackLink = !browserCanPlayAudio(m.mime);
+          // A format this browser does not play is saved, not opened: the app's own window is the
+          // only one it has, and a link to the file would take the person away from the screen.
+          const voiceFileName = `voice-${String(m.sha256).slice(0, 8)}${m.ext ? `.${m.ext}` : ""}`;
           voiceBlock = html`<div class="msg-voice">
             <div class="msg-voice-head">${icon("mic")}<span>${headText}</span></div>
             <audio class="msg-voice-player" controls preload="none" src="${voiceUrl}"></audio>
-            ${fallbackLink ? html`<a class="msg-voice-open small" href="${voiceUrl}" target="_blank" rel="noopener">${icon("external")}${t("Abrir o áudio")}</a>` : ""}
+            ${fallbackLink ? html`<a class="msg-voice-open small" href="${voiceUrl}" download="${voiceFileName}">${icon("download")}${t("Baixar o áudio")}</a>` : ""}
           </div>`;
         } else {
           voiceBlock = html`<div class="msg-voice msg-voice-missing">

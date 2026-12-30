@@ -123,8 +123,7 @@ export async function render(el, _params, ctx) {
   let activeJob = d.running_job || null;
   let buildNotice = null;
   let waLocalNotice = null;
-  let waIncludeVoice = true;
-  let waLocalInfo = null;
+  let waVoiceAsk = null; // { voice_files, voice_bytes } once counted, while the person chooses
   let waLocalProbing = false;
   let followingId = null;
 
@@ -160,16 +159,19 @@ export async function render(el, _params, ctx) {
   const sourceByKey = (key) => (d.sources || []).find((s) => s.key === key);
   const sourceTitle = (key) => sourceByKey(key)?.name || key;
 
-  function ensureWaLocalLoaded() {
-    if (!d.whatsapp_local?.available || waLocalInfo || waLocalProbing || ac.signal.aborted) return;
-    waLocalProbing = true;
-    api.get("/api/intake/whatsapp-local", null, { signal: ac.signal }).then((info) => {
-      waLocalInfo = info || { voice_files: null, voice_bytes: null };
-      waLocalProbing = false;
-      if (el.isConnected && !ac.signal.aborted && openCards.has("whatsapp")) draw();
-    }).catch(() => {
-      waLocalProbing = false;
-    });
+  async function startWaLocal(includeVoice) {
+    waVoiceAsk = null;
+    waLocalNotice = null;
+    try {
+      const started = await api.post("/api/intake/whatsapp-local", { include_voice: includeVoice });
+      const labelText = t("Copiando conversas do WhatsApp deste Mac…");
+      activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: includeVoice ? 3 : 2, meta: { kind: "whatsapp_local", include_voice: includeVoice } };
+      draw();
+      followJob(started.job, false);
+    } catch (err) {
+      waLocalNotice = { bad: true, text: err.message };
+      draw();
+    }
   }
 
   function ensureAiLoaded(force = false) {
@@ -459,34 +461,30 @@ export async function render(el, _params, ctx) {
           <span><strong>${t("Arraste o arquivo para cá ou escolha no computador")}</strong></span>
         </label>
 
-        ${s.key === "whatsapp" && d.whatsapp_local?.available ? (() => {
-          ensureWaLocalLoaded();
-          const hasCounts = waLocalInfo && typeof waLocalInfo.voice_files === "number";
-          const voiceLabel = hasCounts
-            ? tn(
-                waLocalInfo.voice_files,
-                "Trazer também as mensagens de voz ({n} arquivo, {size})",
-                "Trazer também as mensagens de voz ({n} arquivos, {size})",
-                { size: fmtSize(waLocalInfo.voice_bytes || 0) },
-              )
-            : t("Trazer também as mensagens de voz");
-          return html`<div class="intake-wa-mac-box">
+        ${s.key === "whatsapp" && d.whatsapp_local?.available ? html`<div class="intake-wa-mac-box">
           <span class="section-title">${t("Deste Mac")}</span>
           <p class="small">${t("O macOS vai perguntar se o Saudade pode acessar dados de outros apps: clique em Permitir.")}</p>
           <p class="tag-note">${t("Vem o que o WhatsApp deste Mac guarda: as conversas desde que ele foi instalado e parte do histórico anterior. Para conversas antigas importantes, exporte-as também do celular; mensagens repetidas contam uma vez só.")}</p>
-          <label class="check-row small" for="intake-wa-include-voice">
-            <input type="checkbox" id="intake-wa-include-voice" ${waIncludeVoice ? "checked" : ""} ${busy ? "disabled" : ""}>
-            <span>${voiceLabel}</span>
-          </label>
-          <p class="small muted">${t("Só os áudios das conversas são copiados; fotos e vídeos ficam de fora.")}</p>
-          <div class="row">
-            <button class="btn sm" type="button" id="intake-wa-local-btn" ${busy ? "disabled" : ""}>
+          ${waVoiceAsk ? html`<div class="intake-wa-voice-ask" id="intake-wa-voice-ask">
+            <p class="small"><strong>${tn(
+              waVoiceAsk.voice_files,
+              "Este Mac guarda {n} mensagem de voz ({size}). Trazer o áudio também?",
+              "Este Mac guarda {n} mensagens de voz ({size}). Trazer os áudios também?",
+              { size: fmtSize(waVoiceAsk.voice_bytes || 0) },
+            )}</strong></p>
+            <p class="small muted">${t("Só os áudios das conversas são copiados; fotos e vídeos ficam de fora.")}</p>
+            <div class="row">
+              <button class="btn sm" type="button" data-wa-local-start="voice" ${busy ? "disabled" : ""}>${icon("mic")}${t("Trazer com os áudios")}</button>
+              <button class="btn sm ghost" type="button" data-wa-local-start="chats" ${busy ? "disabled" : ""}>${t("Só as conversas")}</button>
+            </div>
+          </div>` : html`<div class="row">
+            <button class="btn sm" type="button" id="intake-wa-local-btn" ${busy || waLocalProbing ? "disabled" : ""}>
               ${icon("whatsapp")}${t("Trazer do WhatsApp deste Mac")}
             </button>
-          </div>
+            ${waLocalProbing ? html`<span class="small muted" id="intake-wa-local-probing">${t("Conferindo o que o WhatsApp deste Mac guarda…")}</span>` : ""}
+          </div>`}
           <div id="intake-wa-local-job">${jobMarkup(activeJob?.meta?.kind === "whatsapp_local" ? activeJob : null, waLocalNotice)}</div>
-        </div>`;
-        })() : ""}
+        </div>` : ""}
 
         ${s.key === "whatsapp" ? html`<details class="how-it-works intake-wa-advanced">
           <summary>${t("Outro jeito (avançado)")}</summary>
@@ -1132,10 +1130,6 @@ export async function render(el, _params, ctx) {
       const item = recognizedItems.find((r) => r.id === radio.dataset.gmailAcct);
       if (item) item.accountChoice = radio.value;
     }
-    const waVoiceChk = e.target.closest("#intake-wa-include-voice");
-    if (waVoiceChk) {
-      waIncludeVoice = Boolean(waVoiceChk.checked);
-    }
   });
 
   el.addEventListener("dragenter", (e) => {
@@ -1331,23 +1325,33 @@ export async function render(el, _params, ctx) {
     }
 
     if (e.target.closest("#intake-wa-local-btn")) {
-      const btn = e.target.closest("#intake-wa-local-btn");
-      const chk = $("#intake-wa-include-voice", el);
-      if (chk) waIncludeVoice = Boolean(chk.checked);
-      btn.disabled = true;
+      // The first look at the WhatsApp folder happens here, after the click: macOS asks for its
+      // permission now, never when the card merely opens.
+      waLocalProbing = true;
       waLocalNotice = null;
+      draw();
+      let info = null;
       try {
-        const started = await api.post("/api/intake/whatsapp-local", { include_voice: waIncludeVoice });
-        const labelText = t("Copiando conversas do WhatsApp deste Mac…");
-        const tot = waIncludeVoice ? 3 : 2;
-        activeJob = { id: started.job, label: labelText, detail: labelText, status: "running", done: 0, total: tot, meta: { kind: "whatsapp_local", include_voice: waIncludeVoice } };
-        draw();
-        followJob(started.job, false);
+        info = await api.get("/api/intake/whatsapp-local", null, { signal: ac.signal });
       } catch (err) {
-        btn.disabled = false;
-        waLocalNotice = { bad: true, text: err.message };
-        draw();
+        info = null;
       }
+      waLocalProbing = false;
+      if (ac.signal.aborted) return;
+      if (info && typeof info.voice_files === "number" && info.voice_files > 0) {
+        waVoiceAsk = info; // say how many and how big, and let the person choose
+        draw();
+        return;
+      }
+      // No voice message kept here, or the folder could not be read (the copy says why): audio is
+      // only ever copied after its count and size were shown.
+      await startWaLocal(false);
+      return;
+    }
+
+    const waStart = e.target.closest("[data-wa-local-start]");
+    if (waStart) {
+      await startWaLocal(waStart.dataset.waLocalStart === "voice");
       return;
     }
 

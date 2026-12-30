@@ -308,7 +308,9 @@ def post_intake_whatsapp_local(con, query, body):
     if busy:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
 
-    include_voice = bool(body.get("include_voice", True))
+    # Audio is copied only when the screen asks for it, which it does after showing how many voice
+    # messages there are and how big they are.
+    include_voice = body.get("include_voice") is True
     job_meta: dict = {"kind": "whatsapp_local", "include_voice": include_voice}
 
     def work(_job_con, progress):

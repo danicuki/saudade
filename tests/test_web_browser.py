@@ -6457,7 +6457,7 @@ def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, t
         )
         assert loaded_meta["ok"] is True and loaded_meta["dur"] > 0
 
-        # Bubble 2: AMR (`canPlayType('audio/amr') === ''` in Chromium) -> shows "Abrir o áudio" fallback link too
+        # Bubble 2: AMR (`canPlayType('audio/amr') === ''` in Chromium) -> shows the "Baixar o áudio" fallback link too
         b2 = browser.run(
             f"""(() => {{
                 const row = document.querySelector('[data-msg-id="{mid_amr}"]');
@@ -6467,14 +6467,20 @@ def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, t
                     hasAudio: Boolean(row.querySelector('audio.msg-voice-player')),
                     linkText: link?.textContent?.trim() || '',
                     linkHref: link?.getAttribute('href') || '',
+                    saves: link?.getAttribute('download') || '',
+                    newTab: link?.getAttribute('target') || '',
                 }};
             }})()"""
         )
+        # A download, never a new tab: inside the desktop app a link to the file would take the only
+        # window away from the screen.
         assert b2 == {
             "head": "Mensagem de voz · 1:15",
             "hasAudio": True,
-            "linkText": "Abrir o áudio",
+            "linkText": "Baixar o áudio",
             "linkHref": f"/api/voice/{sha_amr}",
+            "saves": f"voice-{sha_amr[:8]}.amr",
+            "newTab": "",
         }
 
         # Bubble 3: missing audio file -> "Mensagem de voz · 0:18 · o áudio não veio neste arquivo" and no <audio>
@@ -6536,7 +6542,7 @@ def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, t
         )
         assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-head').textContent") == "Voice message · 0:42"
         assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-tr-note').textContent") == "transcribed on this computer"
-        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_amr}\"] a.msg-voice-open').textContent.trim()") == "Open audio"
+        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_amr}\"] a.msg-voice-open').textContent.trim()") == "Download audio"
         assert (
             browser.run(f"document.querySelector('[data-msg-id=\"{mid_missing}\"] .msg-voice-head').textContent")
             == "Voice message · 0:18 · audio not included in this file"
@@ -6583,3 +6589,148 @@ def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, t
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
 
 
+
+
+def test_whatsapp_on_this_mac_is_looked_at_after_the_click_and_audio_comes_only_when_chosen(tmp_path, monkeypatch):
+    """The "Deste Mac" box of the WhatsApp card: opening the card touches nothing of WhatsApp (macOS
+    would ask for its permission out of the blue); the click counts first and says how many voice
+    messages there are and how big, and audio is copied only when the person then chooses it."""
+    import sqlite3
+    import time
+
+    from contacts import (
+        db,
+        intake,
+        paths,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from contacts.web import server
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", takeout_dir / "all-mail.mbox")
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    data_dir.mkdir(parents=True)
+    sources_dir.mkdir(parents=True)
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    # What WhatsApp for Mac keeps: one chat with a text and a voice message, and its audio file.
+    mac = tmp_path / "whatsapp_do_mac"
+    chat_dir = mac / "Message" / "Media" / "5511987654321@s.whatsapp.net"
+    chat_dir.mkdir(parents=True)
+    (chat_dir / "nota1.opus").write_bytes(b"OggS" + b"\x01" * 2044)
+    cs = sqlite3.connect(mac / "ChatStorage.sqlite")
+    cs.executescript(
+        """
+        CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+        CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+        CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+        CREATE TABLE ZWAMESSAGE (
+            Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+            ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER,
+            ZMEDIAITEM INTEGER, ZSTANZAID TEXT
+        );
+        CREATE TABLE ZWAMEDIAITEM (
+            Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZMETADATA BLOB,
+            ZMOVIEDURATION REAL, ZMEDIALOCALPATH TEXT
+        );
+        INSERT INTO ZWACHATSESSION VALUES (1, '5511987654321@s.whatsapp.net', 'Ana Exemplo');
+        INSERT INTO ZWAMEDIAITEM VALUES (1, 2, NULL, 42.0, 'Media/5511987654321@s.whatsapp.net/nota1.opus');
+        INSERT INTO ZWAMESSAGE VALUES
+            (1, 1, 700000100, 0, 0, 'Oi!', NULL, NULL, 'st-1'),
+            (2, 1, 700000200, 0, 3, NULL, NULL, 1, 'st-2');
+        """
+    )
+    cs.commit()
+    cs.close()
+
+    monkeypatch.setattr(intake, "whatsapp_local_available", lambda: True)
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: mac)
+    looks: list[int] = []
+    copies: list[bool] = []
+    real_inspect, real_copy = intake.inspect_whatsapp_desktop, intake.copy_whatsapp_desktop
+    counted = {"override": None}
+
+    def spy_inspect():
+        looks.append(1)
+        return counted["override"] or real_inspect()
+
+    def spy_copy(on_progress=None, *, include_voice=True):
+        copies.append(include_voice)
+        return real_copy(on_progress=on_progress, include_voice=include_voice)
+
+    monkeypatch.setattr(intake, "inspect_whatsapp_desktop", spy_inspect)
+    monkeypatch.setattr(intake, "copy_whatsapp_desktop", spy_copy)
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    copied_note = (
+        "(document.querySelector('#intake-wa-local-job')?.textContent || '')"
+        ".includes('Conversas copiadas do WhatsApp deste Mac')"
+    )
+    try:
+        wb.go(f"{base}/?t={srv.key}#/welcome?step=2")
+        wb.wait("document.querySelector('[data-toggle-card=\"whatsapp\"]')")
+        click(wb, '[data-toggle-card="whatsapp"]')
+        wb.wait("document.querySelector('#intake-wa-local-btn')")
+        time.sleep(0.6)   # time enough for a request the open card would have made
+        assert looks == [] and copies == []
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+
+        # The click looks, says the numbers and waits for the choice: nothing is copied yet.
+        click(wb, "#intake-wa-local-btn")
+        wb.wait("document.querySelector('#intake-wa-voice-ask')")
+        assert looks == [1] and copies == []
+        asked = wb.run("document.querySelector('#intake-wa-voice-ask').textContent")
+        assert "Este Mac guarda 1 mensagem de voz (2 KB). Trazer o áudio também?" in asked
+        assert "fotos e vídeos ficam de fora" in asked
+
+        click(wb, '[data-wa-local-start="chats"]')
+        wb.wait(copied_note)
+        assert copies == [False]
+        assert not (sources_dir / "whatsapp" / "Message").exists()
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+
+        # Again, this time with the audio.
+        click(wb, "#intake-wa-local-btn")
+        wb.wait("document.querySelector('#intake-wa-voice-ask')")
+        click(wb, '[data-wa-local-start="voice"]')
+        wb.wait(copied_note + " && document.querySelector('#intake-wa-local-job').textContent.includes('1 áudio de voz')")
+        assert copies == [False, True]
+        assert [p.name for p in (sources_dir / "whatsapp" / "Message").rglob("*") if p.is_file()] == ["nota1.opus"]
+
+        # A Mac with no voice message kept: nothing to choose, the chats come at once, without audio.
+        counted["override"] = {"voice_files": 0, "voice_bytes": 0}
+        click(wb, "#intake-wa-local-btn")
+        deadline = time.time() + 20
+        while len(copies) < 3 and time.time() < deadline:
+            time.sleep(0.1)
+        assert copies == [False, True, False]
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
+        db.invalidate_init_cache()

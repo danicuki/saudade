@@ -3,7 +3,7 @@
   "(sem texto)": "(no text)",
   "A data inicial precisa vir antes da data final.": "The start date must come before the end date.",
   "AAAA-MM": "YYYY-MM",
-  "Abrir o áudio": "Open audio",
+  "Baixar o áudio": "Download audio",
   "Achado {cur} de {total}": "Match {cur} of {total}",
   "Achado anterior": "Previous match",
   "Achado seguinte": "Next match",

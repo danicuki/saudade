@@ -389,10 +389,10 @@
   "{m} com o áudio": "{m} with audio",
   "1 hora": "1 hour",
   "{hours} horas": "{hours} hours",
-  "Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp ou mantenha marcada a opção de mensagens de voz ao trazer do WhatsApp deste computador.": "To bring the missing audio files, export the chat with media in WhatsApp or keep the voice messages option checked when importing from WhatsApp on this computer.",
+  "Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp; no aplicativo para Mac, escolha trazer com os áudios ao trazer do WhatsApp deste Mac.": "To bring the missing audio files, export the chat with media in WhatsApp; in the Mac app, choose to bring the audio when importing from WhatsApp on this Mac.",
   "Para trazer os áudios que faltam, marque mensagens de voz ao exportar no Telegram Desktop.": "To bring the missing audio files, check voice messages when exporting in Telegram Desktop.",
   "Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip.": "To bring the missing audio files, include media files when requesting your data download and upload all parts of the zip.",
-  "No Signal, os anexos das versões recentes ficam cifrados no computador; cópias abertas do Signal Android trazem o áudio.": "In Signal, attachments from recent desktop versions stay encrypted on disk; unencrypted Signal Android backups include the audio.",
+  "O áudio das mensagens de voz do Signal ainda não é trazido: ficam a mensagem e a duração.": "The audio of Signal voice messages is not brought in yet: the message and its length are kept.",
   "Algumas mensagens de voz vieram sem o arquivo de áudio nesta exportação.": "Some voice messages came without their audio file in this export.",
 
   "Quem é a pessoa mais importante da minha vida hoje?": "Who is the most important person in my life today?",
