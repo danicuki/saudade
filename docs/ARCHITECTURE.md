@@ -1139,6 +1139,13 @@ pipeline.
 - Each module creates its own tables (`CREATE TABLE IF NOT EXISTS`) without altering tables
   owned by other modules.
 - CLI plugins expose `register(sub)` and `run(args)` and are listed in `cli.py` (`PLUGINS`).
+- Shared modules distinguish command-line runs from web requests and background jobs via
+  `surface.py` (`ContextVar` defaulting to `"terminal"`, set to `"screen"` around every HTTP
+  request in `web/server.py` and inherited by `server.JOBS` workers): `surface.say(terminal=…,
+  screen=…)` keeps CLI messages unchanged while pointing on-screen errors and notices at UI
+  screens and steps. At the end of the first-run welcome build (`POST /api/intake/build`), the
+  server also builds the Ask word search index (`memoria.index`, no model) on a best-effort
+  basis so **Ask** works immediately without failing the build if indexing fails.
 - Console output prints aggregate numbers only, except commands explicitly intended for the
   user (`--show`, `top`, `profile`, `tags`, `memory ask`).
 - Tests never talk to a real Ollama: `tests/conftest.py` sets `CONTACTS_NO_REAL_OLLAMA`

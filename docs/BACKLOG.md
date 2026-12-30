@@ -285,14 +285,6 @@ and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
-- **No screen sends the person to a terminal.** The Ask screen builds its search index with a
-  button, and the page's own notices no longer name a command. What is left: messages written
-  for the terminal that a failed job shows on a screen as they are (`pipeline.py`,
-  `identity.py`, `memoria.py`, `deliverability.py`, `campaigns.py`, `actions.py`: "run
-  `contacts identify`", "run `uv run contacts update --no-gpu`"). Each needs a second wording
-  for a job started from a screen, naming the screen and the button that does the same. Also
-  build the search index at the end of the first build of the welcome guide, so Ask works
-  right after it.
 - **Steps only the command line starts.** `contacts accents --ai` (lost accents read in
   context by the local model), `contacts relations-model`, stories beyond the closest 300
   (`story --limit`) and `contacts relay` have no button. Each needs a place on a screen
