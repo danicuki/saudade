@@ -757,3 +757,143 @@ def test_hf_env_does_not_leak_and_status_works_when_engine_packages_are_absent(
     st_code, payload = api_call("GET", "/api/voice/status")
     assert st_code == 200
     assert payload["engine"]["why"] == "no_engine"
+
+
+def _git_blob_sha1(raw: bytes) -> str:
+    return hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+
+
+def test_model_download_preserves_lf_and_crlf_bytes_without_windows_text_fd_translation(
+    env_with_server, monkeypatch
+):
+    _root, hf_home, _srv, _api_call = env_with_server
+
+    # Simulate Windows CRT `os.open` without `O_BINARY`: any fd opened via `os.open` lacking
+    # `O_BINARY` translates `\n` -> `\r\n` when wrapped by `os.fdopen`, corrupting binary blobs.
+    real_os_open = os.open
+    real_os_fdopen = os.fdopen
+    o_binary = getattr(os, "O_BINARY", 0x8000)
+    text_mode_fds: set[int] = set()
+
+    def win_os_open(path, flags, mode=0o777, *, dir_fd=None):
+        clean_flags = flags & ~o_binary if not hasattr(os, "O_BINARY") else flags
+        fd = real_os_open(path, clean_flags, mode) if dir_fd is None else real_os_open(path, clean_flags, mode, dir_fd=dir_fd)
+        if not (flags & o_binary):
+            text_mode_fds.add(fd)
+        return fd
+
+    class _WinTextModeTrap:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def write(self, data):
+            if isinstance(data, (bytes, bytearray)):
+                translated = bytes(data).replace(b"\n", b"\r\n")
+                return self._inner.write(translated)
+            return self._inner.write(data)
+
+        def __getattr__(self, attr):
+            return getattr(self._inner, attr)
+
+    def win_os_fdopen(fd, *args, **kwargs):
+        was_text = fd in text_mode_fds
+        text_mode_fds.discard(fd)
+        fp = real_os_fdopen(fd, *args, **kwargs)
+        return _WinTextModeTrap(fp) if was_text else fp
+
+    monkeypatch.setattr(os, "open", win_os_open)
+    monkeypatch.setattr(os, "fdopen", win_os_fdopen)
+
+    commit_sha = "d" * 40
+    cfg_bytes = b'{\n  "model_type": "whisper",\r\n  "newline": "\\n"\n}\r\n'
+    voc_bytes = b"linha_lf_1\nlinha_crlf_2\r\nlinha_lf_3\n\r\nfim\n"
+    # Include `\n`, `\r\n`, lone `\r`, and `\x1a` (Windows Ctrl-Z EOF in text mode) across >1 chunk for resume!
+    pattern = b"W\nX\r\nY\rZ\x1a\x00\n\r\n"
+    model_bytes = (pattern * 9000)[: 65536 + 8192]
+    model_sha = hashlib.sha256(model_bytes).hexdigest()
+
+    repo_files = {
+        "config.json": (_git_blob_sha1(cfg_bytes), cfg_bytes, None),
+        "vocabulary.txt": (_git_blob_sha1(voc_bytes), voc_bytes, None),
+        "model.bin": (model_sha, model_bytes, model_sha),
+    }
+    tree_payload = [
+        {
+            "type": "file",
+            "path": fname,
+            "oid": ("e0" * 20) if lfs_sha else oid,
+            "size": 128 if lfs_sha else len(raw),
+            **({"lfs": {"oid": lfs_sha, "size": len(raw)}} if lfs_sha else {}),
+        }
+        for fname, (oid, raw, lfs_sha) in repo_files.items()
+    ]
+
+    # First run cancels after 1 chunk of `model.bin` ("wb"), second run resumes ("ab").
+    stop_flag = {"first_run": True, "chunks": 0}
+
+    class _ChunkedStream:
+        def __init__(self, data: bytes, *, track_model: bool = False):
+            self._buf = io.BytesIO(data)
+            self._track = track_model
+
+        def read(self, n: int = -1) -> bytes:
+            chunk = self._buf.read(n)
+            if self._track and chunk and stop_flag["first_run"]:
+                stop_flag["chunks"] += 1
+            return chunk
+
+        def close(self) -> None:
+            pass
+
+    def transport(method: str, url: str, headers: dict[str, str]) -> voice_models.StreamResponse:
+        if url.endswith("/tree/main"):
+            return voice_models.StreamResponse(
+                status=200,
+                headers={"x-repo-commit": commit_sha, "content-type": "application/json"},
+                stream=_ChunkedStream(json.dumps(tree_payload).encode("utf-8")),
+            )
+        fname = url.rsplit("/", 1)[-1]
+        _oid, raw, _lfs = repo_files[fname]
+        rng = {k.lower(): v for k, v in headers.items()}.get("range")
+        if rng:
+            off = int(rng[6:-1])
+            part = raw[off:]
+            return voice_models.StreamResponse(
+                status=206,
+                headers={"content-length": str(len(part)), "content-range": f"bytes {off}-{len(raw)-1}/{len(raw)}"},
+                stream=_ChunkedStream(part, track_model=(fname == "model.bin")),
+            )
+        return voice_models.StreamResponse(
+            status=200,
+            headers={"content-length": str(len(raw))},
+            stream=_ChunkedStream(raw, track_model=(fname == "model.bin")),
+        )
+
+    res1 = voice_models.download_model(
+        "tiny",
+        accept=True,
+        cache_dir=hf_home / "hub",
+        transport=transport,
+        should_stop=lambda: stop_flag["first_run"] and stop_flag["chunks"] >= 1,
+    )
+    assert res1["cancelled"] is True and res1["partial_bytes"] == 65536
+
+    stop_flag["first_run"] = False
+    res2 = voice_models.download_model(
+        "tiny",
+        accept=True,
+        cache_dir=hf_home / "hub",
+        transport=transport,
+    )
+    assert res2["model"] == "tiny"
+    snap = hf_home / "hub" / "models--Systran--faster-whisper-tiny" / "snapshots" / commit_sha
+    assert (snap / "config.json").read_bytes() == cfg_bytes
+    assert (snap / "vocabulary.txt").read_bytes() == voc_bytes
+    assert (snap / "model.bin").read_bytes() == model_bytes

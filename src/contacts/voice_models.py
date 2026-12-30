@@ -307,7 +307,9 @@ def _write_atomic_text(dest: Path, text: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
     try:
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as out:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, 0o600)
             out.write(text)
             out.flush()
         os.replace(tmp, dest)
@@ -464,8 +466,9 @@ def _download_snapshot(
 
                 stream = resp.stream
                 try:
-                    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "ab" else os.O_TRUNC)
-                    with os.fdopen(os.open(inc_path, flags, 0o600), mode) as out:
+                    with open(inc_path, mode) as out:
+                        with contextlib.suppress(OSError):
+                            os.chmod(inc_path, 0o600)
                         written = have
                         while True:
                             if should_stop is not None and should_stop():
