@@ -17,6 +17,16 @@ import pytest
 from contacts import paths, settings, voice_engine
 
 
+@pytest.fixture(autouse=True)
+def protect_hf_env(monkeypatch):
+    for var in ("HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
+
+
 @pytest.fixture()
 def isolated_settings(tmp_path, monkeypatch):
     cfg = tmp_path / "config.json"

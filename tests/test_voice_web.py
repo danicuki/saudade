@@ -14,14 +14,39 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import threading
 import time
+import types
+from types import SimpleNamespace
 import wave
 
 import pytest
 
 from contacts import db, demo_mode, enrich, memoria, paths, settings, voice, voice_engine, voice_models
 from contacts.web import data as web_data, server, voice_api
+
+_HF_ENV_VARS = (
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "HF_HUB_OFFLINE",
+    "HF_HUB_DISABLE_TELEMETRY",
+    "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+)
+
+
+@pytest.fixture(autouse=True)
+def protect_hf_env(monkeypatch):
+    """Ensure direct `os.environ[...]` mutations inside `voice_engine`/`voice_models` never leak across tests."""
+    for var in _HF_ENV_VARS:
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
 
 
 def _wav_bytes(tag: int = 1, duration_ms: int = 120, rate: int = 8000) -> bytes:
@@ -60,8 +85,13 @@ def env_with_server(tmp_path, monkeypatch):
     for var in (
         "CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO",
         "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB",
-        "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE",
     ):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
+    for var in _HF_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
     root = tmp_path / "home"
@@ -555,6 +585,29 @@ def test_model_download_consent_outbound_log_anonymity_cancel_resume_and_hf_cach
 
     monkeypatch.setattr(voice_models, "_TRANSPORT", fake_transport)
 
+    # Install a synthetic `faster_whisper` module that resolves standard HF Hub `models--<org>--<repo>`
+    # snapshots from `cache_dir` offline, so this test works identically with or without the `voice` extra.
+    def fake_fw_download_model(name: str, *, local_files_only: bool = False, cache_dir: str | None = None):
+        assert local_files_only is True
+        spec = voice_models.MODEL_BY_NAME.get(name)
+        if spec is None:
+            raise FileNotFoundError(name)
+        repo_dir = voice_models.repo_cache_folder(spec["repo"], cache_dir=cache_dir)
+        ref_main = repo_dir / "refs" / "main"
+        if not ref_main.is_file():
+            raise FileNotFoundError(str(ref_main))
+        commit = ref_main.read_text(encoding="utf-8").strip()
+        snap = repo_dir / "snapshots" / commit
+        if not snap.is_dir():
+            raise FileNotFoundError(str(snap))
+        return str(snap)
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = lambda *a, **kw: None
+    fake_fw.utils = SimpleNamespace(download_model=fake_fw_download_model)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", fake_fw.utils)
+
     # --- A. Without explicit consent (`accept: True`), NOTHING leaves and NOTHING is logged! ---
     for bad_body in (
         {"model": "tiny"},
@@ -654,9 +707,8 @@ def test_model_download_consent_outbound_log_anonymity_cancel_resume_and_hf_cach
 
     st_tiny = voice_engine.status("tiny")
     assert os.environ.get("HF_HUB_OFFLINE") == "1"
-    if st_tiny["why"] != "no_engine":  # when `faster_whisper` is installed in `.venv`, proves full HF compatibility!
-        assert st_tiny == {"engine": "faster-whisper", "model": "tiny", "ok": True, "why": "ok"}
-        assert "tiny" in voice_engine.installed_models()
+    assert st_tiny == {"engine": "faster-whisper", "model": "tiny", "ok": True, "why": "ok"}
+    assert "tiny" in voice_engine.installed_models()
 
     _, final_api_status = api_call("GET", "/api/voice/status")
     tiny_done = next(m for m in final_api_status["download"]["models"] if m["name"] == "tiny")
@@ -672,3 +724,36 @@ def test_model_download_consent_outbound_log_anonymity_cancel_resume_and_hf_cach
         ]
     finally:
         con.close()
+
+
+def test_hf_env_does_not_leak_and_status_works_when_engine_packages_are_absent(
+    env_with_server, monkeypatch
+):
+    import builtins
+
+    _root, _hf_home, _srv, api_call = env_with_server
+    # Must start clean even right after `test_model_download_consent...` ran `voice_engine.status(...)`.
+    assert "HF_HUB_OFFLINE" not in os.environ
+    assert "HF_HUB_DISABLE_TELEMETRY" not in os.environ
+    assert "HF_HUB_DISABLE_IMPLICIT_TOKEN" not in os.environ
+
+    for mod_name in ("faster_whisper", "faster_whisper.utils", "ctranslate2", "onnxruntime"):
+        monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    real_import = builtins.__import__
+
+    def hide_engine(name, globals=None, locals=None, fromlist=(), level=0):
+        top = name.split(".", 1)[0]
+        if top in ("faster_whisper", "ctranslate2", "onnxruntime"):
+            raise ImportError("hidden")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", hide_engine)
+    assert voice_engine.status("tiny") == {
+        "engine": "faster-whisper",
+        "model": "tiny",
+        "ok": False,
+        "why": "no_engine",
+    }
+    st_code, payload = api_call("GET", "/api/voice/status")
+    assert st_code == 200
+    assert payload["engine"]["why"] == "no_engine"

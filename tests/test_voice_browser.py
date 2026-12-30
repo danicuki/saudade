@@ -61,8 +61,13 @@ def voice_app(tmp_path, monkeypatch):
         "CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO",
         "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB",
         "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE",
+        "HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN",
     ):
-        monkeypatch.delenv(var, raising=False)
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
 
     root = tmp_path / "home"
     hf_home = tmp_path / "hf_home"
