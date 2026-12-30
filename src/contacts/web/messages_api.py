@@ -179,6 +179,16 @@ def _parse_dir(raw) -> int | None:
     return 1 if raw == "enviadas" else 0
 
 
+VOICE_MODES = ("1", "audio")
+
+
+def _parse_voice(raw) -> str:
+    """The voice filter: "" (off), "1" (voice messages only), "audio" (only those whose audio
+    file is kept). Anything else is off."""
+    val = str(raw or "").strip().lower()
+    return val if val in VOICE_MODES else ""
+
+
 def _parse_groups(raw) -> str:
     if raw is None or raw == "":
         return "incluir"
@@ -952,6 +962,121 @@ def _query_email_groups(
 
 # ---------------------------------------------------------------- GET /api/messages/threads
 
+def _voice_presence(con, have: set[str]) -> dict:
+    """Whether the archive holds any voice message, and any with its audio: the Messages page
+    offers the voice filter only then."""
+    if "chat_media" not in have:
+        return {"messages": False, "audio": False}
+    some = con.execute("SELECT 1 FROM chat_media WHERE kind = 'voice' LIMIT 1").fetchone() is not None
+    audio = some and con.execute(
+        "SELECT 1 FROM chat_media WHERE sha256 IS NOT NULL AND kind = 'voice' LIMIT 1").fetchone() is not None
+    return {"messages": some, "audio": bool(audio)}
+
+
+def _voice_where(mode: str, tr_shas: dict[str, str] | None) -> tuple[list[str], list]:
+    """The conditions of the voice filter over `chat_media cm JOIN chat_messages m`. With a search
+    text, only the voice messages whose transcript holds it (`tr_shas`)."""
+    where = ["cm.kind = 'voice'", "m.kind = 'voice'", "m.ts IS NOT NULL", "m.ts > 0"]
+    args: list = []
+    if mode == "audio":
+        where.append("cm.sha256 IS NOT NULL")
+    if tr_shas is not None:
+        where.append("cm.sha256 IN (SELECT value FROM json_each(?))")
+        args.append(json_dumps_sorted(tr_shas.keys()))
+    return where, args
+
+
+def _query_voice_groups(
+    con,
+    *,
+    have: set[str],
+    mode: str,
+    grp_mode: str,
+    person_info: dict | None,
+    dir_flag: int | None,
+    ts_from: int | None,
+    ts_to: int | None,
+    tr_shas: dict[str, str] | None,
+) -> list[tuple]:
+    """Conversations that hold voice messages passing the filters, as `_query_chat_groups` gives
+    them: `(source, thread id, is group, title, voice messages, first, last)`."""
+    if "chat_media" not in have:
+        return []
+    where, args = _voice_where(mode, tr_shas)
+    where.append(f"t.source IN ({','.join('?' * len(CHAT_SOURCES))})")
+    args.extend(CHAT_SOURCES)
+    if grp_mode == "excluir":
+        where.append("t.is_group = 0")
+    elif grp_mode == "so":
+        where.append("t.is_group = 1")
+    if person_info is not None:
+        if not person_info["ident_ids"] or "chat_members" not in have:
+            return []
+        where.append(
+            "m.thread_id IN (SELECT DISTINCT mb.thread_id FROM chat_members mb"
+            " WHERE mb.identity_id IN (SELECT value FROM json_each(?)))"
+        )
+        args.append(data._ids(person_info["ident_ids"]))
+    if dir_flag is not None:
+        where.append("m.from_me = ?")
+        args.append(dir_flag)
+    if ts_from is not None:
+        where.append("m.ts >= ?")
+        args.append(ts_from)
+    if ts_to is not None:
+        where.append("m.ts < ?")
+        args.append(ts_to)
+    return con.execute(
+        f"""
+        SELECT t.source, m.thread_id, t.is_group, t.title, COUNT(*), MIN(m.ts), MAX(m.ts)
+        FROM chat_media cm
+        JOIN chat_messages m ON m.id = cm.message_id
+        JOIN chat_threads t ON t.id = m.thread_id
+        WHERE {' AND '.join(where)}
+        GROUP BY m.thread_id
+        """,
+        args,
+    ).fetchall()
+
+
+def _voice_thread_snippet(
+    con,
+    tid: int,
+    *,
+    mode: str,
+    dir_flag: int | None,
+    ts_from: int | None,
+    ts_to: int | None,
+    q: str,
+    tr_shas: dict[str, str] | None,
+) -> tuple[str, str, bool, int | None]:
+    """The latest voice message of a conversation passing the filters: its transcript's excerpt
+    when a search text found it, and its length."""
+    where, args = _voice_where(mode, tr_shas)
+    where.append("m.thread_id = ?")
+    args.append(tid)
+    if dir_flag is not None:
+        where.append("m.from_me = ?")
+        args.append(dir_flag)
+    if ts_from is not None:
+        where.append("m.ts >= ?")
+        args.append(ts_from)
+    if ts_to is not None:
+        where.append("m.ts < ?")
+        args.append(ts_to)
+    row = con.execute(
+        f"SELECT m.from_me, cm.sha256, cm.seconds FROM chat_media cm"
+        f" JOIN chat_messages m ON m.id = cm.message_id"
+        f" WHERE {' AND '.join(where)} ORDER BY m.ts DESC, m.id DESC LIMIT 1",
+        args,
+    ).fetchone()
+    if row is None:
+        return ("", "voice", False, None)
+    from_me, sha, secs = row
+    text = make_snippet(tr_shas.get(sha, ""), q=q) if (tr_shas and sha) else ""
+    return (text, "voice", bool(from_me), int(secs) if secs is not None else None)
+
+
 def list_threads(
     con,
     *,
@@ -962,11 +1087,15 @@ def list_threads(
     ate: str | None = None,
     dir: str | None = None,  # noqa: A002
     grupos: str | None = None,
+    voz: str | None = None,
     page=1,
     size=50,
 ) -> dict:
-    """Paginated conversation list + per-source message counts (facets with other filters applied)."""
+    """Paginated conversation list + per-source message counts (facets with other filters applied).
+    With the voice filter (`voz`), only conversations holding voice messages, counted by them;
+    a search text then looks in their transcripts only."""
     have = data.tables(con)
+    voice_mode = _parse_voice(voz)
     sources = _parse_sources(fonte)
     query_str = _parse_query(q)
     ts_from = _parse_date_bound(de, end=False)
@@ -992,7 +1121,19 @@ def list_threads(
     tr_shas = _matching_transcript_shas(con, have, query_str) if query_str else {}
     if {"chat_threads", "chat_messages"} <= have:
         chat_rows = None
-        if use_chat_fts:
+        if voice_mode:
+            chat_rows = _query_voice_groups(
+                con,
+                have=have,
+                mode=voice_mode,
+                grp_mode=grp_mode,
+                person_info=person_info,
+                dir_flag=dir_flag,
+                ts_from=ts_from,
+                ts_to=ts_to,
+                tr_shas=tr_shas if query_str else None,
+            )
+        elif use_chat_fts:
             try:
                 chat_rows = _query_chat_groups(
                     con,
@@ -1029,8 +1170,8 @@ def list_threads(
             if src in want_sources:
                 candidates.append((l_ts, f_ts, cnt, "chat", f"chat:{tid}", src, bool(is_grp), raw_title or "", tid))
 
-    # 2. Email threads (personal mail only; excluded when grupos == 'so')
-    if grp_mode != "so" and {"messages", "addresses", "message_addresses", "message_flags"} <= have:
+    # 2. Email threads (personal mail only; excluded when grupos == 'so'; none are voice messages)
+    if not voice_mode and grp_mode != "so" and {"messages", "addresses", "message_addresses", "message_flags"} <= have:
         want_email = "email" in want_sources
         email_res = None
         if use_email_fts:
@@ -1080,19 +1221,31 @@ def list_threads(
     for l_ts, f_ts, cnt, t_kind, ref, src, is_grp, raw_title, extra in page_slice:
         if t_kind == "chat":
             tid = extra
-            snip, snip_kind, snip_mine, snip_secs = _chat_thread_snippet(
-                con,
-                tid,
-                have=have,
-                last_ts=l_ts,
-                dir_flag=dir_flag,
-                ts_from=ts_from,
-                ts_to=ts_to,
-                patterns=patterns,
-                q=query_str,
-                fts_q=fts_q if use_chat_fts else None,
-                tr_shas=tr_shas,
-            )
+            if voice_mode:
+                snip, snip_kind, snip_mine, snip_secs = _voice_thread_snippet(
+                    con,
+                    tid,
+                    mode=voice_mode,
+                    dir_flag=dir_flag,
+                    ts_from=ts_from,
+                    ts_to=ts_to,
+                    q=query_str,
+                    tr_shas=tr_shas if query_str else None,
+                )
+            else:
+                snip, snip_kind, snip_mine, snip_secs = _chat_thread_snippet(
+                    con,
+                    tid,
+                    have=have,
+                    last_ts=l_ts,
+                    dir_flag=dir_flag,
+                    ts_from=ts_from,
+                    ts_to=ts_to,
+                    patterns=patterns,
+                    q=query_str,
+                    fts_q=fts_q if use_chat_fts else None,
+                    tr_shas=tr_shas,
+                )
             partner = None if is_grp else chat_partners.get(tid)
             title = raw_title if is_grp else ((partner and partner.get("name")) or raw_title or "")
             person_obj = None
@@ -1176,6 +1329,7 @@ def list_threads(
         "facets": facets,
         "person": public_person,
         "threads": threads_out,
+        "voice": _voice_presence(con, have),
     }
 
 
@@ -1564,8 +1718,10 @@ def get_thread(
     q: str | None = None,
     person: str | None = None,
     all=None,  # noqa: A002
+    voz: str | None = None,
 ) -> dict:
-    """Messages of a single conversation around a cursor/month/search hit (chronological order)."""
+    """Messages of a single conversation around a cursor/month/search hit (chronological order).
+    With the voice filter (`voz`), the hits of a chat are its voice messages."""
     have = data.tables(con)
     t_kind, mode_key, mode_val = _parse_thread_id(thread_id)
     win_limit = _parse_int(limit, 100, 1, MAX_THREAD_LIMIT)
@@ -1591,6 +1747,7 @@ def get_thread(
             around=cur_around,
             month_bounds=month_bounds,
             q=query_str,
+            voice_mode=_parse_voice(voz),
         )
     return _get_email_thread(
         con,
@@ -1647,6 +1804,7 @@ def _get_chat_thread(
     around: tuple[int, int] | None,
     month_bounds: tuple[int, int] | None,
     q: str,
+    voice_mode: str = "",
 ) -> dict:
     if not {"chat_threads", "chat_messages"} <= have:
         raise actions.NotFound(f"chat:{tid}")
@@ -1672,7 +1830,20 @@ def _get_chat_thread(
 
     matches: list[dict] = []
     total_matches = 0
-    if q:
+    if voice_mode:
+        # The hits are the conversation's voice messages (with a search text, those whose
+        # transcript holds it).
+        mrows = []
+        if "chat_media" in have:
+            v_where, v_args = _voice_where(voice_mode, _matching_transcript_shas(con, have, q) if q else None)
+            mrows = con.execute(
+                f"SELECT m.ts, m.id FROM chat_media cm JOIN chat_messages m ON m.id = cm.message_id"
+                f" WHERE {' AND '.join(v_where)} AND m.thread_id = ? ORDER BY m.ts ASC, m.id ASC",
+                [*v_args, tid],
+            ).fetchall()
+        total_matches = len(mrows)
+        matches = [{"ts": r[0], "id": r[1]} for r in mrows[:MAX_MATCHES]]
+    elif q:
         fts_q = text_index.fts_phrase(q)
         mrows = None
         if fts_q is not None and total > 0 and text_index.chat_ready(con):

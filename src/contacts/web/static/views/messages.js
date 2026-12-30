@@ -13,6 +13,7 @@ const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedi
 const SOURCE_SET = new Set(SOURCES);
 const DIRS = new Set(["", "enviadas", "recebidas"]);
 const GROUPS = new Set(["", "incluir", "excluir", "so"]);
+const VOICE_MODES = new Set(["1", "audio"]);   // voice messages only; only those with their audio
 const DATE_RE = /^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/;
 const PAGE_SIZE = 50;
 const THREAD_WINDOW = 100;
@@ -143,6 +144,8 @@ function readHashState() {
   const dir = DIRS.has(dirRaw) ? dirRaw : "";
   const grpRaw = (q.get("groups") || "").trim();
   const grupos = GROUPS.has(grpRaw) && grpRaw !== "incluir" ? grpRaw : "";
+  const vozRaw = (q.get("voice") || "").trim();
+  const voz = VOICE_MODES.has(vozRaw) ? vozRaw : "";
   const rawPage = Number.parseInt(q.get("page") || "1", 10);
   const page = Number.isFinite(rawPage) && rawPage > 1 ? rawPage : 1;
   const conversa = (q.get("thread") || "").trim();
@@ -151,11 +154,11 @@ function readHashState() {
   // too long to be a moment is ignored, as anything that is no number.
   const atRaw = (q.get("at") || "").trim();
   const at = /^\d{1,12}$/.test(atRaw) ? atRaw : "";
-  return { sources, pessoa, q: text, de, ate, dir, grupos, page, conversa, at };
+  return { sources, pessoa, q: text, de, ate, dir, grupos, voz, page, conversa, at };
 }
 
 function listKeyOf(st) {
-  return JSON.stringify([st.sources, st.pessoa, st.q, st.de, st.ate, st.dir, st.grupos, st.page]);
+  return JSON.stringify([st.sources, st.pessoa, st.q, st.de, st.ate, st.dir, st.grupos, st.voz, st.page]);
 }
 
 function toHashParams(st) {
@@ -167,13 +170,14 @@ function toHashParams(st) {
     to: st.ate || "",
     dir: st.dir || "",
     groups: st.grupos && st.grupos !== "incluir" ? st.grupos : "",
+    voice: st.voz || "",
     page: st.page > 1 ? String(st.page) : "",
     thread: st.conversa || "",
   };
 }
 
 function hasAnyFilter(st) {
-  return Boolean(st.sources.length || st.pessoa || st.q || st.de || st.ate || st.dir || st.grupos);
+  return Boolean(st.sources.length || st.pessoa || st.q || st.de || st.ate || st.dir || st.grupos || st.voz);
 }
 
 function dateStartNum(val) {
@@ -299,6 +303,17 @@ function filtersCardHtml(st, threadsData) {
         </div>
       </div>
 
+      ${st.voz || threadsData?.voice?.messages ? html`<div class="msg-toggle-group" id="msg-voice-filter">
+        <span class="filter-group-label muted small">${t("Voz")}</span>
+        <div class="seg" role="group" aria-label="${t("Mensagens de voz")}">
+          <button type="button" data-voz="" class="${!st.voz ? "on" : ""}">${t("Tudo")}</button>
+          <button type="button" data-voz="1" class="${st.voz === "1" ? "on" : ""}"
+            title="${t("Só as conversas com mensagens de voz, uma mensagem de voz por vez")}">${t("Só voz")}</button>
+          ${st.voz === "audio" || threadsData?.voice?.audio ? html`<button type="button" data-voz="audio" class="${st.voz === "audio" ? "on" : ""}"
+            title="${t("Só as mensagens de voz que vieram com o arquivo de áudio e podem ser ouvidas aqui")}">${t("Com áudio")}</button>` : ""}
+        </div>
+      </div>` : ""}
+
       ${hasAnyFilter(st) ? html`<button type="button" class="btn ghost sm" id="msg-clear-filters">${icon("x")}${t("Limpar filtros")}</button>` : ""}
     </div>
   </section>`;
@@ -381,7 +396,7 @@ function addrPersonHtml(addr) {
   return labelText;
 }
 
-function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expandedEmails, personUid, personName, showAllPeople, hadOtherPeople }) {
+function readerPaneHtml(thread, { loadingThread, errThread, q, voz, hitIndex, expandedEmails, personUid, personName, showAllPeople, hadOtherPeople }) {
   const backBtn = html`<button type="button" class="btn sm msg-back-btn" id="msg-back">
     ${icon("arrowLeft")}${t("Voltar para a lista")}
   </button>`;
@@ -405,7 +420,8 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
     ? new Date(msgs[0].ts * 1000).toISOString().slice(0, 7)
     : "";
   const matches = thread.matches || [];
-  const currentHitId = q && matches[hitIndex] ? matches[hitIndex].id : null;
+  const seeking = Boolean(q || voz);   // a search text, or the voice filter: both walk hits
+  const currentHitId = seeking && matches[hitIndex] ? matches[hitIndex].id : null;
 
   const titleNode = thread.is_group
     ? html`<div class="msg-reader-who">
@@ -544,7 +560,7 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
       </div>
     </div>
 
-    ${(thread.months?.length > 1 || (q && matches.length)) ? html`<div class="msg-reader-bar">
+    ${(thread.months?.length > 1 || (seeking && matches.length)) ? html`<div class="msg-reader-bar">
       ${thread.months?.length > 1 ? html`<label class="msg-month-jump">
         <span class="muted small">${t("Ir para")}</span>
         <select id="msg-month" aria-label="${t("Ir para o mês")}">
@@ -552,8 +568,10 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
         </select>
       </label>` : ""}
 
-      ${q && matches.length ? html`<div class="msg-hit-nav">
-        <span class="small num">${t("Achado {cur} de {total}", { cur: num(hitIndex + 1), total: num(thread.total_matches || matches.length) })}</span>
+      ${seeking && matches.length ? html`<div class="msg-hit-nav">
+        <span class="small num">${voz && !q
+          ? t("Mensagem de voz {cur} de {total}", { cur: num(hitIndex + 1), total: num(thread.total_matches || matches.length) })
+          : t("Achado {cur} de {total}", { cur: num(hitIndex + 1), total: num(thread.total_matches || matches.length) })}</span>
         <button type="button" class="btn sm" id="msg-hit-prev" ${matches.length < 2 ? "disabled" : ""}
           title="${t("Achado anterior")}" aria-label="${t("Achado anterior")}">${icon("arrowLeft")}${t("Anterior")}</button>
         <button type="button" class="btn sm" id="msg-hit-next" ${matches.length < 2 ? "disabled" : ""}
@@ -662,7 +680,9 @@ export async function render(el) {
     }
     const parts = [
       tn(threadsData.total, "{n} conversa", "{n} conversas"),
-      tn(threadsData.total_messages || 0, "{n} mensagem", "{n} mensagens"),
+      state.voz
+        ? tn(threadsData.total_messages || 0, "{n} mensagem de voz", "{n} mensagens de voz")
+        : tn(threadsData.total_messages || 0, "{n} mensagem", "{n} mensagens"),
     ];
     subEl.textContent = parts.join(" · ");
   }
@@ -710,6 +730,7 @@ export async function render(el) {
       loadingThread,
       errThread,
       q: state.q,
+      voz: state.voz,
       hitIndex,
       expandedEmails,
       personUid: state.pessoa,
@@ -789,6 +810,7 @@ export async function render(el) {
         person: activePersonUid,
         all: activePersonUid && showAllPeople ? "1" : "",
         q: state.q || "",
+        voice: state.voz || "",
         before: opts.before || "",
         after: opts.after || "",
         around: opts.around || "",
@@ -803,7 +825,7 @@ export async function render(el) {
       loadingThread = false;
       if (opts.hitIndex != null) {
         hitIndex = opts.hitIndex;
-      } else if (state.q && res.matches?.length) {
+      } else if ((state.q || state.voz) && res.matches?.length) {
         const focusIdx = res.focus_id != null ? res.matches.findIndex((m) => m.id === res.focus_id) : 0;
         hitIndex = focusIdx >= 0 ? focusIdx : 0;
       } else {
@@ -814,7 +836,7 @@ export async function render(el) {
         ? (res.messages?.find((m) => m.ts >= opts.scrollTs) ?? res.messages?.at(-1))?.id
         : null;
       const focusMsgId = opts.scrollMsgId ?? atMsgId
-        ?? (state.q && res.matches?.[hitIndex] ? res.matches[hitIndex].id : res.focus_id);
+        ?? ((state.q || state.voz) && res.matches?.[hitIndex] ? res.matches[hitIndex].id : res.focus_id);
       const defaultScroll = opts.scrollMode || (res.source === "email" ? "top" : "bottom");
       drawReader({ scrollMode: defaultScroll, scrollMsgId: focusMsgId });
     } catch (err) {
@@ -842,6 +864,7 @@ export async function render(el) {
         to: state.ate || "",
         dir: state.dir || "",
         groups: state.grupos || "",
+        voice: state.voz || "",
         page: state.page,
         size: PAGE_SIZE,
       }, { signal: ac.signal });
@@ -1043,8 +1066,14 @@ export async function render(el) {
       if (nextGrp !== state.grupos) navigate({ ...state, grupos: nextGrp, page: 1, conversa: "" }, false);
       return;
     }
+    const vozBtn = e.target.closest("[data-voz]");
+    if (vozBtn) {
+      const nextVoz = vozBtn.dataset.voz;
+      if (nextVoz !== state.voz) navigate({ ...state, voz: nextVoz, page: 1, conversa: "" }, false);
+      return;
+    }
     if (e.target.closest("#msg-clear-filters")) {
-      navigate({ sources: [], pessoa: "", q: "", de: "", ate: "", dir: "", grupos: "", page: 1, conversa: "" }, false);
+      navigate({ sources: [], pessoa: "", q: "", de: "", ate: "", dir: "", grupos: "", voz: "", page: 1, conversa: "" }, false);
       return;
     }
     const thrItem = e.target.closest("[data-open-thread]");

@@ -520,6 +520,7 @@ def get_messages_threads(con, query, body):
         ate=query.get("to"),
         dir=query.get("dir"),
         grupos=query.get("groups"),
+        voz=query.get("voice"),
         page=query.get("page", 1),
         size=query.get("size", 50),
     )
@@ -540,6 +541,7 @@ def get_messages_thread(con, query, body):
         q=query.get("q"),
         person=query.get("person"),
         all=query.get("all"),
+        voz=query.get("voice"),
     )
 
 

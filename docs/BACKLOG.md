@@ -206,14 +206,14 @@ with HTTP `Range`, inline player on **Messages**, and per-source audio counts an
   on a machine fed by it every WhatsApp voice message shows its length and "audio not included".
   Have the relay send the voice files too (audio only, opt-in, with the count and size said
   first), into the same content-addressed folder.
-- **Signal voice messages.** No Signal audio is stored from any kind of copy. An Android backup
-  says which messages are voice messages and how long they are, without the file. The importer
-  can also read voice attachments from a Signal Desktop copy (`attachments`/`json`, `seconds`,
-  `voice_path` columns of `messages`), but the Mac relay writes none of them, so through the
-  relay Signal voice messages still arrive as plain media. Have the relay say which messages are
-  voice messages and how long they are, and decrypt their files: recent Signal Desktop versions
-  encrypt what is inside `attachments.noindex` with per-attachment keys kept in the encrypted
-  Signal database.
+- **Signal voice audio.** No Signal audio is stored from any kind of copy. An Android backup and
+  the Mac relay both say which messages are voice messages and how long they are, without the
+  file. Have the relay bring the files too (opt-in, with the count and size said first): recent
+  Signal Desktop versions encrypt what is inside `attachments.noindex` with per-attachment keys
+  kept in the encrypted Signal database (`message_attachments.localKey`), so the relay has to
+  decrypt each one on the Mac and check it before sending. Signal Desktop writes a voice
+  message's length only for some of them: the rest show as voice messages without a length
+  until their audio is here.
 - **Audio files attached to emails.** Recognize voice notes and personal audio attachments in
   email `.mbox` archives separately from generic file attachments.
 

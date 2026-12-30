@@ -11,7 +11,8 @@ password, session or key of your accounts.
                      profile pictures it keeps (Media/Profile)
   Signal Desktop     the database is encrypted; its key is in your Keychain. The relay opens it
                      here (sqlcipher) and sends only contacts, groups and messages in a small
-                     format of its own: no keys, no sessions, no attachments.
+                     format of its own: no keys, no sessions, no attachment files (only how
+                     many a message has, and a voice message's length).
   Gmail              optional OAuth 2.0 read-only login (gmail.readonly); refresh tokens stay in
                      your Keychain and new messages are sent as Takeout-style incremental mboxes.
 
@@ -22,6 +23,8 @@ password, session or key of your accounts.
   python3 mac_relay.py gmail-logout ADDRESS
   python3 mac_relay.py check       what it can read (counts only)
   python3 mac_relay.py run         read and send now
+  python3 mac_relay.py update      after a newer version of this file arrived (git pull): put it
+                                   in place of the scheduled copy, then read and send now
   python3 mac_relay.py uninstall
 
 Standard library only (Python 3.9, as macOS ships it). Needs `brew install sqlcipher` for Signal.
@@ -134,7 +137,8 @@ MESSAGES = {
         "keychain": "Signal: não consegui a chave no Chaves ({reason}). Na pergunta do macOS, escolha 'Permitir sempre'.",
         "bad_key": "Signal: a chave não abriu o banco ({reason}).",
         "wa_ok": "WhatsApp: {chats:,} conversas, {messages:,} mensagens, {photos:,} fotos de perfil.",
-        "signal_ok": "Signal: {contacts:,} contatos, {groups:,} grupos, {messages:,} mensagens.",
+        "signal_ok": "Signal: {contacts:,} contatos, {groups:,} grupos, {messages:,} mensagens "
+                     "({with_files:,} com anexo, {voice:,} de voz).",
         "gmail_ok": "Gmail: {accounts:,} conta(s), {messages:,} mensagens novas.",
         "gmail_limited": "Gmail: o Google pediu uma pausa; o restante vem na próxima entrega.",
         "gmail_waiting": "Gmail: conclua o login no navegador para autorizar a leitura.",
@@ -159,6 +163,8 @@ MESSAGES = {
         "key_added": "Chave do sincronizador autorizada em {host} (só grava em {dest}).",
         "uninstalled": "Desinstalado. Em {host}, apague de ~/.ssh/authorized_keys a linha que termina em contacts-relay.",
         "not_installed": "Ainda não instalado: rode install primeiro.",
+        "updated": "Sincronizador atualizado: a cópia agendada agora é esta versão.",
+        "update_same": "A cópia agendada já é esta versão.",
     },
     "en": {
         "installed": "Installed: runs every {hours} h (and at login). Log in {log}.",
@@ -182,7 +188,8 @@ MESSAGES = {
         "keychain": "Signal: could not get the key from the Keychain ({reason}). When macOS asks, choose 'Always Allow'.",
         "bad_key": "Signal: the key did not open the database ({reason}).",
         "wa_ok": "WhatsApp: {chats:,} chats, {messages:,} messages, {photos:,} profile pictures.",
-        "signal_ok": "Signal: {contacts:,} contacts, {groups:,} groups, {messages:,} messages.",
+        "signal_ok": "Signal: {contacts:,} contacts, {groups:,} groups, {messages:,} messages "
+                     "({with_files:,} with attachments, {voice:,} voice).",
         "gmail_ok": "Gmail: {accounts:,} account(s), {messages:,} new messages.",
         "gmail_limited": "Gmail: Google asked to slow down; the rest comes with the next delivery.",
         "gmail_waiting": "Gmail: finish signing in in your browser to authorize read-only access.",
@@ -207,6 +214,8 @@ MESSAGES = {
         "key_added": "Relay key authorized on {host} (it can only write into {dest}).",
         "uninstalled": "Uninstalled. On {host}, delete the line ending in contacts-relay from ~/.ssh/authorized_keys.",
         "not_installed": "Not installed yet: run install first.",
+        "updated": "Relay updated: the scheduled copy is now this version.",
+        "update_same": "The scheduled copy is already this version.",
     },
 }
 
@@ -430,6 +439,13 @@ def signal_read(folder: Path, key_hex: str, work: Path, config: dict | None = No
         "messages": "SELECT * FROM messages WHERE type IN ('incoming', 'outgoing', 'call-history');",
         "items": "SELECT * FROM items WHERE id = 'uuid_id';",
         "calls": "SELECT * FROM callsHistory;",
+        # Recent versions keep a message's attachments in a table of their own (and, later still,
+        # an audio's length there). Only what says how many there are and which one is a voice
+        # message: no paths, no keys. The second query is for a version without `duration`.
+        "attachments": "SELECT messageId, contentType, flags, duration FROM message_attachments"
+                       " WHERE attachmentType = 'attachment' AND editHistoryIndex = -1;",
+        "attachments_basic": "SELECT messageId, contentType, flags FROM message_attachments"
+                             " WHERE attachmentType = 'attachment' AND editHistoryIndex = -1;",
     }
     script = [f"PRAGMA key = \"x'{key_hex}'\";", ".mode json"]
     for name, query in queries.items():
@@ -444,6 +460,8 @@ def signal_read(folder: Path, key_hex: str, work: Path, config: dict | None = No
         path = work / (name + ".json")
         text = path.read_text() if path.exists() else ""
         tables[name] = json.loads(text) if text.strip() else []
+    basic = tables.pop("attachments_basic")
+    tables["attachments"] = tables["attachments"] or basic
     return tables
 
 
@@ -471,10 +489,32 @@ def _full(*parts) -> str:
     return " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 
+VOICE_FLAG = 1  # Signal's AttachmentPointer.Flags.VOICE_MESSAGE
+
+
+def _is_voice(attachment) -> bool:
+    """An attachment recorded in the app as a voice message (audio, with Signal's voice mark)."""
+    if not isinstance(attachment, dict):
+        return False
+    flags = attachment.get("flags")
+    return (str(attachment.get("contentType") or "").lower().startswith("audio/")
+            and isinstance(flags, int) and not isinstance(flags, bool) and bool(flags & VOICE_FLAG))
+
+
+def _seconds(attachment) -> int | None:
+    """A voice message's length in whole seconds, when Signal Desktop wrote it down."""
+    value = attachment.get("duration") if isinstance(attachment, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0 < value < 86400):
+        return None
+    return max(1, round(value))
+
+
 def signal_normalize(tables: dict, target: Path) -> dict:
     """Signal Desktop's rows -> the relay's small format (contacts, groups, messages, meta).
     A group keeps only a hash of its master key, as the import names groups; the owner's own
-    'Note to Self' is left out."""
+    'Note to Self' is left out. A message's attachments come from its own row in older versions
+    and from the attachments table in recent ones: only their number, and for a voice message
+    its kind and length, go into the small format."""
     owner = None
     for item in tables.get("items") or []:
         value = _json(item.get("json")).get("value") or item.get("value")
@@ -493,9 +533,13 @@ def signal_normalize(tables: dict, target: Path) -> dict:
         CREATE TABLE contacts (conv_id TEXT PRIMARY KEY, aci TEXT, e164 TEXT, name TEXT, profile_name TEXT);
         CREATE TABLE groups (conv_id TEXT PRIMARY KEY, ref TEXT, title TEXT, members TEXT);
         CREATE TABLE messages (id TEXT, conv_id TEXT, sent_at INTEGER, from_me INTEGER, author_aci TEXT,
-                               kind TEXT, text TEXT, n_att INTEGER, n_reactions INTEGER);
+                               kind TEXT, text TEXT, n_att INTEGER, n_reactions INTEGER, seconds INTEGER);
     """)
-    counts = {"contacts": 0, "groups": 0, "messages": 0}
+    counts = {"contacts": 0, "groups": 0, "messages": 0, "with_files": 0, "voice": 0}
+    in_table = {}
+    for a in tables.get("attachments") or []:
+        if isinstance(a, dict) and a.get("messageId"):
+            in_table.setdefault(a["messageId"], []).append(a)
     kinds = {}
     for row in tables.get("conversations") or []:
         j = _json(row.get("json"))
@@ -541,12 +585,16 @@ def signal_normalize(tables: dict, target: Path) -> dict:
         sent_at = row.get("sent_at") or j.get("sent_at") or row.get("received_at") or j.get("received_at")
         author = None
         text = None
+        seconds = None
         n_att = n_reactions = 0
         if mtype in ("incoming", "outgoing"):
             from_me = mtype == "outgoing"
             body = row.get("body") if row.get("body") is not None else j.get("body")
-            attachments = j.get("attachments") or []
-            n_att = len(attachments) if isinstance(attachments, list) else 0
+            attachments = j.get("attachments") or in_table.get(row.get("id")) or []
+            if not isinstance(attachments, list):
+                attachments = []
+            n_att = len(attachments)
+            voice = next((a for a in attachments if _is_voice(a)), None)
             reactions = j.get("reactions") or []
             n_reactions = len(reactions) if isinstance(reactions, list) else 0
             if j.get("deletedForEveryone") or row.get("isErased") or j.get("isErased"):
@@ -555,6 +603,8 @@ def signal_normalize(tables: dict, target: Path) -> dict:
                 kind = "sticker"
             elif body:
                 kind = "text"
+            elif voice is not None:
+                kind, seconds = "voice", _seconds(voice)
             elif n_att or row.get("isViewOnce") or j.get("isViewOnce"):
                 kind = "media"
             elif j.get("contact"):
@@ -578,9 +628,11 @@ def signal_normalize(tables: dict, target: Path) -> dict:
             continue
         if not sent_at:
             continue
-        rows.append((row.get("id"), conv, int(sent_at), int(from_me), author, kind, text, n_att, n_reactions))
-    out.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        rows.append((row.get("id"), conv, int(sent_at), int(from_me), author, kind, text, n_att, n_reactions, seconds))
+    out.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     counts["messages"] = len(rows)
+    counts["with_files"] = sum(1 for r in rows if r[7])
+    counts["voice"] = sum(1 for r in rows if r[5] == "voice")
     out.executemany("INSERT INTO meta VALUES (?, ?)", [("format", SIGNAL_FORMAT), ("exported_at", str(int(time.time())))])
     out.commit()
     out.close()
@@ -1503,6 +1555,20 @@ def check(config: dict) -> int:
     return 1 if problems else 0
 
 
+def update(config: dict) -> bool:
+    """Put this file in place of the copy the schedule runs. True when the copy changed."""
+    here = Path(__file__).resolve()
+    if SCRIPT.exists() and (SCRIPT.resolve() == here or SCRIPT.read_bytes() == here.read_bytes()):
+        print(say("update_same", config))
+        return False
+    CONF_DIR.mkdir(parents=True, exist_ok=True)
+    fresh = SCRIPT.with_name(SCRIPT.name + ".new")
+    shutil.copy2(here, fresh)
+    os.replace(fresh, SCRIPT)
+    print(say("updated", config))
+    return True
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="mac_relay.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1522,6 +1588,7 @@ def main(argv=None) -> int:
     go.add_argument("--lang", choices=("pt", "en"), default=None)
     sub.add_parser("whatsapp-app")
     sub.add_parser("run")
+    sub.add_parser("update")
     sub.add_parser("check")
     sub.add_parser("uninstall")
     args = ap.parse_args(argv)
@@ -1555,6 +1622,9 @@ def main(argv=None) -> int:
     if not config.get("host"):
         print(say("not_installed", config))
         return 1
+    if args.cmd == "update":
+        update(config)
+        return run(config)
     if args.cmd == "run":
         return run(config)
     uninstall(config)

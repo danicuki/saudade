@@ -381,8 +381,9 @@ move the cloned folder.
   logged to `data/relay.log`), and inspect `~/Library/Logs/contacts-relay.log` on your computer
   (or run `python3 ~/.config/contacts-relay/mac_relay.py check` there to test local reading
   without sending).
-- **Update the relay:** in `<REPO_DIR>` on your computer, run `git pull` and re-run the same
-  `python3 relay/mac_relay.py install ...` command.
+- **Update the relay:** in `<REPO_DIR>` on your computer, run `git pull` and then
+  `python3 relay/mac_relay.py update`: it puts the new file in place of the scheduled copy and
+  reads and sends once.
 - **Uninstall:** run `python3 ~/.config/contacts-relay/mac_relay.py uninstall` on your computer, and
   delete the line ending in `contacts-relay` from `~/.ssh/authorized_keys` on the server.
 

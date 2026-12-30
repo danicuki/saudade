@@ -189,6 +189,8 @@ export async function render(el) {
               <div class="src-voice-line">
                 <span class="src-name"><span class="ch ch-${s.key}">${icon(ICON[s.key] || s.key)}</span>${sourceName(s.key)}</span>
                 <span class="src-voice-stats num">${voiceSummaryLine(s.voice)}</span>
+                <a class="src-voice-open small" href="#/messages?source=${encodeURIComponent(s.key)}&voice=${s.voice.with_file > 0 ? "audio" : "1"}">${
+                  s.voice.with_file > 0 ? t("Ouvir em Mensagens") : t("Ver em Mensagens")}</a>
               </div>
               ${hint ? html`<p class="src-voice-hint tag-note">${hint}</p>` : ""}
             </div>`;
