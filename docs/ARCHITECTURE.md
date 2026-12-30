@@ -796,7 +796,9 @@ click on a country, city, circle, or unknown/likely summary card opens `#/people
 identity-anchored place override in `owner_place` (`mode = 'place'` or `'none'`, surviving
 rebuilds, merges, and splits, and treated as a positive user mark by `kinds.owner_kept`). What
 is stored always comes from the resolver: an undo resolves the text of the snapshot again and
-never writes fields taken from the request.
+never writes fields taken from the request. On screen the place and the gender show twice in a
+profile, at the top (`headSaid` in `views/person.js`, also in the **People** side panel) and in
+the **Facts** card, and each has its own button; both open the same editor, one at a time.
 
 #### Circles (`contacts circles`)
 

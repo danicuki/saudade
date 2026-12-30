@@ -2330,6 +2330,15 @@ a.places-stat-link:hover { text-decoration: none; border-color: var(--accent); b
 .places-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .places-row-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 
+/* Place and gender at the top of a profile: what is known, and a visible button for the owner's word */
+.head-said { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 8px; color: var(--text-2); }
+/* Each item flows as text, so a long place wraps and its button follows the last word. */
+.head-said-item { min-width: 0; line-height: 26px; overflow-wrap: anywhere; }
+.head-said-item > .icon { width: 15px; height: 15px; vertical-align: -3px; margin-right: 3px; color: var(--muted); }
+.head-said-btn { gap: 4px; vertical-align: middle; margin-left: 3px; }
+.head-said-btn .icon { width: 12px; height: 12px; }
+#head-said .place-edit-form, .head-said-options { margin-top: 8px; }
+
 /* Profile place fact & inline editor */
 dd.fact-place { flex-direction: column; align-items: flex-start; gap: 5px; }
 .place-main-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
