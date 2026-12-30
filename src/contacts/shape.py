@@ -136,6 +136,7 @@ _UTF8_RUN = re.compile(_UTF8_CHAR + rb"+")
 _MAX_NEEDLE_WORDS = 12       # words in a name, title or address looked up inside an invented text
 _NAME_WORDS = 4              # a candidate of up to this many words is asked about as a name
 _PHONE_LIKE = re.compile(r"\+?\d[\d ().\-/]{5,}\d")   # one phone number as people write it
+_PHONE_MAX_DIGITS = 15   # the longest a phone number can be (E.164)
 _MAX_SENTENCE_WORDS = 60     # a sentence is cut at 120 characters
 _STARTS_UTF8_CHAR = re.compile(rb"^" + _UTF8_CHAR)
 _CHUNK_SIZE = 8 * 1024 * 1024
@@ -1209,6 +1210,9 @@ def _clean_subject(subj: str) -> str:
     return s
 
 
+_SENTENCE_LETTERS = 6
+
+
 def _iter_long_sentences(text: str):
     if not text or len(text) < 25:
         return
@@ -1217,7 +1221,9 @@ def _iter_long_sentences(text: str):
         while line.startswith(">"):
             line = line[1:].lstrip()
         line = _WS_RE.sub(" ", line).strip()
-        if len(line) >= 25 and sum(ch.isalnum() for ch in line) >= 12:
+        # A sentence has words. A row of numbers and signs ("2019, 2020, 2021, 2022", a list
+        # of ids) is no one's sentence, and any base holds such rows by chance.
+        if len(line) >= 25 and sum(ch.isalnum() for ch in line) >= 12 and sum(ch.isalpha() for ch in line) >= _SENTENCE_LETTERS:
             yield line[:120]
 
 
@@ -1510,7 +1516,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
             if subj:
                 cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                     _add_sentence(cs[:120])
             txt = b_new if b_new else body
             if txt:
@@ -2224,11 +2230,19 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     def _from_phone(ph: str | None):
         if not ph:
             return
+        if "," in ph or ";" in ph:
+            # A comma or a semicolon stands between numbers, never inside one: each part is a
+            # number of its own, and a row of short numbers ("2019, 2020, 2021") is none.
+            for part in re.split(r"[,;]", ph):
+                yield from _from_phone(part)
+            return
         s = ph.strip()
+        digits = _DIGITS_ONLY.sub("", s)
+        if len(digits) > _PHONE_MAX_DIGITS and not any(c.isalpha() for c in s):
+            return   # more digits than any phone number has: a row of numbers, not a phone
         if len(s) >= 8 and any(not c.isdigit() for c in s) and not (s[0] == "+" and s[1:].isdigit()):
             if it := _emit("sub", s):
                 yield it
-        digits = _DIGITS_ONLY.sub("", s)
         if len(digits) >= 8:
             if it := _emit("phone", digits):
                 yield it
@@ -2402,7 +2416,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
             if subj:
                 cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                     if it := _emit("sub", cs[:120]):
                         yield it
             txt = b_new if b_new else body
@@ -2520,7 +2534,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                             yield from _from_phone(val)
                 if rec.get("subject"):
                     cs = _clean_subject(rec["subject"])
-                    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12:
+                    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
                         if it := _emit("sub", cs[:120]):
                             yield it
                 for tk in ("draft", "note"):
