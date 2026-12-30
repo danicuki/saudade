@@ -230,18 +230,20 @@ with HTTP `Range`, inline player on **Messages**, and per-source audio counts an
   is gone (an archive re-imported without media, or an import that stops at the "incomplete
   download" check after storing some audio). Remove, at the end of an import that finished, the
   files whose `sha256` no `chat_media` row has, as the photo cache already does.
-- **Voice files through the Mac relay.** The relay sends the WhatsApp Desktop database only, so
-  on a machine fed by it every WhatsApp voice message shows its length and "audio not included".
-  Have the relay send the voice files too (audio only, opt-in, with the count and size said
-  first), into the same content-addressed folder.
-- **Signal voice audio.** No Signal audio is stored from any kind of copy. An Android backup and
-  the Mac relay both say which messages are voice messages and how long they are, without the
-  file. Have the relay bring the files too (opt-in, with the count and size said first): recent
-  Signal Desktop versions encrypt what is inside `attachments.noindex` with per-attachment keys
-  kept in the encrypted Signal database (`message_attachments.localKey`), so the relay has to
-  decrypt each one on the Mac and check it before sending. Signal Desktop writes a voice
-  message's length only for some of them: the rest show as voice messages without a length
-  until their audio is here.
+- **The phone's voice messages.** The relay brings the audio WhatsApp Desktop has, which is
+  what that computer downloaded since it was linked; the years before are on the phone only.
+  An iPhone backup on the Mac holds them (`Message/Media/…` of the WhatsApp shared group, found
+  through `Manifest.db`), and that folder needs Full Disk Access, so the copy app is the one to
+  read it: the backup's `ChatStorage.sqlite` and the audio of its voice messages, into a folder
+  of its own in the relay (the import then reads it as one more copy). An encrypted backup
+  cannot be read this way and has to be said. For Android, the audio is in the phone's
+  `WhatsApp/Media/WhatsApp Voice Notes` folder.
+- **The relay's audio is stored twice on the server** (in `sources/relay/…`, where the import
+  finds it at every run, and in `<sources>/voice/` under its hash). A hard link when both are on
+  one disk, or a record of what was already stored so the relay's copy can go, would halve it.
+- **A voice message of Signal recorded on the computer itself** may be kept in a kind of audio
+  the import does not take (the first bytes decide); count how many are left out on a real
+  archive before adding a kind.
 - **Audio files attached to emails.** Recognize voice notes and personal audio attachments in
   email `.mbox` archives separately from generic file attachments.
 

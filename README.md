@@ -311,6 +311,21 @@ Takeout-style `.mbox` files: no Google client JSON, passwords, or tokens ever go
 Everything travels over SSH with a dedicated key that `rrsync` restricts to write-only access
 inside `sources/relay/`.
 
+**The audio of voice messages** is not sent until you turn it on, on the Mac:
+
+```bash
+python3 relay/mac_relay.py voice on        # then: python3 relay/mac_relay.py whatsapp-app
+python3 ~/.config/contacts-relay/mac_relay.py check   # how many there are and how big, nothing sent
+```
+
+From then on the audio files of the voice messages of both apps go too, and nothing else (no
+pictures, videos or other files), so that the conversations keep what was said. WhatsApp's are
+copied by Saudade Sync, which has to be built again for it (macOS asks for its permission
+again, because the app changes); Signal's are decrypted on the Mac with the key Signal keeps for
+each file, and checked. Each file goes once: the relay writes down what was delivered (numbers and
+file names, no content) and deletes its own copies. `voice off` stops it; `voice again` sends
+everything once more, for a server that started over.
+
 Today the relay runs on **macOS** (it reads the apps where the Mac versions keep their data and
 schedules itself with `launchd`), and the server side needs **Linux with systemd**. Relays for
 Linux and Windows computers are welcome contributions (see [docs/BACKLOG.md](docs/BACKLOG.md)).
@@ -359,8 +374,9 @@ It builds **Saudade Sync** in `~/Applications` (with Apple's command line tools,
 Homebrew already installs) and opens **System Settings > Privacy & Security > Full Disk Access**:
 drag the app from Finder into that list and turn it on. The app
 ([`relay/whatsapp_copy.c`](relay/whatsapp_copy.c)) only copies WhatsApp's two databases and the
-profile pictures into the relay's own folder: it takes no arguments, does not use the network and
-starts no other program. **Do not give Full Disk Access to Python**: any script on your computer
+profile pictures into the relay's own folder (and, when you turned voice messages on before
+building it, the audio files of the voice messages): it takes no arguments, does not use the
+network and starts no other program. **Do not give Full Disk Access to Python**: any script on your computer
 could then read your Mail, Messages, and other apps' data. If Python is already in that list,
 remove it.
 

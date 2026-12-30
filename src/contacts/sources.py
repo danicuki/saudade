@@ -295,7 +295,19 @@ def import_signal(con) -> bool | None:
             members = {by_aci[aci] for aci in groups[threads[-chat_id]][1] if aci in by_aci}
             con.executemany("INSERT INTO chat_members VALUES (?, ?)", [(thread, i) for i in members])
     if desktop is not None:
-        rows += _signal_desktop(con, desktop, private, by_ref, by_aci, Counter(_signal_mark(r) for r in rows), counts)
+        # A message both have: the backup's row stays, with what the Desktop copy knows better
+        # about it (the backup carries no audio; the relay may have sent the voice message's).
+        textless: dict[tuple, list] = defaultdict(list)
+        for at, row in enumerate(rows):
+            if row[5] is None and row[4] in _SIGNAL_KIND_SAYS:
+                textless[_signal_mark(row)].append([at, row[4], *_signal_voice_has(row[8])])
+        better: list = []
+        rows += _signal_desktop(con, desktop, private, by_ref, by_aci, Counter(_signal_mark(r) for r in rows), counts,
+                                textless=textless, better=better)
+        for at, kind, n_att, vmeta in better:
+            row = rows[at]
+            rows[at] = (*row[:4], kind, row[5], max(row[6] or 0, n_att), row[7],
+                        _signal_voice_joined(row[8], vmeta) if kind == "voice" else None)
     rows.sort(key=lambda r: r[1])
     voice.insert_chat_messages_with_media(con, rows)
     con.executemany("INSERT INTO social_events(source, kind, ts, identity_id, direction) VALUES (?, ?, ?, ?, ?)",
@@ -347,16 +359,30 @@ def _signal_mark(row) -> tuple:
 _SIGNAL_KIND_SAYS = {"other": 0, "media": 1, "voice": 2}
 
 
+def _signal_voice_has(vmeta) -> tuple[bool, bool]:
+    """What is known of a voice message: (its length, its audio)."""
+    return (vmeta is not None and vmeta[4] is not None, vmeta is not None and vmeta[0] is not None)
+
+
+def _signal_voice_joined(here, brought):
+    """A voice message's data from two copies: the audio of the first that has it, and a length."""
+    if here is None or brought is None:
+        return here if brought is None else brought
+    audio = here[:4] if here[0] else brought[:4]
+    return (*audio, here[4] if here[4] is not None else brought[4])
+
+
 def _signal_named_better(candidates: list | None, kind: str, vmeta) -> int | None:
-    """Among the messages already here with one mark (`[id, kind, has length]`), the one a
-    Desktop row of this `kind` names better: its id, taken out of the list. None when there is
-    none (the row here already says as much)."""
+    """Among the messages already here with one mark (`[id, kind, has length, has audio]`), the
+    one a Desktop row of this `kind` names better: its id, taken out of the list. None when there
+    is none (the row here already says as much)."""
     says = _SIGNAL_KIND_SAYS.get(kind)
     if not candidates or not says:
         return None
-    brings_length = kind == "voice" and vmeta is not None and vmeta[4] is not None
-    for i, (mid, here, has_length) in enumerate(candidates):
-        if _SIGNAL_KIND_SAYS.get(here, 9) < says or (here == "voice" and brings_length and not has_length):
+    brings_length, brings_audio = _signal_voice_has(vmeta) if kind == "voice" else (False, False)
+    for i, (mid, here, has_length, has_audio) in enumerate(candidates):
+        if _SIGNAL_KIND_SAYS.get(here, 9) < says or (
+                here == "voice" and ((brings_length and not has_length) or (brings_audio and not has_audio))):
             del candidates[i]
             return mid
     return None
@@ -403,13 +429,13 @@ def _signal_desktop_on_top(con, path) -> bool:
     # older relay did not see attachments at all, and an older import did not know voice messages.
     voice.ensure_schema(con)
     textless: dict[tuple, list] = defaultdict(list)
-    for thread, ts, sender, from_me, mid, kind, secs in con.execute(
-            "SELECT m.thread_id, m.ts, m.sender_id, m.from_me, m.id, m.kind, cm.seconds FROM chat_messages m"
+    for thread, ts, sender, from_me, mid, kind, secs, sha in con.execute(
+            "SELECT m.thread_id, m.ts, m.sender_id, m.from_me, m.id, m.kind, cm.seconds, cm.sha256 FROM chat_messages m"
             " JOIN chat_threads t ON t.id = m.thread_id"
             " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'"
             " WHERE t.source = 'signal' AND m.text IS NULL AND m.kind IN ('other', 'media', 'voice')"
             " ORDER BY m.id"):
-        textless[_signal_mark((thread, ts, sender, from_me))].append([mid, kind, secs is not None])
+        textless[_signal_mark((thread, ts, sender, from_me))].append([mid, kind, secs is not None, sha is not None])
     better: list = []
     counts: Counter[str] = Counter()
     rows = _signal_desktop(con, path, private, by_ref, by_aci, have, counts, legacy, textless, better)
@@ -544,9 +570,9 @@ def _signal_desktop(con, path, private: dict, by_ref: dict, by_aci: dict, have: 
     sender) as many times as it came. `legacy` holds group threads an older import left without a
     reference (thread -> its messages); a group found among them takes over that thread and its
     reference. `textless` holds, by mark, the messages without text already here (`[id, kind, has
-    length]`): one of them the Desktop copy now names better (an "other item" that is a photo or
-    a voice message, a voice message whose length it knows) goes into `better` as `(id, kind,
-    attachments, voice data)`. The file is the relay's own small format (relay/mac_relay.py),
+    length, has audio]`): one of them the Desktop copy now names better (an "other item" that is a
+    photo or a voice message, a voice message whose length or audio it brings) goes into `better`
+    as `(id, kind, attachments, voice data)`. The file is the relay's own small format (relay/mac_relay.py),
     never the app's database: no keys, no sessions."""
 
     # The backup keys its ACIs as bytes; here they are text, as Signal Desktop writes them.
