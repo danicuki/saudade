@@ -173,6 +173,9 @@ wave 3.
   feed both, to cut the wait on a large archive.
 - When a draw of the disguised base fails its final check the job draws again, and the screen
   shows the same step for longer: say "drawing again" on the progress line.
+- The final check of the disguised base takes capital and small letters for the same only in
+  the Latin alphabet: a name in Greek or Cyrillic letters is found as it is written, not in
+  another case. Fold the case of every alphabet (on both sides, byte length kept).
 
 ### Voice messages stream (importers, `web/messages`, a new transcription job)
 
