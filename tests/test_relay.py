@@ -915,6 +915,101 @@ def test_signal_voice_audio_is_decrypted_checked_and_sent_once(relay, tmp_path, 
     assert (info["voice_files"], info["voice_new"]) == (0, 0)
 
 
+def _signal_audio_arrives(relay, tmp_path) -> dict:
+    """The relay's small file once more, now naming the audio of both voice messages, with the
+    files beside it as a delivery leaves them -> {message: sha256}."""
+    folder = tmp_path / "relay" / "signal"
+    (folder / "attachments").mkdir(parents=True, exist_ok=True)
+    audio = {"v1": b"\x00\x00\x00\x1cftypM4A " + bytes(range(90)), "v2": OGG + b"v2"}
+    names = {}
+    for message, data in audio.items():
+        kind = relay.audio_kind(data[:16])
+        names[message] = hashlib.sha256(data).hexdigest() + "." + kind
+        (folder / "attachments" / names[message]).write_bytes(data)
+    tables = _signal_tables_with_attachment_table()
+    tables["voice_files"] = [{"messageId": message, "path": "ab/" + message} for message in audio]
+    counts = relay.signal_normalize(tables, folder / "signal-desktop.sqlite",
+                                    audio=lambda attachment: names[attachment["path"][3:]])
+    assert counts["voice_files"] == 2
+    return {message: name.split(".")[0] for message, name in names.items()}
+
+
+def test_signal_audio_reaches_the_voice_messages_that_were_already_here(relay, tmp_path, monkeypatch):
+    """The voice messages came long before their audio (the relay before voice was turned on, and
+    the backup's key put away since): the audio lands on those same rows, once."""
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    target = tmp_path / "relay" / "signal" / "signal-desktop.sqlite"
+    relay.signal_normalize(_signal_tables_with_attachment_table(), target)
+    con = _base()
+    assert sources.import_signal(con) is True
+    state = ("SELECT m.id, m.kind, cm.seconds, cm.sha256, cm.ext FROM chat_messages m"
+             " LEFT JOIN chat_media cm ON cm.message_id = m.id ORDER BY m.ts")
+    before = con.execute(state).fetchall()
+    assert [r[1:4] for r in before if r[1] == "voice"] == [("voice", 12, None), ("voice", None, None)]
+
+    shas = _signal_audio_arrives(relay, tmp_path)
+    for _ in range(2):                                   # the second time changes nothing more
+        assert sources._signal_desktop_on_top(con, target) is True
+        after = con.execute(state).fetchall()
+        assert [r[:3] for r in after] == [r[:3] for r in before]          # the same rows, kinds and lengths
+        assert [r[3:] for r in after if r[1] == "voice"] == [(shas["v1"], "m4a"), (shas["v2"], "ogg")]
+        assert con.execute("SELECT COUNT(*) FROM chat_media").fetchone()[0] == 2
+    from contacts import voice
+
+    assert all(voice.path(sha, ext, sources_dir=tmp_path).is_file() for sha, ext in (r[3:] for r in after if r[1] == "voice"))
+    assert len(voice.pending(con, sources_dir=tmp_path)) == 2            # both waiting to become text
+
+
+def test_signal_audio_from_the_relay_joins_the_voice_message_of_the_backup(relay, tmp_path, monkeypatch):
+    """One voice message in the backup (which carries its length and no audio) and in Signal
+    Desktop (whose audio the relay sent): one message, with both."""
+    import uuid
+
+    from contacts import signal_backup as sb
+    from contacts.proto import signal_backup_pb2 as pb
+
+    def delimited(message) -> bytes:
+        data = message.SerializeToString()
+        size, out = len(data), b""
+        while True:
+            out += bytes([(size & 0x7F) | (0x80 if size > 0x7F else 0)])
+            size >>= 7
+            if not size:
+                return out + data
+
+    recovery = "a1b2c3d4" * 8
+    key = sb.backup_key(recovery)
+    backup_id = sb.backup_id_for(key, bytes(range(16)))
+    hmac_key, aes_key = sb.message_keys(key, backup_id)
+    ana = pb.Frame(recipient=pb.Recipient(id=2, contact=pb.Contact(aci=uuid.UUID(ANA).bytes, e164=5511987654321)))
+    spoken = pb.ChatItem(chatId=10, authorId=2, dateSent=1_700_001_060_000)       # "v1" in the Desktop copy
+    spoken.incoming.SetInParent()
+    note = spoken.standardMessage.attachments.add(flag=pb.MessageAttachment.VOICE_MESSAGE)
+    note.pointer.contentType = "audio/aac"
+    note.pointer.audioDurationSeconds = 31
+    mine = pb.ChatItem(chatId=10, authorId=1, dateSent=1_700_001_120_000)         # "v2": a file of no kind there
+    mine.outgoing.SetInParent()
+    mine.standardMessage.attachments.add().pointer.contentType = "application/octet-stream"
+    stream = delimited(pb.BackupInfo(version=1)) + b"".join(delimited(f) for f in (
+        pb.Frame(recipient=pb.Recipient(id=1, self=pb.Self())), ana, pb.Frame(chat=pb.Chat(id=10, recipientId=2)),
+        pb.Frame(chatItem=spoken), pb.Frame(chatItem=mine)))
+    folder = tmp_path / "signal" / "signal-backup-2026-01-01-00-00-00"
+    folder.mkdir(parents=True)
+    (folder / "main").write_bytes(sb.encrypt_main(stream, hmac_key, aes_key, b"\x07" * 16))
+    (folder / "metadata").write_bytes(sb.encrypt_metadata(key, backup_id, b"\x09" * 12))
+    (tmp_path / "signal" / "key.txt").write_text(recovery)
+    shas = _signal_audio_arrives(relay, tmp_path)
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = _base()
+    for _ in range(2):                                   # a full import, twice: the same result
+        assert sources.import_signal(con) is True
+        assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 8      # none doubled
+        assert con.execute("SELECT m.kind, m.from_me, m.n_att, cm.seconds, cm.sha256 FROM chat_messages m"
+                           " JOIN chat_media cm ON cm.message_id = m.id ORDER BY m.ts").fetchall() == [
+            ("voice", 0, 1, 31, shas["v1"]),             # the backup's length, the relay's audio
+            ("voice", 1, 1, None, shas["v2"])]           # the backup only knew a file: now a voice message
+
+
 def test_update_puts_this_file_in_place_of_the_scheduled_copy_and_runs(relay, tmp_path, monkeypatch, capsys):
     """After a `git pull` the schedule still runs the copy made at install: `update` replaces it
     with this file, says so, and sends at once. Run again, it has nothing to replace."""
