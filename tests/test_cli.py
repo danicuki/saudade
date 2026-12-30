@@ -104,8 +104,8 @@ EQUIVALENT_INVOCATIONS = [
         ["story", "--outdated", "--status", "--reader", "m-leitor"],
     ),
     (
-        ["voz", "--transcrever", "--limite", "10", "--modelo", "small"],
-        ["voice", "--transcribe", "--limit", "10", "--model", "small"],
+        ["voz", "--transcrever", "--limite", "10", "--modelo", "small", "--refazer-falhas"],
+        ["voice", "--transcribe", "--limit", "10", "--model", "small", "--retry-failed"],
     ),
 ]
 

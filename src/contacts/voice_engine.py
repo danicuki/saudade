@@ -57,31 +57,28 @@ def cpu_threads() -> int:
 
 
 def owner_languages() -> tuple[str, ...]:
-    """Languages eligible for transcription, drawn from the owner's data language settings.
-
-    Uses `settings.get("data_languages")` (filtered to `languages.LANGS`), including
-    `settings.get("language")` as tie-breaker when present (or adding it when the owner's
-    language is `fr`/`de`, which `DATA_LANGUAGES` checkboxes do not expose yet).
+    """The languages a voice message may be in: the languages of the owner's archive
+    (`data_languages`, in the owner's order), plus the language of the screens when it is not
+    one of them. The language of the screens says nothing about the archive (someone may read
+    the program in English and talk in Portuguese), so it never goes first.
     """
     raw_data = settings.get("data_languages") or ()
     chosen = [c for c in raw_data if c in languages.LANGS]
     own = settings.get("language")
-    if not chosen:
-        chosen = [own] if own in languages.LANGS else list(settings.DATA_LANGUAGES)
-    elif own in languages.LANGS and own not in settings.DATA_LANGUAGES and own not in chosen:
-        chosen.insert(0, own)
-    if own in chosen:
-        chosen = [own] + [c for c in chosen if c != own]
-    return tuple(dict.fromkeys(chosen))
+    if own in languages.LANGS and own not in chosen:
+        chosen.append(own)
+    return tuple(dict.fromkeys(chosen or settings.DATA_LANGUAGES))
 
 
-def _pick_owner_language(probs: dict[str, float], allowed: tuple[str, ...]) -> str:
-    """Return the most probable language in `allowed` according to `probs`."""
-    if not allowed:
-        return "pt"
-    if len(allowed) == 1 or not probs:
+def _pick_owner_language(probs: dict[str, float], allowed: tuple[str, ...]) -> str | None:
+    """The most probable language in `allowed` according to `probs`. With several languages
+    possible and nothing heard to tell them apart -> None: the model decides, no guess here."""
+    if len(allowed) == 1:
         return allowed[0]
-    return max(allowed, key=lambda code: float(probs.get(code, -1.0)))
+    known = {code: float(probs[code]) for code in allowed if code in probs}
+    if not known:
+        return None
+    return max(known, key=known.get)
 
 
 def _extract_language_probs(detected: Any) -> dict[str, float]:
@@ -131,8 +128,9 @@ def _join_segments(segments: Any) -> str:
 
 def _import_faster_whisper() -> Any | None:
     """Set offline environment guards before lazily importing `faster_whisper`."""
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    # Forced, not a default: a value left in the environment must not open the network here.
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     try:
         import faster_whisper  # type: ignore[import-not-found]
     except ImportError:
@@ -214,12 +212,12 @@ class FasterWhisperEngine:
     def close(self) -> None:
         self._wm = None
 
-    def _detect_language(self, audio: Any, allowed: tuple[str, ...]) -> str:
+    def _detect_language(self, audio: Any, allowed: tuple[str, ...]) -> str | None:
         if len(allowed) <= 1:
-            return allowed[0] if allowed else "pt"
+            return allowed[0] if allowed else None
         detect_fn = getattr(self._wm, "detect_language", None)
         if detect_fn is None:
-            return allowed[0]
+            return None
         kwargs: dict[str, Any] = {}
         try:
             sig = inspect.signature(detect_fn)
@@ -233,7 +231,7 @@ class FasterWhisperEngine:
             detected = detect_fn(audio, **kwargs)
         except (ValueError, IndexError):
             # Pure-silence audio can yield zero speech frames after VAD in some faster-whisper builds.
-            return allowed[0]
+            return None
         probs = _extract_language_probs(detected)
         return _pick_owner_language(probs, allowed)
 
@@ -261,9 +259,10 @@ class FasterWhisperEngine:
         dur = getattr(info, "duration", None)
         if dur is None and not isinstance(audio, (str, bytes, bytearray, os.PathLike)) and hasattr(audio, "__len__"):
             dur = len(audio) / float(sr)
+        heard = chosen_lang or getattr(info, "language", None)
         return {
             "text": text,
-            "language": chosen_lang if text else None,
+            "language": heard if text else None,
             "seconds": voice.clean_seconds(dur),
         }
 

@@ -69,7 +69,8 @@ def test_faster_whisper_adapter_offline_env_model_order_owner_language_and_reuse
     tmp_path, monkeypatch, isolated_settings
 ):
     # Remove offline env vars beforehand so we can prove they are set BEFORE faster_whisper imports.
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    # A value left in the environment that would open the network must lose.
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
     monkeypatch.delenv("HF_HUB_DISABLE_TELEMETRY", raising=False)
     monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
     monkeypatch.delitem(sys.modules, "faster_whisper.utils", raising=False)
@@ -263,3 +264,20 @@ def test_fake_engine_via_parameter_and_registry(tmp_path, monkeypatch):
     assert voice_engine.status(engine="registered-stub")["ok"] is True
     with voice_engine.open_engine(engine="registered-stub") as reg_eng:
         assert reg_eng.transcribe(tmp_path / "b.opus")["text"] == "Olá mundo"
+
+
+def test_the_language_of_the_screens_never_decides_the_language_heard(isolated_settings):
+    """Someone may read the program in English and talk in Portuguese: the archive's languages
+    come first, and with nothing heard to tell them apart no language is guessed."""
+    settings.save({"language": "en", "data_languages": ["pt", "en"]})
+    assert voice_engine.owner_languages() == ("pt", "en")
+    settings.save({"language": "en", "data_languages": ["pt"]})
+    assert voice_engine.owner_languages() == ("pt", "en")
+    settings.save({"language": "fr", "data_languages": ["it", "es"]})
+    assert voice_engine.owner_languages() == ("it", "es", "fr")
+
+    pick = voice_engine._pick_owner_language
+    assert pick({"cy": 0.5, "en": 0.2, "pt": 0.1}, ("pt", "en")) == "en"
+    assert pick({"cy": 0.9}, ("pt", "en")) is None        # nothing about the owner's languages
+    assert pick({}, ("pt", "en")) is None                  # nothing heard
+    assert pick({}, ("pt",)) == "pt"                       # only one possible: no need to listen

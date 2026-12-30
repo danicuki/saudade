@@ -668,6 +668,8 @@
   "transcreve os áudios pendentes neste computador e atualiza a busca do Perguntar": "transcribe pending audio files on this computer and update the Ask search index",
   "no máximo N áudios nesta rodada (os mais recentes primeiro)": "at most N audio files in this run (most recent first)",
   "modelo Whisper local a usar (padrão: o melhor já instalado neste computador)": "local Whisper model to use (default: the best one already on this computer)",
+  "tenta de novo também os áudios que já falharam com este motor e modelo": "also try again the audio files that already failed with this engine and model",
+  "A transcrição parou: o motor deixou de funcionar ({n} áudios seguidos sem conseguir ler). Esses áudios continuam na fila, nada foi marcado como falha.": "Transcription stopped: the engine is not working ({n} audio files in a row that it could not read). Those files stay in the queue, nothing was marked as failed.",
   "Motor de transcrição neste computador: {engine} (modelo {model}).": "Transcription engine on this computer: {engine} (model {model}).",
   "Falta o motor de transcrição neste computador ({engine} não está instalado).": "Missing transcription engine on this computer ({engine} is not installed).",
   "Falta o modelo {model} no disco deste computador (motor {engine}).": "Model {model} is missing on this computer's disk (engine {engine}).",

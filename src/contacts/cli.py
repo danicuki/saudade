@@ -93,6 +93,7 @@ OPTION_ALIASES: dict[str, str] = {
     "--estado": "--status",
     "--leitor": "--reader",
     "--transcrever": "--transcribe",
+    "--refazer-falhas": "--retry-failed",
 }
 
 _METAVARS: dict[str, str] = {
