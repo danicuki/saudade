@@ -79,6 +79,7 @@
   },
   "modelo {model}": "model {model}",
   "O motor de transcrição não está disponível nesta cópia do aplicativo.": "The transcription engine is not available in this copy of the app.",
+  "O motor de transcrição está instalado, mas não pôde ser carregado neste computador.": "The transcription engine is installed, but could not be loaded on this computer.",
   "Esta instalação pelo código-fonte não inclui o motor de transcrição: instale com <code>uv sync --extra voice</code>.": "This source installation does not include the transcription engine: install it with <code>uv sync --extra voice</code>.",
   "O modelo {model} escolhido nas Preferências não está neste computador.": "The model {model} selected in Preferences is not on this computer.",
   "Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.": "Choose and download a Whisper model to transcribe voice messages on this computer.",

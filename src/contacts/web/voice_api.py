@@ -214,6 +214,17 @@ def voice_status(con: sqlite3.Connection) -> dict[str, Any]:
     disk = _disk_file_counts(con, eng_st)
     dl = voice_models.catalog_status(installed=installed)
 
+    engine_payload: dict[str, Any] = {
+        "name": str(eng_st.get("engine") or voice_engine.DEFAULT_ENGINE),
+        "ok": bool(eng_st.get("ok")),
+        "why": str(eng_st.get("why") or "no_engine"),
+        "installed_models": installed,
+        "configured_model": cfg_raw,
+        "active_model": eng_st.get("model"),
+    }
+    if eng_st.get("reason"):
+        engine_payload["reason"] = str(eng_st["reason"])
+
     return {
         "messages": total_msgs,
         "with_file": with_file,
@@ -225,14 +236,7 @@ def voice_status(con: sqlite3.Connection) -> dict[str, Any]:
         "pending_seconds": disk["pending_seconds"],
         "pending_hours": disk["pending_hours"],
         "pending_known_files": disk["pending_known_files"],
-        "engine": {
-            "name": str(eng_st.get("engine") or voice_engine.DEFAULT_ENGINE),
-            "ok": bool(eng_st.get("ok")),
-            "why": str(eng_st.get("why") or "no_engine"),
-            "installed_models": installed,
-            "configured_model": cfg_raw,
-            "active_model": eng_st.get("model"),
-        },
+        "engine": engine_payload,
         "download": dl,
         "job": vjob,
         "other_job_running": other_busy,

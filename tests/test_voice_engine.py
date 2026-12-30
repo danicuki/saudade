@@ -452,3 +452,83 @@ def test_installer_voice_guard_in_release_workflow_spec_and_check_app(monkeypatc
     assert check_mod.voice_status_ok({"engine": {"why": "no_model"}}, expect_voice=True) is True
     assert check_mod.voice_status_ok({"engine": {"why": "no_engine"}}, expect_voice=False) is True
 
+
+def test_non_importerror_on_engine_load_and_versioned_silero_vad_assets(tmp_path, monkeypatch):
+    import functools
+
+    # 1. Windows `ctypes.CDLL` inside `ctranslate2` raising `OSError` -> `no_engine` with code, never exception text!
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.delitem(sys.modules, "faster_whisper.utils", raising=False)
+    real_import = builtins.__import__
+
+    def dll_fail_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise OSError("WinError 126: The specified module C:\\secret\\ct2.dll could not be found")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", dll_fail_import)
+    st_dll = voice_engine.status()
+    assert st_dll == {
+        "engine": "faster-whisper",
+        "model": None,
+        "ok": False,
+        "why": "no_engine",
+        "reason": "load_failed",
+    }
+    assert "WinError" not in repr(st_dll) and "secret" not in repr(st_dll)
+    assert voice_engine.installed_models() == []
+    with pytest.raises(voice_engine.EngineUnavailableError) as exc_info:
+        voice_engine.open_engine()
+    assert exc_info.value.why == "no_engine" and exc_info.value.reason == "load_failed"
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 2. `onnxruntime` raising `OSError` -> `no_engine` with `reason == "vad_load_failed"`.
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    (assets_dir / "silero_vad_v7.onnx").write_bytes(b"onnx-v7")
+    snap_small = tmp_path / "snap-small"
+    snap_small.mkdir()
+    (snap_small / "model.bin").write_bytes(b"weights")
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.utils = SimpleNamespace(
+        get_assets_path=lambda: str(assets_dir),
+        download_model=lambda name, **kw: str(snap_small) if name == "small" else (_ for _ in ()).throw(FileNotFoundError(name)),
+    )
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.delitem(sys.modules, "onnxruntime", raising=False)
+
+    def ort_dll_fail(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "onnxruntime" or name.startswith("onnxruntime."):
+            raise OSError("WinError 1114: onnxruntime DLL init routine failed")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", ort_dll_fail)
+    st_ort = voice_engine.status()
+    assert st_ort["why"] == "no_engine" and st_ort["reason"] == "vad_load_failed"
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 3. With `onnxruntime` working, `silero_vad_v7.onnx` (not hardcoded v6!) is accepted!
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.ModuleType("onnxruntime"))
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+
+    # 4. `faster-whisper 1.1.x` style (`@lru_cache def get_vad_model()` referencing v5 encoder + decoder):
+    #    asks the package's `vad.get_vad_model` and checks those exact files!
+    (assets_dir / "silero_vad_v7.onnx").unlink()
+
+    @functools.lru_cache
+    def fake_v11_get_vad_model():
+        enc = os.path.join(str(assets_dir), "silero_encoder_v5.onnx")
+        dec = os.path.join(str(assets_dir), "silero_decoder_v5.onnx")
+        return (enc, dec)
+
+    fake_fw.vad = SimpleNamespace(get_vad_model=fake_v11_get_vad_model)
+    (assets_dir / "silero_encoder_v5.onnx").write_bytes(b"enc-v5")
+    # Missing decoder -> still `missing_vad_asset`
+    st_half = voice_engine.status()
+    assert st_half["why"] == "no_engine" and st_half["reason"] == "missing_vad_asset"
+
+    # Both v5 encoder + decoder present (and NO v6 file) -> `ok`!
+    (assets_dir / "silero_decoder_v5.onnx").write_bytes(b"dec-v5")
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+

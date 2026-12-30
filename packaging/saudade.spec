@@ -51,7 +51,7 @@ has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
 if os.environ.get("SAUDADE_EXPECT_VOICE") == "1" and not has_faster_whisper:
     raise SystemExit("SAUDADE_EXPECT_VOICE=1 requires faster_whisper in the build environment")
 if has_faster_whisper:
-    datas += collect_data_files("faster_whisper")   # silero_vad_v6.onnx used by vad_filter=True
+    datas += collect_data_files("faster_whisper")   # Silero VAD ONNX assets used by vad_filter=True
     for dist_name in ("faster-whisper", "huggingface-hub", "tokenizers", "tqdm"):
         datas += copy_metadata(dist_name)
     binaries += collect_dynamic_libs("ctranslate2")

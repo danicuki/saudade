@@ -387,15 +387,19 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       meta.push(t("modelo {model}", { model: st.engine.active_model }));
     }
 
-    // 4. Engine missing (source installs only: show `uv sync --extra voice` ONLY here!)
+    // 4. Engine missing or broken on load (show `uv sync --extra voice` ONLY on source installs lacking the package!)
     if (st.engine?.why === "no_engine") {
+      const brokenLoad = Boolean(st.engine?.reason);
       const note = inDesktop()
         ? t("O motor de transcrição não está disponível nesta cópia do aplicativo.")
-        : tHtml(
-            "Esta instalação pelo código-fonte não inclui o motor de transcrição: instale com <code>uv sync --extra voice</code>.",
-          );
+        : brokenLoad
+          ? t("O motor de transcrição está instalado, mas não pôde ser carregado neste computador.")
+          : tHtml(
+              "Esta instalação pelo código-fonte não inclui o motor de transcrição: instale com <code>uv sync --extra voice</code>.",
+            );
       return {
         state: "no_engine",
+        bad: brokenLoad,
         headline: countsHeadline(st),
         meta,
         note,

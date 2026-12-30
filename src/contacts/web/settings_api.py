@@ -57,11 +57,15 @@ def _online(cmd: str | None) -> bool:
 
 
 def _voice_model_choices(current_val: str) -> list[dict]:
-    """Narrow `voice_model` choices on Preferences to `"auto"` plus the models installed on this computer."""
-    from .. import voice_engine
-    from . import voice_api
+    """Narrow `voice_model` choices on Preferences to `"auto"` plus the models installed on this computer.
+    Never fails: Preferences must always open even if the voice engine cannot be imported or probed."""
+    try:
+        from .. import voice_engine
+        from . import voice_api
 
-    installed = voice_engine.installed_models(engine=voice_api._ENGINE)
+        installed = list(voice_engine.installed_models(engine=voice_api._ENGINE))
+    except Exception:
+        installed = []
     auto_label = (
         t("Melhor instalado ({model})", model=installed[0])
         if installed

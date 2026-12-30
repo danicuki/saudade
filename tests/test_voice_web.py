@@ -1279,3 +1279,43 @@ def test_auto_transcribe_time_budget_newest_first_progress_cancel_skip_when_runn
     _, st_surfaced = api_call("GET", "/api/voice/status")
     assert st_surfaced["job"]["status"] == "error"
     assert st_surfaced["job"]["why"] == "engine_failing"
+
+
+def test_preferences_and_voice_status_survive_oserror_on_engine_import(
+    env_with_server, monkeypatch
+):
+    import builtins
+
+    _root, _hf_home, _srv, api_call = env_with_server
+    monkeypatch.setattr(voice_api, "_ENGINE", None)
+    for mod in ("faster_whisper", "faster_whisper.utils", "faster_whisper.vad"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    real_import = builtins.__import__
+
+    def broken_cdll_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise OSError("WinError 126: SensitiveUserFolder\\ctranslate2.dll failed")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", broken_cdll_import)
+
+    st_v, body_v = api_call("GET", "/api/voice/status")
+    assert st_v == 200
+    assert body_v["engine"]["ok"] is False
+    assert body_v["engine"]["why"] == "no_engine"
+    assert body_v["engine"]["reason"] == "load_failed"
+    dumped = json.dumps(body_v)
+    assert "WinError" not in dumped and "SensitiveUserFolder" not in dumped
+
+    st_p, body_p = api_call("GET", "/api/preferences")
+    assert st_p == 200
+    vm = next(s for s in body_p["settings"] if s["key"] == "voice_model")
+    assert [c["value"] for c in vm["choices"]] == ["auto"]
+
+    # Even if `voice_engine.installed_models` itself raises unexpectedly, `/api/preferences` opens cleanly!
+    monkeypatch.setattr(builtins, "__import__", real_import)
+    monkeypatch.setattr(voice_engine, "installed_models", lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    st_p2, body_p2 = api_call("GET", "/api/preferences")
+    assert st_p2 == 200
+    vm2 = next(s for s in body_p2["settings"] if s["key"] == "voice_model")
+    assert vm2["choices"][0]["value"] == "auto"

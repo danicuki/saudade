@@ -33,10 +33,11 @@ NO_SPEECH_LOGPROB = -0.8
 class EngineUnavailableError(RuntimeError):
     """Raised by `open_engine` when the transcription library or local model is absent."""
 
-    def __init__(self, why: str, *, engine: str, model: str | None = None) -> None:
+    def __init__(self, why: str, *, engine: str, model: str | None = None, reason: str | None = None) -> None:
         self.why = why
         self.engine = engine
         self.model = model
+        self.reason = reason
         super().__init__(f"voice engine unavailable ({why}): engine={engine!r}, model={model!r}")
 
 
@@ -152,27 +153,80 @@ def _join_segments(segments: Any) -> str:
 # ---------------------------------------------------------------- faster-whisper adapter
 
 
-def _import_faster_whisper() -> Any | None:
-    """Set offline environment guards before lazily importing `faster_whisper` and its VAD runtime."""
+def _vad_onnx_filenames_for_package(fw: Any) -> list[str]:
+    """Inspect `faster_whisper.vad.get_vad_model` to discover which `.onnx` asset file(s)
+    the installed version of `faster-whisper` actually loads (v5 encoder/decoder, v6, future)."""
+    vad_mod = getattr(fw, "vad", None)
+    if vad_mod is None and getattr(fw, "__path__", None):
+        try:
+            import faster_whisper.vad as fw_vad  # type: ignore[import-not-found]
+
+            vad_mod = fw_vad
+        except Exception:
+            vad_mod = None
+    get_vad = getattr(vad_mod, "get_vad_model", None) if vad_mod is not None else None
+    target_fn = getattr(get_vad, "__wrapped__", get_vad)
+    code = getattr(target_fn, "__code__", None)
+    if code is None:
+        return []
+    found: list[str] = []
+    for const in getattr(code, "co_consts", ()):
+        if (
+            isinstance(const, str)
+            and const.lower().endswith(".onnx")
+            and "/" not in const
+            and "\\" not in const
+            and const not in found
+        ):
+            found.append(const)
+    return found
+
+
+def _vad_assets_present(fw: Any, assets_dir: Path) -> bool:
+    """True when the VAD `.onnx` asset(s) required by the installed `faster_whisper` exist in `assets_dir`."""
+    if not assets_dir.is_dir():
+        return False
+    expected = _vad_onnx_filenames_for_package(fw)
+    if expected:
+        return all((assets_dir / name).is_file() for name in expected)
+    # Fallback when `vad` submodule is absent (e.g. unit-test doubles or dynamic asset naming):
+    # accept any Silero / ONNX VAD asset shipped in `assets_dir`.
+    return any(p.is_file() for p in assets_dir.glob("*.onnx"))
+
+
+def _probe_faster_whisper() -> tuple[Any | None, str | None]:
+    """Set offline environment guards before lazily importing `faster_whisper` and its VAD runtime.
+
+    Converts ANY import/load exception (including Windows `OSError` from `ctypes.CDLL` inside
+    `ctranslate2` or `onnxruntime`) into `(None, reason_code)` with zero exception text leaked.
+    """
     # Forced, not a default: a value left in the environment must not open the network here.
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     try:
         import faster_whisper  # type: ignore[import-not-found]
     except ImportError:
-        return None
+        return None, "missing_package"
+    except Exception:
+        return None, "load_failed"
     get_assets = getattr(getattr(faster_whisper, "utils", None), "get_assets_path", None)
     if callable(get_assets):
         try:
             import onnxruntime  # type: ignore[import-not-found]  # noqa: F401
         except ImportError:
-            return None
+            return None, "missing_vad_runtime"
+        except Exception:
+            return None, "vad_load_failed"
         try:
-            if not (Path(get_assets()) / "silero_vad_v6.onnx").is_file():
-                return None
-        except OSError:
-            return None
-    return faster_whisper
+            if not _vad_assets_present(faster_whisper, Path(get_assets())):
+                return None, "missing_vad_asset"
+        except Exception:
+            return None, "missing_vad_asset"
+    return faster_whisper, None
+
+
+def _import_faster_whisper() -> Any | None:
+    return _probe_faster_whisper()[0]
 
 
 def _fw_download_fn(fw: Any) -> Callable[..., Any] | None:
@@ -182,7 +236,7 @@ def _fw_download_fn(fw: Any) -> Callable[..., Any] | None:
             import faster_whisper.utils as fw_utils  # type: ignore[import-not-found]
 
             utils = fw_utils
-        except ImportError:
+        except Exception:
             utils = None
     fn = getattr(utils, "download_model", None) if utils is not None else None
     if fn is None:
@@ -346,9 +400,12 @@ class FasterWhisperEngine:
 
 def _fw_status(model: str | None = None) -> dict:
     req = _clean_model_name(model)
-    fw = _import_faster_whisper()
+    fw, reason = _probe_faster_whisper()
     if fw is None:
-        return {"engine": DEFAULT_ENGINE, "model": req, "ok": False, "why": "no_engine"}
+        out: dict[str, Any] = {"engine": DEFAULT_ENGINE, "model": req, "ok": False, "why": "no_engine"}
+        if reason and reason != "missing_package":
+            out["reason"] = reason
+        return out
     found = _fw_locate_model(fw, req)
     if found is None:
         return {"engine": DEFAULT_ENGINE, "model": req, "ok": False, "why": "no_model"}
@@ -357,9 +414,9 @@ def _fw_status(model: str | None = None) -> dict:
 
 def _fw_open(model: str | None = None) -> FasterWhisperEngine:
     req = _clean_model_name(model)
-    fw = _import_faster_whisper()
+    fw, reason = _probe_faster_whisper()
     if fw is None:
-        raise EngineUnavailableError("no_engine", engine=DEFAULT_ENGINE, model=req)
+        raise EngineUnavailableError("no_engine", engine=DEFAULT_ENGINE, model=req, reason=reason)
     found = _fw_locate_model(fw, req)
     if found is None:
         raise EngineUnavailableError("no_model", engine=DEFAULT_ENGINE, model=req)
