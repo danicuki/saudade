@@ -299,6 +299,113 @@ def set_gender(con, uid: str, value) -> dict:
     return {"previous": previous, "gender": _gender_of(con, pid, is_me=False, kind=kinds.PESSOA)}
 
 
+def _place_of(con, pid: int, *, is_me: bool, kind: str) -> dict | None:
+    """Place state and evidences for the person dossier (`None` for the owner and organisations)."""
+    import contextlib
+    import sqlite3
+
+    if is_me or kind != kinds.PESSOA:
+        return None
+    places_mod = data.optional("places")
+    if places_mod is None:
+        return None
+    have = data.tables(con)
+    if "person_place" not in have and "people" in have and hasattr(places_mod, "ensure"):
+        with contextlib.suppress(sqlite3.OperationalError):
+            places_mod.ensure(con)
+    cur = places_mod.of_person(con, pid, likely=True)
+    owner_said = places_mod.said(con, pid)
+    raw_evs = places_mod.evidences_of_person(con, pid)
+    evidences = [
+        {
+            "source": ev["source"],
+            "country": ev["country"],
+            "country_name": places_mod.country_name(ev["country"]),
+            "region": ev["region"],
+            "city": ev["city"],
+            "city_name": places_mod.city_name(ev["country"], ev["city"]) if ev["city"] else None,
+            "label": places_mod.format_place(ev["country"], ev["region"], ev["city"]),
+            "when": ev["when"],
+            "confidence": ev["confidence"],
+        }
+        for ev in raw_evs
+    ]
+    has_auto = cur is not None if owner_said is None else places_mod.automatic_of_person(con, pid) is not None
+    phone_countries = {ev["country"] for ev in raw_evs if ev["source"] == "phone"}
+    return {
+        "country": cur["country"] if cur else None,
+        "country_name": places_mod.country_name(cur["country"]) if cur else None,
+        "region": cur["region"] if cur else None,
+        "city": cur["city"] if cur else None,
+        "city_name": places_mod.city_name(cur["country"], cur["city"]) if (cur and cur["city"]) else None,
+        "label": places_mod.format_place(cur["country"], cur["region"], cur["city"]) if cur else None,
+        "lat": cur["lat"] if cur else None,
+        "lon": cur["lon"] if cur else None,
+        "sure": cur["sure"] if cur else None,
+        "confidence": round(cur["confidence"], 2) if cur else None,
+        "source": cur["source"] if cur else ("owner" if (owner_said and owner_said.get("mode") == "none") else None),
+        "n_sources": cur["n_sources"] if cur else 0,
+        "owner_said": (
+            {
+                "mode": owner_said["mode"],
+                "text": owner_said.get("text"),
+                "country": owner_said.get("country"),
+                "region": owner_said.get("region"),
+                "city": owner_said.get("city"),
+                "label": places_mod.format_place(
+                    owner_said["country"], owner_said.get("region"), owner_said.get("city")
+                )
+                if owner_said.get("country")
+                else None,
+                "created_at": owner_said.get("created_at"),
+            }
+            if owner_said
+            else None
+        ),
+        "has_auto": has_auto,
+        "two_country_phones": cur is None and owner_said is None and len(phone_countries) >= 2,
+        "evidences": evidences,
+    }
+
+
+def set_place(con, uid: str, body: dict | None) -> dict:
+    """Record the owner's decision on this person's place:
+    - `{"restore": previous}`: restore a previous `said()` snapshot (Undo);
+    - `{"clear": true}`: clear / mark unknown across rebuilds (`mode = 'none'`);
+    - `{"place": null}`: drop override and return to automatic rules;
+    - `{"place": "Lisboa, Portugal"}`: resolve text and store `mode = 'place'`."""
+    places_mod = need("places", "set_said", "restore_said", "said", "of_person", "automatic_of_person")
+    if not isinstance(body, dict):
+        raise BadRequest(t("lugar inválido"), code="invalid_place")
+    pid = _pid(con, uid)
+    row = con.execute("SELECT is_me, kind FROM people WHERE id = ?", (pid,)).fetchone()
+    if row and row[0]:
+        raise BadRequest(t("esta é você"), code="is_owner")
+    if row and row[1] != kinds.PESSOA:
+        raise BadRequest(t("empresas e outros não recebem lugar"), code="not_person")
+    previous = places_mod.said(con, pid)
+    anchor, _others, _raw = _owner_rows(con, pid)
+    try:
+        if "restore" in body:
+            snap = body["restore"]
+            if snap is not None and not isinstance(snap, dict):
+                raise BadRequest(t("lugar inválido"), code="invalid_place")
+            places_mod.restore_said(con, pid, anchor, snap)
+        elif body.get("clear") is True:
+            places_mod.set_said(con, pid, anchor, None, clear=True)
+        elif "place" in body:
+            val = body["place"]
+            if val is not None and not isinstance(val, str):
+                raise BadRequest(t("lugar inválido"), code="invalid_place")
+            places_mod.set_said(con, pid, anchor, val, clear=False)
+        else:
+            raise BadRequest(t("lugar inválido"), code="invalid_place")
+    except ValueError as exc:
+        raise BadRequest(translate_value_error(exc), code="invalid_place") from exc
+    con.commit()
+    return {"previous": previous, "place": _place_of(con, pid, is_me=False, kind=kinds.PESSOA)}
+
+
 def set_note(con, uid: str, note) -> dict:
     """The person's note becomes exactly this text (other rows of the person lose theirs:
     the page showed them merged, and the owner just rewrote the whole). The story was
@@ -396,6 +503,7 @@ def dossier(con, uid: str) -> dict:
         "lists": _lists_of(con, pid),
         "relations": _relations_of(con, pid, found),
         "gender": _gender_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
+        "place": _place_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
         "context": pctx,
         "has_photo": has_photo,
     }

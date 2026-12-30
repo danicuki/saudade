@@ -112,10 +112,12 @@ incremental files placed in `sources/linkedin/recentes/`: `connections.jsonl` (`
 per recent thread: `conversation` matching the export's conversation ID, `members`, `from` slug
 or null for the user, `from_me`, `at` in ms, `text`). Data already present in the export keeps
 the export's version; messages appearing in both (same thread, direction, and timestamp ±1 s)
-are counted once. A third file, `contact_info.jsonl` (`slug`, `emails`), holds the addresses a
-profile shows in its own contact window: they join that connection like the export's "Email
-Address" column, except desk and machine addresses, and only for a profile already known.
-Any external collector producing those files lives outside this repository.
+are counted once. A third file, `contact_info.jsonl` (`slug`, optional `emails`, optional
+`location`), holds what a profile shows in its contact window and header: addresses join that
+connection like the export's "Email Address" column (except desk and machine addresses), and
+`location` feeds `places.py` (including lines carrying only `slug` and `location` without
+`emails`), only for a profile already known. Any external collector producing those files lives
+outside this repository.
 
 The Twitter/X archive names only the accounts mentioned in the owner's tweets: someone met in
 direct messages alone is a bare account number. What their public profiles say can be placed in
@@ -337,6 +339,7 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 | Closeness today / at peak | `closeness.py` | `closeness` |
 | Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, or with one or two agreeing days of real text; likely with one or two agreeing days of little text, or when only all the short days together say it; the profile, the People filter and Ask say a likely answer as likely, drafts and groups use a sure one) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
 | Person's gender (`f` / `m` or not identified; Step 1, no model: combines the embedded public first-name census/registry table in `src/contacts/namedata/` — built by `tools/build_names_data.py`, see [NAME_SOURCES.md](NAME_SOURCES.md) — resolved across countries by `person_language`, phone/card country, `default_region`, and `data_languages`, the name-ending fallback strictly for names absent from the table, first-person gendered self-reference in `messages.body_new` and chats, the owner's 1-to-1 greetings, card honorifics/suffixes, and gendered kinship; companies and the owner never receive a row; sure vs. likely, cached by identity signature in `person_gender_cache`, and emptied when `estimate_gender` is off) | `gender.py` | `person_gender(person_id, gender, sure, confidence, source, n_sources)` (+ user overrides in `owner_gender`), rebuilt alongside people |
+| Person's place (country, region, city, and coordinates; Step 1, offline and no model: matches free-text places and offline `phonenumbers.geocoder` prefixes against embedded GeoNames CC BY 4.0 cities/regions/countries and Natural Earth 1:110m shapes in `src/contacts/placedata/` — built by `tools/build_places_data.py`, see [PLACE_SOURCES.md](PLACE_SOURCES.md) — combining address-book/X/ICQ cards, LinkedIn `contact_info.jsonl` `location`, GitHub/Gravatar `location`, and phone numbers; phones and lone ICQ cards stay likely on their own (an ICQ card backed only by a phone of the same country stays likely too; a phone of the same city or region confirms it), agreeing sources raise certainty, two phones from different countries with nothing else stay undecided, and companies and the owner never receive a row; `since_year` and `until_year` stay `NULL` for Step 2) | `places.py` | `person_place(person_id, country, region, city, lat, lon, source, confidence, n_sources, since_year, until_year)`, `person_place_evidence` (+ user overrides in `owner_place`), rebuilt alongside people |
 | Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
 | Estimated roles for everyone (rules + fast classifier, no LLM) | `roles_estimate.py` | `role_estimates` |
 | Company vs. person verdicts | `orgs.py` | `person_org` |
@@ -592,7 +595,7 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 note: it stays in the local database and is sent to nobody. **Review** > **Quality** lists the
 comments, where they are copied, marked as resolved and erased (with Undo); `contacts feedback`
 lists them in the terminal, and `contacts feedback --stats` prints aggregate counts.
-Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Rewind**, **Circles**, **Ties**,
+Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Places**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
 **First-run intake** (`#/welcome`, `#/sources/add`, `intake.py`, `web/intake_api.py`, `views/welcome.js`):
@@ -739,6 +742,22 @@ there (matching non-webmail domain or card company), and why it was classified a
 person** (`POST /api/person/<uid>/kind` `{"kind": "pessoa"|"organizacao"|null}`, recording the
 user's word and clearing any `nao_pessoa` role) and **Do not contact**. Campaigns never target
 companies (see `docs/PRODUCT.md`).
+
+**Places** (`#/places`, `places.py`, `web/places_api.py`, `views/places.js`): offline world map
+of where real people in the archive are, drawn in SVG (Natural Earth I projection) from
+`src/contacts/placedata/world_110m.json` with zero network requests. Countries are shaded by
+person count and cities are drawn as area-proportional circles, alongside searchable country and
+city tables, zoom/pan and region shortcuts, closeness and role filters, and always-visible
+counts for known places, likely-only places, and people with no known place. By default it uses
+the same `scope=known|all` rule and `people_list_everyone` preference as **People**, so every
+click on a country, city, circle, or unknown/likely summary card opens `#/people` with matching
+`country`, `city`, `place_sure`, and `scope` parameters (`people_query.place_filter_sql`).
+`GET /api/places`, `GET /api/places/filters`, `GET /api/places/world`, and
+`GET /api/places/suggest?q=` are read-only; `POST /api/person/<uid>/place` records or clears an
+identity-anchored place override in `owner_place` (`mode = 'place'` or `'none'`, surviving
+rebuilds, merges, and splits, and treated as a positive user mark by `kinds.owner_kept`). What
+is stored always comes from the resolver: an undo resolves the text of the snapshot again and
+never writes fields taken from the request.
 
 #### Circles (`contacts circles`)
 
@@ -951,6 +970,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `owner_relations` | User-confirmed relations between people (by identity, including `nenhuma`) |
 | `owner_kind` | User-confirmed entity kind (`pessoa`, `organizacao`, `outro`) by identity |
 | `owner_gender` | User-confirmed person gender (`f`, `m`, or `none` to keep unidentified) by identity |
+| `owner_place` | User-confirmed person place (free text and resolved country, region, city, and coordinates, or `mode = 'none'` to keep unknown) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
 
 ## Configuration
@@ -979,7 +999,10 @@ that coarsen dates to `YYYY` or `YYYY-MM-01` and map people, companies, groups, 
 positional indices `0..N-1`, writes and re-reads `demo/shape.json` through the closed-set
 firewall `shape.check` (bounded non-negative integers, booleans, ISO dates, and declared code
 sets only), builds an in-memory salted `HMAC-SHA256` collision filter (`shape.build_avoid`, no
-plaintext kept), and **closes** the real database before calling `demo.generate_from_shape`
+plaintext kept, including free-text values in `owner_place`, which never cross into the
+disguised database; a place text that is nothing but names of the program's own public tables
+of cities, regions and countries is public geography and is left out of the filter and of the
+final check, `shape._public_place`), and **closes** the real database before calling `demo.generate_from_shape`
 (zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
 and a UI notice when scaled). At the end it reopens the source database read-only strictly to
 run `shape.leaks` across the raw bytes of every file in `demo.building/` (databases, `-wal`,

@@ -206,30 +206,30 @@ Remaining steps:
 - **Afterwards.** Drafts in languages with grammatical gender can agree with the person; Ask
   can count and filter by it; `relations.gender` can read the same table.
 
-### Places stream (a new `places.py`, `web/places_api.py`, `views/places.js`)
+### Places stream (`places.py`, `web/places_api.py`, `views/places.js`)
 
 Where the people of the archive are, and were over the years, on a map. Everything here runs on
 this machine: no map tiles come from the internet (a tile server would learn which regions the
 person looks at).
 
-- **Step 1: the place each source already says, and a page that shows it.** Evidence, each with
-  its source and weight: the country and region of a phone number (`phonenumbers` has this
-  offline; it says where the number is from, not where the person lives now), the city and
-  country of a card (address book, the public profile of an X account, ICQ), the location a
-  GitHub lookup returned, and a new `location` key in
-  `sources/linkedin/recentes/contact_info.jsonl`. A place written as free text ("Lisbon",
-  "SP, Brasil") is matched against a small list of cities and countries shipped with the
-  program; what does not match stays unknown and is counted as unknown. Output: one
-  recomputable table (person, country, region, city, coordinates, source, confidence), a
-  dossier fact, a People filter by country and city, and a **Places** page: a world map drawn
-  from shapes shipped with the app, people grouped by city and by country, a click opens the
-  list. The person's own correction is kept by identity and wins.
+The place each source already says, the People filters, the profile line with its correction
+and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
+
 - **Step 2: over the years.** `messages.tz_min` keeps the time zone each e-mail was written
   in: per person and year it says the band of the world they were in, and a change of three
   hours or more between years says they moved (it cannot tell two countries of the same band
   apart, and mail sent by a service comes in UTC and says nothing). The same reading from the
   hours a person writes at in the messengers (the quiet hours move with them). A year slider
   on the Places page.
+- **An old declared place is still taken as today's.** A place read from a profile or a card
+  counts the same whatever its age (only the ICQ cards are treated as old). With Step 2, a
+  declared place seen many years ago should become "likely" and show its year.
+- **Coordinates written as text.** Some profiles give a location as two numbers (latitude and
+  longitude), with or without a label. The nearest city of the tables would resolve them.
+- **The disguised demonstration does not mirror the map.** Its invented people get cities from
+  a fixed list, so the share of people with a place and the spread by country are not those of
+  the source. The shape could carry both as numbers per country code (a closed set), under the
+  same checks as the rest.
 - **Step 3, optional.** Some mail headers still carry the sender's own network address
   (`X-Originating-IP`, or the first `Received` hop when it is not the provider's server).
   Turning an address into a place needs a file of address ranges, downloaded once: opt-in and

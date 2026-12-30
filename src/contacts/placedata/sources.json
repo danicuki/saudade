@@ -1,0 +1,51 @@
+{
+  "format_version": 1,
+  "encoding": "CC<TAB>REGION<TAB>NAME<TAB>LAT<TAB>LON<TAB>POP<TAB>CAP_RANK<TAB>ALT1,ALT2,...",
+  "cities_count": 31718,
+  "countries_count": 252,
+  "world_shapes_count": 177,
+  "bytes": {
+    "cities.tsv.gz": 1182207,
+    "countries.json": 283945,
+    "world_110m.json": 156954,
+    "total": 1623106
+  },
+  "sources": [
+    {
+      "id": "geonames_cities15000",
+      "filename": "cities15000.zip",
+      "url": "https://download.geonames.org/export/dump/cities15000.zip",
+      "origin": "https://www.geonames.org/",
+      "publisher": "GeoNames",
+      "license": "CC-BY-4.0",
+      "attribution": "Contains information from GeoNames (https://www.geonames.org/), licensed under CC BY 4.0."
+    },
+    {
+      "id": "geonames_admin1",
+      "filename": "admin1CodesASCII.txt",
+      "url": "https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+      "origin": "https://www.geonames.org/",
+      "publisher": "GeoNames",
+      "license": "CC-BY-4.0",
+      "attribution": "Contains first-level administrative division names from GeoNames (CC BY 4.0)."
+    },
+    {
+      "id": "geonames_countries",
+      "filename": "countryInfo.txt",
+      "url": "https://download.geonames.org/export/dump/countryInfo.txt",
+      "origin": "https://www.geonames.org/",
+      "publisher": "GeoNames",
+      "license": "CC-BY-4.0",
+      "attribution": "Contains country metadata from GeoNames (CC BY 4.0); localized country names via Unicode CLDR / libphonenumber (Apache-2.0)."
+    },
+    {
+      "id": "natural_earth_110m_countries",
+      "filename": "ne_110m_admin_0_countries.geojson",
+      "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson",
+      "origin": "https://www.naturalearthdata.com/downloads/110m-cultural-vectors/",
+      "publisher": "Natural Earth",
+      "license": "Public Domain (CC0-1.0)",
+      "attribution": "Made with Natural Earth (1:110m Admin 0 Countries, public domain)."
+    }
+  ]
+}

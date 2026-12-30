@@ -334,20 +334,41 @@ def generate_from_shape(
 
     owner_name, _owner_first, owner_last, owner_emails = pick_owner()
 
+    def _place_name_bad(val: str | None) -> bool:
+        """A place name the invented base would hold. One everyday word of the program's own
+        text ("Brasil", "Recife") is let through, as the final check lets it through: a group
+        of the source called "Brasil" does not take the country off the map. Any other name
+        (two words or more, or a word the program does not write) is asked to the filter."""
+        if not val or shape_mod._is_single_common_word(val):
+            return False
+        return is_bad(val)
+
+    def _phone_place_bad(ph: str) -> bool:
+        from . import places
+
+        pl = places.phone_place(ph)
+        if pl is None:
+            return False
+        if pl.city and _place_name_bad(pl.city):
+            return True
+        if pl.region and len(pl.region) >= 3 and _place_name_bad(pl.region):
+            return True
+        return False
+
     def alloc_phone(p_lang: str) -> str:
         cc = "39" if p_lang == "it" else ("55" if gen_lang == "pt" else "44")
         for _ in range(500):
             area = rnd.randint(11, 89)
             num8 = rnd.randint(10000000, 99999999)
             ph = f"+{cc}{area}9{num8:08d}"
-            if ph not in used_phones and not is_bad(ph):
+            if ph not in used_phones and not is_bad(ph) and not _phone_place_bad(ph):
                 used_phones.add(ph)
                 return ph
         for _ in range(500):
             n = next_seq()
             area = 11 + (n % 78)
             ph = f"+{cc}{area}9{10000000 + (n * 7919) % 89999999:08d}"
-            if ph not in used_phones and not is_bad(ph):
+            if ph not in used_phones and not is_bad(ph) and not _phone_place_bad(ph):
                 used_phones.add(ph)
                 return ph
         raise shape_mod.ShapeExhaustedError("phone")
@@ -589,9 +610,22 @@ def generate_from_shape(
     n_det_kept = len(kept_detailed)
 
     # Safe cities & job titles pools
+    def _city_pair_safe(city: str, country: str) -> bool:
+        from . import places
+
+        if _place_name_bad(city) or _place_name_bad(country):
+            return False
+        pl = places.resolve(city, country_hint=country)
+        if pl is not None:
+            if pl.city and _place_name_bad(pl.city):
+                return False
+            if pl.region and len(pl.region) >= 3 and _place_name_bad(pl.region):
+                return False
+        return True
+
     safe_cities = [
         (city, country) for city, country in demo_showcase.CITIES[gen_lang]
-        if not is_bad(city)
+        if _city_pair_safe(city, country)
     ]
     titles_table = base_demo.TITLES if gen_lang == "pt" else base_demo.EN["titles"]
     extra_titles = {

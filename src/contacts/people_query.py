@@ -81,11 +81,13 @@ ROLES = ("familia", "amigo", "romance", "socio", "equipe", "colega", "academico"
 # The main language of the exchange with each person (table `person_language`, languages.py).
 LANGUAGES = ("pt", "en", "it", "es", "fr", "de")
 GENDERS = ("f", "m", "none")
+PLACE_SURES = ("sure", "likely")
 COUNT_KEYS = ("min_sent", "max_sent", "min_received", "max_received", "min_total", "max_total")
 TS_KEYS = ("start", "end", "last_before", "last_after", "first_after", "first_before")
 DEFAULTS = {**{k: None for k in COUNT_KEYS}, "channel": "todos", "calls": False, "since_year": None, "until_year": None,
             "start": None, "end": None, "circle": None, "named_circle": None, "role": None, "exclude_role": None,
-            "language": None, "exclude_language": None, "gender": None, "last_before": None, "last_after": None,
+            "language": None, "exclude_language": None, "gender": None, "country": None, "city": None,
+            "place_sure": None, "last_before": None, "last_after": None,
             "first_after": None,
             "first_before": None, "org": None, "place": None, "title": None, "birthday_from": None, "birthday_to": None,
             "has_email": False, "limit": DEFAULT_LIMIT, "order": "proximidade", "direction": None,
@@ -96,6 +98,7 @@ GROUPS = {**{k: (k,) for k in COUNT_KEYS},
           "period": ("start", "end", "since_year", "until_year", "period_label", "period_label_en", "period_msg"),
           "last": ("last_before", "last_after"), "first": ("first_after", "first_before"),
           "language": ("language",), "exclude_language": ("exclude_language",), "gender": ("gender",),
+          "country": ("country",), "city": ("city",), "place_sure": ("place_sure",),
           "channel": ("channel",),
           "calls": ("calls",), "circle": ("circle",), "named_circle": ("named_circle",),
           "role": ("role",), "exclude_role": ("exclude_role",), "has_email": ("has_email",),
@@ -106,7 +109,8 @@ GROUPS = {**{k: (k,) for k in COUNT_KEYS},
                        "birthday_month")}
 # What narrows who is listed (a count, a period, a language...), as opposed to how the list is
 # shown (order, limit, e-mails): a list with none of these is a list of everyone.
-NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_language", "gender", "circle", "named_circle",
+NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_language", "gender",
+             "country", "city", "place_sure", "circle", "named_circle",
              "role", "exclude_role", "org", "place", "title", "birthday", "channel", "calls", "emails",
              "exclude_emails", "mentions")
 
@@ -136,6 +140,48 @@ def _org_text(value) -> str | None:
     if not isinstance(value, str):
         return None
     text = " ".join(re.sub(r"[^\w&.\- ]", " ", value).split())[:60]
+    return text if re.search(r"[^\W_]{2,}", text) else None
+
+
+def _country_filter(value) -> str | list[str] | None:
+    """One or more ISO-2 uppercase country codes (`'BR'`, `'PT'`) or `'none'` (no known place)."""
+    from . import places
+
+    items = [value] if isinstance(value, str) else list(value) if isinstance(value, (list, tuple)) else []
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        s = item.strip()
+        if not s:
+            continue
+        code: str | None = None
+        if s.lower() == "none":
+            code = "none"
+        elif len(s) == 2 and s.isascii() and s.isalpha():
+            up = s.upper()
+            if up in places._index().countries:
+                code = up
+        else:
+            pl = places.resolve(s, allow_iso2=False)
+            if pl is not None and pl.city is None and pl.region is None:
+                code = pl.country
+        if code and code not in out:
+            out.append(code)
+    if not out:
+        return None
+    return out[0] if len(out) == 1 else out
+
+
+def _city_filter(value) -> str | None:
+    """Clean city name filter (`'Lisbon'`, `'Lisboa'`, `'São Paulo'`, or `'none'`)."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(re.sub(r"[^\w&.\-'/ ]", " ", value).split())[:80]
+    if not text:
+        return None
+    if text.lower() == "none":
+        return "none"
     return text if re.search(r"[^\W_]{2,}", text) else None
 
 
@@ -293,6 +339,9 @@ def normalize(raw: dict | None) -> dict:
         kept = [c for c in _as_list(out["exclude_language"]) if c not in _as_list(out["language"])]
         out["exclude_language"] = kept[0] if len(kept) == 1 else (kept or None)
     out["gender"] = _multi(raw.get("gender"), GENDERS)
+    out["country"] = _country_filter(raw.get("country"))
+    out["city"] = _city_filter(raw.get("city"))
+    out["place_sure"] = raw.get("place_sure") if raw.get("place_sure") in PLACE_SURES else None
     out["org"] = _org_text(raw.get("org"))
     out["place"] = _org_text(raw.get("place"))
     out["title"] = _org_text(raw.get("title"))
@@ -372,6 +421,88 @@ def gender_sql(value: str | list[str] | tuple[str, ...], alias: str = "p") -> tu
     return ("(" + " OR ".join(parts) + ")" if len(parts) > 1 else parts[0]), args
 
 
+def place_filter_sql(
+    con,
+    *,
+    country=None,
+    city: str | None = None,
+    place_sure: str | None = None,
+    alias: str = "p",
+) -> tuple[str, list]:
+    """SQL condition and bound parameters for `(country, city, place_sure)` over `person_place`."""
+    from . import places
+
+    norm_country = _country_filter(country) if country else None
+    norm_city = _city_filter(city) if city else None
+    norm_sure = place_sure if place_sure in PLACE_SURES else None
+
+    if country and norm_country is None:
+        return "0", []
+    if city and norm_city is None:
+        return "0", []
+    if place_sure and norm_sure is None:
+        return "0", []
+    if not (norm_country or norm_city or norm_sure):
+        return "1", []
+    if not _has(con, "person_place"):
+        return "0", []
+
+    codes = _as_list(norm_country)
+    want_none = "none" in codes
+    iso_codes = [c for c in codes if c != "none"]
+
+    # Someone with no row in `person_place` cannot simultaneously match a city or confidence tier.
+    if want_none and not iso_codes and (norm_city or norm_sure):
+        return "0", []
+
+    branches: list[str] = []
+    args: list = []
+
+    if iso_codes or norm_city or norm_sure:
+        sub: list[str] = []
+        sub_args: list = []
+        if iso_codes:
+            sub.append(f"country IN ({','.join('?' * len(iso_codes))})")
+            sub_args.extend(iso_codes)
+        if norm_city == "none":
+            sub.append("(city IS NULL OR city = '')")
+        elif norm_city:
+            cc_hint = iso_codes[0] if len(iso_codes) == 1 else None
+            canon_set = set(places.canonical_cities_for(norm_city, cc_hint))
+            want_plain = _plain(norm_city)
+            canon_plains = {_plain(c) for c in canon_set} | {want_plain}
+            db_cities = [
+                r[0]
+                for r in con.execute("SELECT DISTINCT city FROM person_place WHERE city IS NOT NULL AND city != ''")
+                if r[0] in canon_set or _plain(r[0]) in canon_plains
+            ]
+            if not db_cities:
+                sub = []
+            else:
+                sub.append(f"city IN ({','.join('?' * len(db_cities))})")
+                sub_args.extend(db_cities)
+        if norm_sure == "sure":
+            sub.append("confidence >= ?")
+            sub_args.append(places.SURE_CONFIDENCE)
+        elif norm_sure == "likely":
+            sub.append("confidence < ?")
+            sub_args.append(places.SURE_CONFIDENCE)
+
+        if norm_city and norm_city != "none" and not sub:
+            if not want_none:
+                return "0", []
+        elif sub:
+            branches.append(f"{alias}.id IN (SELECT person_id FROM person_place WHERE {' AND '.join(sub)})")
+            args.extend(sub_args)
+
+    if want_none and not (norm_city or norm_sure):
+        branches.append(f"{alias}.id NOT IN (SELECT person_id FROM person_place)")
+
+    if not branches:
+        return "0", []
+    return ("(" + " OR ".join(branches) + ")" if len(branches) > 1 else branches[0]), args
+
+
 def _channel_sql(channel: str) -> tuple[str, list]:
     if channel == "email":
         return "channel = 'email'", []
@@ -419,6 +550,8 @@ def find(con, filters: dict | None = None) -> dict:
         missing.append("language")
     if f["gender"] and (not settings.get("estimate_gender") or not _has(con, "person_gender")):
         missing.append("gender")
+    if (f["country"] or f["city"] or f["place_sure"]) and not _has(con, "person_place"):
+        missing.append("place")
     if f["named_circle"] and not (_has(con, "circles") and _has(con, "circle_members")):
         missing.append("circles")
     empty = {"filters": f, "total": 0, "rows": [], "flagged": 0, "missing": missing}
@@ -486,6 +619,12 @@ def find(con, filters: dict | None = None) -> dict:
         g_sql, g_args = gender_sql(f["gender"], alias="c")
         having.append(g_sql)
         args.extend(g_args)
+    if f["country"] or f["city"] or f["place_sure"]:
+        pl_sql, pl_args = place_filter_sql(
+            con, country=f["country"], city=f["city"], place_sure=f["place_sure"], alias="c",
+        )
+        having.append(pl_sql)
+        args.extend(pl_args)
     if f["org"]:
         having.append("c.id IN (SELECT value FROM json_each(?))")
         args.append(json.dumps(sorted(org_people(con, f["org"]))))
@@ -2100,6 +2239,7 @@ _CHANNEL_KEYS = {
 }
 _GROUP_KEYS = {
     "language": N_("a língua"), "exclude_language": N_("a língua"), "gender": N_("o gênero"), "period": N_("o período"),
+    "country": N_("o país"), "city": N_("a cidade"), "place_sure": N_("a confiança do lugar"),
     "limit": N_("quantas"), "order": N_("a ordem"), "role": N_("o papel"), "exclude_role": N_("o papel"),
     "circle": N_("o círculo"), "named_circle": N_("o círculo"), "has_email": N_("os e-mails"),
     "last": N_("o último contato"), "first": N_("quando conheceu"), "org": N_("a empresa"),
@@ -2261,6 +2401,23 @@ def _clauses(f: dict, lang: str | None = None) -> list[str]:
         if genders := _as_list(f.get("gender")):
             g_words = {"f": t("mulheres"), "m": t("homens"), "none": t("sem gênero identificado")}
             out.append(i18n.join([g_words[g] for g in genders if g in g_words], last="or"))
+        if countries := _as_list(f.get("country")):
+            from . import places
+
+            c_words = [t("sem lugar conhecido") if c == "none" else places.country_name(c) for c in countries]
+            if countries == ["none"]:
+                out.append(c_words[0])
+            else:
+                out.append(t("no país {countries}", countries=i18n.join(c_words, last="or")))
+        if f.get("city"):
+            if f["city"] == "none":
+                out.append(t("sem cidade conhecida"))
+            else:
+                out.append(t("na cidade “{city}”", city=f["city"]))
+        if f.get("place_sure") == "likely":
+            out.append(t("com lugar só provável"))
+        elif f.get("place_sure") == "sure":
+            out.append(t("com lugar confirmado"))
         if words := f.get("mentions"):
             said = i18n.join([f"“{w}”" for w in words])
             if f.get("n_subject_circles"):
@@ -2503,6 +2660,8 @@ def describe(found: dict, lang: str | None = None, by_model=False, unused: list[
                 if not settings.get("estimate_gender"):
                     return head + " " + t("A estimativa de gênero está desligada nas preferências.")
                 return head + " " + t("Ainda não sei o gênero de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")
+            if "place" in found["missing"] and "language" not in found["missing"] and "circles" not in found["missing"]:
+                return head + " " + t("Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")
             if "circles" in found["missing"] and "language" not in found["missing"]:
                 return head + " " + t("Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.")
             return head + " " + t("Ainda não sei a língua de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")

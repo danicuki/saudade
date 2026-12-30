@@ -114,6 +114,10 @@ In the web interface:
   with long-silence badges and group chats folded onto a single quiet row.
 - **People** and **Map**: people only — who is close today, and who was once close and cooled
   off.
+- **Places**: where your people are on an offline world map (no external map tiles or network
+  calls), with countries shaded by count, city circles sized by area, closeness and role
+  filters, counts of likely and unknown places, one-click drill-down into **People** by country
+  or city, and manual place corrections on each **Profile**.
 - **Rewind**: your life told in people, year by year — who you talked with on this date in
   earlier years, who usually writes around this time of year, who marked each era, and for any
   year its most present people, who arrived, who came back after a long silence, and who was
@@ -251,7 +255,7 @@ Drop new export files into `sources/<platform>/` and run `uv run contacts update
 | WhatsApp Desktop, Signal Desktop & Gmail (incremental) | delivered automatically into `sources/relay/` by the relay → see "Two ways to run" below |
 | Telegram (JSON export) | `sources/telegram/*.zip` |
 | LinkedIn | `sources/linkedin/*.zip` |
-| LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl`, `messages.jsonl` and `contact_info.jsonl` (see `docs/ARCHITECTURE.md`) |
+| LinkedIn incremental | `sources/linkedin/recentes/connections.jsonl`, `messages.jsonl` and `contact_info.jsonl` (including optional `location`; see `docs/ARCHITECTURE.md`) |
 | Facebook (HTML/JSON export) | `sources/facebook/*.zip` |
 | Instagram (JSON/HTML export) | `sources/instagram/*.zip` |
 | Twitter/X | `sources/twitter/*.zip` |

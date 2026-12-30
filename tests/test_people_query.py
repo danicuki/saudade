@@ -385,3 +385,49 @@ def test_gender_filter_in_people_query_leaves_channels_and_planner_unchanged(peo
         assert "desligada nas preferências" in people_query.describe(off_res, lang="pt")
     finally:
         settings.save({"estimate_gender": True})
+
+
+def test_country_and_city_filters_in_people_query_leave_channels_and_planner_unchanged(people):
+    from contacts import places
+
+    assert people_query.MESSENGERS == ("whatsapp", "signal", "telegram", "linkedin", "facebook", "twitter", "instagram")
+    assert people_query.CHANNELS == ("todos", "email", "conversas", *people_query.MESSENGERS)
+    assert "country" not in people_query.PLAN_PROPERTIES and "pais" not in people_query.PLAN_PROPERTIES
+    assert "place_sure" not in people_query.PLAN_PROPERTIES
+
+    con = people.con
+    # Before `person_place` exists, `find` reports `missing == ["place"]`, never dropping the filter.
+    missing_res = people_query.find(con, {"country": "BR"})
+    assert missing_res["missing"] == ["place"] and missing_res["total"] == 0
+    assert "atualize as pessoas" in people_query.describe(missing_res, lang="pt")
+    assert "update people" in people_query.describe(missing_res, lang="en")
+
+    # Give Ana an agenda card in Lisboa (PT, sure), Carla a card in Campinas (BR, sure);
+    # Beto and Eva already have +5511 phones (BR, likely); Davi/Fabio/Gil have no place.
+    con.execute("INSERT INTO cards(id, origin, source, name, city, country) VALUES (1, 'agenda', 'vcf', 'Ana Souza', 'Lisboa', 'Portugal')")
+    con.execute("INSERT INTO person_cards VALUES (2, 1)")
+    con.execute("INSERT INTO cards(id, origin, source, name, city, country) VALUES (2, 'agenda', 'vcf', 'Carla Dias', 'Campinas', 'Brasil')")
+    con.execute("INSERT INTO person_cards VALUES (4, 2)")
+    con.commit()
+    places.build(con, quiet=True)
+
+    pt_res = people_query.find(con, {"country": "PT"})
+    assert [r["uid"] for r in pt_res["rows"]] == ["pana000001"]
+    assert "Portugal" in people_query.interpretation(pt_res["filters"], lang="pt")
+
+    # Filtering by localized city name "Lisboa" or canonical "Lisbon" both match Ana
+    assert [r["uid"] for r in people_query.find(con, {"city": "Lisboa"})["rows"]] == ["pana000001"]
+    assert [r["uid"] for r in people_query.find(con, {"city": "Lisbon"})["rows"]] == ["pana000001"]
+
+    br_res = people_query.find(con, {"country": "BR", "limit": 500})
+    br_uids = {r["uid"] for r in br_res["rows"]}
+    assert br_uids == {"pbeto00001", "pcarla0001", "peva000001"}
+
+    likely_res = people_query.find(con, {"place_sure": "likely", "limit": 500})
+    assert {r["uid"] for r in likely_res["rows"]} == {"pbeto00001", "peva000001"}
+
+    none_res = people_query.find(con, {"country": "none", "limit": 500})
+    none_uids = {r["uid"] for r in none_res["rows"]}
+    assert {"pdavi00001", "pfabio0001", "pgil000001"} <= none_uids
+    assert "pempresa01" not in (br_uids | none_uids)
+    assert pt_res["total"] + br_res["total"] + none_res["total"] == people_query.find(con, {"limit": 500})["total"]

@@ -16,6 +16,8 @@ const VALUES = {
     so_contatos: "only_contacts",
   },
   gender: { f: "women", m: "men", none: "unknown" },
+  country: { none: "unknown" },
+  city: { none: "unknown" },
   dir: { enviadas: "sent", recebidas: "received" },
   groups: { incluir: "include", excluir: "exclude", so: "only" },
   mode: { pares: "pairs", lote: "batch", estrelas: "stars", homonimos: "namesakes" },

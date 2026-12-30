@@ -4,7 +4,7 @@ import { attachYearsTooltip, yearsChart } from "../charts.js";
 import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../context.js";
 import {
   $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
-  icon, join, languageName, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, runLangRewrite, score, SOURCE_LABEL,
+  icon, join, languageName, link, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, runLangRewrite, score, SOURCE_LABEL,
   statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
@@ -71,9 +71,13 @@ function header(d, isDrawer = false) {
   const pctx = d.web.context || {};
   const wLines = workLines(pctx, { maxWork: 3, maxDomains: 2 });
   const profLinks = profileLinks(pctx, { max: 6 });
+  const pInfo = d.web.place || null;
+  const placeHeadHtml = pInfo?.label
+    ? html`<span class="head-place">${pInfo.sure ? t("mora em {place}", { place: pInfo.label }) : t("provável: {place}", { place: pInfo.label })}</span>`
+    : (!pInfo?.owner_said && first("location") ? html`<span>${first("location")}</span>` : "");
   const whatItems = [
     !wLines.length && what ? html`<span>${what}</span>` : "",
-    first("location") ? html`<span>${first("location")}</span>` : "",
+    placeHeadHtml,
     first("language") ? html`<span class="muted">${t("fala {lang}", { lang: languageName(first("language")) })}</span>` : "",
   ].filter(Boolean);
   const kind = d.kind || d.web.kind || "pessoa";
@@ -86,7 +90,7 @@ function header(d, isDrawer = false) {
   ];
   const main = d.roles?.[0]?.tag;
   const back = isDrawer ? null : backTo();
-  return html`<section class="card">
+  return html`<section class="card" id="person-head-card">
     ${isDrawer ? "" : html`<a class="back" href="${back.hash}">${icon("arrowLeft")}${back.label}</a>`}
     <div class="dossier-head" ${isDrawer ? "" : html`style="margin-top:10px"`}>
       ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo, circle, today: c?.today, peak: c?.peak }, d.name, main, isDrawer ? "lg" : "xl")}
@@ -812,9 +816,48 @@ function genderFactRows(g, open = false) {
       </span></dd>`;
 }
 
-function topicsAndFacts(d, genderOpen = false) {
+function placeFactRows(p, edit = null) {
+  if (!p) return "";
+  const open = Boolean(edit);
+  const toggleLabel = open ? t("fechar") : (p.country ? t("corrigir…") : t("definir…"));
+  const canClear = Boolean(p.country || (p.owner_said && p.owner_said.mode !== "none") || (!p.owner_said && p.has_auto));
+  const filterUrl = p.country
+    ? link("/people", p.city ? { country: p.country, city: p.city } : { country: p.country })
+    : "";
+  const evs = p.evidences || [];
+  const showEvs = evs.length > 1 || p.two_country_phones || (p.owner_said && evs.length > 0);
+  return html`<dt>${FIELD_LABEL.location}</dt>
+    <dd class="fact-place">
+      <div class="place-main-line">
+        ${p.label
+          ? html`<a class="place-val-link" href="${filterUrl}" title="${t("Ver pessoas neste lugar")}">${p.sure ? t("mora em {place}", { place: p.label }) : t("provável: {place}", { place: p.label })}</a>`
+          : p.two_country_phones
+            ? html`<span class="muted">${t("números de dois países — nenhum vence sozinho")}</span>`
+            : html`<span class="muted">${t("Sem lugar conhecido")}</span>`}
+        ${p.source ? html`<span class="src ${p.source === "owner" ? "owner" : ""}"${p.confidence != null && p.source !== "owner" ? html` title="${t("confiança {pct}", { pct: pct(p.confidence) })}"` : ""}>${SOURCE_LABEL[p.source] || p.source}</span>` : ""}
+        <button type="button" class="rel-opt rel-quiet" data-place-toggle aria-expanded="${open}">${toggleLabel}</button>
+      </div>
+      ${showEvs ? html`<div class="place-evidences muted small">${t("evidências:")} ${evs.map((ev, idx) => html`${idx ? " · " : ""}<span class="place-ev"><span class="src">${SOURCE_LABEL[ev.source] || ev.source}</span> ${ev.label}${ev.when ? ` (${ev.when.slice(0, 4)})` : ""}</span>`)}</div>` : ""}
+      ${open ? html`<form class="place-edit-form" id="place-edit-form" novalidate>
+        <div class="place-edit-row">
+          <input type="text" id="place-edit-input" maxlength="120" autocomplete="off"
+            placeholder="${t("Cidade e país (ex.: Lisboa, Portugal)")}"
+            aria-label="${t("Cidade ou país")}"
+            value="${edit.value ?? ""}" ${edit.saving ? "disabled" : ""}>
+          <button type="submit" class="btn primary sm" id="place-edit-save" ${edit.saving ? "disabled" : ""}>${t("Salvar")}</button>
+          ${canClear ? html`<button type="button" class="btn sm" data-place-clear ${edit.saving ? "disabled" : ""}>${t("Não sei / apagar")}</button>` : ""}
+          ${p.owner_said && p.has_auto ? html`<button type="button" class="btn ghost sm" data-place-auto title="${t("voltar à estimativa automática")}" ${edit.saving ? "disabled" : ""}>${t("automático")}</button>` : ""}
+        </div>
+        ${edit.suggestions?.length ? html`<div class="place-suggestions">${edit.suggestions.map((s) => html`<button type="button" class="rel-opt" data-place-pick="${s.label}">${s.label}</button>`)}</div>` : ""}
+        ${edit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${edit.error}</span></div>` : ""}
+      </form>` : ""}
+    </dd>`;
+}
+
+function topicsAndFacts(d, genderOpen = false, placeEdit = null) {
   const topics = d.topics || [];
-  const facts = (d.facts || []).filter((f) => (f.field !== "bio" || f.source !== "owner") && f.field !== "gender");
+  const pInfo = d.web.place || null;
+  const facts = (d.facts || []).filter((f) => (f.field !== "bio" || f.source !== "owner") && f.field !== "gender" && (!pInfo || f.field !== "location"));
   const wrong = d.web.wrong_facts || [];
   const gInfo = d.web.gender || null;
   const otherTopics = Number(d.web.topics_other_language || 0);
@@ -827,9 +870,9 @@ function topicsAndFacts(d, genderOpen = false) {
     <div class="lang-rewrite-status" id="person-topics-status"></div>` : ""}
     <div class="topics">${topics.map((topic) => html`<span class="topic ${topic.verdict === "errado" ? "wrong" : ""}">${topic.label}<span class="share">${pct(topic.share)}</span>${verdict("topic", topic.ref, topic.verdict)}</span>`)}</div>
   </section>` : "";
-  const fCard = facts.length || wrong.length || gInfo ? html`<section class="card" id="person-facts-card">
+  const fCard = facts.length || wrong.length || gInfo || pInfo ? html`<section class="card" id="person-facts-card">
     <div class="card-head"><h2>${t("Fatos")}</h2><span class="hint">${facts.length ? tHtml("cada um com a origem · {ok} certo {wrong} errado", { ok: icon("check"), wrong: icon("x") }) : t("cada um com a origem")}</span></div>
-    ${facts.length || gInfo ? html`<dl class="facts">${facts.map(factRow)}${genderFactRows(gInfo, genderOpen)}</dl>` : ""}
+    ${facts.length || gInfo || pInfo ? html`<dl class="facts">${placeFactRows(pInfo, placeEdit)}${facts.map(factRow)}${genderFactRows(gInfo, genderOpen)}</dl>` : ""}
     ${wrong.length ? html`<details class="wrong-facts"><summary>${tn(wrong.length, "{n} fato que você marcou como errado não aparece", "{n} fatos que você marcou como errados não aparecem")}</summary>
       <ul class="list-plain">${wrong.map((f) => html`<li><span>${FIELD_LABEL[f.field] || f.field}: ${f.value} <span class="src">${SOURCE_LABEL[f.source] || f.source}</span></span>
         <button class="btn ghost sm" data-unwrong="${f.ref}">${t("não está errado")}</button></li>`)}</ul></details>` : ""}
@@ -888,6 +931,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   const extraRoles = new Set();  // roles added via "Outro papel…" stay visible while editing
   let pickerOpen = false;
   let genderOpen = false;
+  let placeEdit = null;  // inline place editor state: {value, suggestions, error, saving}
   let picking = null;  // the identities marked to split off, while choosing them
   let joining = false;  // looking for the other entry of this same person
   let addingEmail = null;  // inline form state: {value, error, saving}
@@ -920,7 +964,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     </div>
     ${story(d, Boolean(ctx?.meta?.demo))}
     ${timeline(d, chart)}
-    <div id="facts-wrap">${topicsAndFacts(d, genderOpen)}</div>
+    <div id="facts-wrap">${topicsAndFacts(d, genderOpen, placeEdit)}</div>
     <div class="person-who-grid">
       <div id="said-wrap">${saidCard(d, draft, extraRoles, pickerOpen)}</div>
       ${actionsCard(d)}
@@ -956,7 +1000,69 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     if (nextNote) nextNote.value = note;
   };
   const refreshIdentities = () => mount($("#ident-wrap", el), identities(d, picking, joining, addingEmail));
-  const refreshFacts = () => { const box = $("#facts-wrap", el); if (box) mount(box, topicsAndFacts(d, genderOpen)); };
+  const refreshHeader = () => {
+    const oldHead = $("#person-head-card", el);
+    if (!oldHead) return;
+    const tmp = document.createElement("div");
+    mount(tmp, header(d, isDrawer));
+    if (tmp.firstElementChild) oldHead.replaceWith(tmp.firstElementChild);
+  };
+  const refreshFacts = () => { const box = $("#facts-wrap", el); if (box) mount(box, topicsAndFacts(d, genderOpen, placeEdit)); };
+  const savePlace = async (payload, toastText, undoing = false) => {
+    if (placeEdit) {
+      placeEdit = { ...placeEdit, saving: true, error: null };
+      refreshFacts();
+    }
+    try {
+      const r = await api.post(`/api/person/${uid}/place`, payload);
+      d.web.place = r.place;
+      placeEdit = null;
+      refreshHeader();
+      refreshFacts();
+      notifyChange({ place: r.place?.country || null });
+      if (undoing) {
+        toast(t("Desfeito"));
+        return;
+      }
+      const msg = toastText
+        || (r.place?.label ? t("Lugar salvo: {place}", { place: r.place.label }) : t("Lugar apagado"));
+      toast(msg, "", {
+        label: t("Desfazer"),
+        run: () => savePlace({ restore: r.previous ?? null }, "", true).catch((err) => toast(err.message, "bad")),
+      });
+    } catch (err) {
+      if (placeEdit) {
+        placeEdit = { ...placeEdit, saving: false, error: err.message };
+        refreshFacts();
+        $("#place-edit-input", el)?.focus();
+      } else {
+        toast(err.message, "bad");
+      }
+    }
+  };
+  let placeSugSeq = 0;
+  const fetchPlaceSuggestions = debounce(async (q) => {
+    const mine = ++placeSugSeq;
+    if (!placeEdit) return;
+    if ((q || "").trim().length < 2) {
+      placeEdit.suggestions = [];
+      return;
+    }
+    try {
+      const res = await api.get("/api/places/suggest", { q: q.trim() });
+      if (!alive || mine !== placeSugSeq || !placeEdit) return;
+      placeEdit.suggestions = res.items || [];
+      const curInput = $("#place-edit-input", el);
+      const start = curInput?.selectionStart;
+      const end = curInput?.selectionEnd;
+      refreshFacts();
+      const nextInput = $("#place-edit-input", el);
+      if (nextInput) {
+        nextInput.focus({ preventScroll: true });
+        try { if (start != null) nextInput.setSelectionRange(start, end); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+  }, 160);
   const saveGender = async (value, previous = null, undoing = false) => {
     const r = await api.post(`/api/person/${uid}/gender`, { gender: value });
     d.web.gender = r.gender;
@@ -1045,6 +1151,14 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     location.hash = `#/ask?${new URLSearchParams({ uid, q, go: "1" })}`;
   });
   el.addEventListener("submit", async (e) => {
+    if (e.target.id === "place-edit-form") {
+      e.preventDefault();
+      if (!placeEdit || placeEdit.saving) return;
+      const val = ($("#place-edit-input", el)?.value ?? placeEdit.value ?? "").trim();
+      placeEdit.value = val;
+      await savePlace({ place: val });
+      return;
+    }
     if (e.target.id !== "add-email-form" || !addingEmail || addingEmail.saving) return;
     e.preventDefault();
     const value = ($("#add-email-input", el)?.value ?? addingEmail.value ?? "").trim();
@@ -1067,6 +1181,13 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
   });
   el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && placeEdit) {
+      e.preventDefault();
+      placeEdit = null;
+      refreshFacts();
+      $("[data-place-toggle]", el)?.focus();
+      return;
+    }
     if (e.key === "Escape" && genderOpen) {
       e.preventDefault();
       genderOpen = false;
@@ -1082,6 +1203,12 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
   });
   el.addEventListener("input", (e) => {
+    if (e.target.id === "place-edit-input" && placeEdit) {
+      placeEdit.value = e.target.value;
+      placeEdit.error = null;
+      fetchPlaceSuggestions(e.target.value);
+      return;
+    }
     if (e.target.id === "join-q") return search(e.target.value);
     if (e.target.id === "add-email-input" && addingEmail) {
       addingEmail.value = e.target.value;
@@ -1153,6 +1280,33 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     const copy = e.target.closest("[data-copy]");
     if (copy) return copyText(copy.dataset.copy);
+    if (e.target.closest("[data-place-toggle]")) {
+      if (placeEdit) {
+        placeEdit = null;
+        refreshFacts();
+      } else {
+        const p = d.web.place || {};
+        placeEdit = { value: p.owner_said?.text || p.label || "", suggestions: [], error: null, saving: false };
+        refreshFacts();
+        $("#place-edit-input", el)?.focus();
+      }
+      return;
+    }
+    const pickPlace = e.target.closest("[data-place-pick]");
+    if (pickPlace && placeEdit && !placeEdit.saving) {
+      const chosen = pickPlace.dataset.placePick;
+      placeEdit.value = chosen;
+      await savePlace({ place: chosen });
+      return;
+    }
+    if (e.target.closest("[data-place-clear]")) {
+      await savePlace({ clear: true }, t("Lugar apagado"));
+      return;
+    }
+    if (e.target.closest("[data-place-auto]")) {
+      await savePlace({ place: null }, t("Lugar voltou à estimativa automática"));
+      return;
+    }
     if (e.target.closest("[data-gender-toggle]")) {
       genderOpen = !genderOpen;
       refreshFacts();

@@ -94,14 +94,19 @@ LAST_POOL = {
 
 CITIES = {
     "pt": [
-        ("São Paulo", "Brasil"), ("Rio de Janeiro", "Brasil"), ("Campinas", "Brasil"),
-        ("Belo Horizonte", "Brasil"), ("Florianópolis", "Brasil"), ("Curitiba", "Brasil"),
-        ("Porto Alegre", "Brasil"), ("Recife", "Brasil"), ("Brasília", "Brasil"), ("Lisboa", "Portugal"),
+        ("São Paulo", "Brasil"), ("São Paulo", "Brasil"), ("Rio de Janeiro", "Brasil"), ("Rio de Janeiro", "Brasil"),
+        ("Campinas", "Brasil"), ("Belo Horizonte", "Brasil"), ("Florianópolis", "Brasil"), ("Curitiba", "Brasil"),
+        ("Porto Alegre", "Brasil"), ("Recife", "Brasil"), ("Brasília", "Brasil"), ("Salvador", "Brasil"),
+        ("Lisboa", "Portugal"), ("Porto", "Portugal"), ("Londres", "Reino Unido"), ("Nova York", "EUA"),
+        ("San Francisco", "EUA"), ("Toronto", "Canadá"), ("Berlim", "Alemanha"), ("Milão", "Itália"),
+        ("Madri", "Espanha"), ("Buenos Aires", "Argentina"), ("Tóquio", "Japão"), ("Sydney", "Austrália"),
     ],
     "en": [
-        ("London", "United Kingdom"), ("Oxford", "United Kingdom"), ("Edinburgh", "United Kingdom"),
-        ("Manchester", "United Kingdom"), ("Cambridge", "United Kingdom"), ("Bristol", "United Kingdom"),
-        ("Boston", "USA"), ("Toronto", "Canada"), ("Dublin", "Ireland"),
+        ("London", "United Kingdom"), ("London", "United Kingdom"), ("Oxford", "United Kingdom"),
+        ("Edinburgh", "United Kingdom"), ("Manchester", "United Kingdom"), ("Cambridge", "United Kingdom"),
+        ("Bristol", "United Kingdom"), ("Boston", "USA"), ("New York", "USA"), ("San Francisco", "USA"),
+        ("Toronto", "Canada"), ("Dublin", "Ireland"), ("Lisbon", "Portugal"), ("Berlin", "Germany"),
+        ("Paris", "France"), ("Milan", "Italy"), ("São Paulo", "Brazil"), ("Sydney", "Australia"), ("Tokyo", "Japan"),
     ],
 }
 

@@ -312,6 +312,9 @@ function listParams(state) {
     email: state.email,
     layer: state.layer,
     lang: state.lang,
+    country: state.country,
+    city: state.city,
+    place_sure: state.place_sure,
     word: state.word,
     list: state.list,
     list_out: state.list && state.list_out ? "1" : "",
@@ -347,6 +350,9 @@ function readState(q) {
     email: q.get("email") || "",
     layer: q.get("layer") || "",
     lang: q.get("lang") || "",
+    country: q.get("country") || "",
+    city: q.get("city") || "",
+    place_sure: q.get("place_sure") || "",
     word: q.get("word") || "",
     list: q.get("list") || "",
     list_out: q.get("list") && q.get("list_out") === "1" ? "1" : "",
@@ -369,8 +375,12 @@ export async function render(el, _params, ctx) {
     email: Object.fromEntries(statuses),
     layer: Object.fromEntries(layers),
     lang: Object.fromEntries(langs),
+    country: { none: t("Sem lugar conhecido") },
+    city: { none: t("Sem cidade conhecida") },
+    place_sure: { likely: t("só provável"), sure: t("confirmado") },
     list: {},
   };
+  let placeFilters = { countries: [], cities: [] };
   let moreOpen = false;
   let listModeOut = Boolean(state.list_out);
   let everyonePref = Boolean(ctx.meta?.people_list_everyone);
@@ -400,6 +410,8 @@ export async function render(el, _params, ctx) {
         <label class="field">${t("E-mail")}<select id="email" aria-label="${t("E-mail")}">${options([["", t("Qualquer e-mail")], ...statuses], state.email)}</select></label>
         ${layers.length ? html`<label class="field">${t("Conversa")}<select id="layer" aria-label="${t("Conversa")}">${options([["", defaultLayerLabel()], ...layers], state.layer)}</select></label>` : ""}
         ${langs.length ? html`<label class="field">${t("Língua")}<select id="lang" aria-label="${t("Língua em que vocês conversam")}">${options([["", t("Qualquer língua")], ...langs], state.lang)}</select></label>` : ""}
+        <label class="field">${t("País")}<select id="country" aria-label="${t("País")}">${options([["", t("Qualquer país")], ["none", t("Sem lugar conhecido")]], state.country)}</select></label>
+        <label class="field">${t("Cidade")}<select id="city" aria-label="${t("Cidade")}">${options([["", t("Qualquer cidade")], ["none", t("Sem cidade conhecida")]], state.city)}</select></label>
         <div class="field list-filter-field" id="list-field" hidden>
           <label for="list">${t("Lista")}</label>
           <div class="list-filter-row">
@@ -461,6 +473,9 @@ export async function render(el, _params, ctx) {
       ["email", t("E-mail"), state.email],
       ["layer", t("Conversa"), state.layer],
       ["lang", t("Língua"), state.lang],
+      ["country", t("País"), state.country],
+      ["city", t("Cidade"), state.city],
+      ["place_sure", t("Lugar"), state.place_sure],
       ["word", t("Citou"), state.word],
       ["list", state.list_out ? t("Fora da lista") : t("Lista"), state.list],
     ].filter(([, , v]) => Boolean(v));
@@ -687,9 +702,59 @@ export async function render(el, _params, ctx) {
     syncChecks();
   }
 
+  function syncPlaceSelects() {
+    const countrySel = $("#country", el);
+    const citySel = $("#city", el);
+    if (!countrySel || !citySel) return;
+    const countryOpts = [
+      ["", t("Qualquer país")],
+      ["none", t("Sem lugar conhecido")],
+      ...placeFilters.countries.map((c) => [c.country, `${c.name} (${num(c.count)})`]),
+    ];
+    if (state.country && !countryOpts.some(([v]) => v === state.country)) {
+      countryOpts.push([state.country, labelOf.country[state.country] || state.country]);
+    }
+    mount(countrySel, options(countryOpts, state.country));
+
+    const filteredCities = state.country && state.country !== "none"
+      ? placeFilters.cities.filter((c) => c.country === state.country)
+      : placeFilters.cities;
+    const cityOpts = [
+      ["", t("Qualquer cidade")],
+      ["none", t("Sem cidade conhecida")],
+      ...filteredCities.map((c) => [
+        c.city,
+        state.country ? `${c.name} (${num(c.count)})` : `${c.name}, ${c.country_name} (${num(c.count)})`,
+      ]),
+    ];
+    if (state.city && !cityOpts.some(([v]) => v === state.city)) {
+      cityOpts.push([state.city, labelOf.city[state.city] || state.city]);
+    }
+    mount(citySel, options(cityOpts, state.city));
+    citySel.disabled = state.country === "none";
+  }
+
+  function refreshPlaceFilters() {
+    api.get("/api/places/filters", { scope: state.scope === "all" ? "all" : "known" }).then((r) => {
+      if (!el.isConnected) return;
+      placeFilters = { countries: r.countries || [], cities: r.cities || [] };
+      labelOf.country = {
+        none: t("Sem lugar conhecido"),
+        ...Object.fromEntries(placeFilters.countries.map((c) => [c.country, c.name])),
+      };
+      labelOf.city = {
+        none: t("Sem cidade conhecida"),
+        ...Object.fromEntries(placeFilters.cities.map((c) => [c.city, c.name])),
+      };
+      syncPlaceSelects();
+      drawFilterControls();
+    }).catch(() => {});
+  }
+
   const reload = () => { state.page = 1; window.scrollTo(0, 0); load(); };
   $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
   $("#word", el)?.addEventListener("input", debounce((e) => { state.word = e.target.value.trim(); reload(); }, 400));
+  refreshPlaceFilters();
   // The owner's lists, asked apart: made on any screen, they are not in the page's meta.
   api.get("/api/lists").then((r) => {
     if (!el.isConnected || !r.lists.length) return;
@@ -701,6 +766,19 @@ export async function render(el, _params, ctx) {
   for (const id of ["role", "channel", "email", "layer", "lang"]) {
     $(`#${id}`, el)?.addEventListener("change", (e) => { state[id] = e.target.value; reload(); });
   }
+  $("#country", el)?.addEventListener("change", (e) => {
+    state.country = e.target.value;
+    if (state.country === "none" || (state.country && state.city && state.city !== "none"
+        && !placeFilters.cities.some((c) => c.country === state.country && c.city === state.city))) {
+      state.city = "";
+    }
+    syncPlaceSelects();
+    reload();
+  });
+  $("#city", el)?.addEventListener("change", (e) => {
+    state.city = e.target.value;
+    reload();
+  });
   $("#list", el)?.addEventListener("change", (e) => {
     state.list = e.target.value;
     state.list_out = state.list && listModeOut ? "1" : "";
@@ -760,19 +838,23 @@ export async function render(el, _params, ctx) {
       if (k === "list") { state.list_out = ""; listModeOut = false; }
       const sel = $(`#${k}`, el);
       if (sel) sel.value = "";
+      if (k === "country" || k === "city") syncPlaceSelects();
       reload();
       return;
     }
     const scopeBtn = e.target.closest("[data-set-scope]");
     if (scopeBtn) {
       state.scope = scopeBtn.dataset.setScope === "all" ? "all" : "";
+      refreshPlaceFilters();
       reload();
       return;
     }
     if (e.target.closest("#clear")) {
-      Object.assign(state, { q: "", scope: "", view: "", circle: "", gender: "", role: "", channel: "", email: "", layer: "", lang: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
+      Object.assign(state, { q: "", scope: "", view: "", circle: "", gender: "", role: "", channel: "", email: "", layer: "", lang: "", country: "", city: "", place_sure: "", word: "", list: "", list_out: "", sort: "rank", dir: "", page: 1 });
       listModeOut = false;
-      for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) { const f = $(`#${id}`, el); if (f) f.value = ""; }
+      for (const id of ["q", "role", "channel", "email", "layer", "lang", "country", "city", "word", "list"]) { const f = $(`#${id}`, el); if (f) f.value = ""; }
+      syncPlaceSelects();
+      refreshPlaceFilters();
       reload();
       return;
     }
@@ -954,7 +1036,7 @@ export async function render(el, _params, ctx) {
       r.dnc_owner = det.dnc;
       r.dnc = Boolean(det.dnc || r.shut);
     }
-    if (det.email_changed || det.gender !== undefined) { load(); return; }
+    if (det.email_changed || det.gender !== undefined || det.place !== undefined) { load(); return; }
     drawTable();
   };
   const onHashChange = () => {
@@ -962,12 +1044,15 @@ export async function render(el, _params, ctx) {
     if (path !== "/people") return;
     const next = readState(hashQuery());
     if (listHash(next) === listHash(state)) return;
+    const scopeChanged = next.scope !== state.scope;
     Object.assign(state, next);
     listModeOut = Boolean(state.list_out);
-    for (const id of ["q", "role", "channel", "email", "layer", "lang", "word", "list"]) {
+    for (const id of ["q", "role", "channel", "email", "layer", "lang", "country", "city", "word", "list"]) {
       const f = $(`#${id}`, el);
       if (f) f.value = state[id];
     }
+    syncPlaceSelects();
+    if (scopeChanged) refreshPlaceFilters();
     load();
   };
   window.addEventListener("hashchange", onHashChange);

@@ -830,3 +830,168 @@ def test_generate_from_shape_stops_with_clear_kind_error_when_avoid_rejects_ever
     assert "+" not in str(exc_ph.value)
 
 
+def test_public_place_names_are_not_forbidden_and_the_disguised_map_keeps_its_cities(tmp_path, isolated_paths):
+    """The name of a city, region or country of the program's public tables is public
+    geography: a source whose cards hold the very cities the generator draws from still gets
+    a disguised base with many cities. A place text with anything else in it (a street, a
+    town the tables do not hold) stays forbidden and is found when planted."""
+    from contacts import demo_showcase, places, relations
+
+    assert places.is_public_place_text("São Paulo")
+    assert places.is_public_place_text("Lisboa, Portugal")
+    assert places.is_public_place_text("Campinas - SP")
+    assert places.is_public_place_text("  rio de janeiro / brasil ")
+    assert not places.is_public_place_text("Rua das Acácias 12, Lisboa")
+    assert not places.is_public_place_text("Vila Inventada do Brejo Fundo")
+    assert not places.is_public_place_text("Lisboa perto da estação")
+    assert not places.is_public_place_text("")
+    assert not places.is_public_place_text(None)
+
+    src_db = _build_small_synthetic_db(tmp_path / "geo-src", n_people=75)
+    pool = list(dict.fromkeys(demo_showcase.CITIES["pt"]))
+    con = db.connect()
+    try:
+        for n, (city, country) in enumerate(pool):
+            con.execute(
+                "INSERT INTO cards(origin, source, name, city, country) VALUES ('agenda', 'geo.vcf', ?, ?, ?)",
+                (f"Pessoa Geográfica {n}", city, country),
+            )
+        con.execute(
+            "INSERT INTO cards(origin, source, name, city) VALUES ('agenda', 'geo.vcf', 'Pessoa Da Rua', 'Travessa Zarbo Quimel 77, Lisboa')"
+        )
+        con.execute(
+            "INSERT INTO cards(origin, source, name, city) VALUES ('agenda', 'geo.vcf', 'Pessoa Da Vila', 'Vila Quorvina do Brejo')"
+        )
+        # Outside the place fields: companies called like a country and like a city (one
+        # everyday word each), and a company called like a city of three words.
+        con.execute("INSERT INTO cards(origin, source, name, org) VALUES ('agenda', 'geo.vcf', 'Pessoa Do País', 'Brasil')")
+        con.execute("INSERT INTO cards(origin, source, name, org) VALUES ('agenda', 'geo.vcf', 'Pessoa Da Cidade', 'Recife')")
+        con.execute("INSERT INTO cards(origin, source, name, org) VALUES ('agenda', 'geo.vcf', 'Pessoa Da Firma', 'Rio de Janeiro')")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        extracted = shape.extract(ro)
+        avoid = shape.build_avoid(ro)
+        outside = {"Brasil", "Recife", "Rio de Janeiro"}
+        for city, country in pool:
+            assert avoid(city) is (city in outside), city
+            assert avoid(country) is (country in outside), country
+        assert avoid("Travessa Zarbo Quimel 77, Lisboa") is True
+        assert avoid("Vila Quorvina do Brejo") is True
+
+        with_city = _generated_db(tmp_path / "geo-plain", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Rio de Janeiro')", ()),
+        ])
+        assert shape.leaks(ro, with_city) == 0
+        with_street = _generated_db(tmp_path / "geo-street", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Travessa Zarbo Quimel 77, Lisboa')", ()),
+        ])
+        assert shape.leaks(ro, with_street) > 0
+        with_town = _generated_db(tmp_path / "geo-town", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Vila Quorvina do Brejo')", ()),
+        ])
+        assert shape.leaks(ro, with_town) > 0
+    finally:
+        ro.close()
+
+    disg_root = tmp_path / "geo-disg"
+    paths.activate_root(disg_root, demo=True, real_root=tmp_path / "geo-src")
+    relations._READY.clear()
+    demo.generate_from_shape(disg_root / "data" / "contacts.db", extracted, seed=31, avoid=avoid, quiet=True)
+    con_d = db.connect()
+    try:
+        n_cities = con_d.execute("SELECT COUNT(DISTINCT country || '/' || city) FROM person_place WHERE city IS NOT NULL").fetchone()[0]
+        n_countries = con_d.execute("SELECT COUNT(DISTINCT country) FROM person_place").fetchone()[0]
+        assert n_cities >= 8, n_cities
+        assert n_countries >= 4, n_countries
+        # One everyday word of the program's own text stays on the map though a company of
+        # the source is written the same; a name of several words does not.
+        card_cities = {r[0] for r in con_d.execute("SELECT DISTINCT city FROM cards WHERE city IS NOT NULL")}
+        assert "Recife" in card_cities and "Rio de Janeiro" not in card_cities, sorted(card_cities)
+        assert con_d.execute("SELECT COUNT(*) FROM cards WHERE country = 'Brasil'").fetchone()[0] > 0
+        assert con_d.execute("SELECT COUNT(*) FROM person_place WHERE country = 'BR' AND city IS NOT NULL").fetchone()[0] > 0
+    finally:
+        con_d.close()
+    ro_check = db.read_only(src_db)
+    try:
+        assert shape.leaks(ro_check, disg_root) == 0
+    finally:
+        ro_check.close()
+
+
+def test_owner_place_is_caught_by_avoid_and_leaks_and_never_crosses_to_disguised_base(tmp_path, isolated_paths):
+    """Owner place overrides (`owner_place`) never enter `shape.extract` and do not cross into
+    the disguised base. A text with more than a place name in it is hashed by
+    `shape.build_avoid` and scanned by `shape.leaks`; the bare name of a city of the public
+    tables is public geography and is neither."""
+    from contacts import places, relations
+
+    src_db = _build_small_synthetic_db(tmp_path / "place-src", n_people=75)
+    con = db.connect()
+    try:
+        pid, iid = con.execute(
+            "SELECT p.id, MIN(pi.identity_id) FROM people p"
+            " JOIN person_identities pi ON pi.person_id = p.id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' GROUP BY p.id LIMIT 1"
+        ).fetchone()
+        places.set_said(con, pid, iid, "Innsbruck, Austria")
+        # Also add a longer custom note-like raw text in owner_place to verify sentence scanning
+        con.execute(
+            "INSERT OR REPLACE INTO owner_place(identity_id, text, country, region, city, lat, lon, mode, created_at)"
+            " VALUES (?, ?, 'AT', 'Tyrol', 'Innsbruck', 47.2627, 11.3945, 'place', 1750000000)",
+            (iid, "Innsbruck perto da estação central 994411"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        extracted = shape.extract(ro)
+        raw_shape = json.dumps(extracted, ensure_ascii=False)
+        assert "Innsbruck" not in raw_shape
+        assert "994411" not in raw_shape
+        assert "owner_place" not in raw_shape
+
+        avoid = shape.build_avoid(ro)
+        assert avoid("Innsbruck") is False
+        assert avoid("Innsbruck perto da estação central 994411") is True
+
+        planted = _generated_db(tmp_path / "place-leak-city", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Innsbruck')", ()),
+        ])
+        assert shape.leaks(ro, planted) == 0
+
+        planted_long = _generated_db(tmp_path / "place-leak-sent", [
+            ("INSERT INTO words_fts(body) VALUES (?)", ("morava em Innsbruck perto da estação central 994411 antes",)),
+        ])
+        assert shape.leaks(ro, planted_long) > 0
+    finally:
+        ro.close()
+
+    disg_root = tmp_path / "place-disg"
+    paths.activate_root(disg_root, demo=True, real_root=tmp_path / "place-src")
+    relations._READY.clear()
+    demo.generate_from_shape(disg_root / "data" / "contacts.db", extracted, seed=31, avoid=avoid, quiet=True)
+
+    con_d = db.connect()
+    try:
+        has_op = con_d.execute("SELECT 1 FROM sqlite_master WHERE name = 'owner_place'").fetchone()
+        if has_op:
+            assert con_d.execute("SELECT COUNT(*) FROM owner_place").fetchone()[0] == 0
+        assert con_d.execute("SELECT COUNT(*) FROM person_place WHERE source = 'owner'").fetchone()[0] == 0
+        assert con_d.execute("SELECT COUNT(*) FROM person_place").fetchone()[0] > 0
+    finally:
+        con_d.close()
+
+    ro_check = db.read_only(src_db)
+    try:
+        assert shape.leaks(ro_check, disg_root) == 0
+    finally:
+        ro_check.close()
+
+
+
