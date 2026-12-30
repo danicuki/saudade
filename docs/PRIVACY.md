@@ -74,8 +74,12 @@ What **My data disguised** reads and what crosses into `demo/shape.json`:
   the raw bytes of **every** generated file (SQLite databases, `-wal`/`-shm`, search index,
   preferences, `shape.json`, photos, keys, logs) and, for the databases, every value stored in
   their tables, for full names, emails, phones, handles (`@`), companies,
-  group/circle/list/campaign titles, preference secrets, and subjects or sentences of 25
-  characters or more from your source database. If even one occurrence is found, or a file
+  group/circle/list/campaign titles, preference secrets, voice audio `sha256` hashes
+  (`chat_media` and `voice_transcripts`), and subjects or sentences of 25
+  characters or more (including local voice transcriptions in `voice_transcripts`) from your
+  source database. Invented voice messages in the disguised archive carry invented durations
+  only (`sha256 = NULL`), and no audio files are ever copied into `<home>/demo/`. If even one
+  occurrence is found, or a file
   cannot be read, the staging folder is deleted immediately and the previous demonstration
   folder is kept intact. The job then draws a whole new invented base and checks it again, up
   to three times; a draw that fails the check is never kept. A single everyday word does not

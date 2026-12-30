@@ -139,10 +139,32 @@ WhatsApp and Signal each merge local copies cleanly when present: a phone databa
 computer sends (`sources/relay/`, `relay/mac_relay.py`), and — for WhatsApp — per-conversation
 chat exports (`sources/whatsapp/exports/`, parsed by `whatsapp_export.py` from iPhone and Android
 `.zip` or `.txt` files across `pt`/`en`/`es`/`it`, resolving DD/MM vs. MM/DD across the whole
-file, multiline bodies, system notices, and media/sticker/deleted markers). Inside the macOS
-desktop app, `POST /api/intake/whatsapp-local` also copies `ChatStorage.sqlite`,
-`ContactsV2.sqlite`, and `Media/Profile` (`sources/whatsapp/Profile/`) straight from WhatsApp for
-Mac using SQLite's online backup API while macOS prompts for cross-app data access. In exported
+file, multiline bodies, system notices, voice notes vs. generic media, and sticker/deleted markers). Inside the macOS
+desktop app, `GET /api/intake/whatsapp-local` counts local voice files and total audio bytes in
+`Message/` before copying, and `POST /api/intake/whatsapp-local` copies `ChatStorage.sqlite`,
+`ContactsV2.sqlite`, `Media/Profile` (`sources/whatsapp/Profile/`), and — when `include_voice` is
+enabled (the default) — only the audio files referenced by `ZWAMESSAGE.ZMESSAGETYPE = 3` strictly
+inside `Message/` (`sources/whatsapp/Message/`), leaving photos and videos untouched, straight from WhatsApp for
+Mac using SQLite's online backup API while macOS prompts for cross-app data access.
+
+**Voice messages** (`voice.py`, Step 1 — no model) are stored as first-class `chat_messages` rows
+with `kind = 'voice'` (counted identically to `media` by `interactions`, `closeness`,
+`kinds.known_where`, `people_query`, and `memoria.owed_replies`, so closeness scores and known
+layers stay invariant) alongside a recomputable metadata row in
+`chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)`. When a source archive carries
+the readable audio file — WhatsApp `ChatStorage.sqlite` (`ZMESSAGETYPE = 3`, `ZMOVIEDURATION`,
+`ZMEDIALOCALPATH` jailed inside `Message/`) and exported `.zip` chats (`PTT-*`, `AUD-*`,
+`*-AUDIO-*`), Telegram (`media_type == "voice_message"`, `duration_seconds`, `file`; round
+`video_message` stays `media`), Instagram and Facebook (`audio_files` in JSON and `<audio src>`
+in HTML), Signal Android backups (`VOICE_MESSAGE`), and unencrypted Signal Desktop voice
+attachments (`audio/*` with voice flag, verified by magic header so encrypted v7+ blobs stay
+`sha256 = NULL`) — `voice.store` writes it content-addressed under
+`<sources>/voice/<sha256[:2]>/<sha256>.<ext>` (mode `0600`, closed extension set
+`opus ogg oga m4a mp4 aac mp3 amr wav caf`, 50 MB per-file cap; erased with `<sources>/` on
+**Start over**). Duplicate copies of the same voice message merge duration and `sha256` without
+duplicating the message or the blob. Transcriptions live separately in durable
+`voice_transcripts(sha256 PRIMARY KEY, text, language, engine, model, seconds, created_ts)`,
+keyed by content hash so re-importing sources never discards a transcription. In exported
 WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
 single sender present in every received export (when 2 or more exist), else the non-title sender
 of a two-person chat (otherwise the UI asks `whatsapp_who_is_me` without guessing); each other
@@ -202,7 +224,7 @@ newly added or label-merged messages, without renumbering existing messages. A l
 |---|---|
 | `identities(kind, value)` | A way to reach or identify someone: `email`, `phone` (E.164), `whatsapp`, `signal`, `telegram`, `linkedin`, `facebook`, `instagram`, `twitter`, `icq`. Never deleted: IDs stay stable. |
 | `cards` + `card_identities` | A contact card from a source: identities that the source itself groups as one person, with name, company, job title, city, birthday. `origin` = source name. |
-| `chat_threads`, `chat_members`, `chat_messages` | Messenger and social threads in one common schema. `source` = platform. |
+| `chat_threads`, `chat_members`, `chat_messages`, `chat_media` | Messenger and social threads in one common schema (`source` = platform). `chat_messages.kind` distinguishes `text`, `voice`, `media`, `sticker`, `call`, `contact`, `deleted`, and `other`; `chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)` records voice duration and the content-addressed blob hash under `<sources>/voice/<aa>/<sha256>.<ext>` when the audio file is present. |
 | `messages` & related tables | Email (Gmail), indexed from mbox files. Full `contacts ingest` writes into `*_new` tables and swaps them atomically in a single transaction at the end (`meta.ingest_state` = `running`/`done`); relay arrivals append new messages in one transaction via `ingest.ingest_incremental`. |
 | `social_events` | Weak social signals: likes, comments, mentions, replies, follows, friendships, photo tags, event invites. |
 | `photos` | Local photos per identity (`photos.py`, run at the end of `contacts import`): base64 `PHOTO` fields in address-book `.vcf` files (`http` URIs ignored), `sources/fotos/<kind>/<name>.<ext>` (`linkedin`, `twitter`, `email`, `phone`, …), and `Profile/` folders next to `ChatStorage.sqlite` in `sources/whatsapp/` and `sources/relay/whatsapp/` (matched via `ZWAPROFILEPICTUREITEM.ZPATH` or `<digits>-<timestamp>.<ext>`, resolving `@lid` via `ContactsV2.sqlite` and skipping groups, newsletters, and bots). Validates JPEG/PNG/WEBP headers up to 2 MB, stores content-addressed blobs under `data/fotos/<sha256[:2]>/<sha256>.<ext>`, prunes orphans, and serves authenticated images at `GET /api/people/<uid>/photo`. |
@@ -707,7 +729,7 @@ its moment with `#/messages?person=&thread=&at=<epoch>`: the reader loads the wi
 
 **Messages** (`#/messages`, `web/messages_api.py`, `text_index.py`): read-only conversation
 browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
-`facebook`, `linkedin`, `twitter`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
+`facebook`, `linkedin`, `twitter`, `instagram`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
 returns paginated conversations (up to 100 per page, ordered by the latest message matching the
 filters) alongside per-source message counts (`facets`) computed with all non-source filters
 applied. Personal email threads group by `gm_thrid` (falling back to normalized subject) using
@@ -718,7 +740,8 @@ only (never raw quoted `body`). Text search uses an in-database FTS5 trigram ind
 `messages.subject`/`body_new`, with `trigram remove_diacritics 1`, `content=''`, and
 `contentless_delete=1` on SQLite ≥ 3.45), preserving substring and phrase matching while
 ignoring case and diacritics (`"joao"` matches `"João"` and vice versa) across search,
-snippets, and browser highlights; user queries are quoted as literal phrases so quotes, `*`,
+snippets, and browser highlights, and also matches `voice_transcripts.text` joined through
+`chat_media.sha256`; user queries are quoted as literal phrases so quotes, `*`,
 `-`, `AND`, and `:` never trigger FTS syntax. Lightweight triggers on `chat_messages`,
 `messages`, and `message_flags` log modified row IDs into `text_index_dirty`, and
 `text_index.sync` updates the index incrementally after imports, `identify`, `recut_bodies`,
@@ -727,9 +750,17 @@ released every few tens of thousands of rows). Queries under 3 folded characters
 where the index is absent, mid-build, dirty, or unsupported by SQLite — fall back transparently
 to `LIKE`, so stale results are never returned. `GET /api/messages/thread?id=&limit=&before=&after=&around=&month=&q=&person=&all=`
 returns up to 200 chronological messages for `chat:<id>` or `email:<key>` with `(ts, id)`
-cursors, active months, and in-thread search match positions; message text is rendered in the
-browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`), and never enters
-server or client logs. When filtered by `person`, email thread titles and participants in the
+cursors, active months, and in-thread search match positions; each `voice` message carries
+`seconds`, `has_file`, `sha256`, `mime`, and `transcript`, rendering an inline
+`<audio controls preload="none">` player (never autoplay, with an **Open audio** link when the
+browser's `canPlayType` returns empty for that MIME type, a quiet notice when the export omitted
+the audio file, and any local transcript underneath). `GET /api/voice/<sha256>` streams stored
+voice files with HTTP `Range` (`206 Partial Content`) only when `sha256` exists in the active
+database's `chat_media` table, never using the request as a filesystem path. On **Sources**
+(`GET /api/sources`), `voice.stats(con)` reports per-source voice message totals, files present,
+hours, and a short source-specific hint whenever audio files are missing. Message and transcript
+text is rendered in the browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`),
+and never enters server or client logs. When filtered by `person`, email thread titles and participants in the
 list and messages in the open email conversation (`person=<uid>`, unless `all=1`) restrict to
 exchanges involving that person, reporting `hidden_other_people` with an inline reader toggle
 to show the whole thread and return.
@@ -972,6 +1003,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `owner_gender` | User-confirmed person gender (`f`, `m`, or `none` to keep unidentified) by identity |
 | `owner_place` | User-confirmed person place (free text and resolved country, region, city, and coordinates, or `mode = 'none'` to keep unknown) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
+| `voice_transcripts` | Local voice-message transcriptions keyed by audio `sha256` (`text`, `language`, `engine`, `model`, `seconds`, `created_ts`), preserved across source re-imports and backed up in `OWNER_TABLES` |
 
 ## Configuration
 
@@ -1004,12 +1036,14 @@ disguised database; a place text that is nothing but names of the program's own 
 of cities, regions and countries is public geography and is left out of the filter and of the
 final check, `shape._public_place`), and **closes** the real database before calling `demo.generate_from_shape`
 (zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
-and a UI notice when scaled). At the end it reopens the source database read-only strictly to
+and a UI notice when scaled; `voice_in` and `voice_out` activity codes produce invented `voice`
+messages with invented durations, `sha256 = NULL`, and zero audio files copied into `demo/`). At the end it reopens the source database read-only strictly to
 run `shape.leaks` across the raw bytes of every file in `demo.building/` (databases, `-wal`,
 `-shm`, `memoria.db`, `config.json`, `shape.json`, photos, keys, logs) and across every value
 of every table of its SQLite files (in the file, the columns of a row are stored side by side,
 so a whole name next to another text column has no edge in the raw bytes): if any occurrence
-of a real name, address, phone, handle, title, secret, or >=25-character sentence is found, or
+of a real name, address, phone, handle, title, secret, audio `sha256` hash (`chat_media` /
+`voice_transcripts`), or >=25-character sentence (including `voice_transcripts.text`) is found, or
 a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
 stays untouched; the worker then draws the base again from another seed and checks it in full
 (`demo_mode.DRAWS` attempts in all, each from an empty folder). The generated databases are compacted first (`VACUUM`, no pending journal),

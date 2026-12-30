@@ -114,6 +114,8 @@ In the web interface:
   with long-silence badges and group chats folded onto a single quiet row.
 - **People** and **Map**: people only — who is close today, and who was once close and cooled
   off.
+- **Messages**: read and search conversations across email and every messenger with
+  accent-insensitive search and inline voice-message playback right from your local archive.
 - **Places**: where your people are on an offline world map (no external map tiles or network
   calls), with countries shaded by count, city circles sized by area, closeness and role
   filters, counts of likely and unknown places, one-click drill-down into **People** by country

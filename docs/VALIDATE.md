@@ -60,11 +60,15 @@ across rebuilds.
    whether any circle merges two unrelated groups.
 6. **Emails (5 min).** On the profiles of 5 people who changed email addresses, the old
    address should show `stale` or `dead` and the current one `active`.
-7. **Topics and content matching (5 min).** Run `uv run contacts topics --show` (local only)
+7. **Messages and voice notes (5 min).** On **Messages**, filter by a messenger source or search
+   for a phrase, open a thread with voice notes to check inline audio playback (or the notice
+   when an export omitted media), and check per-source voice message and audio file counts on
+   **Sources**.
+8. **Topics and content matching (5 min).** Run `uv run contacts topics --show` (local only)
    and, with an article of yours saved in a file,
    `uv run contacts topics --match @article.txt -n 30`: out of those 30 people, how many would
    you actually send that piece to?
-8. **Dry-run campaign, without sending (10 min).** **Outreach** → **New campaign** (for
+9. **Dry-run campaign, without sending (10 min).** **Outreach** → **New campaign** (for
    example, a newsletter invite with a version in a second language). Check the bands, the
    **Left out** list and its reasons, and the language of each draft. Test consent on one
    person: **Accepted newsletter** → export (only that email appears) → **Withdraw consent** →

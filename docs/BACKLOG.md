@@ -177,26 +177,28 @@ wave 3.
   the Latin alphabet: a name in Greek or Cyrillic letters is found as it is written, not in
   another case. Fold the case of every alphabet (on both sides, byte length kept).
 
-### Voice messages stream (importers, `web/messages`, a new transcription job)
+### Voice messages stream (`voice.py`, `web/messages_api.py`, a new transcription job)
 
-Voice messages are lost today: every importer files them as `media` with no text, and no audio
-file is brought in. Two steps, in this order:
+Step 1 (voice messages stored as `chat_messages.kind = 'voice'` with `chat_media`, content-addressed
+audio files under `<sources>/voice/`, `voice_transcripts` schema and search, `GET /api/voice/<sha256>`
+with HTTP `Range`, inline player on **Messages**, and per-source audio counts and hints on
+**Sources**) is built. Remaining steps:
 
-- **Audio as a message of its own.** Each importer says which messages are voice messages, how
-  long they are, and where the file is, when the source has it: WhatsApp conversations exported
-  with media, the WhatsApp app on a Mac (its media folder), Instagram and Facebook archives
-  (`audio/` beside each conversation), Telegram (`voice_messages/`), Signal Desktop attachments.
-  Messages shows "voice message · 0:42" with a player instead of an empty media line; counts on
-  the Sources screen say how many voice messages have their file and how many do not.
-- **Transcription on this computer, by button.** A job with progress that reads the audio and
-  stores the text beside the message (recomputable, incremental by file hash), shown under the
-  player, found by search, and read by stories and Ask like any other message. Engine: Ollama
-  documents `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs
-  no new runtime; measure it on Portuguese and English voice notes before settling, and keep
-  the engine behind one function so a Whisper runtime can replace it. Either way the app must
-  read Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
+- **Step 2: transcription on this computer, by button.** A job with progress that reads pending
+  audio files (`voice.pending`) and stores the text in `voice_transcripts` (incremental by
+  `sha256`), read by stories and **Ask** like any other message. Engine: Ollama documents
+  `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs no new
+  runtime; measure it on Portuguese and English voice notes before settling, and keep the
+  engine behind one function so a Whisper runtime can replace it. Either way the app must
+  decode Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
   models refused, another machine only by the same consent as the other steps, one
   `outbound_log` line per run when remote, nothing transcribed without the person asking.
+- **Encrypted Signal Desktop attachments.** Recent Signal Desktop versions encrypt files inside
+  `attachments.noindex` with per-attachment keys stored in the encrypted Signal SQLite database;
+  have the relay decrypt voice attachments when reading Signal Desktop so their audio files come
+  along too.
+- **Audio files attached to emails.** Recognize voice notes and personal audio attachments in
+  email `.mbox` archives separately from generic file attachments.
 
 ### Gender stream (`gender.py`, `people_query.py`, `views/people.js`, `views/person.js`)
 
