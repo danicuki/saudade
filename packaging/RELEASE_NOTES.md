@@ -1,5 +1,13 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.5**
+
+- **Where your people are, on a map.** A new Places page shows the people of your archive on a world map, by country and city. It is worked out on your computer from phone numbers, address-book cards and the profiles you already have: no network request is made. People has a country and city filter, and each profile says where the person lives (as "likely" when the evidence is thin), where that came from, and lets you correct it by hand.
+- **Voice messages, as what they are.** A voice message is now its own kind of message, with its length, in WhatsApp, Telegram, Facebook Messenger, Instagram and Signal archives. When the archive holds the audio file, Messages plays it, and Sources says for each source how many voice messages there are and how many came with audio. On a Mac, "WhatsApp on this Mac" now looks at the app only after your click and asks, with the count and the size, whether to bring the audio too.
+- **No screen sends you to a terminal.** Every notice and error that used to name a command now has a button or plain words, and Ask works right after the first build.
+- **A safer disguised demonstration.** Its final check also catches a name next to any sign, and it no longer starts over because of plain numbers that match by chance.
+- **Two fixes:** a WhatsApp chat present in three copies (the app and two exports) is kept once, and a damaged audio file inside an archive no longer stops the import.
+
 **New in 0.1.4**
 
 - **A demonstration made from your own archive.** Preferences can now build "my data disguised": the same shape as your archive (how many people, how much contact in each year, the roles and circles) with every name, address, phone number, company and text made up. Before it opens, a final check looks through every generated file for anything of yours and throws the result away on a single find. Your own data is only read, never changed.
