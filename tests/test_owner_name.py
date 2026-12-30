@@ -434,6 +434,9 @@ def test_owner_name_propagates_across_people_messages_lists_campaigns_map_circle
         assert total_q == 1 and rows_q[0]["uid"] == uid and rows_q[0]["name"] == new_name
         _, rows_z = web_data.people_list(con, sort="name", desc=True, limit=5, scope="all")
         assert any(r["uid"] == uid and r["name"] == new_name for r in rows_z)
+        # Renamed, and still found by the name the sources give (a nickname must not hide anyone).
+        _, rows_o = web_data.people_list(con, q=orig_name, scope="all")
+        assert any(r["uid"] == uid and r["name"] == new_name for r in rows_o)
 
         # 2. Dossier (`actions.dossier`):
         dos = actions.dossier(con, uid)

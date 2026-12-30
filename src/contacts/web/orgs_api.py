@@ -143,7 +143,7 @@ def listing(con, q: str = "", sort: str = "volume", desc: bool = True, limit: in
     con.create_function("plain", 1, lambda s: data.plain(s or ""), deterministic=True)
     where, args = [ORG_WHERE], []
     if q.strip():
-        clause, found = data.search_clause(q.strip())
+        clause, found = data.search_clause(q.strip(), "name_auto" in data.columns(con, "people"))
         where.append(clause)
         args += found
     sql_where = " AND ".join(where)

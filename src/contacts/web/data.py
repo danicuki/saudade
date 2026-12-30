@@ -360,14 +360,19 @@ PHONE_KINDS = ("phone", "whatsapp", "signal")
 _PHONE_TEXT = re.compile(r"[\d\s()+.\-/]+")   # what a number looks like when typed or pasted
 
 
-def search_clause(term: str) -> tuple[str, list]:
+def search_clause(term: str, original: bool = False) -> tuple[str, list]:
     """Name, e-mail or any identity containing the text. A phone typed the usual way
     ("(11) 90000-0001", "+55 11 90000-0001", "011 900000001") also matches its stored
-    E.164 form: the whole number exactly, or a part of it by its digits."""
+    E.164 form: the whole number exactly, or a part of it by its digits. With `original`
+    (the base has `people.name_auto`), someone the owner renamed is still found by the name
+    the sources give."""
     clauses = ["plain(p.name) LIKE ?",
                "EXISTS (SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
                " WHERE pi.person_id = p.id AND i.value LIKE ?)"]
     args: list = [f"%{plain(term)}%", f"%{term.lower()}%"]
+    if original:
+        clauses.append("(p.name_auto IS NOT NULL AND p.name_auto != p.name AND plain(p.name_auto) LIKE ?)")
+        args.append(f"%{plain(term)}%")
     digits = re.sub(r"\D", "", term).lstrip("0")
     if len(digits) >= 6 and _PHONE_TEXT.fullmatch(term):
         from ..phones import normalize_phone
@@ -488,7 +493,7 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     other_where, other_args = ["p.is_me = 0", PERSON_ONLY], []
     con.create_function("plain", 1, lambda s: plain(s or ""), deterministic=True)
     if has_q:
-        clause, found = search_clause(q.strip())
+        clause, found = search_clause(q.strip(), "name_auto" in columns(con, "people"))
         other_where.append(clause)
         other_args += found
     circles_map = closeness.circles_sql()
