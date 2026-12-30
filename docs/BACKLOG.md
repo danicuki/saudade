@@ -150,9 +150,6 @@ still lacks to be trusted on a real archive:
   people, so a person renamed or joined to another makes every passage of theirs lose its
   vector. Measure how many passages an ordinary update redoes and, if many, give the embedding
   a text that changes less.
-- **Voice transcripts in the passages** (after the voice stream's step 2). `chat_passages`
-  skips messages without text: a transcribed voice message should enter its session as a line
-  marked as transcribed.
 - **Questions that name Instagram or ICQ.** A question that names one of them is not narrowed
   to that channel: the lexicon's `channel.words` and `memoria.CHANNEL_ORDER` do not know them.
 
@@ -205,27 +202,28 @@ still lacks to be trusted on a real archive:
   the Latin alphabet: a name in Greek or Cyrillic letters is found as it is written, not in
   another case. Fold the case of every alphabet (on both sides, byte length kept).
 
-### Voice messages stream (`voice.py`, `web/messages_api.py`, a new transcription job)
+### Voice messages stream (`voice.py`, `voice_engine.py`, `web/messages_api.py`)
 
 Step 1 (voice messages stored as `chat_messages.kind = 'voice'` with `chat_media`, content-addressed
-audio files under `<sources>/voice/`, `voice_transcripts` schema and search, `GET /api/voice/<sha256>`
-with HTTP `Range`, inline player on **Messages**, and per-source audio counts and hints on
-**Sources**) is built. Remaining steps:
+audio files under `<sources>/voice/`, `GET /api/voice/<sha256>` with HTTP `Range`, inline player on
+**Messages**, and per-source audio counts and hints on **Sources**) and Step 2 on the server and
+command line (`voice_engine.py` offline `faster-whisper` adapter, `voice.transcribe_pending`
+newest-first incremental worker with per-model failure retry, `voice_transcripts.folded` SQL search,
+voice transcripts in **Ask** passages, and `contacts voice` / `contacts voz`) are built. Remaining
+steps:
 
-- **Step 2: transcription on this computer, by button.** A job with progress that reads pending
-  audio files (`voice.pending`) and stores the text in `voice_transcripts` (incremental by
-  `sha256`), read by stories and **Ask** like any other message. Engine: Ollama documents
-  `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs no new
-  runtime; measure it on Portuguese and English voice notes before settling, and keep the
-  engine behind one function so a Whisper runtime can replace it. Either way the app must
-  decode Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
-  models refused, another machine only by the same consent as the other steps, one
-  `outbound_log` line per run when remote, nothing transcribed without the person asking.
-- **Search in transcripts needs an index (part of Step 2).** `web/messages_api.py` folds every
-  row of `voice_transcripts` in Python on each search, twice per request, and binds the matching
-  hashes into each per-thread query. Harmless while the table is empty; with tens of thousands of
-  transcripts each search would take about a second. Keep a folded copy of the text (or a word
-  index) written when the transcript is stored, and search it in SQL.
+- **Screen button, progress, and preferences.** A transcription button with live progress on
+  **Sources** / **Messages**, model choice in **Preferences**, and an opt-in "transcribe new
+  arrivals on every update" preference (off by default).
+- **Downloading a model from the UI and bundling the runtime.** Download a Whisper model from a
+  screen (explicit consent, size shown beforehand, logged in `outbound_log`) and bundle the
+  transcription engine in the macOS and Windows installers (measure the installer size first).
+- **Deleting audio files after transcription (opt-in preference).** Requires a durable
+  `message → sha256` mapping table first, because source re-imports rebuild `chat_media` from the
+  audio files currently present on disk.
+- **Stories, topics, and lists reading voice transcripts.** Feed `voice_transcripts` into
+  relationship stories (`story_notes` and `story`), topic units, and keyword list suggestions the
+  same way typed chat messages are read.
 - **Audio files no message points to.** A file stays under `<sources>/voice/` after its message
   is gone (an archive re-imported without media, or an import that stops at the "incomplete
   download" check after storing some audio). Remove, at the end of an import that finished, the
