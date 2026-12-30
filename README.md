@@ -115,7 +115,9 @@ In the web interface:
 - **People** and **Map**: people only — who is close today, and who was once close and cooled
   off.
 - **Messages**: read and search conversations across email and every messenger with
-  accent-insensitive search and inline voice-message playback right from your local archive.
+  accent-insensitive search, inline voice-message playback right from your local archive, and a
+  **Voice** filter shortcut to transcribe pending voice notes into searchable text on screen
+  (also available on **Sources**, with one-click Whisper model download showing size beforehand).
 - **Places**: where your people are on an offline world map (no external map tiles or network
   calls), with countries shaded by count, city circles sized by area, closeness and role
   filters, counts of likely and unknown places, one-click drill-down into **People** by country
@@ -453,7 +455,14 @@ Takeout rebuild.
    ollama pull qwen3.8:latest
    ollama pull gemma4:26b-a4b-it-q8_0
    ```
-2. Install Python dependencies with `uv sync`.
+2. Install Python dependencies with `uv sync` (add `--extra voice`, i.e. `uv sync --extra voice`,
+   if you want local voice-message transcription from a source checkout). To transcribe voice
+   notes, you do not need Ollama: open **Sources** (or the **Voice** filter in **Messages**),
+   pick a Whisper model (`tiny` ~75 MB, `base` ~145 MB, `small` ~480 MB, or `large-v3-turbo`
+   ~1.6 GB, saved in `~/.cache/huggingface/hub` after an explicit click), and run transcription
+   offline on your CPU (it takes time on large archives and saves progress clip by clip, so you
+   can stop and continue later; **Preferences › Voice** selects which installed model to use and
+   lets you opt in to transcribing new arrivals on every update).
 3. Create `data/config.json` with your primary email address (`"me"`); all other settings are
    optional and have sensible defaults (see the full table under "Configuration" in
    [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)):
@@ -505,6 +514,10 @@ Never delete `data/contacts.db`: your decisions live only there and in your back
   on another machine of yours on a private network only after you explicitly accept it on screen
   (logged per step in `outbound_log`). Cloud models (`:cloud`) and public internet addresses are
   always refused in code.
+- Voice-message transcription always runs offline on this computer (`HF_HUB_OFFLINE=1`).
+  Downloading a Whisper model from the screen happens only after an explicit confirmation click
+  showing the public Hugging Face repository and size beforehand, sends no token or personal
+  data, and logs one `whisper_model` entry beforehand in `outbound_log`.
 - Commands that display names or message content (`top`, `tags`, `profile`, `story --show`,
   `memory ask`, …) are for direct local use; all other commands print aggregate numbers only.
 - `data/memoria.db` (the **Ask** search index) holds message text locally, stays out of

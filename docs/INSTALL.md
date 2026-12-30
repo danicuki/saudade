@@ -162,6 +162,27 @@ and lets you download any missing required model with a single button click (no 
 needed; `ollama pull` commands remain available under a collapsed *Prefer the terminal?*
 section).
 
+### Voice message transcription (optional)
+
+Voice notes brought in from WhatsApp or Signal play right inside **Messages** without any model.
+To turn spoken voice messages into searchable text on your computer, you do **not** need Ollama:
+
+- Open **Sources** (or click the **Voice** filter in **Messages**) and pick a Whisper speech
+  model to download straight from the screen: `tiny` (~75 MB), `base` (~145 MB), `small`
+  (~480 MB), or `large-v3-turbo` (~1.6 GB). Saudade recommends a size for your computer's memory
+  and processor cores and shows the public Hugging Face repository and size before anything is
+  downloaded.
+- Nothing of yours is sent. The request is anonymous, logged beforehand in `outbound_log`, and
+  saved in the standard Hugging Face folder (`~/.cache/huggingface/hub`) so other local tools on
+  your computer can share the same model without downloading it twice. You can cancel and resume
+  an interrupted download.
+- Once a model is on disk, transcription runs completely offline on your computer's processor
+  (CPU). Because it runs on the processor, going through hours of voice notes takes time: each
+  finished clip is saved right away, so you can click **Stop** (or close the app) and continue
+  later from where it left off.
+- In **Preferences → Voice**, you can choose which installed Whisper model to use and optionally
+  turn on automatic transcription of new voice messages on every update (off by default).
+
 ## If something goes wrong
 
 - **The app does not open, or the window stays blank.** Look at the log, `logs/saudade.log`
@@ -182,11 +203,13 @@ section).
 There is no Linux installer yet. From a checkout of the repository:
 
 ```bash
-uv sync --group desktop
+uv sync --group desktop --extra voice
 uv run saudade              # a window, if the system has WebKitGTK or Qt; otherwise your browser
 uv run saudade --browser    # always in your browser
 ```
 
-`uv run saudade` keeps its data in the folder of the table above, apart from a developer's
-`data/` in the checkout. The README describes the terminal way (`uv run contacts …`), which
-still works on every system.
+Adding `--extra voice` installs the local `faster-whisper` speech engine so the app can
+transcribe voice messages offline once you download a Whisper model on screen. `uv run saudade`
+keeps its data in the folder of the table above, apart from a developer's `data/` in the
+checkout. The README describes the terminal way (`uv run contacts …`), which still works on
+every system.

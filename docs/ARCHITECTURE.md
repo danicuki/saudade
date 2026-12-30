@@ -205,7 +205,24 @@ archive as failed: after `voice.FAIL_STREAK` failures in a row the engine is giv
 that is certainly good, and if it fails that too the run stops (`"why": "engine_failing"`) and
 those files go back to the queue. A search over transcripts never changes the base (rows not
 folded yet are folded on the fly). `contacts voice` prints aggregate counts only and calls `memoria.refresh()` after
-saving new speech transcripts. In exported
+saving new speech transcripts. From the screen (`web/voice_api.py`, `views/voice_card.js` on
+**Sources** and in the **Messages** voice filter), `GET /api/voice/status`,
+`POST /api/voice/transcribe`, and `POST /api/voice/stop` drive the same incremental worker as a
+single `server.JOBS` background job (returning strictly codes, booleans, and numbers, calling
+`memoria.refresh` when new speech was transcribed, and stopping cooperatively via `should_stop`
+so finished clips stay committed). Missing Whisper models (`tiny`, `base`, `small`,
+`large-v3-turbo`, recommended by local RAM and CPU core count) can be downloaded on screen via
+`POST /api/voice/models/download` and `POST /api/voice/models/cancel` (`voice_models.py`):
+only after an explicit `accept: true` click (refused in demo mode), logged beforehand in
+`outbound_log` (`provider = "whisper_model"`, `person_uid = NULL`), fetched anonymously
+(`token=False`, `HF_HUB_DISABLE_TELEMETRY=1`, fixed Hugging Face repository URLs in code) with
+HTTP `Range` resumption (`blobs/<oid>.incomplete`, SHA-256 verification, and `refs/main` written
+last so partial downloads are never seen as installed) directly into the standard Hugging Face
+cache (`~/.cache/huggingface/hub` or `HF_HOME`), while `voice_engine.py` remains strictly
+`HF_HUB_OFFLINE=1`. When `voice_auto` is enabled in `settings.py`, `voice.auto_transcribe()`
+runs best-effort before `memoria.refresh` at the end of `contacts update`, `POST /api/sources/run`,
+`POST /api/preferences/apply`, and `POST /api/intake/build`, never failing the update if the
+engine or model is absent or errors. In exported
 WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
 single sender present in every received export (when 2 or more exist), else the non-title sender
 of a two-person chat (otherwise the UI asks `whatsapp_who_is_me` without guessing); each other
@@ -1201,6 +1218,8 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `story_reader_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that reads correspondence blocks into dated notes and checks each written sentence (`:cloud` rejected). | `contacts story` |
 | `story_writer_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that writes the relationship story from notes and profile cards (`:cloud` rejected). | `contacts story` |
 | `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, rewrite outdated stories and write missing ones if local Ollama responds (continuing without error when offline). | next fast update |
+| `voice_model` | `"auto"` | Voice: Local Whisper model to use for voice-message transcription (`"auto"` picks the best installed model on disk; Preferences narrows choices to installed models). | next transcription |
+| `voice_auto` | `false` | Voice: At the end of every update (before refreshing **Ask**), transcribe newly arrived voice messages locally when the Whisper engine and a local model are present (continuing without error if unavailable). | next update |
 | `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |
 | `online.gravatar` | `false` | Online lookups: Look up public Gravatar photo and profile by email hash. | `contacts enrich --provider gravatar` |
 | `online.github` | `false` | Online lookups: Look up public GitHub profile by email or username. | `contacts enrich --provider github` |

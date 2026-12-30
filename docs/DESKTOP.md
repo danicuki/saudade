@@ -143,9 +143,12 @@ uv run pyinstaller packaging/saudade.spec --noconfirm    # dist/Saudade/, and di
 
 PyInstaller does not cross-compile: each system's app is built on that system. The recipe
 (`packaging/saudade.spec`) packs every non-Python file of the package (the pages, the English
-catalogs), every `contacts` submodule (some are reached by name at run time), and builds two
-programs from one analysis: `Saudade` (the window) and `saudade-cli` (every `contacts` command,
-on the app's folder). Python runs in UTF-8 mode in both.
+catalogs), every `contacts` submodule (some are reached by name at run time), and, whenever
+`faster-whisper` is installed in the build environment, the offline Whisper runtime
+(`faster_whisper`, `ctranslate2`, `av`, `tokenizers`, `onnxruntime`, and
+`silero_vad_v6.onnx`). It builds two programs from one analysis: `Saudade` (the window) and
+`saudade-cli` (every `contacts` command, on the app's folder). Python runs in UTF-8 mode in
+both.
 
 | File | What it is |
 |---|---|
