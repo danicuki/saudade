@@ -659,6 +659,47 @@ def test_copy_app_built_for_voice_brings_only_the_audio_of_voice_messages(copy_a
     assert run() == 0 and _files(out / "Message") == wanted
 
 
+def test_copy_app_is_never_led_elsewhere_by_a_link_in_whatsapps_folder(copy_app, relay, tmp_path):
+    """Where another program could write into WhatsApp's folder (older systems), a link put there
+    must not make the app, which may read everything, copy some other file or folder."""
+    home, run = copy_app
+    src, out = _desktop(home)
+    elsewhere = tmp_path / "elsewhere-private"
+    _chatstorage(elsewhere, [(1, ANA_JID, "Outra")], [(1, 1, 700000000, 0, "segredo", "S1")])
+    (elsewhere / "foto.jpg").write_bytes(b"\xff\xd8\xff" + b"p" * 40)
+    assert run() == 0 and _files(out / "Profile") == ["551187654321-1700000000.thumb"]
+
+    # The pictures' folder, or the one above it, replaced by a link: no picture comes from there.
+    shutil.rmtree(out)
+    shutil.rmtree(src / "Media" / "Profile")
+    (src / "Media" / "Profile").symlink_to(elsewhere)
+    assert run() == 0 and not (out / "Profile").exists()
+    (src / "Media" / "Profile").unlink()
+    shutil.rmtree(src / "Media")
+    (src / "Media").symlink_to(tmp_path)
+    (tmp_path / "Profile").mkdir()
+    (tmp_path / "Profile" / "foto.jpg").write_bytes(b"\xff\xd8\xff" + b"p" * 40)
+    assert run() == 0 and not (out / "Profile").exists()
+
+    # The database replaced by a link to another one: nothing is copied, and it says it failed.
+    shutil.rmtree(out)
+    (src / "ChatStorage.sqlite").unlink()
+    (src / "ChatStorage.sqlite").symlink_to(elsewhere / "ChatStorage.sqlite")
+    assert run() == 1 and (out / "status.txt").read_text() == "failed\n"
+    assert not (out / "ChatStorage.sqlite").exists() and not (out / "ChatStorage.sqlite.tmp").exists()
+
+    # WhatsApp's whole folder replaced by a link.
+    (src / "ChatStorage.sqlite").unlink()
+    moved = tmp_path / "moved"
+    src.rename(moved)
+    _chatstorage(moved, [(1, ANA_JID, "Ana")], [(1, 1, 700000000, 0, "oi", "A1")])
+    src.symlink_to(moved)
+    assert run() == 1 and (out / "status.txt").read_text() == "failed\n"
+    assert not (out / "ChatStorage.sqlite").exists()
+    src.unlink()
+    assert run() == 1 and (out / "status.txt").read_text() == "missing\n"
+
+
 def test_copy_app_as_everyone_has_it_never_touches_audio(copy_app, relay, tmp_path):
     home, run = copy_app
     src, out = _desktop(home)

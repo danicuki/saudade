@@ -9,7 +9,8 @@
  * means no other script gains anything by it:
  *   - both folders are fixed here: arguments and environment variables are never read;
  *   - it opens no network connection and starts no other program;
- *   - it never follows a symbolic link in the destination, so it cannot be led to write elsewhere;
+ *   - it never follows a symbolic link, in WhatsApp's folder or in the destination, so it cannot
+ *     be led to read or to write elsewhere;
  *   - `mac_relay.py whatsapp-app` signs it with the hardened runtime, so no library can be
  *     injected into it, and macOS ties the permission to this exact binary: a changed or
  *     replaced one loses it.
@@ -36,6 +37,7 @@
 #define SQLITE_OPEN_NOFOLLOW 0x01000000
 #endif
 #define SOURCE "Library/Group Containers/group.net.whatsapp.WhatsApp.shared"
+static const char *const SOURCE_STEPS[] = {"Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared", NULL};
 #define PHOTO_MAX 2000000 /* the same limit as mac_relay.py */
 
 static const char *const TARGET[] = {"Library", "Caches", "contacts-relay", "out", "whatsapp", NULL};
@@ -65,8 +67,10 @@ static int folder_in(int parent, const char *name) {
 }
 
 /* A consistent copy of a live database (WhatsApp may be writing), put in place in one step. */
-static enum outcome copy_database(const char *source, int target, const char *target_path, const char *name) {
+static enum outcome copy_database(const char *source, int source_folder, int target, const char *target_path,
+                                  const char *name) {
     char from[PATH_MAX], part[NAME_MAX], to[PATH_MAX];
+    struct stat st;
     int probe, code, tries = 0;
     sqlite3 *src = NULL, *dst = NULL;
     sqlite3_backup *backup;
@@ -75,11 +79,15 @@ static enum outcome copy_database(const char *source, int target, const char *ta
     if (snprintf(from, sizeof from, "%s/%s", source, name) >= (int)sizeof from
         || snprintf(part, sizeof part, "%s.tmp", name) >= (int)sizeof part
         || snprintf(to, sizeof to, "%s/%s", target_path, part) >= (int)sizeof to) return FAILED;
-    probe = open(from, O_RDONLY | O_CLOEXEC); /* tells "no permission" from "not there" */
+    /* Tells "no permission" from "not there"; and the database must be a plain file, never a
+     * link to some other one this program could read. */
+    probe = openat(source_folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (probe < 0) return why(errno);
+    code = fstat(probe, &st) == 0 && S_ISREG(st.st_mode);
     close(probe);
+    if (!code) return FAILED;
     if (unlinkat(target, part, 0) != 0 && errno != ENOENT) return FAILED;
-    if (sqlite3_open_v2(from, &src, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK
+    if (sqlite3_open_v2(from, &src, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK
         && sqlite3_open_v2(to, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK) {
         backup = sqlite3_backup_init(dst, "main", src, "main");
         if (backup) {
@@ -129,15 +137,16 @@ static int copy_file(int from_dir, int to_dir, const char *name, const struct st
 }
 
 /* The profile pictures, only the new or changed ones. A missing one does not stop the rest. */
-static void copy_photos(const char *source, int target) {
-    char path[PATH_MAX];
+static void copy_photos(int source_folder, int target) {
     struct dirent *entry;
     struct stat st, have;
-    int from, to;
+    int media, from, to;
     DIR *list;
 
-    if (snprintf(path, sizeof path, "%s/Media/Profile", source) >= (int)sizeof path) return;
-    from = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    media = openat(source_folder, "Media", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (media < 0) return;
+    from = openat(media, "Profile", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(media);
     if (from < 0) return;
     to = folder_in(target, "Profile");
     list = to < 0 ? NULL : fdopendir(from);
@@ -311,8 +320,8 @@ static int still_database(char *out, size_t room, const char *folder, const char
 
 /* The audio of the voice messages: the rows come from the copy of the database just made, the
  * files from WhatsApp's Message/ folder. A missing file (WhatsApp cleans up) does not stop the rest. */
-static void copy_voice(const char *source, int target, const char *target_path) {
-    char path[PATH_MAX], address[PATH_MAX * 3 + 32];
+static void copy_voice(int source_folder, int target, const char *target_path) {
+    char address[PATH_MAX * 3 + 32];
     const unsigned char *text;
     sqlite3 *db = NULL;
     sqlite3_stmt *rows = NULL;
@@ -320,8 +329,7 @@ static void copy_voice(const char *source, int target, const char *target_path) 
     size_t n_sent = 0;
     int from, to;
 
-    if (snprintf(path, sizeof path, "%s/Message", source) >= (int)sizeof path) return;
-    from = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    from = openat(source_folder, "Message", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (from < 0) return;
     to = folder_in(target, "Message");
     if (to < 0 || still_database(address, sizeof address, target_path, "ChatStorage.sqlite") != 0) {
@@ -362,12 +370,24 @@ static void say(int target, enum outcome result) {
 
 int main(void) {
     char home[PATH_MAX], source[PATH_MAX], target_path[PATH_MAX];
-    int folder, next, i;
+    int folder, next, i, from, from_error = 0;
+    struct stat there;
     size_t used;
     enum outcome result, book;
 
     umask(077);
     if (home_folder(home) != 0 || snprintf(source, sizeof source, "%s/%s", home, SOURCE) >= (int)sizeof source) return 1;
+    /* WhatsApp's folder, one step at a time from the home folder and never through a link. */
+    from = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (i = 0; SOURCE_STEPS[i] && from >= 0; i++) {
+        next = openat(from, SOURCE_STEPS[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        from_error = errno;
+        /* Something is there that is no folder (a link, on some systems): not the same as "no WhatsApp". */
+        if (next < 0 && from_error == ENOTDIR && fstatat(from, SOURCE_STEPS[i], &there, AT_SYMLINK_NOFOLLOW) == 0)
+            from_error = ELOOP;
+        close(from);
+        from = next;
+    }
     folder = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     used = (size_t)snprintf(target_path, sizeof target_path, "%s", home);
     for (i = 0; TARGET[i] && folder >= 0; i++) {
@@ -378,14 +398,19 @@ int main(void) {
         folder = next;
     }
     if (folder < 0) return 1;
-    result = copy_database(source, folder, target_path, "ChatStorage.sqlite");
-    if (result == OK) {
-        book = copy_database(source, folder, target_path, "ContactsV2.sqlite");
-        if (book != OK && book != MISSING) result = book;
-        copy_photos(source, folder);
+    if (from < 0) {
+        result = why(from_error);
+    } else {
+        result = copy_database(source, from, folder, target_path, "ChatStorage.sqlite");
+        if (result == OK) {
+            book = copy_database(source, from, folder, target_path, "ContactsV2.sqlite");
+            if (book != OK && book != MISSING) result = book;
+            copy_photos(from, folder);
 #ifdef SAUDADE_VOICE
-        copy_voice(source, folder, target_path);
+            copy_voice(from, folder, target_path);
 #endif
+        }
+        close(from);
     }
     say(folder, result);
     close(folder);
