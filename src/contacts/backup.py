@@ -106,6 +106,76 @@ def export(con) -> dict:
     return out
 
 
+def restore(con: sqlite3.Connection, data: dict | Path | str) -> dict[str, int]:
+    """Restore owner tables exported by `export()` into `con` (including older backups missing newer columns)."""
+    if isinstance(data, (str, os.PathLike)):
+        payload = json.loads(Path(data).read_text(encoding="utf-8"))
+    elif isinstance(data, dict):
+        payload = data
+    else:
+        raise TypeError("expected backup dict or JSON file path")
+    tables_in = payload.get("tables")
+    if not isinstance(tables_in, dict):
+        raise ValueError("invalid backup payload")
+
+    own_tx = not con.in_transaction
+    if "voice_transcripts" in tables_in:
+        from . import voice
+
+        voice.ensure_schema(con)
+
+    present = _tables(con)
+    restored: dict[str, int] = {}
+    for table, id_cols in OWNER_TABLES.items():
+        spec = tables_in.get(table)
+        if not isinstance(spec, dict) or table not in present:
+            continue
+        saved_cols = spec.get("columns")
+        rows = spec.get("rows")
+        if not isinstance(saved_cols, list) or not isinstance(rows, list):
+            continue
+        live_cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        kept = [(idx, str(col)) for idx, col in enumerate(saved_cols) if isinstance(col, str) and col in live_cols]
+        if not kept:
+            continue
+        id_set = set(id_cols) | {str(c) for c in (spec.get("identity_columns") or ()) if isinstance(c, str)}
+        col_sql = ", ".join(col for _, col in kept)
+        marks = ", ".join("?" for _ in kept)
+        to_insert: list[tuple] = []
+        for raw_row in rows:
+            if not isinstance(raw_row, (list, tuple)) or len(raw_row) < len(saved_cols):
+                continue
+            vals = []
+            skip = False
+            for idx, col in kept:
+                val = raw_row[idx]
+                if col in id_set and val is not None:
+                    if (
+                        isinstance(val, (list, tuple))
+                        and len(val) == 2
+                        and isinstance(val[0], str)
+                        and isinstance(val[1], str)
+                    ):
+                        val = db.identity_id(con, val[0], val[1])
+                    else:
+                        skip = True
+                        break
+                vals.append(val)
+            if not skip:
+                to_insert.append(tuple(vals))
+        if to_insert:
+            con.executemany(f"INSERT OR REPLACE INTO {table} ({col_sql}) VALUES ({marks})", to_insert)
+        restored[table] = len(to_insert)
+
+    if "voice_transcripts" in restored:
+        from . import voice
+
+        voice.ensure_folded(con, commit=False)
+    if own_tx and con.in_transaction:
+        con.commit()
+    return restored
+
+
 def _rotate(where: Path, pattern: str, keep: int) -> int:
     old = sorted(where.glob(pattern))[:-keep] if keep > 0 else []
     for path in old:

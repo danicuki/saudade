@@ -926,3 +926,89 @@ def test_email_person_scope_gm_and_sub_threads_list_participants_and_http(msg_co
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_transcript_search_uses_sql_folded_and_reads_only_matching_rows(msg_con, monkeypatch):
+    from contacts import text_index, voice
+
+    con, _ = msg_con
+    voice.ensure_schema(con)
+
+    # Clear any prior test transcripts and populate 30 transcripts:
+    # - 2 match "almoço" / "almoco" (one accented, one unaccented)
+    # - 1 carries a standalone combining accent ("\u0301") to test queries that fold to ""
+    # - 27 unrelated rows that SQL must filter out without reading into Python
+    con.execute("DELETE FROM voice_transcripts")
+    con.commit()
+
+    sha_accent = f"{1:064x}"
+    sha_plain = f"{2:064x}"
+    sha_comb = f"{3:064x}"
+    voice.store_transcript(
+        con, sha_accent, text="Combinamos o almoço na praça às treze horas.", language="pt", engine="fw", model="small", seconds=14
+    )
+    voice.store_transcript(
+        con, sha_plain, text="Depois do almoco passo na livraria.", language="pt", engine="fw", model="small", seconds=9
+    )
+    # Write a raw NFD combining mark directly so `text` contains U+0301
+    con.execute(
+        "INSERT INTO voice_transcripts(sha256, text, folded, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, ?, 'pt', 'fw', 'small', 4, 1)",
+        (sha_comb, "marca\u0301 especial", "marca especial"),
+    )
+    for idx in range(4, 31):
+        voice.store_transcript(
+            con,
+            f"{idx:064x}",
+            text=f"Conversa inventada número {idx} sobre jardinagem e bicicleta.",
+            language="pt",
+            engine="fw",
+            model="small",
+            seconds=10,
+        )
+    con.commit()
+
+    have = {"chat_media", "voice_transcripts"}
+
+    # Instrument `con.text_factory` and `text_index.fold_text` to verify SQL does the filtering
+    decoded_values: list[str] = []
+    orig_factory = con.text_factory
+
+    def counting_factory(raw_bytes: bytes) -> str:
+        s = raw_bytes.decode("utf-8")
+        decoded_values.append(s)
+        return s
+
+    fold_inputs: list[str] = []
+    real_fold = text_index.fold_text
+
+    def counting_fold(s: str) -> str:
+        fold_inputs.append(s)
+        return real_fold(s)
+
+    monkeypatch.setattr(text_index, "fold_text", counting_fold)
+    con.text_factory = counting_factory
+    try:
+        # Unaccented query matches both accented and unaccented transcripts
+        decoded_values.clear()
+        fold_inputs.clear()
+        hits_unaccented = messages_api._matching_transcript_shas(con, have, "almoco")
+        assert set(hits_unaccented) == {sha_accent, sha_plain}
+        assert fold_inputs == ["almoco"]  # folded ONLY the query, zero database rows!
+        assert len(decoded_values) == 4   # ONLY 2 matching rows × (sha256, text) read from SQLite!
+
+        # Accented uppercase query matches both accented and unaccented transcripts too
+        decoded_values.clear()
+        fold_inputs.clear()
+        hits_accented = messages_api._matching_transcript_shas(con, have, "ALMOÇO")
+        assert hits_accented == hits_unaccented
+        assert fold_inputs == ["ALMOÇO"]
+        assert len(decoded_values) == 4
+
+        # Query that folds to "" (`fold_text("\u0301") == ""`) still finds only the matching row in SQL
+        decoded_values.clear()
+        hits_empty_fold = messages_api._matching_transcript_shas(con, have, "\u0301")
+        assert list(hits_empty_fold) == [sha_comb]
+        assert len(decoded_values) == 2
+    finally:
+        con.text_factory = orig_factory

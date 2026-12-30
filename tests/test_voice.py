@@ -401,6 +401,9 @@ def test_disguised_demo_transcript_leak_detection_and_no_audio_or_sha256_crossin
     ro_src = db.read_only(src_home / "data" / "contacts.db")
     try:
         assert shape.leaks(ro_src, demo_dir) > 0
+        # Leaking the folded (accent-stripped) transcript text is caught too!
+        leaked_file.write_text("transcricao exclusiva confidencial sobre a viagem de outubro 984512.", encoding="utf-8")
+        assert shape.leaks(ro_src, demo_dir) > 0
         leaked_file.write_text(f"hash={sha_real}", encoding="utf-8")
         assert shape.leaks(ro_src, demo_dir) > 0
         leaked_file.unlink()
@@ -1554,3 +1557,73 @@ def test_transcribe_pending_order_dedup_stop_failure_retry_and_missing_engine(is
         assert st_wa["transcribed"] == 4
     finally:
         con.close()
+
+
+def test_backup_and_restore_voice_transcripts_new_and_legacy_without_folded(isolated_env, tmp_path):
+    from contacts.web import messages_api
+
+    sha1 = "1" * 64
+    sha2 = "2" * 64
+    con = db.connect()
+    try:
+        voice.store_transcript(
+            con,
+            sha1,
+            text="Reunião de orçamento confirmada para sexta-feira.",
+            language="pt",
+            engine="faster-whisper",
+            model="small",
+            seconds=24,
+        )
+        bk = backup.backup(keep=2, today=date(2026, 12, 30))
+        assert bk["decisions"].is_file()
+        saved_json = backup.export(con)
+        assert "folded" in saved_json["tables"]["voice_transcripts"]["columns"]
+    finally:
+        con.close()
+
+    # 1. Restore the new decisions JSON into a fresh database: `folded` is preserved and searchable.
+    fresh_db1 = tmp_path / "restored_new.db"
+    c1 = sqlite3.connect(fresh_db1)
+    try:
+        db.ddl(c1, db.CURATED_SCHEMA + db.CHAT_SCHEMA)
+        restored1 = backup.restore(c1, bk["decisions"])
+        assert restored1["voice_transcripts"] == 1
+        row1 = c1.execute("SELECT text, folded FROM voice_transcripts WHERE sha256 = ?", (sha1,)).fetchone()
+        assert row1 == (
+            "Reunião de orçamento confirmada para sexta-feira.",
+            "reuniao de orcamento confirmada para sexta-feira.",
+        )
+        assert sha1 in messages_api._matching_transcript_shas(c1, {"chat_media", "voice_transcripts"}, "orcamento")
+    finally:
+        c1.close()
+
+    # 2. Restore an OLD decisions JSON exported before the `folded` column existed:
+    #    `backup.restore` imports the row and backfills `folded` automatically!
+    legacy_payload = {
+        "version": 1,
+        "created_at": 1700000000,
+        "tables": {
+            "voice_transcripts": {
+                "columns": ["sha256", "text", "language", "engine", "model", "seconds", "created_ts"],
+                "identity_columns": [],
+                "rows": [
+                    [sha2, "Viagem à Paraíba no verão com João.", "pt", "faster-whisper", "base", 19, 1700000100],
+                ],
+            }
+        },
+    }
+    fresh_db2 = tmp_path / "restored_legacy.db"
+    c2 = sqlite3.connect(fresh_db2)
+    try:
+        db.ddl(c2, db.CURATED_SCHEMA + db.CHAT_SCHEMA)
+        restored2 = backup.restore(c2, legacy_payload)
+        assert restored2["voice_transcripts"] == 1
+        row2 = c2.execute("SELECT text, folded FROM voice_transcripts WHERE sha256 = ?", (sha2,)).fetchone()
+        assert row2 == (
+            "Viagem à Paraíba no verão com João.",
+            "viagem a paraiba no verao com joao.",
+        )
+        assert sha2 in messages_api._matching_transcript_shas(c2, {"chat_media", "voice_transcripts"}, "paraiba")
+    finally:
+        c2.close()
