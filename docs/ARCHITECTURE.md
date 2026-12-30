@@ -164,11 +164,21 @@ in HTML) — `voice.store` writes it content-addressed under
 `opus ogg oga m4a mp4 aac mp3 amr wav caf`, 50 MB per-file cap; erased with `<sources>/` on
 **Start over**). An audio file that cannot be read (damaged, protected by a password, too big)
 costs that one audio, never the import: the message stays a voice message without a file
-(`voice.try_store_member`). Signal brings no audio file yet: an Android backup says which
+(`voice.try_store_member`). A Signal Android backup brings no audio file: it says which
 messages are voice messages (`VOICE_MESSAGE`) and how long they are, and so does the Mac relay
 (from the message row in older Signal Desktop versions and from the `message_attachments` table
 in recent ones: only how many attachments a message has, the voice mark and, when the app wrote
-it, the length; no path, name or key). Duplicate copies of the same voice message merge duration and `sha256` without
+it, the length; no path, name or key). The relay sends audio only after the owner turns it on
+there (`mac_relay.py voice on`), and then only the audio of voice messages. WhatsApp Desktop's
+files are copied by the copy app built for it (`-DSAUDADE_VOICE`: the choice is compiled in, so
+nothing else on that computer can turn it on), by the paths the database gives, one folder at a
+time and never through a link, into `whatsapp/Message/`, where the import already looks.
+Signal Desktop's are decrypted on the Mac (16-byte IV, AES-256-CBC, HMAC-SHA256, with the
+64-byte key the app keeps per file), cut to their real size, checked against the hash Signal
+wrote down and by their first bytes, and sent as `signal/attachments/<sha256>.<kind>`, named
+in the small file's `voice_path` column. A file goes once: the Mac keeps a list of what was
+delivered (media row, size and date for WhatsApp; file names for Signal) and deletes its
+copies after each delivery, and the copies in `sources/relay/` stay as the import's source. Duplicate copies of the same voice message merge duration and `sha256` without
 duplicating the message or the blob; an Android WhatsApp export without media writes the same
 "media omitted" line for a photo and for a voice message, so such a line is taken as the same
 message as a voice message another copy knows at that minute. Transcriptions live separately in durable
