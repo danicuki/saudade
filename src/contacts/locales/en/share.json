@@ -207,7 +207,7 @@
     "one": "{n} group suggested, at the top of the page.",
     "other": "{n} groups suggested, at the top of the page."
   },
-  "Vetores ainda sendo refeitos: a lista pode estar incompleta; escolha de novo quando `contacts embed` terminar e `contacts topics` rodar.": "Vectors are still being rebuilt: the list may be incomplete; choose again once `contacts embed` finishes and `contacts topics` has run.",
+  "Os temas ainda estão sendo atualizados: a lista pode estar incompleta; escolha de novo depois que a etapa Temas da tela Fontes terminar.": "Topics are still being updated: the list may be incomplete; choose again once the Topics step on the Sources screen finishes.",
   "{label} · {done} de {total}": "{label} · {done} of {total}",
   "pode sair desta tela: o trabalho continua": "you can leave this screen: the job keeps running",
   "O trabalho falhou ({error})": "The job failed ({error})",

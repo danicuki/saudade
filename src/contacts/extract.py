@@ -14,8 +14,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from . import paths
-from .i18n import t
+from . import paths, surface
+from .i18n import N_, t
 from .paths import MBOX, ROOT, SOURCES, TAKEOUT
 
 CHUNK = 16 * 1024 * 1024
@@ -61,7 +61,13 @@ def find_zip() -> Path:
     if not zips:
         raise SystemExit(t("Nenhum zip de Takeout encontrado em {root} nem em {takeout}", root=root, takeout=takeout))
     if len(zips) > 1:
-        raise SystemExit(t("Mais de um zip de Takeout encontrado; passe o caminho com --zip"))
+        raise SystemExit(surface.say(
+            terminal=N_("Mais de um zip de Takeout encontrado; passe o caminho com --zip"),
+            screen=N_(
+                "Há mais de um arquivo .zip do Gmail guardado para a mesma conta: envie o arquivo certo de novo "
+                "em Fontes → Adicionar dados, e ele fica no lugar dos outros."
+            ),
+        ))
     return zips[0]
 
 

@@ -64,7 +64,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 
-from . import closeness, db, i18n, lexicon, settings
+from . import closeness, db, i18n, lexicon, settings, surface
 from .i18n import N_, t
 
 
@@ -1430,11 +1430,21 @@ def _sizes(found: list[dict], min_size: int | None = None) -> str:
     return ", ".join(f"{label}: {sizes[label]}" for _, label in buckets if sizes[label]) or t("nenhum")
 
 
+def no_people_message() -> str:
+    return surface.say(
+        terminal=N_("Rode `contacts people` antes: os círculos são feitos de pessoas."),
+        screen=N_(
+            "As pessoas ainda não foram reunidas: abra a tela Fontes e atualize a etapa Pessoas "
+            "antes de calcular os círculos."
+        ),
+    )
+
+
 def run(args) -> None:
     con = db.connect()
     try:
         if not _has(con, "people"):
-            raise SystemExit(t("Rode `contacts people` antes: os círculos são feitos de pessoas."))
+            raise SystemExit(no_people_message())
         named = not args.sem_nomear
         min_size = max(2, args.min if args.min is not None else _min_size())
         out = build(con, min_size=min_size, thread_weight=args.fios, name_with_model=named,

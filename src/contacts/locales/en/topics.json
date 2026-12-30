@@ -33,6 +33,7 @@
   "acima deste tamanho um círculo só cresce com o que já está quase todo dentro dele (padrão: {default})": "above this size, a circle only grows by absorbing what is mostly inside it already (default: {default})",
   "maior que 0: conversas de e-mail entre poucas pessoas ajudam a ver se um domínio é de uma organização (padrão: {default}: não ajudam)": "above 0: small email threads help tell whether a domain belongs to an organization (default: {default}: not used)",
   "Rode `contacts people` antes: os círculos são feitos de pessoas.": "Run `contacts people` first: circles are built from people.",
+  "As pessoas ainda não foram reunidas: abra a tela Fontes e atualize a etapa Pessoas antes de calcular os círculos.": "People have not been assembled yet: open the Sources screen and update the People step before building circles.",
   "Círculos: {top} com {min_size}+ pessoas, {with_sub} deles divididos em {subs} subcírculos; {people} pessoas em algum ({sources} grupos, listas, domínios e empresas; {sec} s).": "Circles: {top} with {min_size}+ people, {with_sub} split into {subs} subcircles; {people} people in at least one ({sources} groups, lists, domains, and companies; {sec} s).",
   "tamanhos: {top}; subcírculos: {subs}": "sizes: {top}; subcircles: {subs}",
   "tamanhos: {top}": "sizes: {top}",

@@ -494,7 +494,7 @@ async function detail(el, cid) {
       const tail = [];
       if (r.groups?.picked) tail.push(tn(r.groups.picked, "{n} grupo sugerido, no alto da página.", "{n} grupos sugeridos, no alto da página."));
       if (extra.length) tail.push(...extra);
-      if (partial) tail.push(t("Vetores ainda sendo refeitos: a lista pode estar incompleta; escolha de novo quando `contacts embed` terminar e `contacts topics` rodar."));
+      if (partial) tail.push(t("Os temas ainda estão sendo atualizados: a lista pode estar incompleta; escolha de novo depois que a etapa Temas da tela Fontes terminar."));
       return { bad: partial, text: [head, ...tail].join(" ") };
     }
     return null;

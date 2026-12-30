@@ -62,6 +62,7 @@
   "módulo de temas": "topics module",
   "vetores das mensagens": "message vectors",
   "vetores das mensagens (temas desatualizados: rode `contacts topics`)": "message vectors (outdated topics: run `contacts topics`)",
+  "vetores das mensagens (temas desatualizados: atualize a etapa Temas na tela Fontes)": "message vectors (outdated topics: update the Topics step on the Sources screen)",
   "não se aplica": "not applicable",
   "{method} ({pct}% prontos)": "{method} ({pct}% ready)",
   "pessoa não encontrada": "person not found",

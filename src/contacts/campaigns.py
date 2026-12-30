@@ -89,7 +89,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import closeness, db, i18n, lexicon, markers, paths, settings, tags
+from . import closeness, db, i18n, lexicon, markers, paths, settings, surface, tags
 
 KINDS = ("artigo", "video", "livro", "evento", "substack", "reconectar")
 TIERS = ("proximos", "reconectar", "relevantes")
@@ -1485,6 +1485,9 @@ METHOD_TOPICS = i18n.N_("módulo de temas")
 METHOD_UNITS = i18n.N_("vetores das mensagens")
 METHOD_NONE = i18n.N_("nenhum")
 METHOD_STALE = i18n.N_("vetores das mensagens (temas desatualizados: rode `contacts topics`)")
+METHOD_STALE_SCREEN = i18n.N_(
+    "vetores das mensagens (temas desatualizados: atualize a etapa Temas na tela Fontes)"
+)
 METHOD_NA = i18n.N_("não se aplica")
 _METHOD_CODE_MAP = {
     METHOD_TOPICS: "topics",
@@ -1523,7 +1526,10 @@ def _relevance(con, text: str):
                 labels = {pid: label for pid, _uid, _score, label in found if label}
                 return relevance, labels, {}, METHOD_TOPICS, False
     if _has(con, "units") and not _current_space(con, "embed_space"):
-        print("  " + i18n.t("aviso: os vetores das mensagens são de outro modelo; rode `contacts embed`."))
+        print("  " + surface.say(
+            terminal=i18n.N_("aviso: os vetores das mensagens são de outro modelo; rode `contacts embed`."),
+            screen=i18n.N_("aviso: os vetores das mensagens são de outro modelo; atualize a etapa Temas na tela Fontes."),
+        ))
         return {}, {}, {}, METHOD_NONE, stale
     try:
         matched = _units_match(con, _content_vector(text))
@@ -1942,7 +1948,11 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
     if (groups_module := _optional("campaign_groups")) is not None and hasattr(groups_module, "suggest_groups"):
         found_groups = groups_module.suggest_groups(con, campaign_id, relevance=relevance, roles=known_roles,
                                                     excluded=excluded_codes, people=people, now=now)
-    shown = i18n.t(method)
+    shown = (
+        surface.say(terminal=METHOD_STALE, screen=METHOD_STALE_SCREEN)
+        if method == METHOD_STALE
+        else i18n.t(method)
+    )
     if coverage is not None and coverage < READY_SHARE and method_code not in ("none", "na"):
         shown = i18n.t("{method} ({pct}% prontos)", method=shown, pct=int(100 * coverage))
     left_out_shown: Counter[str] = Counter()

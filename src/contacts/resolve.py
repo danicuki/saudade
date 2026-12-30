@@ -57,7 +57,8 @@ from . import db, i18n, kinds, lexicon
 from .i18n import N_, fmt_num, fmt_pct
 from .identity import is_machine, norm_name
 from .people import (_PHONE_TEXT, EXCLUSIVE_KINDS, STALE_MAIL, Exclusive, _list_key, chat_spans, email_communities,
-                     mail_is_stale, own_text, person_name, rarity_class, signature_phones, via_reply_names)
+                     mail_is_stale, own_text, person_name, rarity_class, signature_phones, stale_mail_message,
+                     via_reply_names)
 
 MODEL = "qwen3.8:latest"
 VERSION = 2           # bump when the judge's question or dossier changes, so pairs are judged again
@@ -3550,7 +3551,7 @@ def run(args) -> None:
         con = db.connect()
         if mail_is_stale(con):  # who wrote what, and how much, would be another ingest's
             con.close()
-            raise SystemExit(STALE_MAIL)
+            raise SystemExit(stale_mail_message())
         counts = generate(con)
         con.close()
         total = sum(n for key, n in counts.items() if isinstance(key, tuple) and key[0] == "status")

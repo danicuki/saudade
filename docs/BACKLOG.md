@@ -285,19 +285,16 @@ and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
 
 ### Stream S: server and update pipeline (`web/server.py`, `pipeline.py`)
 
-- **No screen sends the person to a terminal.** The Ask screen builds its search index with a
-  button, and the page's own notices no longer name a command. What is left: messages written
-  for the terminal that a failed job shows on a screen as they are (`pipeline.py`,
-  `identity.py`, `memoria.py`, `deliverability.py`, `campaigns.py`, `actions.py`: "run
-  `contacts identify`", "run `uv run contacts update --no-gpu`"). Each needs a second wording
-  for a job started from a screen, naming the screen and the button that does the same. Also
-  build the search index at the end of the first build of the welcome guide, so Ask works
-  right after it.
 - **Steps only the command line starts.** `contacts accents --ai` (lost accents read in
   context by the local model), `contacts relations-model`, stories beyond the closest 300
   (`story --limit`) and `contacts relay` have no button. Each needs a place on a screen
   (**Sources** or **Preferences**), with the time estimate and the confirmation the other
   local-model steps already ask for.
+- **What a failed update can do from a screen.** When the backup before an update fails, the
+  command line can go on without it (`--no-backup`); a screen can only try again. And when a
+  step in the middle of the whole chain fails, the command line resumes from that step
+  (`--from N`), while the **Sources** screen runs the steps again one by one. Decide whether
+  the screen offers either, and say so in the failure notice.
 - **Ollama on another machine: connect to the address that was checked.** `ollama.check_private`
   resolves the name once per run and remembers the answer; the request then resolves the name
   again by itself. A name that later answers with a public address would be followed. Connect
@@ -327,8 +324,6 @@ and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
   logged in `outbound_log`, off by default.
 - **Linux package** (AppImage or Flatpak). Today Linux runs from the source (`uv run saudade`).
 - **Windows on ARM and one universal macOS app** instead of two disk images.
-- **Words for people without a terminal.** Some notices still say "run `contacts …`"; inside
-  the app they should point at the button that does the same.
 - **`contacts stats` on an empty folder** ends in a traceback (`no such table: messages`).
 
 ### Stream R: relay (`relay/mac_relay.py`, `relay_inbox.py`, source importers)

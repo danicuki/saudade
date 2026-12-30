@@ -361,5 +361,8 @@
   "Outro jeito (avançado)": "Another way (advanced)",
   "Conversas copiadas do WhatsApp deste Mac: {threads} e {messages}.": "Copied from WhatsApp on this Mac: {threads} and {messages}.",
   "Nome registrado nas preferências do WhatsApp.": "Name saved to your WhatsApp preferences.",
-  "Digite ou escolha qual nome é o seu.": "Type or choose which name is yours."
+  "Digite ou escolha qual nome é o seu.": "Type or choose which name is yours.",
+  "Índice de busca": "Search index",
+  "Etapa {step}/{total}: {label} ({detail})": "Step {step}/{total}: {label} ({detail})",
+  "índice de busca ao fim da montagem falhou ({error})": "search index at the end of map build failed ({error})"
 }

@@ -52,6 +52,12 @@ def _py_name(func) -> str | None:
     return None
 
 
+def _is_surface_say(func, imports_say: bool) -> bool:
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        return func.value.id == "surface" and func.attr == "say"
+    return imports_say and isinstance(func, ast.Name) and func.id == "say"
+
+
 def _py_literal(node) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
@@ -81,12 +87,48 @@ def _choose(alternatives: list) -> list[str] | None:
     return texts
 
 
+def _imports_surface_say(tree: ast.AST) -> bool:
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("surface"):
+            if any((a.asname or a.name) == "say" for a in n.names):
+                return True
+    return False
+
+
 def python_msgids_in(text: str, name: str, plumbing: bool = False) -> tuple[dict[str, str], list[str]]:
     """{key: where} of the msgids in one Python source, and the calls that break the rule."""
     found: dict[str, str] = {}
     bad: list[str] = []
-    for node in ast.walk(ast.parse(text, name)):
-        if not isinstance(node, ast.Call) or (call := _py_name(node.func)) not in PY_CALLS:
+    tree = ast.parse(text, name)
+    imports_say = _imports_surface_say(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _is_surface_say(node.func, imports_say):
+            if plumbing:
+                continue
+            where = f"{name}:{node.lineno}"
+            kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg in ("terminal", "screen")}
+            pair = []
+            if len(node.args) >= 2 and not kw_map:
+                pair = [node.args[0], node.args[1]]
+            elif len(node.args) == 1 and "screen" in kw_map and "terminal" not in kw_map:
+                pair = [node.args[0], kw_map["screen"]]
+            elif not node.args and "terminal" in kw_map and "screen" in kw_map:
+                pair = [kw_map["terminal"], kw_map["screen"]]
+            if len(pair) != 2:
+                bad.append(f"{where}: say() precisa de terminal e screen")
+                continue
+            for arg in pair:
+                chosen = _choose(_py_alternatives(arg))
+                if chosen is None:
+                    bad.append(f"{where}: say() sem texto literal")
+                    break
+                for key in chosen:
+                    found.setdefault(key, where)
+            continue
+        call = _py_name(node.func)
+        if call not in PY_CALLS:
             continue
         where = f"{name}:{node.lineno}"
         kind = PY_CALLS[call]
@@ -429,14 +471,16 @@ def python_runs_at_import(text: str, name: str) -> list[int]:
     """The lines where a translation runs while the module loads: everything but the bodies of
     functions (their defaults and decorators do run; a class body runs too)."""
     found = []
-    stack = list(ast.parse(text, name).body)
+    tree = ast.parse(text, name)
+    imports_say = _imports_surface_say(tree)
+    stack = list(tree.body)
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             stack.extend(d for d in node.args.defaults + node.args.kw_defaults if d is not None)
             stack.extend(getattr(node, "decorator_list", []))
             continue
-        if isinstance(node, ast.Call) and _py_name(node.func) in IMPORT_CALLS_PY:
+        if isinstance(node, ast.Call) and (_py_name(node.func) in IMPORT_CALLS_PY or _is_surface_say(node.func, imports_say)):
             found.append(node.lineno)
         stack.extend(ast.iter_child_nodes(node))
     return sorted(found)
@@ -447,7 +491,7 @@ def test_python_translates_nothing_while_a_module_loads():
     found = []
     for file in sorted(SRC.rglob("*.py")):
         text = file.read_text()
-        if "i18n" in text:
+        if "i18n" in text or "surface" in text:
             found += [f"{file.relative_to(ROOT)}:{n}" for n in python_runs_at_import(text, str(file))]
     assert not found, found
 
@@ -896,7 +940,7 @@ def test_a_background_thread_keeps_the_language_of_its_start():
 _TERMINAL_CALLS = {"print", "SystemExit"}
 _TERMINAL_TRANSLATORS = {
     "t", "tx", "tn", "render", "label", "fmt_num", "fmt_pct", "fmt_date",
-    "fmt_month", "fmt_ago", "join", "display_argv",
+    "fmt_month", "fmt_ago", "join", "display_argv", "say",
 }
 _TERMINAL_LOOKUP_METHODS = {
     "get", "pop", "setdefault", "replace", "split", "rsplit", "strip",

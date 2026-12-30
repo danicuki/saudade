@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .. import db, demo_mode, i18n, settings
+from .. import db, demo_mode, i18n, settings, surface
 from ..i18n import t
 from . import actions, data
 
@@ -1102,20 +1102,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- verbs
 
+    def _dispatch(self, fn) -> None:
+        with surface.screen(), i18n.using(self._negotiate()):
+            fn()
+
     def do_HEAD(self) -> None:
         self.do_GET()
 
     def do_GET(self) -> None:
-        with i18n.using(self._negotiate()):
-            self._get()
+        self._dispatch(self._get)
 
     def do_POST(self) -> None:
-        with i18n.using(self._negotiate()):
-            self._post()
+        self._dispatch(self._post)
 
     def do_PUT(self) -> None:
-        with i18n.using(self._negotiate()):
-            self._put()
+        self._dispatch(self._put)
 
     def _get(self) -> None:
         if not self._host_ok():
