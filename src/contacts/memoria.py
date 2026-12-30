@@ -331,9 +331,13 @@ def chunk(text: str, size: int = CHUNK_CHARS, min_tail: int = MIN_TAIL) -> list[
     return [p for p in pieces if p]
 
 
+_TRANSCRIBED_TAG = "[áudio transcrito]"
+
+
 def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
     """Chat lines into pieces of about `size` characters, a line never cut unless it alone
-    is longer than that."""
+    is longer than that. A long transcribed voice note repeats its `{speaker}: [áudio transcrito] `
+    prefix on every sentence-split piece so no passage loses who spoke or that it was spoken."""
     parts, current, used = [], [], 0
     for item in items:
         line = item["line"]
@@ -341,7 +345,19 @@ def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
             if current:
                 parts.append(current)
                 current, used = [], 0
-            parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
+            prefix = item.get("prefix")
+            if prefix is None:
+                mark = f": {_TRANSCRIBED_TAG} "
+                pos = line.find(mark, 0, min(len(line), 160))
+                if pos > 0:
+                    prefix = line[: pos + len(mark)]
+            if prefix and line.startswith(prefix) and len(prefix) < size // 2:
+                speech = line[len(prefix) :]
+                budget = max(MIN_TAIL, size - len(prefix))
+                pieces = [" ".join(p.split()) for p in chunk(speech, budget)]
+                parts.extend([[{**item, "line": f"{prefix}{p}"}] for p in pieces if p])
+            else:
+                parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
             continue
         if current and used + len(line) + 1 > size:
             parts.append(current)
@@ -524,18 +540,34 @@ def _group_key(source: str, ext_id: str | None, title: str | None) -> str:
 
 
 def chat_passages(con, who: Who):
-    """Every chat with text, one-to-one and group, cut into sessions at two hours of silence
-    and long sessions into pieces. The one person of a one-to-one chat is the one
-    `interactions.chat_pairs` gives (a shared number goes to one person, as everywhere)."""
+    """Every chat with text or a non-empty voice transcript, one-to-one and group, cut into
+    sessions at two hours of silence and long sessions into pieces. The one person of a
+    one-to-one chat is the one `interactions.chat_pairs` gives (a shared number goes to one
+    person, as everywhere)."""
     pairs = {tid: pid for pid, tid, _ in con.execute(interactions.chat_pairs(con))} if _has(con, "people") else {}
     members: defaultdict[int, list[str]] = defaultdict(list)
     for tid, kind, value in con.execute(
             "SELECT cm.thread_id, i.kind, i.value FROM chat_members cm JOIN identities i ON i.id = cm.identity_id"):
         members[tid].append(f"{kind}:{value}")
     threads = {tid: rest for tid, *rest in con.execute("SELECT id, source, ext_id, title, is_group FROM chat_threads")}
-    rows = con.execute(
-        "SELECT thread_id, ts, from_me, sender_id, text FROM chat_messages"
-        " WHERE ts >= ? AND text IS NOT NULL AND TRIM(text) != '' ORDER BY thread_id, ts, id", (interactions.MIN_TS,))
+    if _has(con, "chat_media") and _has(con, "voice_transcripts"):
+        rows = con.execute(
+            "SELECT m.thread_id, m.ts, m.from_me, m.sender_id, m.text, vt.text"
+            " FROM chat_messages m"
+            " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice' AND m.kind = 'voice'"
+            " LEFT JOIN voice_transcripts vt ON vt.sha256 = cm.sha256"
+            " WHERE m.ts >= ?"
+            "   AND ((m.text IS NOT NULL AND TRIM(m.text) != '')"
+            "        OR (vt.text IS NOT NULL AND TRIM(vt.text) != ''))"
+            " ORDER BY m.thread_id, m.ts, m.id",
+            (interactions.MIN_TS,),
+        )
+    else:
+        rows = con.execute(
+            "SELECT thread_id, ts, from_me, sender_id, text, NULL FROM chat_messages"
+            " WHERE ts >= ? AND text IS NOT NULL AND TRIM(text) != '' ORDER BY thread_id, ts, id",
+            (interactions.MIN_TS,),
+        )
     for tid, messages in itertools.groupby(rows, key=lambda r: r[0]):
         if tid not in threads:
             continue
@@ -560,7 +592,7 @@ def chat_passages(con, who: Who):
 def _session_passages(ctx: dict, session: list[tuple], who: Who):
     other = ctx["other"]
     items = []
-    for _, ts, from_me, sender_id, text in session:
+    for _, ts, from_me, sender_id, text, transcript in session:
         if from_me:
             speaker, pid = markers.ME, None
         elif ctx["is_group"]:
@@ -569,7 +601,19 @@ def _session_passages(ctx: dict, session: list[tuple], who: Who):
                 who.person[pid][1] if pid in who.person and who.person[pid][1] else "alguém")
         else:
             speaker, pid = who.first_name(other), other
-        items.append({"ts": ts, "from_me": bool(from_me), "pid": pid, "line": f"{speaker}: {' '.join(text.split())}"})
+        clean_txt = " ".join((text or "").split())
+        clean_tr = " ".join((transcript or "").split())
+        if clean_txt:
+            items.append({"ts": ts, "from_me": bool(from_me), "pid": pid, "line": f"{speaker}: {clean_txt}"})
+        if clean_tr:
+            v_prefix = f"{speaker}: {_TRANSCRIBED_TAG} "
+            items.append({
+                "ts": ts,
+                "from_me": bool(from_me),
+                "pid": pid,
+                "prefix": v_prefix,
+                "line": f"{v_prefix}{clean_tr}",
+            })
     parts = _pack(items)
     channel = CHANNEL_NAME["pt"].get(ctx["source"], ctx["source"])
     start = session[0][1]
