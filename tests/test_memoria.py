@@ -500,6 +500,14 @@ def test_refresh_follows_the_base_after_an_update_and_never_fails_it(tmp_path, c
     assert out["new"] == 1 and "vectors" not in out
     assert "OSError" in said and "Beto" not in said and "sábado" not in said
     assert memoria.fts_search(m, memoria.query_terms("combinado"), {})
+    for refusal in (SystemExit("a model that runs elsewhere"), KeyError("embeddings")):   # ... whatever the reason
+
+        def refused(*args, _why=refusal, **kwargs):
+            raise _why
+
+        out = memoria.refresh(con=con, mem=mem, vectors=True, embedder=refused)
+        assert out["new"] == 0 and "vectors" not in out
+        assert type(refusal).__name__ in capsys.readouterr().out
 
     # An index that cannot be written: one line, None, and the update that called goes on.
     mem.close()

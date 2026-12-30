@@ -842,11 +842,11 @@ def refresh(con=None, mem=None, vectors: bool = False, embedder=None, quiet: boo
         if vectors and mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone():
             try:
                 out["vectors"] = build_vectors(mem, space, embedder=embedder, quiet=quiet)["done"]
-            except OSError as exc:      # no Ollama, or it lacks the model: the words index is up to date
+            except (Exception, SystemExit) as exc:   # no Ollama, a model it lacks or refuses, a reply that is no vector
                 print(t("A busca por significado do Perguntar não foi atualizada ({error}): o modelo local não "
                         "respondeu. A busca por palavras está em dia.", error=type(exc).__name__), flush=True)
         return out
-    except (sqlite3.Error, OSError) as exc:
+    except Exception as exc:    # whatever it is, the update that called is done and stays done
         print(t("O índice de busca do Perguntar não foi atualizado ({error}). Atualize-o pela tela Perguntar.",
                 error=type(exc).__name__), flush=True)
         return None
