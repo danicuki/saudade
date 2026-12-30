@@ -6649,10 +6649,18 @@ def test_voice_filter_in_messages_and_its_link_from_sources(app, tmp_path, monke
              f" && document.querySelector('.msg-hit-nav .num')?.textContent.trim() === 'Mensagem de voz 1 de {in_thread}'"
              " && document.querySelector('.msg-bubble.is-hit')")
         assert browser.run("document.querySelector('.msg-bubble.is-hit')?.classList.contains('is-voice')") is True
+        # ... and that voice message is on screen, not somewhere up or down the conversation.
+        hit_on_screen = """(() => {
+            const box = document.querySelector('#msg-stream').getBoundingClientRect();
+            const hit = document.querySelector('.msg-bubble.is-hit').getBoundingClientRect();
+            return hit.top >= box.top && hit.bottom <= box.bottom;
+        })()"""
+        browser.wait(hit_on_screen, timeout=5)
         for _ in range(in_thread - 1):
             click(browser, "#msg-hit-next")
         browser.wait(f"document.querySelector('.msg-hit-nav .num')?.textContent.trim() === 'Mensagem de voz {in_thread} de {in_thread}'")
         browser.wait(f"document.querySelector('[data-msg-id=\"{mid_mine}\"] .msg-bubble.is-hit')")
+        browser.wait(hit_on_screen, timeout=5)
 
         # With audio to play: only the one whose file is here.
         click(browser, '#msg-voice-filter [data-voz="audio"]')
