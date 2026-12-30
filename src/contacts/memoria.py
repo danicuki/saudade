@@ -1507,11 +1507,11 @@ def owed_replies(memoria: Memoria, min_days: int = OWED_MIN_DAYS, within_days: i
     extra_sql = "".join(f" AND {c}" for c in extra)
     rows = con.execute(
         f"""WITH last_in AS (SELECT person_id, MAX(ts) AS ts FROM interactions   -- a sticker or a call asks nothing
-                             WHERE direction = 'in' AND kind IN ('text', 'media'){in_filter} GROUP BY person_id),
+                             WHERE direction = 'in' AND kind IN ('text', 'media', 'voice'){in_filter} GROUP BY person_id),
                  last_out AS (SELECT person_id, MAX(ts) AS ts FROM interactions WHERE direction = 'out' GROUP BY person_id)
             SELECT li.person_id, li.ts, p.uid, p.name, c.today,
                    (SELECT channel FROM interactions WHERE person_id = li.person_id AND ts = li.ts AND direction = 'in'
-                    AND kind IN ('text', 'media'){in_filter} ORDER BY channel LIMIT 1)
+                    AND kind IN ('text', 'media', 'voice'){in_filter} ORDER BY channel LIMIT 1)
             FROM last_in li JOIN people p ON p.id = li.person_id AND p.is_me = 0 AND {kinds.PERSON_ONLY}
             JOIN closeness c ON c.person_id = li.person_id
             LEFT JOIN last_out lo ON lo.person_id = li.person_id

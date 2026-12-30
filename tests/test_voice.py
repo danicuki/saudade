@@ -1,0 +1,409 @@
+"""Unit tests for voice message storage, schema migration, backups, closeness invariance,
+start-over cleanup, and disguised-demo privacy barriers."""
+
+from __future__ import annotations
+
+from datetime import date
+import hashlib
+import io
+import os
+from pathlib import Path
+import sqlite3
+import wave
+
+import pytest
+
+from contacts import (
+    backup,
+    circles,
+    closeness,
+    db,
+    demo,
+    demo_mode,
+    desktop,
+    interactions,
+    kinds,
+    memoria,
+    paths,
+    people,
+    people_query,
+    relations,
+    settings,
+    shape,
+    voice,
+)
+
+
+def make_wav_bytes(duration_ms: int = 120, rate: int = 8000) -> bytes:
+    """Build a minimal valid PCM WAV clip in memory using stdlib `wave`."""
+    buf = io.BytesIO()
+    n_frames = max(1, int(rate * duration_ms / 1000))
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"\x10\x00" * n_frames)
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def isolated_env(tmp_path, monkeypatch):
+    orig_root, orig_real, orig_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+    snap_attrs = {k: getattr(paths, k) for k in (
+        "ROOT", "REAL_ROOT", "DEMO_MODE", "DEMO_DIR", "DATA", "SOURCES", "TAKEOUT", "MBOX", "DB", "DEMO_DB", "CONFIG",
+    )}
+    snap_db = (db.DATA, db.DB, db.SOURCES)
+    for var in (
+        "CONTACTS_ROOT", "CONTACTS_REAL_ROOT", "CONTACTS_DEMO",
+        "CONTACTS_DB", "CONTACTS_CONFIG", "CONTACTS_MEMORIA_DB",
+    ):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
+    root = tmp_path / "home"
+    (root / "data").mkdir(parents=True)
+    (root / "sources").mkdir(parents=True)
+    paths.activate_root(root, demo=False)
+    yield root
+    paths.activate_root(orig_root, demo=orig_demo, real_root=orig_real)
+    for k, v in snap_attrs.items():
+        setattr(paths, k, v)
+    db.DATA, db.DB, db.SOURCES = snap_db
+    settings._PATH_CACHE.clear()
+
+
+def test_store_content_addressed_idempotent_and_rejections(tmp_path):
+    sources_dir = tmp_path / "sources"
+    raw = make_wav_bytes(150)
+    expected_sha = hashlib.sha256(raw).hexdigest()
+
+    # Store from file-like object
+    sha1, size1 = voice.store(io.BytesIO(raw), "wav", sources_dir=sources_dir)
+    assert sha1 == expected_sha
+    assert size1 == len(raw)
+
+    stored_path = voice.path(sha1, "wav", sources_dir=sources_dir)
+    assert stored_path == sources_dir / "voice" / expected_sha[:2] / f"{expected_sha}.wav"
+    assert stored_path.is_file()
+    assert stored_path.read_bytes() == raw
+
+    # Idempotent re-store from a Path keeps exact inode/content without leftover temp files
+    src_file = tmp_path / "outside-name-ignored.wav"
+    src_file.write_bytes(raw)
+    inode_before = stored_path.stat().st_ino
+    sha2, size2 = voice.store(src_file, ".WAV", sources_dir=sources_dir)
+    assert (sha2, size2) == (expected_sha, len(raw))
+    assert stored_path.stat().st_ino == inode_before
+    shard_files = list(stored_path.parent.iterdir())
+    assert shard_files == [stored_path]
+
+    # Every closed-list extension works and maps to a MIME type
+    for ext in ("opus", "ogg", "oga", "m4a", "mp4", "aac", "mp3", "amr", "wav", "caf"):
+        assert ext in voice.ALLOWED_EXTS
+        assert voice.mime_for(ext)
+        s_ext, _ = voice.store(b"synthetic-audio-" + ext.encode(), ext, sources_dir=sources_dir)
+        assert voice.path(s_ext, ext, sources_dir=sources_dir).is_file()
+
+    # Disallowed extensions, path traversal attempts, empty payloads, and oversized payloads fail
+    for bad_ext in ("exe", "txt", "html", "opus/../../etc/passwd", "../wav", "", "flac"):
+        with pytest.raises(ValueError):
+            voice.store(io.BytesIO(raw), bad_ext, sources_dir=sources_dir)
+
+    for bad_sha in ("../" + "a" * 61, "xyz", "g" * 64, "a" * 63, ""):
+        with pytest.raises(ValueError):
+            voice.path(bad_sha, "opus", sources_dir=sources_dir)
+
+    with pytest.raises(ValueError):
+        voice.store(io.BytesIO(b""), "opus", sources_dir=sources_dir)
+
+    with pytest.raises(ValueError):
+        voice.store(io.BytesIO(b"x" * 1025), "opus", sources_dir=sources_dir, max_bytes=1024)
+
+    # No partial temp files left after a size rejection
+    for p in (sources_dir / "voice").rglob("*"):
+        assert not p.name.endswith(".tmp")
+
+
+def test_schema_migration_backup_clear_chats_pending_and_stats(isolated_env):
+    db_path = isolated_env / "data" / "contacts.db"
+
+    # Simulate a legacy database created before `chat_media` and `voice_transcripts` existed
+    legacy = sqlite3.connect(db_path)
+    legacy.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, UNIQUE (kind, value));
+        CREATE TABLE chat_threads (id INTEGER PRIMARY KEY, source TEXT NOT NULL, ext_id TEXT, title TEXT, is_group INTEGER NOT NULL);
+        CREATE TABLE chat_members (thread_id INTEGER NOT NULL, identity_id INTEGER NOT NULL);
+        CREATE TABLE chat_messages (
+            id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL, ts INTEGER, sender_id INTEGER,
+            from_me INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT, n_att INTEGER DEFAULT 0, n_reactions INTEGER DEFAULT 0
+        );
+        INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', NULL, NULL, 0);
+        INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (2, 'instagram', NULL, NULL, 0);
+        INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att)
+            VALUES (10, 1, 1700000100, NULL, 1, 'media', NULL, 1);
+        """
+    )
+    legacy.close()
+    db.invalidate_init_cache()
+
+    con = db.connect()
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert {"chat_media", "voice_transcripts"} <= tables
+
+        # Store two audio blobs and link messages across two sources
+        sha_wa, bytes_wa = voice.store(make_wav_bytes(200), "opus")
+        sha_ig, bytes_ig = voice.store(b"ig-m4a-payload", "m4a")
+
+        con.execute("UPDATE chat_messages SET kind = 'voice' WHERE id = 10")
+        con.execute(
+            "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att)"
+            " VALUES (11, 1, 1700000200, NULL, 0, 'voice', NULL, 1)"
+        )
+        con.execute(
+            "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att)"
+            " VALUES (20, 2, 1700000300, NULL, 0, 'voice', NULL, 1)"
+        )
+        con.executemany(
+            "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds) VALUES (?, 'voice', ?, ?, ?, ?, ?)",
+            [
+                (10, sha_wa, "opus", "audio/ogg", bytes_wa, 42),
+                (11, None, None, None, None, 18),  # file absent
+                (20, sha_ig, "m4a", "audio/mp4", bytes_ig, 15),
+            ],
+        )
+        con.commit()
+
+        # Stats per source
+        st = voice.stats(con)
+        assert st["whatsapp"] == {
+            "messages": 2, "with_file": 1, "without_file": 1, "seconds": 60, "transcribed": 0,
+        }
+        assert st["instagram"] == {
+            "messages": 1, "with_file": 1, "without_file": 0, "seconds": 15, "transcribed": 0,
+        }
+
+        # Both stored files are pending transcription
+        pend = voice.pending(con)
+        assert [p["sha256"] for p in pend] == [sha_wa, sha_ig]
+
+        # Insert manual transcript row for sha_wa
+        con.execute(
+            "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+            " VALUES (?, ?, 'pt', 'manual', 'none', 42, 1700000500)",
+            (sha_wa, "Oi, passando para confirmar o encontro de amanhã."),
+        )
+        con.commit()
+
+        assert [p["sha256"] for p in voice.pending(con)] == [sha_ig]
+        assert voice.stats(con)["whatsapp"]["transcribed"] == 1
+
+        # Durable backup exports `voice_transcripts` and omits recomputable `chat_media`
+        assert "voice_transcripts" in backup.OWNER_TABLES
+        assert "chat_media" not in backup.OWNER_TABLES
+        exported = backup.export(con)
+        assert "voice_transcripts" in exported["tables"]
+        assert "chat_media" not in exported["tables"]
+        assert len(exported["tables"]["voice_transcripts"]["rows"]) == 1
+
+        # `db.clear_chats('whatsapp')` removes whatsapp's `chat_media` rows, leaves instagram's
+        # `chat_media` untouched, and preserves `voice_transcripts`!
+        db.clear_chats(con, "whatsapp")
+        con.commit()
+        rem_media = con.execute("SELECT message_id, sha256 FROM chat_media").fetchall()
+        assert rem_media == [(20, sha_ig)]
+        rem_vt = con.execute("SELECT sha256 FROM voice_transcripts").fetchall()
+        assert rem_vt == [(sha_wa,)]
+    finally:
+        con.close()
+
+
+def test_start_over_erases_sources_voice_folder(tmp_path, monkeypatch):
+    home = tmp_path / "app-home"
+    (home / "data").mkdir(parents=True)
+    (home / "sources").mkdir(parents=True)
+    sha, _ = voice.store(make_wav_bytes(100), "opus", sources_dir=home / "sources")
+    audio_file = voice.path(sha, "opus", sources_dir=home / "sources")
+    assert audio_file.is_file()
+
+    monkeypatch.setattr(desktop, "OWN_HOME", True)
+    desktop.ask_start_over(home)
+    assert desktop.start_over_asked(home)
+    left = desktop.erase(home)
+    assert left == []
+    assert not audio_file.exists()
+    assert not (home / "sources" / "voice").exists()
+    assert not (home / "sources").exists()
+
+
+def _populate_archive_with_kind(root: Path, audio_kind: str) -> dict:
+    """Build two identical synthetic databases differing ONLY in whether audio chat messages
+    use `kind = 'media'` or `kind = 'voice'`, then run people/closeness/interactions/memoria."""
+    paths.activate_root(root, demo=False)
+    con = db.connect()
+    try:
+        db.ddl(con, db.CARD_SCHEMA)
+        con.execute("INSERT INTO me(email, source, n_sent, confirmed) VALUES ('eu@exemplo.example', 'seed', 10, 1)")
+
+        # Person A: mixed text + audio messages, latest inbound is audio (tests owed_replies too!)
+        iid_a = db.identity_id(con, "phone", "+5511912340001")
+        db.add_card(con, "agenda", "c.vcf", [("phone", "+5511912340001", "cell", "+5511912340001")], name="Marina Costa")
+        t_a = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', NULL, NULL, 0)").lastrowid
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (t_a, iid_a))
+
+        # Person B: ONLY audio messages both ways (no text at all: tests known_where, two_way, closeness!)
+        iid_b = db.identity_id(con, "phone", "+5511912340002")
+        db.add_card(con, "agenda", "c.vcf", [("phone", "+5511912340002", "cell", "+5511912340002")], name="Bruno Martins")
+        t_b = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('whatsapp', NULL, NULL, 0)").lastrowid
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (t_b, iid_b))
+
+        # Person C: inbound audio only (no reply from owner: tests so_elas layer)
+        iid_c = db.identity_id(con, "instagram", "carla.exemplo")
+        db.add_card(con, "instagram", "ig", [("instagram", "carla.exemplo", "", "")], name="Carla Nogueira")
+        t_c = con.execute("INSERT INTO chat_threads(source, ext_id, title, is_group) VALUES ('instagram', NULL, NULL, 0)").lastrowid
+        con.execute("INSERT INTO chat_members VALUES (?, ?)", (t_c, iid_c))
+
+        rows = [
+            (1, t_a, 1750000000, iid_a, 0, "text", "Oi, tudo bem por aí?", 0, 0),
+            (2, t_a, 1750000600, None, 1, audio_kind, None, 1, 0),
+            (3, t_a, 1755000000, iid_a, 0, audio_kind, None, 1, 0),
+            (4, t_b, 1751000000, iid_b, 0, audio_kind, None, 1, 0),
+            (5, t_b, 1751000300, None, 1, audio_kind, None, 1, 0),
+            (6, t_b, 1752000000, iid_b, 0, audio_kind, None, 1, 0),
+            (7, t_c, 1751500000, iid_c, 0, audio_kind, None, 1, 0),
+        ]
+        con.executemany(
+            "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        if audio_kind == "voice":
+            con.executemany(
+                "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)"
+                " VALUES (?, 'voice', NULL, NULL, NULL, NULL, 35)",
+                [(2,), (3,), (4,), (5,), (6,), (7,)],
+            )
+        con.commit()
+    finally:
+        con.close()
+
+    relations._READY.clear()
+    people.build_people()
+    con = db.connect()
+    try:
+        closeness.build(con, today=date(2025, 9, 1))
+        interactions.build(con, quiet=True)
+        close_rows = con.execute(
+            "SELECT p.name, c.today, c.peak, c.days FROM closeness c JOIN people p ON p.id = c.person_id ORDER BY p.name"
+        ).fetchall()
+        layer_counts = kinds.layers(con)
+        known_sql, known_args = kinds.known_where(con, "p")
+        known_names = [
+            r[0] for r in con.execute(
+                f"SELECT p.name FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY} AND {known_sql} ORDER BY p.name",
+                known_args,
+            )
+        ]
+        pq = people_query.find(con, {"min_total": 1})
+        pq_summary = [(r["name"], r["sent"], r["received"]) for r in pq["rows"]]
+        mem = memoria.Memoria(con=con, mem=memoria.connect(":memory:"), now=1755000000 + 5 * 86400)
+        try:
+            owed = [(r["name"], r["channel"], r["days"]) for r in memoria.owed_replies(mem)]
+        finally:
+            mem.close()
+        return {
+            "closeness": close_rows,
+            "layers": layer_counts,
+            "known": known_names,
+            "people_query": pq_summary,
+            "owed": owed,
+        }
+    finally:
+        con.close()
+
+
+def test_voice_counts_identically_to_media_everywhere(tmp_path, isolated_env):
+    res_media = _populate_archive_with_kind(tmp_path / "base-media", "media")
+    res_voice = _populate_archive_with_kind(tmp_path / "base-voice", "voice")
+
+    assert res_voice["closeness"] == res_media["closeness"]
+    assert len(res_voice["closeness"]) == 2  # Marina Costa & Bruno Martins (voice-only two-way!)
+    assert res_voice["layers"] == res_media["layers"]
+    assert res_voice["known"] == ["Bruno Martins", "Carla Nogueira", "Marina Costa"]
+    assert res_voice["known"] == res_media["known"]
+    assert res_voice["people_query"] == res_media["people_query"]
+    assert res_voice["owed"] == res_media["owed"]
+    assert any(name == "Marina Costa" for name, _, _ in res_voice["owed"])
+
+
+def test_disguised_demo_transcript_leak_detection_and_no_audio_or_sha256_crossing(tmp_path, isolated_env):
+    src_home = tmp_path / "real-home"
+    (src_home / "data").mkdir(parents=True)
+    (src_home / "sources").mkdir(parents=True)
+    paths.activate_root(src_home, demo=False)
+    relations._READY.clear()
+    demo.generate(src_home / "data" / "contacts.db", n_people=70, quiet=True)
+
+    # Plant a stored voice message with a real content sha256 on disk + a manual transcript
+    secret_transcript = "Transcrição exclusiva confidencial sobre a viagem de outubro 984512."
+    con = db.connect()
+    try:
+        circles.build(con, name_with_model=False)
+        sha_real, size_real = voice.store(make_wav_bytes(180), "opus", sources_dir=src_home / "sources")
+        tid = con.execute("SELECT id FROM chat_threads WHERE is_group = 0 LIMIT 1").fetchone()[0]
+        cur = con.execute(
+            "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+            " VALUES (?, 1740000123, NULL, 1, 'voice', NULL, 1, 0)",
+            (tid,),
+        )
+        mid = cur.lastrowid
+        con.execute(
+            "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)"
+            " VALUES (?, 'voice', ?, 'opus', 'audio/ogg', ?, 37)",
+            (mid, sha_real, size_real),
+        )
+        con.execute(
+            "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+            " VALUES (?, ?, 'pt', 'manual', 'none', 37, 1740000200)",
+            (sha_real, secret_transcript),
+        )
+        interactions.build(con, quiet=True)
+        con.commit()
+    finally:
+        con.close()
+
+    # 1. Build disguised demo: passes `shape.check` and `shape.leaks == 0`, generates invented
+    #    voice messages WITHOUT sha256, and copies ZERO audio files into `demo/`!
+    meta = demo_mode.build_disguised(src_home, seed=23, in_subprocess=False)
+    assert meta["kind"] == "disguised"
+    demo_dir = src_home / "demo"
+    assert not (demo_dir / "sources" / "voice").exists()
+    assert list(demo_dir.rglob("*.opus")) == []
+    assert list(demo_dir.rglob("*.wav")) == []
+
+    gen_con = db.read_only(demo_dir / "data" / "contacts.db")
+    try:
+        n_voice = gen_con.execute("SELECT COUNT(*) FROM chat_messages WHERE kind = 'voice'").fetchone()[0]
+        assert n_voice >= 1
+        media_rows = gen_con.execute("SELECT sha256, ext, seconds FROM chat_media WHERE kind = 'voice'").fetchall()
+        assert len(media_rows) == n_voice
+        assert all(r[0] is None and r[1] is None and isinstance(r[2], int) and r[2] > 0 for r in media_rows)
+        assert gen_con.execute("SELECT COUNT(*) FROM voice_transcripts").fetchone()[0] == 0
+    finally:
+        gen_con.close()
+
+    # 2. Planting the source transcript (or the source audio sha256) into the generated folder makes `shape.leaks > 0`!
+    leaked_file = demo_dir / "leaked_note.txt"
+    leaked_file.write_text(secret_transcript, encoding="utf-8")
+    ro_src = db.read_only(src_home / "data" / "contacts.db")
+    try:
+        assert shape.leaks(ro_src, demo_dir) > 0
+        leaked_file.write_text(f"hash={sha_real}", encoding="utf-8")
+        assert shape.leaks(ro_src, demo_dir) > 0
+        leaked_file.unlink()
+        assert shape.leaks(ro_src, demo_dir) == 0
+    finally:
+        ro_src.close()

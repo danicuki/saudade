@@ -130,6 +130,16 @@ CREATE TABLE IF NOT EXISTS owner_identities (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (kind, value)
 );
+-- Local voice message transcriptions keyed by content sha256; survives source re-imports and rebuilds.
+CREATE TABLE IF NOT EXISTS voice_transcripts (
+    sha256 TEXT PRIMARY KEY,
+    text TEXT,
+    language TEXT,
+    engine TEXT,
+    model TEXT,
+    seconds INTEGER,
+    created_ts INTEGER
+);
 """
 
 # Filled by `contacts import`; each importer replaces only its own origin.
@@ -174,12 +184,23 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     ts INTEGER,                  -- UTC epoch seconds
     sender_id INTEGER,           -- identity; NULL when written by the owner
     from_me INTEGER NOT NULL,
-    kind TEXT NOT NULL,          -- text | media | sticker | call | contact | deleted | other
+    kind TEXT NOT NULL,          -- text | voice | media | sticker | call | contact | deleted | other
     text TEXT,
     n_att INTEGER DEFAULT 0,
     n_reactions INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS chat_media (
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,          -- voice
+    sha256 TEXT,                 -- NULL when the file did not come
+    ext TEXT,
+    mime TEXT,
+    bytes INTEGER,
+    seconds INTEGER,             -- NULL when the source does not say
+    PRIMARY KEY (message_id, kind)
+);
 CREATE INDEX IF NOT EXISTS idx_cm_thread ON chat_messages(thread_id, ts);
+CREATE INDEX IF NOT EXISTS idx_chat_media_sha256 ON chat_media(sha256) WHERE sha256 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_cmem_thread ON chat_members(thread_id);
 CREATE INDEX IF NOT EXISTS idx_cmem_identity ON chat_members(identity_id);
 """
@@ -294,7 +315,7 @@ def _init_schema(con: sqlite3.Connection) -> None:
     existing = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'index')")}
     if not _CORE_OBJECTS <= existing:
         for schema in _CORE_SCHEMAS:
-            con.executescript(schema)
+            ddl(con, schema)
         existing |= _CORE_OBJECTS
     if "people" in existing and not any(
             r[1] == "kind" for r in con.execute("PRAGMA table_info(people)")):
@@ -454,6 +475,11 @@ def clear_cards(con: sqlite3.Connection, origin: str) -> None:
 def clear_chats(con: sqlite3.Connection, source: str) -> None:
     ensure_seen_seeded(con)
     threads = "SELECT id FROM chat_threads WHERE source = ?"
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_media'").fetchone():
+        con.execute(
+            f"DELETE FROM chat_media WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id IN ({threads}))",
+            (source,),
+        )
     con.execute(f"DELETE FROM chat_messages WHERE thread_id IN ({threads})", (source,))
     con.execute(f"DELETE FROM chat_members WHERE thread_id IN ({threads})", (source,))
     con.execute("DELETE FROM chat_threads WHERE source = ?", (source,))
