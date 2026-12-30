@@ -1026,6 +1026,10 @@ short numbers with no words is neither a sentence (`shape._SENTENCE_LETTERS`) no
 `demo_shape._free_second` moves a message to the next second when the ten digits of its time
 read as a phone number of the source (a time is written as text in the keys of the search
 passages).
+Everything compared is folded the same way first (`shape._fold_utf8_lower`: lower case, and
+every sign outside ASCII, read from the Unicode tables, turned into spaces of the same length),
+so the edge of a word is the same next to "…" or an emoji as next to a comma, and a mark
+written on a letter stays part of its word (`shape._is_word_char`).
 The invented lists follow the language most people of the archive talk in (`person_language`),
 and only without it the language in Preferences.
 `python -m contacts.shape --db <path> [--out shape.json]` runs the read-only extraction from

@@ -86,7 +86,10 @@ What **My data disguised** reads and what crosses into `demo/shape.json`:
   short numbers with no words (years, ids in a list) is nobody's sentence and nobody's phone
   number: any base holds such rows, so they are not looked for. And since a time written as
   text is ten digits in a row, like a phone number, no invented message is given a second
-  whose digits read as a phone number of yours. Inside data that
+  whose digits read as a phone number of yours. A word ends at any sign, in any alphabet: a
+  name next to an ellipsis, a curly quote, a dash or an emoji is found just as it is next to
+  a comma, and a mark written on a letter (a vowel sign, an accent typed apart) is part of
+  the word. Inside data that
   is not text (pictures, search indexes, packed numbers), where a few bytes can spell a short
   word by chance, the check looks for what cannot appear by chance: addresses, links, names of
   two words or more and long sentences.

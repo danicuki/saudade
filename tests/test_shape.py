@@ -830,6 +830,85 @@ def test_generate_from_shape_stops_with_clear_kind_error_when_avoid_rejects_ever
     assert "+" not in str(exc_ph.value)
 
 
+def test_a_one_word_name_that_ends_in_a_combining_mark_is_looked_for_whole(tmp_path, isolated_paths):
+    """In many alphabets a word ends in a mark that is written over or after its last letter
+    (a vowel sign, an accent typed apart). The mark is part of the word, not a sign stuck to
+    it: a person known by one such word is still found where the name stands."""
+    assert shape._without_edge_signs("(ज़ारबो)") == "ज़ारबो"
+    assert shape._without_edge_signs("*Quorvine\u0301*") == "Quorvine\u0301"
+    assert shape._without_edge_signs("«Zurpel!»") == "Zurpel"
+
+    src_db = _build_small_synthetic_db(tmp_path / "mark-src", n_people=70)
+    con = db.connect()
+    try:
+        db.add_card(con, "agenda", "mark.vcf", [("email", "zarbo.marca@mail.example", "", "")], name="ज़ारबो")
+        db.add_card(con, "agenda", "mark.vcf", [("email", "quorvine.marca@mail.example", "", "")], name="Quorvine\u0301")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        for n, written in enumerate(("ज़ारबो", "oi, ज़ारबो!", "Quorvine\u0301")):
+            gen = _generated_db(tmp_path / f"mark-gen-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) > 0, n
+        clean = _generated_db(tmp_path / "mark-clean", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'depois')", ()),
+        ])
+        assert shape.leaks(ro, clean) == 0
+    finally:
+        ro.close()
+
+
+def test_a_name_next_to_a_sign_outside_ascii_is_found(tmp_path, isolated_paths):
+    """A word ends at an ellipsis, a curly quote, a dash, a no-break space or an emoji just as
+    it ends at a comma. A name of the source written next to one of them is found, and a name
+    decorated with signs is found where it is written whole; a longer word that only starts
+    with the name is another word."""
+    fold = shape._fold_utf8_lower
+    assert fold("“Zurpel”…".encode()) == b"   zurpel      "
+    assert fold("Sr.\u00a0Zurpel".encode()) == b"sr.  zurpel"
+    assert fold("Zurpelão ÀÉ".encode()) == "zurpelão àé".encode()
+    assert fold("ज़ारबो".encode()) == "ज़ारबो".encode()
+    # The length never changes, in text or among bytes that are not text.
+    for raw in ("— Zurpel ✨".encode(), "名前、です。".encode(), "a\u200cb × ÷".encode(), b"\x00\xff\xc2 raw \xe2\x80"):
+        assert len(fold(raw)) == len(raw)
+
+    src_db = _build_small_synthetic_db(tmp_path / "sign-src", n_people=70)
+    con = db.connect()
+    try:
+        db.add_card(con, "agenda", "sign.vcf", [("email", "zurpel.sinal@mail.example", "", "")], name="Zurpel")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "quorvina.sinal@mail.example", "", "")], name="Quorvina Zarbel")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "enfeite.sinal@mail.example", "", "")], name="Z!ur♦Pe!l∀")
+        db.add_card(con, "agenda", "sign.vcf", [("email", "curto.sinal@mail.example", "", "")], name="Pessoa Curta", nickname="✨ Qzv ✨✨")
+        con.commit()
+    finally:
+        con.close()
+
+    ro = db.read_only(src_db)
+    try:
+        found = (
+            "“Zurpel” respondeu", "Zurpel… até amanhã", "— Zurpel —", "oi Zurpel✨", "¿Zurpel?",
+            "Sra.\u00a0Quorvina Zarbel…", "«Quorvina Zarbel»", "é o Z!ur♦Pe!l∀ de sempre",
+            # Three letters are too few to look for alone, but not with the signs around them.
+            "✨ Qzv ✨✨", "oi ✨ Qzv ✨✨ tudo bem",
+        )
+        for n, written in enumerate(found):
+            gen = _generated_db(tmp_path / f"sign-gen-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) > 0, n
+        for n, written in enumerate(("Zurpelão chegou", "o Zurpelé…", "Quorvinazarbel", "tudo certo… até já — abraço", "o qzv de sempre")):
+            gen = _generated_db(tmp_path / f"sign-clean-{n}", [
+                ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', ?, 'depois')", (written,)),
+            ])
+            assert shape.leaks(ro, gen) == 0, n
+    finally:
+        ro.close()
+
+
 def test_a_row_of_numbers_is_no_sentence_and_no_phone(tmp_path, isolated_paths):
     """Any base holds rows of short numbers (years, ids in a list). A message of the source
     that is only such a row, or a "phone" field that holds one, is not looked for; a phone
