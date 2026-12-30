@@ -6936,3 +6936,177 @@ def test_whatsapp_on_this_mac_is_looked_at_after_the_click_and_audio_comes_only_
         srv.shutdown()
         srv.server_close()
         db.invalidate_init_cache()
+
+
+def test_profile_inline_rename_revert_undo_drawer_company_owner_english_and_mobile(app):
+    """Profile (`#/p/<uid>`, People side drawer `#/people?p=<uid>`, `#/companies/<uid>`, and
+    the owner's own `is_me` record) offers a discreet pencil next to the heading: clicking
+    opens an input prefilled with the current name, Escape cancels (keeping the side drawer
+    open), Enter / Save updates in place, shows 'Nome dado por você · original: …' with
+    'voltar ao original' and Undo in the toast, translates to English, and fits 390 px."""
+    from contacts import db
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+
+    con = db.connect()
+    try:
+        person_uid, person_orig = con.execute(
+            "SELECT p.uid, p.name FROM people p JOIN closeness c ON c.person_id = p.id"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' ORDER BY c.today DESC LIMIT 1"
+        ).fetchone()
+        org_uid, org_orig = con.execute(
+            "SELECT uid, name FROM people WHERE is_me = 0 AND kind = 'organizacao' ORDER BY id LIMIT 1"
+        ).fetchone()
+        me_uid, me_orig = con.execute(
+            "SELECT uid, name FROM people WHERE is_me = 1 LIMIT 1"
+        ).fetchone()
+    finally:
+        con.close()
+
+    new_person = "Clarice Ventosa Brastomil"
+    drawer_person = "Clarice Brastomil Gaveta"
+    new_org = "Oficina Xarbelina Exemplo"
+    new_me = "Eudoro Quorvinal Exemplo"
+
+    try:
+        # 1. Person profile (`#/p/<uid>`): discreet pencil opens prefilled input; Escape cancels.
+        show(browser, f"#/p/{person_uid}", "document.querySelector('.dossier-head h1') && document.querySelector('#name-edit-open')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == person_orig
+        assert not browser.run("!!document.querySelector('[data-owner-name-note]')")
+
+        click(browser, "#name-edit-open")
+        browser.wait("document.querySelector('#name-edit-input')")
+        assert browser.run("document.querySelector('#name-edit-input').value") == person_orig
+
+        # Mobile 390 px check with inline rename form open: zero horizontal overflow.
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+
+        browser.run(
+            "document.querySelector('#name-edit-input')"
+            ".dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+        )
+        browser.wait("!document.querySelector('#name-edit-form') && document.querySelector('.dossier-head h1')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == person_orig
+
+        # 2. Save new name via form submit (Enter / Save): updates heading, title, aliases, and original note.
+        click(browser, "#name-edit-open")
+        browser.wait("document.querySelector('#name-edit-input')")
+        browser.run(f"""(() => {{
+            const inp = document.querySelector('#name-edit-input');
+            inp.value = {json.dumps(new_person)};
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            document.querySelector('#name-edit-form').requestSubmit();
+        }})()""")
+        browser.wait("document.querySelector('[data-owner-name-note]') && document.querySelector('#toast.show button')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == new_person
+        note_pt = browser.run("document.querySelector('[data-owner-name-note]').textContent")
+        assert f"Nome dado por você · original: {person_orig}" in note_pt
+        assert "voltar ao original" in note_pt
+
+        # Mobile 390 px check with owner-name subtitle & action visible: zero horizontal overflow.
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        browser.wait("window.innerWidth === 1280")
+
+        # 3. "voltar ao original" restores automatic name in place; toast "Desfazer" brings owner name back.
+        click(browser, "#name-reset-orig")
+        browser.wait("!document.querySelector('[data-owner-name-note]') && document.querySelector('.dossier-head h1')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == person_orig
+        click(browser, "#toast button")
+        browser.wait("document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == new_person
+
+        # 4. Side drawer on `#/people?p=<uid>`: Escape keeps drawer open; saving updates table row in place.
+        show(
+            browser,
+            f"#/people?p={person_uid}",
+            "document.querySelector('#drawer:not([hidden])')?.dataset.loaded && document.querySelector('#drawer #name-edit-open')",
+        )
+        assert browser.run("document.querySelector('#drawer .dossier-head h1').textContent.trim()") == new_person
+        click(browser, "#drawer #name-edit-open")
+        browser.wait("document.querySelector('#drawer #name-edit-input')")
+        browser.run(
+            "document.querySelector('#drawer #name-edit-input')"
+            ".dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+        )
+        browser.wait("!document.querySelector('#drawer #name-edit-form')")
+        assert browser.run("document.querySelector('#drawer').hidden") is False
+
+        click(browser, "#drawer #name-edit-open")
+        browser.wait("document.querySelector('#drawer #name-edit-input')")
+        browser.run(f"""(() => {{
+            const inp = document.querySelector('#drawer #name-edit-input');
+            inp.value = {json.dumps(drawer_person)};
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        }})()""")
+        click(browser, "#drawer #name-edit-save")
+        browser.wait(
+            f"document.querySelector('#drawer .dossier-head h1')?.textContent.trim() === {json.dumps(drawer_person)}"
+        )
+        row_text = browser.run(
+            f"document.querySelector('table.data tbody tr[data-uid=\"{person_uid}\"]')?.textContent || ''"
+        )
+        assert drawer_person in row_text
+
+        # 5. English switch translates note, button, and form controls immediately.
+        show(browser, f"#/p/{person_uid}", "document.querySelector('[data-owner-name-note]') && document.querySelector('#drawer').hidden")
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en' && document.querySelector('[data-owner-name-note]')?.textContent.includes('Name set by you')")
+        note_en = browser.run("document.querySelector('[data-owner-name-note]').textContent")
+        assert f"Name set by you · original: {person_orig}" in note_en
+        assert "restore original" in note_en
+        assert browser.run("document.querySelector('#name-edit-open').getAttribute('aria-label')") == "Rename"
+
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR'")
+
+        # 6. Company detail (`#/companies/<uid>` and `#/p/<org_uid>`) and owner profile (`is_me`, `#/p/<me_uid>`) both rename & revert.
+        show(browser, f"#/companies/{org_uid}", "document.querySelector('.person-title-row h1') && document.querySelector('#name-edit-open')")
+        click(browser, "#name-edit-open")
+        browser.wait("document.querySelector('#name-edit-input')")
+        browser.run(f"""(() => {{
+            const inp = document.querySelector('#name-edit-input');
+            inp.value = {json.dumps(new_org)};
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            document.querySelector('#name-edit-form').requestSubmit();
+        }})()""")
+        browser.wait("document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.person-title-row h1').textContent.trim()") == new_org
+        assert org_orig in browser.run("document.querySelector('[data-owner-name-note]').textContent")
+        show(browser, f"#/p/{org_uid}", "document.querySelector('.dossier-head h1') && document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == new_org
+        click(browser, "#name-reset-orig")
+        browser.wait("!document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == org_orig
+
+        show(browser, f"#/p/{me_uid}", "document.querySelector('.dossier-head h1') && document.querySelector('#name-edit-open')")
+        click(browser, "#name-edit-open")
+        browser.wait("document.querySelector('#name-edit-input')")
+        browser.run(f"""(() => {{
+            const inp = document.querySelector('#name-edit-input');
+            inp.value = {json.dumps(new_me)};
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            document.querySelector('#name-edit-form').requestSubmit();
+        }})()""")
+        browser.wait("document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == new_me
+        click(browser, "#name-reset-orig")
+        browser.wait("!document.querySelector('[data-owner-name-note]')")
+        assert browser.run("document.querySelector('.dossier-head h1').textContent.trim()") == me_orig
+
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        for u in (person_uid, org_uid, me_uid):
+            api(browser, f"/api/person/{u}/name", {"name": None})
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
