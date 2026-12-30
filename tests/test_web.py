@@ -3153,3 +3153,353 @@ def test_people_list_page_and_route_known_vs_stored_scope(base):
             settings.save({"people_list_everyone": False})
     finally:
         con.close()
+
+
+_FORBIDDEN_SCREEN_PT = re.compile(r"`contacts |uv run |\bterminal\b|\brode\b", re.I)
+_FORBIDDEN_SCREEN_EN = re.compile(r"`contacts |uv run |\bterminal\b|\brun `", re.I)
+
+
+def _strings_in(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings_in(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for item in value for s in _strings_in(item)]
+    return []
+
+
+def _wait_lang(url: str, job_id: str, lang: str) -> dict:
+    for _ in range(300):
+        st, _, job = call(url, f"/api/jobs/{job_id}", lang=lang)
+        assert st == 200, job
+        if job["status"] != "running":
+            return job
+        time.sleep(0.03)
+    raise AssertionError(f"job {job_id} did not finish")
+
+
+def test_api_sweep_never_returns_terminal_wording(tmp_path, monkeypatch):
+    """Trigger reachable API errors, failed jobs, Ask answers, campaign notices, and dossier
+    labels in both Portuguese and English; no returned string may point to the terminal."""
+    import demo
+    import numpy as np
+
+    from contacts import campaigns, db, embed, identity, paths, settings
+    from contacts.web import updates_api
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+    data_dir.mkdir(parents=True)
+    sources_dir.mkdir(parents=True)
+    takeout_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    srv, url = start_server()
+    try:
+        def check_clean(payload, lang: str, where: str) -> None:
+            pat = _FORBIDDEN_SCREEN_EN if lang == "en" else _FORBIDDEN_SCREEN_PT
+            for s in _strings_in(payload):
+                assert not pat.search(s), f"{where} ({lang}) leaked terminal wording: {s!r}"
+
+        def run_step_expect_error(step: str, lang: str) -> dict:
+            st, _, started = call(url, "/api/sources/run", {"step": step}, lang=lang)
+            assert st == 200 and started.get("job"), (step, lang, started)
+            finished = _wait_lang(url, started["job"], lang)
+            assert finished["status"] == "error" and finished["error"], (step, lang, finished)
+            check_clean(finished, lang, f"sources/run:{step}")
+            return finished
+
+        # --- Phase 1: empty main base (no mbox, no people, no address_stats, no closeness, no config) ---
+        for lang in ("pt", "en"):
+            # Missing mbox -> ingest fails cleanly pointing at Extract email on Sources
+            j_ing = run_step_expect_error("indexar", lang)
+            assert ("Extrair e-mail" in j_ing["error"]) if lang == "pt" else ("Extract email" in j_ing["error"])
+
+            # Missing people -> circles & orgs_regras fail cleanly pointing at People on Sources
+            j_cir = run_step_expect_error("circulos", lang)
+            assert ("etapa Pessoas" in j_cir["error"]) if lang == "pt" else ("People step" in j_cir["error"])
+
+            st_org, _, started_org = call(url, "/api/preferences/apply", {"steps": ["orgs_regras"]}, lang=lang)
+            assert st_org == 200
+            j_org = _wait_lang(url, started_org["job"], lang)
+            assert j_org["status"] == "error" and j_org["error"]
+            check_clean(j_org, lang, "preferences/apply:orgs_regras")
+
+            # Missing address_stats -> emails fails cleanly pointing at Identify your addresses
+            j_em = run_step_expect_error("emails", lang)
+            assert ("Identificar seus endereços" in j_em["error"]) if lang == "pt" else ("Identify your addresses" in j_em["error"])
+
+            # Missing closeness -> enrich fails cleanly pointing at People
+            st_enr, _, started_enr = call(url, "/api/preferences/apply", {"steps": ["enrich_gravatar"]}, lang=lang)
+            assert st_enr == 200
+            j_enr = _wait_lang(url, started_enr["job"], lang)
+            assert j_enr["status"] == "error" and j_enr["error"]
+            check_clean(j_enr, lang, "preferences/apply:enrich_gravatar")
+
+        # Two Takeout zips -> extract fails cleanly without mentioning `--zip`
+        (takeout_dir / "takeout-a.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (takeout_dir / "takeout-b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        for lang in ("pt", "en"):
+            j_ext = run_step_expect_error("extrair", lang)
+            assert "--zip" not in j_ext["error"]
+        for z in takeout_dir.glob("*.zip"):
+            z.unlink()
+
+        # Mail tables exist, but config.json missing -> identify asks for Preferences -> Your email addresses
+        con = db.connect()
+        db.ddl(con, db.RAW_SCHEMA)
+        con.commit()
+        con.close()
+        for lang in ("pt", "en"):
+            j_id_nocfg = run_step_expect_error("identificar", lang)
+            assert "config.json" not in j_id_nocfg["error"]
+
+        # Interrupted ingest (`ingest_state = 'running'`) -> identify points at Index email on Sources
+        con = db.connect()
+        db.set_meta(con, "ingest_state", "running")
+        con.commit()
+        con.close()
+        for lang in ("pt", "en"):
+            j_id_run = run_step_expect_error("identificar", lang)
+            assert ("Indexar e-mail" in j_id_run["error"]) if lang == "pt" else ("Index email" in j_id_run["error"])
+
+        # --- Phase 2: populated synthetic database for Ask, Dossier, Campaigns, Relations, Stale mail ---
+        demo.generate(db_file, n_people=20, quiet=True)
+        monkeypatch.setattr(paths, "DB", db_file)
+        monkeypatch.setattr(db, "DB", db_file)
+        settings.save({"me": ["alex.prado@pessoal.example"]})
+
+        con = db.connect()
+        # Drop circles & email_status so Ask reports missing circles and email labels are unchecked
+        con.execute("DROP TABLE IF EXISTS circles")
+        con.execute("DROP TABLE IF EXISTS circle_members")
+        con.execute("DELETE FROM meta WHERE key = 'circles_built_at'")
+        con.execute("DROP TABLE IF EXISTS email_status")
+        uid_with_email = con.execute(
+            "SELECT p.uid FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+            " JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'"
+            " WHERE p.is_me = 0 AND p.kind = 'pessoa' LIMIT 1"
+        ).fetchone()[0]
+        con.commit()
+        con.close()
+
+        for lang in ("pt", "en"):
+            # Ask screen question needing circles -> screen wording
+            q_text = (
+                "Who from the Engineering Class circle talked to me?"
+                if lang == "en"
+                else "Quem do círculo da Turma de Engenharia falou comigo?"
+            )
+            st_ask, _, started_ask = call(url, "/api/memory/ask", {"question": q_text}, lang=lang)
+            assert st_ask == 200
+            j_ask = _wait_lang(url, started_ask["job"], lang)
+            assert j_ask["status"] == "done" and j_ask["result"]
+            check_clean(j_ask["result"], lang, "memory/ask(missing_circles)")
+            assert ("etapa Círculos" in j_ask["result"]["answer"]) if lang == "pt" else ("Circles step" in j_ask["result"]["answer"])
+
+            # Dossier with unchecked emails (and then with legacy stored unchecked reason)
+            st_dos, _, dos = call(url, f"/api/person/{uid_with_email}", lang=lang)
+            assert st_dos == 200
+            check_clean(dos, lang, "person/dossier(unchecked)")
+
+        # Campaign suggestion with stale topics (`METHOD_STALE`) and unchecked email reason on entries
+        con = db.connect()
+        con.executescript(embed.SCHEMA)
+        mid = con.execute(
+            "SELECT m.id FROM messages m JOIN message_flags f ON f.message_id = m.id"
+            " WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 LIMIT 1"
+        ).fetchone()[0]
+        v = np.ones(8, dtype=np.float32) / np.sqrt(8)
+        con.execute(
+            "INSERT OR REPLACE INTO units(kind, key, message_id, ts, from_me, n_chars, text_hash, vector)"
+            " VALUES ('email', 'e:1', ?, 1700000000, 0, 120, 'h1', ?)",
+            (mid, v.astype(np.float16).tobytes()),
+        )
+        monkeypatch.setattr(campaigns, "_content_vector", lambda _txt: v)
+        db.set_meta(con, "embed_space", embed.SPACE)
+        db.set_meta(con, "topics_fit_space", "modelo-antigo|x|512")
+        # Also store a legacy CLI unchecked reason row to verify dossier/campaign read-time translation
+        sample_email = con.execute(
+            "SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+            " WHERE i.kind = 'email' AND pi.person_id = (SELECT id FROM people WHERE uid = ?) LIMIT 1",
+            (uid_with_email,),
+        ).fetchone()[0]
+        from contacts import deliverability
+
+        deliverability.ensure_schema(con)
+        con.execute(
+            "INSERT OR REPLACE INTO email_status(email, status, rule, reason, checked_at)"
+            " VALUES (?, 'unknown', 'unverified', 'ainda não verificado (rode `contacts emails`)', 1700000000)",
+            (sample_email,),
+        )
+        con.commit()
+        con.close()
+
+        for lang in ("pt", "en"):
+            st_c, _, created = call(
+                url,
+                "/api/campaigns",
+                {"title": f"Nota {lang}", "kind": "artigo", "body": "Texto inventado sobre projetos."},
+                lang=lang,
+            )
+            assert st_c == 200
+            j_camp = _wait_lang(url, created["job"], lang)
+            assert j_camp["status"] == "done" and j_camp["result"]
+            check_clean(j_camp["result"], lang, "campaigns/suggest(stale_topics)")
+
+            st_cd, _, camp_detail = call(url, f"/api/campaigns/{created['id']}", lang=lang)
+            assert st_cd == 200
+            check_clean(camp_detail, lang, "campaigns/detail")
+
+            st_dos2, _, dos2 = call(url, f"/api/person/{uid_with_email}", lang=lang)
+            assert st_dos2 == 200
+            check_clean(dos2, lang, "person/dossier(legacy_unchecked)")
+
+        # Kinship error (`owner_unknown`) when no person row is marked `is_me = 1`
+        con = db.connect()
+        con.execute("UPDATE people SET is_me = 0 WHERE is_me = 1")
+        con.commit()
+        con.close()
+        for lang in ("pt", "en"):
+            st_kin, _, err_kin = call(url, f"/api/person/{uid_with_email}/parentesco", {"kind": "conjuge"}, lang=lang)
+            assert st_kin == 400 and err_kin["code"] == "owner_unknown"
+            check_clean(err_kin, lang, "person/parentesco(owner_unknown)")
+
+        # Stale mail (`ingested_at != identified_at`) -> matches & rebuild fail cleanly pointing at Identify your addresses
+        con = db.connect()
+        db.ddl(con, identity._DERIVED_SCHEMA)
+        db.set_meta(con, "ingested_at", "999")
+        db.set_meta(con, "identified_at", "111")
+        con.commit()
+        con.close()
+        for lang in ("pt", "en"):
+            st_mat, _, started_mat = call(url, "/api/preferences/apply", {"steps": ["matches"]}, lang=lang)
+            assert st_mat == 200
+            j_mat = _wait_lang(url, started_mat["job"], lang)
+            assert j_mat["status"] == "error" and j_mat["error"]
+            check_clean(j_mat, lang, "preferences/apply:matches(stale_mail)")
+            assert ("Identificar seus endereços" in j_mat["error"]) if lang == "pt" else ("Identify your addresses" in j_mat["error"])
+
+            st_reb, _, started_reb = call(url, "/api/people/rebuild", {}, lang=lang)
+            assert st_reb == 200
+            j_reb = _wait_lang(url, started_reb["job"], lang)
+            assert j_reb["status"] == "error" and j_reb["error"]
+            check_clean(j_reb, lang, "people/rebuild(stale_mail)")
+            assert ("Identificar seus endereços" in j_reb["error"]) if lang == "pt" else ("Identify your addresses" in j_reb["error"])
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()
+
+
+def test_intake_build_creates_search_index_and_continues_when_indexing_fails(tmp_path, monkeypatch):
+    """At the end of `/api/intake/build`, the Ask word index is built without any model; if
+    `memoria.index` raises, the map build still succeeds."""
+    from contacts import (
+        db,
+        ingest,
+        memoria,
+        paths,
+        settings,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from test_ingest import InlinePool
+    from test_intake import make_vcard
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    mbox_file = takeout_dir / "all-mail.mbox"
+    db_file = data_dir / "contacts.db"
+    mem_file = data_dir / "memoria.db"
+    cfg_file = data_dir / "config.json"
+    data_dir.mkdir(parents=True)
+    (sources_dir / "contacts").mkdir(parents=True)
+    (sources_dir / "whatsapp" / "exports").mkdir(parents=True)
+    takeout_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", mbox_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(mem_file))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    monkeypatch.setattr(ingest.mp, "Pool", InlinePool)
+
+    make_vcard(sources_dir / "contacts" / "agenda.vcf", name="Ana Exemplo", email="ana@amigo.example")
+    (sources_dir / "whatsapp" / "exports" / "WhatsApp Chat with Ana Exemplo.txt").write_text(
+        "15/03/2024 10:15 - Dono Exemplo: Oi Ana, vamos combinar aquela viagem para a serra no próximo feriado?\n"
+        "15/03/2024 10:17 - Ana Exemplo: Vamos sim! Eu levo as barracas e o mapa das trilhas que fizemos antes.\n",
+        encoding="utf-8",
+    )
+
+    settings.reset_cache()
+    db.invalidate_init_cache()
+    settings.save({"whatsapp_my_names": ["Dono Exemplo"]})
+    db.connect().close()
+
+    srv, url = start_server()
+    try:
+        assert memoria.status()["indexed"] is False
+
+        # 1. Normal build -> people ready AND Ask word search index built (0 vectors, no model)
+        st, _, started = call(url, "/api/intake/build", {"email": "dono@mail.example"})
+        assert st == 200 and started.get("job")
+        finished = wait(url, started["job"])
+        assert finished["status"] == "done", finished
+        assert "Índice de busca" in finished["result"]["message"]
+
+        mem_st = memoria.status()
+        assert mem_st["indexed"] is True and mem_st["passages"] >= 1
+        assert mem_st["vectors"] == {}
+        api_mem = get(url, "/api/memory/status")
+        assert api_mem["indexed"] is True and api_mem["passages"] == mem_st["passages"]
+
+        # 2. If `memoria.index` fails, `/api/intake/build` logs and still finishes `"done"`
+        monkeypatch.setattr(memoria, "index", lambda **_kw: (_ for _ in ()).throw(OSError("disco cheio")))
+        st2, _, started2 = call(url, "/api/intake/build", {})
+        assert st2 == 200 and started2.get("job")
+        finished2 = wait(url, started2["job"])
+        assert finished2["status"] == "done", finished2
+        assert get(url, "/api/people")["total"] >= 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        settings.reset_cache()
+        db.invalidate_init_cache()
