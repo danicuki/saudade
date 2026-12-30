@@ -126,6 +126,15 @@ _WA_VOICE_NAME_RE = re.compile(
     r")\.[a-z0-9]{2,6}$",
     re.I,
 )
+# The placeholder that hides what the media was: an Android export without media writes it for a
+# photo, a video and a voice message alike, unlike "image omitted" or "audio omitted".
+_UNTYPED_MEDIA_RE = re.compile(
+    r"^(?:"
+    r"<(?:m[ií]dia (?:oculta|omitida)|media (?:omitted|omessi|omesso)|multimedia omitido)>"
+    r"|(?:m[ií]dia|media|multimedia) (?:oculta|ocultada|omitida|omitido|omitted|omessi|omesso)"
+    r")\.?$",
+    re.I,
+)
 _MEDIA_OMITTED_RE = re.compile(
     r"^(?:"
     r"<(?:m[ií]dia (?:oculta|omitida)|media (?:omitted|omessi|omesso)|multimedia omitido)>"
@@ -266,6 +275,13 @@ def is_whatsapp_voice_filename(raw_name: str | None) -> str | None:
     if not leaf or not _WA_VOICE_NAME_RE.match(leaf):
         return None
     return leaf if voice.ext_for(name=leaf) is not None else None
+
+
+def is_untyped_media(raw_body: str) -> bool:
+    """True when the body is the placeholder that does not say what the media was (it may have
+    been a voice message)."""
+    probe = strip_bidi(raw_body).replace("\u00a0", " ").replace("\u202f", " ").strip()
+    return bool(probe) and "\n" not in probe and _UNTYPED_MEDIA_RE.match(probe) is not None
 
 
 def classify_body_with_attachment(raw_body: str) -> tuple[str, str | None, str | None]:
@@ -511,6 +527,7 @@ def parse(
 
     messages: list[tuple[int, str, str, str | None]] = []
     voice_attachments: dict[int, str] = {}
+    untyped_media: set[int] = set()  # positions in `messages`
     seen_senders: dict[str, None] = {}
     for (n1, n2, year, h24, mi, sec), sender, body_lines in raw_entries:
         if sender is None:
@@ -526,6 +543,8 @@ def parse(
         kind, text, vleaf = classify_body_with_attachment(full_body)
         if vleaf is not None:
             voice_attachments[len(messages)] = vleaf
+        if kind == "media" and is_untyped_media(full_body):
+            untyped_media.add(len(messages))
         messages.append((ts, sender, kind, text))
         seen_senders.setdefault(sender, None)
 
@@ -535,6 +554,7 @@ def parse(
         "day_first": day_first,
         "messages": messages,
         "voice_attachments": voice_attachments,
+        "untyped_media": untyped_media,
         "senders": list(seen_senders),
     }
 

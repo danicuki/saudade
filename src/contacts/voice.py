@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import lzma
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,8 @@ import secrets
 import sqlite3
 import threading
 from typing import BinaryIO
+import zipfile
+import zlib
 
 from . import db, paths
 
@@ -277,6 +280,15 @@ def store(
     return sha, total
 
 
+# What reading an audio file can raise, most of all from inside an archive: damaged compressed data
+# (`zlib.error`, `lzma.LZMAError`, `EOFError`, `BadZipFile`), a member protected by a password
+# (`RuntimeError`), a compression this Python does not read (`NotImplementedError`).
+UNREADABLE = (
+    OSError, ValueError, TypeError, EOFError, RuntimeError,
+    zipfile.BadZipFile, zlib.error, lzma.LZMAError,
+)
+
+
 def try_store(
     source: BinaryIO | Path | str | bytes | bytearray,
     ext: str | None,
@@ -290,9 +302,28 @@ def try_store(
     try:
         clean_ext = normalize_ext(ext)
         sha, size = store(source, clean_ext, sources_dir=sources_dir, max_bytes=max_bytes)
-    except (OSError, ValueError, TypeError):
+    except UNREADABLE:
         return None
     return sha, clean_ext, MIME_BY_EXT[clean_ext], size
+
+
+def try_store_member(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    ext: str | None,
+    *,
+    sources_dir: Path | str | None = None,
+) -> tuple[str, str, str, int] | None:
+    """Store one audio member of an open zip -> `(sha256, ext, mime, bytes)`, or `None` when it is
+    empty, too big, damaged, protected by a password or otherwise unreadable. The message is then
+    kept as a voice message without its audio: one bad file never stops an import."""
+    if not ext or not (0 < info.file_size <= MAX_FILE_BYTES):
+        return None
+    try:
+        with archive.open(info) as member:
+            return try_store(member, ext, sources_dir=sources_dir)
+    except UNREADABLE:
+        return None
 
 
 def clean_seconds(raw: object) -> int | None:

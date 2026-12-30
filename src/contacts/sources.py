@@ -794,6 +794,9 @@ def import_whatsapp(con) -> bool | None:
         earlier_text: dict[tuple, list[tuple]] = defaultdict(list)  # (chat, side, kind, sender, text) -> [(ts, mark)]
         # Messages available to deduplicate exported chats (90 s window: Android exports drop seconds).
         earlier_export: dict[tuple, list[tuple[int, int | None]]] = defaultdict(list)
+        # Rows that came from the placeholder that does not say what the media was: one of them may be
+        # the same message another copy knows as a voice message.
+        untyped_media_rows: set[int] = set()
         counts: Counter[str] = Counter()
 
         def _merge_voice_meta(old_meta, new_meta):
@@ -1033,6 +1036,7 @@ def import_whatsapp(con) -> bool | None:
                             members.add((thread, iid))
 
                 voice_att_map = chat.get("voice_attachments") or {}
+                untyped_here = chat.get("untyped_media") or ()
                 exp_zip: zipfile.ZipFile | None = None
                 zip_members_by_leaf: dict[str, zipfile.ZipInfo] = {}
                 if voice_att_map and exp_path.is_file() and exp_path.suffix.lower() == ".zip":
@@ -1057,23 +1061,38 @@ def import_whatsapp(con) -> bool | None:
                             vleaf = voice_att_map.get(msg_idx)
                             stored_v = None
                             if vleaf and exp_zip is not None and (zinfo := zip_members_by_leaf.get(vleaf)) is not None:
-                                if 0 < zinfo.file_size <= voice.MAX_FILE_BYTES:
-                                    try:
-                                        with exp_zip.open(zinfo) as zfp:
-                                            stored_v = voice.try_store(
-                                                zfp, voice.ext_for(name=vleaf), sources_dir=SOURCES
-                                            )
-                                    except (OSError, zipfile.BadZipFile):
-                                        stored_v = None
+                                stored_v = voice.try_store_member(
+                                    exp_zip, zinfo, voice.ext_for(name=vleaf), sources_dir=SOURCES
+                                )
                             vmeta = (*stored_v, None) if stored_v is not None else (None, None, None, None, None)
 
                         ekey = (thread, bool(from_me), kind, text or "")
                         matched = _wa_take(earlier_export, ekey, lambda e: abs(e[0] - ts) <= 90, near=ts)
+                        if matched is None and kind == "media" and msg_idx in untyped_here:
+                            # "<Media omitted>" for a message another copy knows as a voice message.
+                            matched = _wa_take(earlier_export, (thread, bool(from_me), "voice", ""),
+                                               lambda e: abs(e[0] - ts) <= 90, near=ts)
+                        elif matched is None and kind == "voice":
+                            # A voice message an earlier export only knew as "<Media omitted>": that row
+                            # becomes the voice message. A photo is never taken for it.
+                            matched = _wa_take(earlier_export, (thread, bool(from_me), "media", ""),
+                                               lambda e: abs(e[0] - ts) <= 90 and e[1] in untyped_media_rows,
+                                               near=ts)
+                            if matched is not None:
+                                untyped_media_rows.discard(matched[1])
+                                prev = rows[matched[1]]
+                                rows[matched[1]] = (*prev[:4], "voice", None, 1, prev[7], prev[8])
                         if matched is not None:
                             if matched[1] is not None and vmeta is not None:
                                 prev = rows[matched[1]]
                                 rows[matched[1]] = (*prev[:8], _merge_voice_meta(prev[8], vmeta))
                             counts["repetidas_exports"] += 1
+                            # It goes back once this export is read (not before: two equal lines of
+                            # one export are two messages), so a third copy of the chat finds it too.
+                            kept_kind = rows[matched[1]][4] if matched[1] is not None else kind
+                            this_export_seen.append(
+                                ((thread, bool(from_me), kept_kind, text or ""), matched[0], matched[1])
+                            )
                             continue
                         sender_iid = (
                             None
@@ -1083,6 +1102,8 @@ def import_whatsapp(con) -> bool | None:
                         row_idx = len(rows)
                         rows.append((thread, ts, sender_iid, int(from_me), kind, text,
                                      int(kind in ("media", "voice")), 0, vmeta))
+                        if msg_idx in untyped_here:
+                            untyped_media_rows.add(row_idx)
                         this_export_seen.append((ekey, ts, row_idx))
                         counts["suas" if from_me else "recebidas"] += 1
                     for ekey, ts, r_idx in this_export_seen:
@@ -1503,12 +1524,8 @@ def _telegram_open_export(folder):
                 cands = [f"{_prefix}{clean}", clean] if _prefix else [clean]
                 for c in cands:
                     info = _map.get(c)
-                    if info is not None and 0 < info.file_size <= voice.MAX_FILE_BYTES:
-                        try:
-                            with _z.open(info) as zfp:
-                                return voice.try_store(zfp, ext, sources_dir=SOURCES)
-                        except (OSError, zipfile.BadZipFile):
-                            return None
+                    if info is not None:
+                        return voice.try_store_member(_z, info, ext, sources_dir=SOURCES)
                 return None
 
             return data, _store_from_zip, z.close

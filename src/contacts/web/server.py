@@ -184,6 +184,15 @@ class FileResponse:
     headers: dict[str, str] = field(default_factory=dict)
 
 
+_RANGE_NUMBER = re.compile(r"[0-9]{1,18}")
+
+
+def _range_number(text: str) -> int | None:
+    """A byte position of a `Range` header, or `None` when it is not a plain number (`str.isdigit`
+    also accepts signs such as "²", and a number thousands of digits long cannot be converted)."""
+    return int(text) if _RANGE_NUMBER.fullmatch(text) else None
+
+
 def _parse_byte_range(raw: str | None, total: int) -> tuple[int, int] | str | None:
     """Parse a single `Range: bytes=...` header against a file of `total` bytes.
 
@@ -206,23 +215,17 @@ def _parse_byte_range(raw: str | None, total: int) -> tuple[int, int] | str | No
     if not left and not right:
         return "unsatisfiable"
     if not left:
-        if not right.isdigit():
-            return "unsatisfiable"
-        suffix = int(right)
-        if suffix <= 0:
+        suffix = _range_number(right)
+        if suffix is None or suffix <= 0:
             return "unsatisfiable"
         return (max(0, total - suffix), total - 1)
-    if not left.isdigit():
-        return "unsatisfiable"
-    start = int(left)
-    if start >= total:
+    start = _range_number(left)
+    if start is None or start >= total:
         return "unsatisfiable"
     if not right:
         return (start, total - 1)
-    if not right.isdigit():
-        return "unsatisfiable"
-    end = int(right)
-    if end < start:
+    end = _range_number(right)
+    if end is None or end < start:
         return "unsatisfiable"
     return (start, min(end, total - 1))
 
@@ -1188,7 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:  # the client went away (Windows: ConnectionAbortedError)
                 self.close_connection = True
 
     def _json(self, status: int, obj) -> None:
@@ -1342,20 +1345,20 @@ class Handler(BaseHTTPRequestHandler):
             result = intake_api.handle_upload(self, query)
             self._json(HTTPStatus.OK, result)
         except actions.BadRequest as exc:
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            with contextlib.suppress(ConnectionError):
                 self._error(
                     HTTPStatus.BAD_REQUEST,
                     getattr(exc, "code", None) or "bad_request",
                     str(exc),
                     **(getattr(exc, "extra", None) or {}),
                 )
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:  # the client went away (Windows: ConnectionAbortedError)
             self.close_connection = True
         except Exception as exc:
             self.close_connection = True
             data.log(t("{method} {path} falhou ({error})", method="PUT", path=url.path, error=type(exc).__name__))
             traceback.print_exc()
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            with contextlib.suppress(ConnectionError):
                 self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", type(exc).__name__)
 
     def _api(self, method: str, path: str, body) -> None:

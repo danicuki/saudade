@@ -314,12 +314,9 @@ class Export:
         z = self._where[hit_name]
         try:
             info = z.getinfo(hit_name)
-            if not (0 < info.file_size <= voice.MAX_FILE_BYTES):
-                return None
-            with z.open(info) as zfp:
-                return voice.try_store(zfp, ext, sources_dir=sources_dir)
-        except (KeyError, OSError, zipfile.BadZipFile):
+        except KeyError:
             return None
+        return voice.try_store_member(z, info, ext, sources_dir=sources_dir)
 
     def _timezone(self):
         root = self.page("logged_information/location/timezone.html")

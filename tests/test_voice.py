@@ -959,7 +959,9 @@ def test_voice_http_auth_range_chat_media_guard_and_demo_mode(isolated_env, monk
         assert body_r3 == clip[-12:]
 
         # 6. Invalid / out-of-bounds ranges -> 416 Range Not Satisfiable
-        for bad_range in (f"bytes={len(clip)}-{len(clip) + 10}", "bytes=20-5", "bytes=-0"):
+        # (a sign that only looks like a digit and a number too long to convert are refused the same way)
+        for bad_range in (f"bytes={len(clip)}-{len(clip) + 10}", "bytes=20-5", "bytes=-0",
+                          "bytes=\u00b2-", "bytes=0-\u00b2", "bytes=" + "9" * 5000 + "-"):
             st, hdrs_416, body_416 = request("GET", f"/api/voice/{sha_registered}", {**auth, "Range": bad_range})
             assert st == 416
             assert hdrs_416["content-range"] == f"bytes */{len(clip)}"
@@ -1115,3 +1117,251 @@ def test_messages_api_voice_fields_transcript_search_sources_and_preview(isolate
 
 
 
+
+
+def _whatsapp_app_copy(folder: Path, messages: list[tuple[int, int, int, str | None]]) -> None:
+    """A minimal WhatsApp app database with one chat (Ana Exemplo): `(ts, from_me, type, text)` rows."""
+    from contacts import sources
+
+    folder.mkdir(parents=True, exist_ok=True)
+    cs = sqlite3.connect(folder / "ChatStorage.sqlite")
+    try:
+        cs.executescript(
+            """
+            CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+            CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+            CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+            CREATE TABLE ZWAMESSAGE (
+                Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+                ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER, ZSTANZAID TEXT
+            );
+            INSERT INTO ZWACHATSESSION VALUES (1, '5511900000001@s.whatsapp.net', 'Ana Exemplo');
+            """
+        )
+        cs.executemany(
+            "INSERT INTO ZWAMESSAGE VALUES (?, 1, ?, ?, ?, ?, NULL, ?)",
+            [(n, ts - sources.APPLE_EPOCH, mine, typ, text, f"s{n}")
+             for n, (ts, mine, typ, text) in enumerate(messages, start=1)],
+        )
+        cs.commit()
+    finally:
+        cs.close()
+    cv2 = sqlite3.connect(folder / "ContactsV2.sqlite")
+    try:
+        cv2.executescript(
+            """
+            CREATE TABLE ZWAADDRESSBOOKCONTACT (ZWHATSAPPID TEXT, ZLID TEXT, ZFULLNAME TEXT, ZBUSINESSNAME TEXT);
+            INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('5511900000001@s.whatsapp.net', NULL, 'Ana Exemplo', NULL);
+            """
+        )
+        cv2.commit()
+    finally:
+        cv2.close()
+
+
+def _whatsapp_kinds(con) -> list[tuple[int, str, str | None]]:
+    return con.execute(
+        "SELECT m.from_me, m.kind, cm.sha256 FROM chat_messages m"
+        " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice' ORDER BY m.ts, m.id"
+    ).fetchall()
+
+
+def test_a_voice_message_is_counted_once_when_an_export_only_says_media_omitted(isolated_env):
+    """The app's copy knows a voice message as one; an Android export without media writes the same
+    placeholder for a photo and for a voice message. Both are the same message, not two."""
+    from datetime import datetime
+
+    from contacts import sources
+
+    at = lambda h, m, s=0: int(datetime(2024, 5, 10, h, m, s).timestamp())  # noqa: E731
+    _whatsapp_app_copy(isolated_env / "sources" / "whatsapp", [
+        (at(14, 0, 5), 1, 0, "Oi Ana!"),
+        (at(14, 1, 20), 0, 3, None),   # a voice message
+        (at(14, 2, 40), 0, 1, None),   # a photo
+        (at(14, 3, 10), 1, 3, None),   # a voice message of the owner's
+    ])
+    exports_dir = isolated_env / "sources" / "whatsapp" / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    (exports_dir / "Conversa do WhatsApp com Ana Exemplo.txt").write_text(
+        "10/05/2024 14:00 - Dono Exemplo: Oi Ana!\n"
+        "10/05/2024 14:01 - Ana Exemplo: <Mídia oculta>\n"
+        "10/05/2024 14:02 - Ana Exemplo: <Mídia oculta>\n"
+        "10/05/2024 14:03 - Dono Exemplo: <Media omitted>\n",
+        encoding="utf-8",
+    )
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        assert _whatsapp_kinds(con) == [(1, "text", None), (0, "voice", None), (0, "media", None), (1, "voice", None)]
+        assert con.execute("SELECT COUNT(*) FROM chat_threads WHERE source = 'whatsapp'").fetchone()[0] == 1
+    finally:
+        con.close()
+
+
+def test_an_untyped_export_line_becomes_the_voice_message_a_later_export_brings(isolated_env):
+    """Two exports of one chat: the first only says "<Media omitted>", the second brings the audio.
+    The message is kept once, as a voice message with its file; a photo is never taken for one."""
+    import zipfile
+
+    from contacts import sources
+
+    clip = make_wav_bytes(140)
+    exports_dir = isolated_env / "sources" / "whatsapp" / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    # Read first (file names are read in order): the export without media.
+    (exports_dir / "Conversa do WhatsApp com Ana Exemplo.txt").write_text(
+        "10/05/2024 14:00 - Dono Exemplo: Oi Ana!\n"
+        "10/05/2024 14:01 - Ana Exemplo: <Mídia oculta>\n"
+        "10/05/2024 14:05 - Ana Exemplo: imagem ocultada\n",
+        encoding="utf-8",
+    )
+    with zipfile.ZipFile(exports_dir / "WhatsApp Chat - Ana Exemplo.zip", "w") as zf:
+        zf.writestr(
+            "_chat.txt",
+            "[10/05/2024, 14:00:10] Dono Exemplo: Oi Ana!\n"
+            "[10/05/2024, 14:01:30] Ana Exemplo: <attached: 00000010-AUDIO-2024-05-10-14-01-30.opus>\n"
+            "[10/05/2024, 14:05:20] Ana Exemplo: audio omitted\n",   # beside a photo: another message
+        )
+        zf.writestr("00000010-AUDIO-2024-05-10-14-01-30.opus", clip)
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        assert _whatsapp_kinds(con) == [
+            (1, "text", None),
+            (0, "voice", hashlib.sha256(clip).hexdigest()),
+            (0, "media", None),    # the photo of the first export stays a photo
+            (0, "voice", None),    # and the voice message beside it is its own message
+        ]
+    finally:
+        con.close()
+
+
+def _damage_member(zpath: Path, member: str) -> None:
+    """Overwrite a deflated member's data in place, so that reading it fails inside zlib (a file
+    cut or damaged on the way), while the archive still opens and lists it."""
+    import struct
+    import zipfile
+
+    with zipfile.ZipFile(zpath) as zf:
+        info = zf.getinfo(member)
+    raw = bytearray(zpath.read_bytes())
+    name_len, extra_len = struct.unpack_from("<HH", raw, info.header_offset + 26)
+    start = info.header_offset + 30 + name_len + extra_len
+    raw[start:start + info.compress_size] = b"\xff" * info.compress_size
+    zpath.write_bytes(bytes(raw))
+
+
+def test_a_damaged_audio_file_in_an_archive_does_not_stop_the_import(isolated_env):
+    """One audio file that cannot be read costs that one audio, not the whole source: the message
+    stays as a voice message without its file and everything else is imported."""
+    import json
+    import zipfile
+    import zlib
+
+    from contacts import sources
+
+    good, bad = make_wav_bytes(150), make_wav_bytes(900)
+    sha_good = hashlib.sha256(good).hexdigest()
+
+    # A WhatsApp chat exported with media.
+    exports_dir = isolated_env / "sources" / "whatsapp" / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    wa_zip = exports_dir / "WhatsApp Chat - Ana Exemplo.zip"
+    with zipfile.ZipFile(wa_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "_chat.txt",
+            "[10/05/2024, 09:00:00] Dono Exemplo: Bom dia!\n"
+            "[10/05/2024, 09:01:00] Ana Exemplo: <attached: 00000010-AUDIO-2024-05-10-09-01-00.opus>\n"
+            "[10/05/2024, 09:02:00] Ana Exemplo: <attached: 00000011-AUDIO-2024-05-10-09-02-00.opus>\n",
+        )
+        zf.writestr("00000010-AUDIO-2024-05-10-09-01-00.opus", bad)
+        zf.writestr("00000011-AUDIO-2024-05-10-09-02-00.opus", good)
+    _damage_member(wa_zip, "00000010-AUDIO-2024-05-10-09-01-00.opus")
+    with zipfile.ZipFile(wa_zip) as zf, pytest.raises(zlib.error):   # the fault this test is about
+        zf.read("00000010-AUDIO-2024-05-10-09-01-00.opus")
+    with zipfile.ZipFile(wa_zip) as zf:
+        assert voice.try_store_member(zf, zf.getinfo("00000010-AUDIO-2024-05-10-09-01-00.opus"), "opus") is None
+
+    # A Telegram archive.
+    tg_dir = isolated_env / "sources" / "telegram"
+    tg_dir.mkdir(parents=True)
+    tg_zip = tg_dir / "tg_export.zip"
+    voice_msg = lambda n, name: {  # noqa: E731
+        "id": n, "type": "message", "date_unixtime": str(1720000000 + n * 100), "from_id": "user200",
+        "media_type": "voice_message", "file": f"chats/chat_01/voice_messages/{name}",
+        "mime_type": "audio/ogg", "duration_seconds": 10 + n, "text": "",
+    }
+    export = {
+        "personal_information": {"user_id": 100},
+        "contacts": {"list": [{"first_name": "Beto", "last_name": "Exemplo", "phone_number": "+5511966661111"}]},
+        "chats": {"list": [{
+            "id": 200, "name": "Beto Exemplo", "type": "personal_chat",
+            "messages": [voice_msg(1, "audio_1.ogg"), voice_msg(2, "audio_2.ogg")],
+        }]},
+    }
+    with zipfile.ZipFile(tg_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("ChatExport/result.json", json.dumps(export))
+        zf.writestr("ChatExport/chats/chat_01/voice_messages/audio_1.ogg", bad)
+        zf.writestr("ChatExport/chats/chat_01/voice_messages/audio_2.ogg", good)
+    _damage_member(tg_zip, "ChatExport/chats/chat_01/voice_messages/audio_1.ogg")
+
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        assert sources.import_telegram(con) is True
+        rows = con.execute(
+            "SELECT t.source, m.kind, cm.sha256 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
+            " LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice' ORDER BY t.source, m.ts"
+        ).fetchall()
+        assert rows == [
+            ("telegram", "voice", None), ("telegram", "voice", sha_good),
+            ("whatsapp", "text", None), ("whatsapp", "voice", None), ("whatsapp", "voice", sha_good),
+        ]
+    finally:
+        con.close()
+    kept = [p.name for p in (isolated_env / "sources" / "voice").rglob("*") if p.is_file()]
+    assert sorted(kept) == sorted([f"{sha_good}.opus", f"{sha_good}.ogg"])   # and no half-written file
+
+
+def test_a_chat_present_in_three_copies_is_kept_once(isolated_env):
+    """The app's copy and two exports of the same chat (or three exports) hold each message once:
+    a message matched by one copy is still there for the next copy to find."""
+    from datetime import datetime
+
+    from contacts import sources
+
+    at = lambda h, m, s=0: int(datetime(2024, 5, 10, h, m, s).timestamp())  # noqa: E731
+    _whatsapp_app_copy(isolated_env / "sources" / "whatsapp", [
+        (at(14, 0, 5), 1, 0, "Oi Ana!"),
+        (at(14, 1, 20), 0, 0, "ok"),
+        (at(14, 1, 40), 0, 0, "ok"),     # said twice: two messages
+        (at(14, 2, 10), 0, 3, None),     # a voice message
+    ])
+    exports_dir = isolated_env / "sources" / "whatsapp" / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    android = (
+        "10/05/2024 14:00 - Dono Exemplo: Oi Ana!\n"
+        "10/05/2024 14:01 - Ana Exemplo: ok\n"
+        "10/05/2024 14:01 - Ana Exemplo: ok\n"
+        "10/05/2024 14:02 - Ana Exemplo: <Mídia oculta>\n"
+    )
+    (exports_dir / "Conversa do WhatsApp com Ana Exemplo.txt").write_text(android, encoding="utf-8")
+    (exports_dir / "WhatsApp Chat with Ana Exemplo.txt").write_text(android, encoding="utf-8")
+    (exports_dir / "_chat - Ana Exemplo.txt").write_text(
+        "[10/05/2024, 14:00:05] Dono Exemplo: Oi Ana!\n"
+        "[10/05/2024, 14:01:20] Ana Exemplo: ok\n"
+        "[10/05/2024, 14:01:40] Ana Exemplo: ok\n"
+        "[10/05/2024, 14:02:10] Ana Exemplo: audio omitted\n"
+        "[10/05/2024, 14:09:00] Ana Exemplo: Só neste arquivo\n",
+        encoding="utf-8",
+    )
+    con = db.connect()
+    try:
+        assert sources.import_whatsapp(con) is True
+        got = con.execute("SELECT from_me, kind, text FROM chat_messages ORDER BY ts, id").fetchall()
+        assert got == [
+            (1, "text", "Oi Ana!"), (0, "text", "ok"), (0, "text", "ok"), (0, "voice", None),
+            (0, "text", "Só neste arquivo"),
+        ]
+    finally:
+        con.close()
