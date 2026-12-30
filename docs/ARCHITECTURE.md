@@ -185,18 +185,26 @@ message as a voice message another copy knows at that minute. Transcriptions liv
 `voice_transcripts(sha256 PRIMARY KEY, text, folded, language, engine, model, seconds, created_ts)`
 (migrating older tables in place and backfilling `folded = text_index.fold_text(text)` once),
 keyed by content hash so re-importing sources never discards a transcription. Local transcription
-(`voice_engine.py`, `voice.transcribe_pending`, `contacts voice --transcribe`) lazily loads an
-offline `faster-whisper` model (`HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`,
+(`voice_engine.py`, `voice.transcribe_pending`, `contacts voice --transcribe`; the engine is the
+optional `voice` extra, `uv sync --extra voice`, and without it the command says the engine is
+missing) lazily loads an
+offline `faster-whisper` model (`HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, both forced,
 `local_files_only=True` everywhere, refusing `:cloud` tags and never downloading models; default
 on-disk search order `large-v3-turbo → large-v3 → medium → small → base → tiny`, half of logical
 CPU threads), reuses the loaded model across files, picks the highest-probability language among
-the owner's configured archive languages (`data_languages` / `language`) before decoding speech
+the owner's archive languages (`data_languages` in the owner's order, then the language of the
+screens, which never goes first; with nothing heard to tell them apart the model decides) before
+decoding speech
 with `vad_filter=True` and `condition_on_previous_text=False`, and drops segments flagged as
 non-speech (`no_speech_prob ≥ 0.6` with `avg_logprob ≤ -0.8`). Pending files are processed
 newest-first (`voice.pending(..., retry=(engine, model), newest_first=True)`), committing each
 file so `Ctrl+C` or `should_stop()` preserves completed work; damaged or failing files record
 `text = NULL` with the `(engine, model)` tried so subsequent runs skip them until the engine or
-model changes. `contacts voice` prints aggregate counts only and calls `memoria.refresh()` after
+model changes, or `--retry-failed` asks for them again. A broken engine must not mark the whole
+archive as failed: after `voice.FAIL_STREAK` failures in a row the engine is given a sound file
+that is certainly good, and if it fails that too the run stops (`"why": "engine_failing"`) and
+those files go back to the queue. A search over transcripts never changes the base (rows not
+folded yet are folded on the fly). `contacts voice` prints aggregate counts only and calls `memoria.refresh()` after
 saving new speech transcripts. In exported
 WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
 single sender present in every received export (when 2 or more exist), else the non-title sender

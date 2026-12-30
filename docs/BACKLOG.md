@@ -221,6 +221,12 @@ steps:
 - **Deleting audio files after transcription (opt-in preference).** Requires a durable
   `message → sha256` mapping table first, because source re-imports rebuild `chat_media` from the
   audio files currently present on disk.
+- **Measure the engines before the big run.** On a sample: the speed and quality of each model
+  size, the cost of the separate language pass (one more reading of the first seconds of every
+  file, there so a short clip is never read as a language the owner does not speak), and a
+  second engine that can use the graphics card of machines where this one cannot.
+- **The audio reader is held at an older version** (`av<19` in the `voice` extra) because the
+  engine passes it an argument the newer one refuses. Drop the limit when the engine catches up.
 - **Stories, topics, and lists reading voice transcripts.** Feed `voice_transcripts` into
   relationship stories (`story_notes` and `story`), topic units, and keyword list suggestions the
   same way typed chat messages are read.
