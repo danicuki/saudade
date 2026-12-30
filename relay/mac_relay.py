@@ -13,6 +13,11 @@ password, session or key of your accounts.
                      here (sqlcipher) and sends only contacts, groups and messages in a small
                      format of its own: no keys, no sessions, no attachment files (only how
                      many a message has, and a voice message's length).
+  Voice messages     off until you turn it on (`voice on`): the audio of the voice messages of
+                     both apps goes too, and only that (no picture, video or other file), so
+                     that Saudade can turn it into text there. A file goes once: what was
+                     delivered is written down here (numbers and file names, no content) and
+                     the copies made for sending are deleted.
   Gmail              optional OAuth 2.0 read-only login (gmail.readonly); refresh tokens stay in
                      your Keychain and new messages are sent as Takeout-style incremental mboxes.
 
@@ -21,6 +26,8 @@ password, session or key of your accounts.
                                       Access goes to it alone and never to Python
   python3 mac_relay.py gmail-login --client /path/to/client.json [--since YYYY-MM-DD]
   python3 mac_relay.py gmail-logout ADDRESS
+  python3 mac_relay.py voice [on|off|again]   send the audio of voice messages too, stop, or
+                                   send again what already went (a server that started over)
   python3 mac_relay.py check       what it can read (counts only)
   python3 mac_relay.py run         read and send now
   python3 mac_relay.py update      after a newer version of this file arrived (git pull): put it
@@ -37,6 +44,7 @@ import base64
 import email
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import plistlib
@@ -45,6 +53,8 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -82,6 +92,13 @@ SOURCES = ("whatsapp", "signal", "gmail")
 OK_KEYS = {"whatsapp": "wa_ok", "signal": "signal_ok", "gmail": "gmail_ok"}
 CALL_ANSWERED = {"Accepted", "Joined", "JoinedAdhoc"}
 SECURITY = "/usr/bin/security" if os.access("/usr/bin/security", os.X_OK) else "security"
+# Voice messages: the kinds of audio file Saudade keeps, the largest one it takes (both as in
+# its voice.py and in whatsapp_copy.c), and the list of what the copy app need not copy again.
+VOICE_KINDS = ("opus", "ogg", "oga", "m4a", "mp4", "aac", "mp3", "amr", "wav", "caf")
+VOICE_MAX = 50 * 1024 * 1024
+VOICE_DEPTH = 16
+WA_SENT = "voice-sent.txt"
+APP_VOICE_FLAG = "-DSAUDADE_VOICE=1"
 
 KEYCHAIN_GMAIL = "org.saudade.relay.gmail"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -165,6 +182,29 @@ MESSAGES = {
         "not_installed": "Ainda não instalado: rode install primeiro.",
         "updated": "Sincronizador atualizado: a cópia agendada agora é esta versão.",
         "update_same": "A cópia agendada já é esta versão.",
+        "wa_voice": "WhatsApp: {files:,} áudios de mensagens de voz nesta remessa ({mb:,} MB).",
+        "wa_voice_here_on": "WhatsApp: {files:,} mensagens de voz têm o áudio neste Mac (cerca de {mb:,} MB); "
+                            "os que ainda não foram vão na próxima remessa.",
+        "wa_voice_here_off": "WhatsApp: {files:,} mensagens de voz têm o áudio neste Mac (cerca de {mb:,} MB); "
+                             "o envio dos áudios está desligado (para ligar: python3 {script} voice on).",
+        "wa_voice_app": "WhatsApp: o envio dos áudios está ligado, mas o Saudade Sync instalado ainda não os copia.\n"
+                        "  Na pasta do Saudade, refaça-o: python3 relay/mac_relay.py whatsapp-app\n"
+                        "  (o macOS pede a permissão de novo, porque o app muda).",
+        "signal_voice": "Signal: {files:,} mensagens de voz com áudio ({new:,} nesta remessa, {mb:,} MB).",
+        "signal_voice_check": "Signal: {files:,} mensagens de voz com o áudio já enviado; "
+                              "{new:,} vão na próxima remessa (cerca de {mb:,} MB).",
+        "voice_on": "Envio dos áudios das mensagens de voz: ligado. Vai só o áudio delas (nem fotos, nem vídeos,\n"
+                    "nem outros arquivos), uma vez cada um.\n"
+                    "1. WhatsApp: na pasta do Saudade, refaça o Saudade Sync para ele copiar os áudios:\n"
+                    "     python3 relay/mac_relay.py whatsapp-app\n"
+                    "   (o macOS pede a permissão de novo, porque o app muda).\n"
+                    "2. Para ver quantos são, sem enviar nada: python3 {script} check\n"
+                    "3. Para enviar agora: python3 {script} run",
+        "voice_off": "Envio dos áudios das mensagens de voz: desligado. O que já foi enviado continua lá.\n"
+                     "Para o Saudade Sync deixar de copiá-los: python3 relay/mac_relay.py whatsapp-app",
+        "voice_again": "Na próxima remessa os áudios das mensagens de voz vão todos de novo.",
+        "voice_is_on": "O envio dos áudios das mensagens de voz está ligado.",
+        "voice_is_off": "O envio dos áudios das mensagens de voz está desligado. Para ligar: python3 {script} voice on",
     },
     "en": {
         "installed": "Installed: runs every {hours} h (and at login). Log in {log}.",
@@ -216,6 +256,29 @@ MESSAGES = {
         "not_installed": "Not installed yet: run install first.",
         "updated": "Relay updated: the scheduled copy is now this version.",
         "update_same": "The scheduled copy is already this version.",
+        "wa_voice": "WhatsApp: {files:,} voice message audio files in this delivery ({mb:,} MB).",
+        "wa_voice_here_on": "WhatsApp: {files:,} voice messages have their audio on this Mac (about {mb:,} MB); "
+                            "the ones not sent yet go with the next delivery.",
+        "wa_voice_here_off": "WhatsApp: {files:,} voice messages have their audio on this Mac (about {mb:,} MB); "
+                             "sending the audio is off (to turn it on: python3 {script} voice on).",
+        "wa_voice_app": "WhatsApp: sending the audio is on, but the installed Saudade Sync does not copy it yet.\n"
+                        "  In Saudade's folder, build it again: python3 relay/mac_relay.py whatsapp-app\n"
+                        "  (macOS asks for the permission again, because the app changes).",
+        "signal_voice": "Signal: {files:,} voice messages with audio ({new:,} in this delivery, {mb:,} MB).",
+        "signal_voice_check": "Signal: {files:,} voice messages with their audio already sent; "
+                              "{new:,} go with the next delivery (about {mb:,} MB).",
+        "voice_on": "Sending the audio of voice messages: on. Only their audio goes (no pictures, videos or\n"
+                    "other files), each file once.\n"
+                    "1. WhatsApp: in Saudade's folder, build Saudade Sync again so that it copies the audio:\n"
+                    "     python3 relay/mac_relay.py whatsapp-app\n"
+                    "   (macOS asks for the permission again, because the app changes).\n"
+                    "2. To see how many there are, without sending anything: python3 {script} check\n"
+                    "3. To send now: python3 {script} run",
+        "voice_off": "Sending the audio of voice messages: off. What was already sent stays there.\n"
+                     "For Saudade Sync to stop copying it: python3 relay/mac_relay.py whatsapp-app",
+        "voice_again": "With the next delivery the audio of every voice message goes again.",
+        "voice_is_on": "Sending the audio of voice messages is on.",
+        "voice_is_off": "Sending the audio of voice messages is off. To turn it on: python3 {script} voice on",
     },
 }
 
@@ -328,15 +391,20 @@ def _whatsapp_counts(folder: Path) -> tuple[int, int]:
 
 
 def whatsapp(out: Path, folder: Path = WHATSAPP, config: dict | None = None) -> dict:
+    voice = bool((config or {}).get("voice"))
     if folder == WHATSAPP and APP.exists():   # never read the container from here: Python has no permission
         copied = copy_with_app(config)
         try:
             chats, messages = _whatsapp_counts(copied)
             photos = sum(1 for _ in (copied / "Profile").iterdir()) if (copied / "Profile").is_dir() else 0
+            if not voice:                     # an app built for voice, and voice turned off since: nothing goes
+                forget_voice(copied)
+            info = {"ok": True, "chats": chats, "messages": messages, "photos": photos, **_voice_counts(copied)}
         finally:
             if out != OUT:                    # `check` only counts
                 forget_conversations(OUT)
-        return {"ok": True, "chats": chats, "messages": messages, "photos": photos}
+                forget_voice(copied)
+        return info
     chat = folder / "ChatStorage.sqlite"
     if not folder.exists():
         raise Problem(say("no_whatsapp", config, path=folder))
@@ -351,7 +419,10 @@ def whatsapp(out: Path, folder: Path = WHATSAPP, config: dict | None = None) -> 
     if (folder / "ContactsV2.sqlite").is_file():
         copy_sqlite(folder / "ContactsV2.sqlite", out / "whatsapp" / "ContactsV2.sqlite")
     chats, messages = _whatsapp_counts(out / "whatsapp")
-    return {"ok": True, "chats": chats, "messages": messages, "photos": profile_photos(folder, out / "whatsapp" / "Profile")}
+    photos = profile_photos(folder, out / "whatsapp" / "Profile")
+    if voice:
+        copy_voice_files(folder, out / "whatsapp")
+    return {"ok": True, "chats": chats, "messages": messages, "photos": photos, **_voice_counts(out / "whatsapp")}
 
 
 PHOTO_MAX = 2_000_000
@@ -377,6 +448,165 @@ def profile_photos(folder: Path, target: Path) -> int:
             shutil.copy2(f, t)
         n += 1
     return n
+
+
+# --- Voice messages of WhatsApp -------------------------------------------------------------
+
+
+def _whatsapp_voice_rows(folder: Path) -> list:
+    """(media row, path inside Message/, size) of every voice message whose audio WhatsApp says it
+    has on this computer, read from a copy of its database. A database without those columns
+    (another version) has none."""
+    con = sqlite3.connect(folder / "ChatStorage.sqlite")
+    try:
+        columns = {r[1] for r in con.execute("PRAGMA table_info(ZWAMEDIAITEM)")}
+        size = "i.ZFILESIZE" if "ZFILESIZE" in columns else "NULL"
+        return con.execute(f"SELECT i.Z_PK, i.ZMEDIALOCALPATH, {size} FROM ZWAMESSAGE m"
+                           " JOIN ZWAMEDIAITEM i ON i.Z_PK = m.ZMEDIAITEM"
+                           " WHERE m.ZMESSAGETYPE = 3 AND i.ZMEDIALOCALPATH IS NOT NULL").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
+def _voice_steps(local_path) -> list | None:
+    """A media path from WhatsApp's database as its steps inside Message/, or None when it is not
+    a plain path to an audio file: the rules the copy app follows (whatsapp_copy.c)."""
+    if not isinstance(local_path, str) or "\x00" in local_path:
+        return None
+    text = local_path.lstrip("/")
+    if text.startswith("Message/"):
+        text = text[len("Message/"):]
+    steps = [step for step in text.split("/") if step]
+    if not steps or len(steps) > VOICE_DEPTH or any(step.startswith(".") for step in steps):
+        return None
+    name, dot, kind = steps[-1].rpartition(".")
+    return steps if dot and name and kind.lower() in VOICE_KINDS else None
+
+
+def _staged_voice(folder: Path) -> list:
+    """The audio files waiting in <folder>/Message to be sent."""
+    root = folder / "Message"
+    if not root.is_dir() or root.is_symlink():
+        return []
+    return sorted(path for path in root.rglob("*")
+                  if not path.name.startswith(".") and not path.is_symlink() and path.is_file())
+
+
+def _prune(folder: Path) -> None:
+    """Remove the empty folders under `folder`, and `folder` itself when nothing is left."""
+    if not folder.is_dir() or folder.is_symlink():
+        return
+    for path in sorted((p for p in folder.rglob("*") if p.is_dir() and not p.is_symlink()), reverse=True):
+        try:
+            path.rmdir()
+        except OSError:
+            pass
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def forget_voice(folder: Path) -> None:
+    """Delete the audio copied for sending. The list of what was delivered stays: it has no content."""
+    for path in _staged_voice(folder):
+        path.unlink(missing_ok=True)
+    _prune(folder / "Message")
+
+
+def _wa_sent(folder: Path) -> set:
+    """What earlier deliveries took: (media row, size, date) of each file. Numbers only."""
+    try:
+        lines = (folder / WA_SENT).read_text().splitlines()
+    except OSError:
+        return set()
+    out = set()
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and all(part.isdigit() for part in parts):
+            out.add((int(parts[0]), int(parts[1]), int(parts[2])))
+    return out
+
+
+def _voice_counts(folder: Path) -> dict:
+    """Numbers for the report: how many voice messages have their audio on this computer (what the
+    database says, with its size), and how many audio files wait here for this delivery."""
+    known = [(steps, size) for _pk, path, size in _whatsapp_voice_rows(folder)
+             if (steps := _voice_steps(path)) is not None]
+    staged = _staged_voice(folder)
+    out = {}
+    if known:
+        out["voice_here"] = len(known)
+        out["voice_here_mb"] = round(sum(size for _steps, size in known if isinstance(size, int) and size > 0) / 1e6)
+    if staged:
+        out["voice_files"] = len(staged)
+        out["voice_mb"] = round(sum(path.stat().st_size for path in staged) / 1e6)
+    return out
+
+
+def copy_voice_files(folder: Path, target: Path) -> None:
+    """What the copy app does when built for voice, for a WhatsApp folder Python may read itself:
+    the audio of the voice messages listed in the copy of the database in `target`, into
+    target/Message, skipping what an earlier delivery took. Never through a link."""
+    root = folder / "Message"
+    try:
+        real_root = root.resolve(strict=True)
+    except OSError:
+        return
+    sent = _wa_sent(target)
+    for pk, local_path, _size in _whatsapp_voice_rows(target):
+        steps = _voice_steps(local_path)
+        if steps is None:
+            continue
+        source = root.joinpath(*steps)
+        try:
+            found = source.lstat()
+            if (not stat.S_ISREG(found.st_mode) or not 0 < found.st_size <= VOICE_MAX
+                    or source.resolve().parent != real_root.joinpath(*steps[:-1])):
+                continue
+        except OSError:
+            continue
+        if (pk, found.st_size, int(found.st_mtime)) in sent:
+            continue
+        copy = target.joinpath("Message", *steps)
+        try:
+            have = copy.lstat()
+            if stat.S_ISREG(have.st_mode) and have.st_size == found.st_size and int(have.st_mtime) == int(found.st_mtime):
+                continue
+        except OSError:
+            pass
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, copy)
+        os.utime(copy, (int(found.st_mtime), int(found.st_mtime)))
+        os.chmod(copy, 0o600)
+
+
+def whatsapp_voice_delivered(folder: Path) -> None:
+    """After a delivery: write down which audio files went, each as the media row it belongs to
+    with its size and date, and delete the copies made for sending."""
+    staged = _staged_voice(folder)
+    if not staged:
+        return
+    rows: dict[str, list] = {}
+    if (folder / "ChatStorage.sqlite").is_file():
+        for pk, local_path, _size in _whatsapp_voice_rows(folder):
+            steps = _voice_steps(local_path)
+            if steps is not None:
+                rows.setdefault("/".join(steps), []).append(pk)
+    lines = []
+    for path in staged:
+        found = path.stat()
+        lines += [f"{pk} {found.st_size} {int(found.st_mtime)}"
+                  for pk in rows.get(path.relative_to(folder / "Message").as_posix(), [])]
+    if lines:
+        try:
+            before = (folder / WA_SENT).read_text()
+        except OSError:
+            before = ""
+        write_private(folder / WA_SENT, before + "\n".join(lines) + "\n")
+    forget_voice(folder)
 
 
 # --- Signal Desktop -------------------------------------------------------------------------
@@ -447,6 +677,12 @@ def signal_read(folder: Path, key_hex: str, work: Path, config: dict | None = No
         "attachments_basic": "SELECT messageId, contentType, flags FROM message_attachments"
                              " WHERE attachmentType = 'attachment' AND editHistoryIndex = -1;",
     }
+    if (config or {}).get("voice"):
+        # Only with voice messages turned on, and only for them: where each audio file is and the
+        # key Signal keeps it under. It stays in the private work folder, deleted at the end.
+        queries["voice_files"] = ("SELECT messageId, path, localKey, size, plaintextHash FROM message_attachments"
+                                  " WHERE attachmentType = 'attachment' AND editHistoryIndex = -1"
+                                  " AND (flags & 1) = 1 AND contentType LIKE 'audio/%' AND path IS NOT NULL;")
     script = [f"PRAGMA key = \"x'{key_hex}'\";", ".mode json"]
     for name, query in queries.items():
         script += [f".once {_sql_path(work / (name + '.json'))}", query]
@@ -509,12 +745,280 @@ def _seconds(attachment) -> int | None:
     return max(1, round(value))
 
 
-def signal_normalize(tables: dict, target: Path) -> dict:
+def audio_kind(head: bytes) -> str | None:
+    """The kind of audio a file is, by its first bytes (the same test Saudade makes on arrival):
+    the name it is sent under ends with it. None for anything else."""
+    if head[:4] == b"OggS":
+        return "ogg"
+    if head[4:8] == b"ftyp":
+        return "m4a"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "wav"
+    if head[:5] == b"#!AMR":
+        return "amr"
+    if head[:4] == b"caff":
+        return "caf"
+    if head[:3] == b"ID3":
+        return "mp3"
+    if head[:4] == b"ADIF":
+        return "aac"
+    if len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0 and (head[1] & 0x18) != 0x08 and head[1] != 0xFF:
+        return "mp3" if head[1] & 0x06 else "aac"     # an MPEG audio frame; layer 0 is AAC (ADTS)
+    return None
+
+
+# AES-256-CBC, to open Signal's attachments. Python's standard library has no AES: on a Mac the
+# system's own library does it (CommonCrypto, called directly), and where that is not there the
+# plain Python below does, slowly. A key never goes on a command line, where every program on the
+# computer could read it while the command runs.
+
+_AES: dict = {}
+
+
+def _aes_tables() -> dict:
+    """AES's lookup tables for decryption, worked out once from the definition (FIPS 197)."""
+    if _AES:
+        return _AES
+    exp, log = [0] * 510, [0] * 256
+    x = 1
+    for i in range(255):                      # the powers of 3 run through every value but zero
+        exp[i] = exp[i + 255] = x
+        log[x] = i
+        x ^= ((x << 1) ^ (0x11B if x & 0x80 else 0)) & 0xFF
+    box, inv = [0] * 256, [0] * 256
+    for a in range(256):
+        b = exp[255 - log[a]] if a else 0     # the inverse in the field, then the fixed mix of bits
+        y = b
+        for _ in range(4):
+            b = ((b << 1) | (b >> 7)) & 0xFF
+            y ^= b
+        box[a] = y ^ 0x63
+        inv[y ^ 0x63] = a
+
+    def times(a: int, b: int) -> int:
+        return exp[log[a] + log[b]] if a and b else 0
+
+    td0 = [(times(v, 14) << 24) | (times(v, 9) << 16) | (times(v, 13) << 8) | times(v, 11) for v in inv]
+    _AES.update(box=box, inv=inv, td=[td0] + [[((w >> n) | (w << (32 - n))) & 0xFFFFFFFF for w in td0] for n in (8, 16, 24)])
+    return _AES
+
+
+def _aes256_cbc_plain_python(key: bytes, iv: bytes, data: bytes) -> bytes:
+    tables = _aes_tables()
+    box, inv = tables["box"], tables["inv"]
+    td0, td1, td2, td3 = tables["td"]
+
+    def sub(w: int) -> int:
+        return (box[w >> 24] << 24) | (box[(w >> 16) & 255] << 16) | (box[(w >> 8) & 255] << 8) | box[w & 255]
+
+    words = list(struct.unpack(">8I", key))
+    rcon = 1
+    for i in range(8, 60):
+        w = words[i - 1]
+        if i % 8 == 0:
+            w = sub(((w << 8) | (w >> 24)) & 0xFFFFFFFF) ^ (rcon << 24)
+            rcon = ((rcon << 1) ^ (0x11B if rcon & 0x80 else 0)) & 0xFF
+        elif i % 8 == 4:
+            w = sub(w)
+        words.append(words[i - 8] ^ w)
+    dk = []                                    # the round keys in the order decryption uses them
+    for r in range(15):
+        four = words[4 * (14 - r):4 * (14 - r) + 4]
+        if 0 < r < 14:
+            four = [td0[box[w >> 24]] ^ td1[box[(w >> 16) & 255]] ^ td2[box[(w >> 8) & 255]] ^ td3[box[w & 255]]
+                    for w in four]
+        dk.extend(four)
+    k0, k1, k2, k3 = dk[:4]
+    middle = [tuple(dk[4 * r:4 * r + 4]) for r in range(1, 14)]
+    e0, e1, e2, e3 = dk[56:]
+    p0, p1, p2, p3 = struct.unpack(">4I", iv)
+    done = []
+    for start in range(0, len(data), 65536):   # a piece at a time: a large file never becomes a huge list
+        piece = data[start:start + 65536]
+        n = len(piece) // 4
+        cipher = struct.unpack(f">{n}I", piece)
+        out = [0] * n
+        for at in range(0, n, 4):
+            c0, c1, c2, c3 = cipher[at:at + 4]
+            s0, s1, s2, s3 = c0 ^ k0, c1 ^ k1, c2 ^ k2, c3 ^ k3
+            for r0, r1, r2, r3 in middle:
+                s0, s1, s2, s3 = (
+                    td0[s0 >> 24] ^ td1[(s3 >> 16) & 255] ^ td2[(s2 >> 8) & 255] ^ td3[s1 & 255] ^ r0,
+                    td0[s1 >> 24] ^ td1[(s0 >> 16) & 255] ^ td2[(s3 >> 8) & 255] ^ td3[s2 & 255] ^ r1,
+                    td0[s2 >> 24] ^ td1[(s1 >> 16) & 255] ^ td2[(s0 >> 8) & 255] ^ td3[s3 & 255] ^ r2,
+                    td0[s3 >> 24] ^ td1[(s2 >> 16) & 255] ^ td2[(s1 >> 8) & 255] ^ td3[s0 & 255] ^ r3)
+            out[at] = ((inv[s0 >> 24] << 24) | (inv[(s3 >> 16) & 255] << 16) | (inv[(s2 >> 8) & 255] << 8) | inv[s1 & 255]) ^ e0 ^ p0
+            out[at + 1] = ((inv[s1 >> 24] << 24) | (inv[(s0 >> 16) & 255] << 16) | (inv[(s3 >> 8) & 255] << 8) | inv[s2 & 255]) ^ e1 ^ p1
+            out[at + 2] = ((inv[s2 >> 24] << 24) | (inv[(s1 >> 16) & 255] << 16) | (inv[(s0 >> 8) & 255] << 8) | inv[s3 & 255]) ^ e2 ^ p2
+            out[at + 3] = ((inv[s3 >> 24] << 24) | (inv[(s2 >> 16) & 255] << 16) | (inv[(s1 >> 8) & 255] << 8) | inv[s0 & 255]) ^ e3 ^ p3
+            p0, p1, p2, p3 = c0, c1, c2, c3
+        done.append(struct.pack(f">{n}I", *out))
+    return b"".join(done)
+
+
+def _aes256_cbc_system(key: bytes, iv: bytes, data: bytes) -> bytes | None:
+    """The same with macOS's CommonCrypto. None when it is not there or does not take the call."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+
+        crypt = ctypes.CDLL("/usr/lib/libSystem.B.dylib").CCCrypt
+        crypt.restype = ctypes.c_int32
+        crypt.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t,
+                          ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                          ctypes.POINTER(ctypes.c_size_t)]
+        out = ctypes.create_string_buffer(len(data))
+        moved = ctypes.c_size_t(0)
+        # kCCDecrypt = 1, kCCAlgorithmAES = 0, no options: CBC, the padding left in place
+        status = crypt(1, 0, 0, key, len(key), iv, data, len(data), out, len(data), ctypes.byref(moved))
+        return out.raw if status == 0 and moved.value == len(data) else None
+    except Exception:  # noqa: BLE001 - whatever is wrong with the library, the plain Python still works
+        return None
+
+
+def aes256_cbc_decrypt(key: bytes, iv: bytes, data: bytes) -> bytes | None:
+    """AES-256-CBC, the padding left in place. None when the sizes are not those of AES."""
+    if len(key) != 32 or len(iv) != 16 or not data or len(data) % 16:
+        return None
+    done = _aes256_cbc_system(key, iv, data)
+    return done if done is not None else _aes256_cbc_plain_python(key, iv, data)
+
+
+def signal_decrypt(blob: bytes, key_b64) -> bytes | None:
+    """An attachment as recent Signal Desktop versions keep it on disk: 16 bytes of IV, the
+    content in AES-256-CBC, and an HMAC-SHA256 of both. The 64-byte key (first half for the
+    cipher, second half for the HMAC) is in Signal's own database. -> the content with Signal's
+    own filling at the end (the caller cuts it), or None when the key or the check does not fit."""
+    try:
+        keys = base64.b64decode(key_b64)
+    except (ValueError, TypeError):
+        return None
+    if len(keys) != 64 or len(blob) < 64 or (len(blob) - 48) % 16:
+        return None
+    iv, body, mac = blob[:16], blob[16:-32], blob[-32:]
+    if not hmac.compare_digest(hmac.new(keys[32:], iv + body, hashlib.sha256).digest(), mac):
+        return None
+    plain = aes256_cbc_decrypt(keys[:32], iv, body)
+    if not plain or not 1 <= plain[-1] <= 16 or plain[-plain[-1]:] != bytes([plain[-1]]) * plain[-1]:
+        return None                            # the last block always ends in its own count (PKCS 7)
+    return plain[:-plain[-1]]
+
+
+def signal_attachment_file(root: Path, attachment: dict) -> Path | None:
+    """Where one attachment of Signal Desktop is: inside `root` (attachments.noindex) and nowhere
+    else, a plain file of about the size Signal wrote down. None when anything is off."""
+    rel, size = attachment.get("path"), attachment.get("size")
+    if (not isinstance(rel, str) or not rel or "\x00" in rel
+            or isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= VOICE_MAX):
+        return None
+    try:
+        base = root.resolve(strict=True)
+        source = (root / rel).resolve(strict=True)
+        if base not in source.parents or not source.is_file() or source.stat().st_size > size + size // 10 + 4096:
+            return None
+    except OSError:
+        return None
+    return source
+
+
+def signal_attachment(root: Path, attachment: dict) -> bytes | None:
+    """One attachment of Signal Desktop as it was sent: decrypted when Signal keeps it encrypted,
+    cut to its real size (Signal fills what it encrypts), and checked against the hash Signal
+    wrote down. None when anything is off."""
+    source = signal_attachment_file(root, attachment)
+    if source is None:
+        return None
+    try:
+        blob = source.read_bytes()
+    except OSError:
+        return None
+    size = attachment["size"]
+    key = attachment.get("localKey")
+    plain = signal_decrypt(blob, key) if key else blob
+    if plain is None or len(plain) < size:
+        return None
+    plain = plain[:size]
+    want = attachment.get("plaintextHash")
+    if isinstance(want, str) and len(want) == 64 and hashlib.sha256(plain).hexdigest() != want.lower():
+        return None
+    return plain
+
+
+def _signal_sent_path() -> Path:
+    return CONF_DIR / "voice-sent.json"
+
+
+def _signal_sent() -> dict:
+    """Signal's audio files earlier deliveries took: {the file's place in Signal's folder: the name
+    it went under}. Both are random names, no content."""
+    try:
+        data = json.loads(_signal_sent_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+class SignalAudio:
+    """Puts the audio of Signal's voice messages next to the small file, each under a name made
+    of its own content. A file an earlier delivery took is only named again, not read. A check
+    (`counting`) opens none: it counts the files that would go, by the size Signal wrote down."""
+
+    def __init__(self, folder: Path, target: Path, sent: dict, counting: bool = False):
+        self.root = folder / "attachments.noindex"
+        self.target = target
+        self.sent = sent
+        self.counting = counting
+        self.new: dict[str, str] = {}
+        self.waiting: dict[str, int] = {}
+
+    def __call__(self, attachment) -> str | None:
+        rel = attachment.get("path") if isinstance(attachment, dict) else None
+        if not isinstance(rel, str) or not rel:
+            return None
+        if rel in self.sent or rel in self.new:
+            return self.sent.get(rel) or self.new[rel]
+        if self.counting:
+            if signal_attachment_file(self.root, attachment) is not None:
+                self.waiting[rel] = attachment["size"]
+            return None
+        plain = signal_attachment(self.root, attachment)
+        kind = audio_kind(plain[:16]) if plain else None
+        if kind is None:
+            return None
+        name = hashlib.sha256(plain).hexdigest() + "." + kind
+        self.target.mkdir(parents=True, exist_ok=True)
+        path = self.target / name
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(plain)
+        self.new[rel] = name
+        return name
+
+
+_SIGNAL_STAGED: dict = {}      # the folder a run stages in -> {place in Signal's folder: name}, until it is delivered
+
+
+def signal_voice_delivered(out: Path) -> None:
+    """After a delivery: remember which of Signal's audio files went and delete the copies here."""
+    new = _SIGNAL_STAGED.pop(str(out), None) or {}
+    if new:
+        write_private(_signal_sent_path(), json.dumps({**_signal_sent(), **new}))
+    folder = out / "signal" / "attachments"
+    if folder.is_dir() and not folder.is_symlink():
+        for path in folder.iterdir():
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+        _prune(folder)
+
+
+def signal_normalize(tables: dict, target: Path, audio=None) -> dict:
     """Signal Desktop's rows -> the relay's small format (contacts, groups, messages, meta).
     A group keeps only a hash of its master key, as the import names groups; the owner's own
     'Note to Self' is left out. A message's attachments come from its own row in older versions
     and from the attachments table in recent ones: only their number, and for a voice message
-    its kind and length, go into the small format."""
+    its kind and length, go into the small format. With voice messages turned on, `audio`
+    brings a voice message's file and gives the name it is sent under (`voice_path`)."""
     owner = None
     for item in tables.get("items") or []:
         value = _json(item.get("json")).get("value") or item.get("value")
@@ -535,11 +1039,17 @@ def signal_normalize(tables: dict, target: Path) -> dict:
         CREATE TABLE messages (id TEXT, conv_id TEXT, sent_at INTEGER, from_me INTEGER, author_aci TEXT,
                                kind TEXT, text TEXT, n_att INTEGER, n_reactions INTEGER, seconds INTEGER);
     """)
+    if audio is not None:      # only with voice messages turned on does a file's name go along
+        out.execute("ALTER TABLE messages ADD COLUMN voice_path TEXT")
     counts = {"contacts": 0, "groups": 0, "messages": 0, "with_files": 0, "voice": 0}
     in_table = {}
     for a in tables.get("attachments") or []:
         if isinstance(a, dict) and a.get("messageId"):
             in_table.setdefault(a["messageId"], []).append(a)
+    voice_files = {}
+    for a in tables.get("voice_files") or []:
+        if isinstance(a, dict) and a.get("messageId"):
+            voice_files.setdefault(a["messageId"], a)
     kinds = {}
     for row in tables.get("conversations") or []:
         j = _json(row.get("json"))
@@ -586,6 +1096,7 @@ def signal_normalize(tables: dict, target: Path) -> dict:
         author = None
         text = None
         seconds = None
+        voice_path = None
         n_att = n_reactions = 0
         if mtype in ("incoming", "outgoing"):
             from_me = mtype == "outgoing"
@@ -605,6 +1116,8 @@ def signal_normalize(tables: dict, target: Path) -> dict:
                 kind = "text"
             elif voice is not None:
                 kind, seconds = "voice", _seconds(voice)
+                if audio is not None:
+                    voice_path = audio(voice if voice.get("path") else voice_files.get(row.get("id")))
             elif n_att or row.get("isViewOnce") or j.get("isViewOnce"):
                 kind = "media"
             elif j.get("contact"):
@@ -628,8 +1141,13 @@ def signal_normalize(tables: dict, target: Path) -> dict:
             continue
         if not sent_at:
             continue
-        rows.append((row.get("id"), conv, int(sent_at), int(from_me), author, kind, text, n_att, n_reactions, seconds))
-    out.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        rows.append((row.get("id"), conv, int(sent_at), int(from_me), author, kind, text, n_att, n_reactions, seconds,
+                     voice_path))
+    if audio is not None:
+        out.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        counts["voice_files"] = sum(1 for r in rows if r[10])
+    else:
+        out.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [r[:10] for r in rows])
     counts["messages"] = len(rows)
     counts["with_files"] = sum(1 for r in rows if r[7])
     counts["voice"] = sum(1 for r in rows if r[5] == "voice")
@@ -640,13 +1158,23 @@ def signal_normalize(tables: dict, target: Path) -> dict:
     return counts
 
 
-def signal(out: Path, folder: Path = SIGNAL, config: dict | None = None) -> dict:
+def signal(out: Path, folder: Path = SIGNAL, config: dict | None = None, checking: bool = False) -> dict:
     if not (folder / "sql" / "db.sqlite").is_file():
         raise Problem(say("no_signal", config, path=folder))
     key = signal_key(folder, config)
+    audio = None
+    if (config or {}).get("voice"):
+        audio = SignalAudio(folder, out / "signal" / "attachments", _signal_sent(), counting=checking)
     with tempfile.TemporaryDirectory(prefix="contacts-relay-") as work:  # 0700, removed at the end
         tables = signal_read(folder, key, Path(work), config)
-        counts = signal_normalize(tables, out / "signal" / "signal-desktop.sqlite")
+        counts = signal_normalize(tables, out / "signal" / "signal-desktop.sqlite", audio=audio)
+    if audio is not None and checking:
+        counts["voice_new"] = len(audio.waiting)
+        counts["voice_mb"] = round(sum(audio.waiting.values()) / 1e6)
+    elif audio is not None:
+        _SIGNAL_STAGED[str(out)] = dict(audio.new)
+        counts["voice_new"] = len(audio.new)
+        counts["voice_mb"] = round(sum((audio.target / name).stat().st_size for name in set(audio.new.values())) / 1e6)
     return {"ok": True, **counts}
 
 
@@ -1327,7 +1855,7 @@ def _rsync() -> str:
 def send(config: dict, out: Path, manifest: dict) -> None:
     host = config["host"]
     base = [_rsync(), "-rtz", "-e", _ssh(config)]
-    done = subprocess.run(base + ["--exclude", "pronto.json", f"{out}/", f"{host}:"],
+    done = subprocess.run(base + ["--exclude", "pronto.json", "--exclude", WA_SENT, f"{out}/", f"{host}:"],
                           capture_output=True, text=True, timeout=3 * 3600)
     if done.returncode != 0:
         raise Problem(say("send_failed", config, host=host, reason=(done.stderr or "").strip()[-120:]))
@@ -1347,12 +1875,12 @@ def forget_conversations(out: Path) -> None:
 
 
 def collect(config: dict, out: Path = OUT, *, checkpoints: dict | None = None,
-            created_files: list | None = None) -> dict:
+            created_files: list | None = None, checking: bool = False) -> dict:
     """Read every source turned on; one that fails does not stop the others."""
     manifest = {"version": VERSION, "sent_at": int(time.time()), "sources": {}, "errors": {}}
     readers = {
         "whatsapp": whatsapp,
-        "signal": signal,
+        "signal": (lambda dst, config=None: signal(dst, config=config, checking=True)) if checking else signal,
         "gmail": lambda dst, config=None: gmail(dst, config=config, checkpoints=checkpoints,
                                                 created_files=created_files),
     }
@@ -1375,6 +1903,43 @@ def collect(config: dict, out: Path = OUT, *, checkpoints: dict | None = None,
     return manifest
 
 
+def voice_delivered(out: Path) -> None:
+    """After a delivery, for both apps: write down which audio files went and delete the copies
+    made for sending. They go once; nothing readable stays in the cache."""
+    whatsapp_voice_delivered(out / "whatsapp")
+    signal_voice_delivered(out)
+
+
+def app_copies_voice() -> bool:
+    """Was the installed copy app built to bring the voice messages' audio?"""
+    try:
+        with (APP / "Contents" / "Info.plist").open("rb") as f:
+            return bool(plistlib.load(f).get("SaudadeVoice"))
+    except (OSError, ValueError):
+        return False
+
+
+def voice_report(manifest: dict, config: dict, checking: bool = False) -> list:
+    """The lines about voice messages' audio, numbers only. A check says what is on this computer
+    whether sending is on or off (the count and the size come before anything is sent)."""
+    on = bool((config or {}).get("voice"))
+    lines = []
+    wa = manifest["sources"].get("whatsapp")
+    if wa:
+        if on and wa.get("voice_files"):
+            lines.append(say("wa_voice", config, files=wa["voice_files"], mb=wa.get("voice_mb", 0)))
+        if checking and wa.get("voice_here"):
+            lines.append(say("wa_voice_here_on" if on else "wa_voice_here_off", config, files=wa["voice_here"],
+                             mb=wa.get("voice_here_mb", 0), script=SCRIPT))
+        if on and APP.exists() and not app_copies_voice():
+            lines.append(say("wa_voice_app", config))
+    sig = manifest["sources"].get("signal")
+    if on and sig and sig.get("voice_files") is not None:
+        lines.append(say("signal_voice_check" if checking else "signal_voice", config, files=sig["voice_files"],
+                         new=sig.get("voice_new", 0), mb=sig.get("voice_mb", 0)))
+    return lines
+
+
 def run(config: dict) -> int:
     CONF_DIR.mkdir(parents=True, exist_ok=True)
     lock = (CONF_DIR / "run.lock").open("w")
@@ -1391,6 +1956,8 @@ def run(config: dict) -> int:
             print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
             if info.get("limited"):
                 print(say("gmail_limited", config))
+        for line in voice_report(manifest, config):
+            print(line)
         parts = sorted(manifest["sources"])
         if not parts:
             print(say("nothing", config))
@@ -1407,6 +1974,7 @@ def run(config: dict) -> int:
             raise
         if checkpoints:
             save_gmail_checkpoints(checkpoints)
+        voice_delivered(OUT)
         print(say("sent", config, host=config["host"], parts=", ".join(parts)))
         log("enviado: " + ", ".join(f"{n} {manifest['sources'][n].get('messages', 0)} msgs" for n in parts)
             + ("; erros: " + ", ".join(sorted(manifest["errors"])) if manifest["errors"] else ""))
@@ -1432,6 +2000,8 @@ def install(host: str, dest: str, rrsync: str, hours: float, sources: list, lang
     os.chmod(CONF_DIR, 0o700)
     config = {"host": host, "dest": dest, "every_hours": hours, "sources": sources,
               "lang": language or lang()}
+    if load_config().get("voice"):        # installing again keeps the choice about voice messages
+        config["voice"] = True
     if not KEY.exists():
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "contacts-relay", "-f", str(KEY)], check=True)
     line = authorized_line(KEY.with_suffix(".pub").read_text(), dest, rrsync)
@@ -1463,8 +2033,15 @@ def install(host: str, dest: str, rrsync: str, hours: float, sources: list, lang
     print(say("first_run", config, script=SCRIPT))
 
 
-def build_app(target: Path, source: Path = APP_SOURCE) -> None:
-    """Compile and sign the copy app into `target` (a .app folder)."""
+def app_mark(source: Path, voice: bool) -> str:
+    """What says which copy app this is: its source, and whether it was built to bring the
+    voice messages' audio."""
+    return hashlib.sha256(source.read_bytes() + (b"\0voice" if voice else b"")).hexdigest()
+
+
+def build_app(target: Path, source: Path = APP_SOURCE, voice: bool = False) -> None:
+    """Compile and sign the copy app into `target` (a .app folder). Whether it copies the voice
+    messages' audio is decided here, in the program itself: nothing else can turn it on later."""
     code = target / "Contents" / "MacOS" / "saudade-sync"
     code.parent.mkdir(parents=True)
     with (target / "Contents" / "Info.plist").open("wb") as f:
@@ -1473,9 +2050,11 @@ def build_app(target: Path, source: Path = APP_SOURCE) -> None:
             "CFBundleExecutable": code.name, "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
             "LSBackgroundOnly": True,
-            "SaudadeSource": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "SaudadeSource": app_mark(source, voice),
+            "SaudadeVoice": bool(voice),
         }, f)
-    for command in (["/usr/bin/clang", "-O2", "-Wall", "-o", str(code), str(source), "-lsqlite3"],
+    for command in (["/usr/bin/clang", "-O2", "-Wall", *([APP_VOICE_FLAG] if voice else []),
+                     "-o", str(code), str(source), "-lsqlite3"],
                     # Hardened runtime: no injected library, no debugger. Ad hoc: macOS ties the
                     # permission to this exact binary.
                     ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", "--identifier", APP_ID, str(target)],
@@ -1483,14 +2062,14 @@ def build_app(target: Path, source: Path = APP_SOURCE) -> None:
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
 
 
-def app_is_current() -> bool:
+def app_is_current(voice: bool = False) -> bool:
     try:
         with (APP / "Contents" / "Info.plist").open("rb") as f:
             built = plistlib.load(f).get("SaudadeSource")
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(APP)], check=True, capture_output=True, timeout=60)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return built == hashlib.sha256(APP_SOURCE.read_bytes()).hexdigest()
+    return built == app_mark(APP_SOURCE, voice)
 
 
 def whatsapp_app(config: dict) -> int:
@@ -1499,11 +2078,12 @@ def whatsapp_app(config: dict) -> int:
     if sys.platform != "darwin":
         print(say("app_only_mac", config))
         return 1
-    if APP_SOURCE.is_file() and not app_is_current():
+    voice = bool((config or {}).get("voice"))
+    if APP_SOURCE.is_file() and not app_is_current(voice):
         with tempfile.TemporaryDirectory(prefix="saudade-app-") as tmp:
             fresh = Path(tmp) / APP.name
             try:
-                build_app(fresh)
+                build_app(fresh, voice=voice)
             except (OSError, subprocess.SubprocessError) as exc:
                 reason = (getattr(exc, "stderr", None) or type(exc).__name__).strip().splitlines()[-1][:120]
                 print(say("app_tools", config, reason=reason))
@@ -1548,11 +2128,29 @@ def check(config: dict) -> int:
             print(say("busy", config))
             return 0
         with tempfile.TemporaryDirectory(prefix="contacts-relay-check-") as tmp:
-            manifest = collect(config or {"sources": list(SOURCES)}, Path(tmp))
+            manifest = collect(config or {"sources": list(SOURCES)}, Path(tmp), checking=True)
     for name, info in manifest["sources"].items():
         print(say(OK_KEYS[name], config, **{k: v for k, v in info.items() if k != "ok"}))
+    for line in voice_report(manifest, config, checking=True):
+        print(line)
     problems += len(manifest["errors"])
     return 1 if problems else 0
+
+
+def voice(config: dict, state: str | None) -> int:
+    """Turn sending the audio of voice messages on or off, or forget what was already sent."""
+    if state == "again":
+        (OUT / "whatsapp" / WA_SENT).unlink(missing_ok=True)
+        _signal_sent_path().unlink(missing_ok=True)
+        print(say("voice_again", config))
+        return 0
+    if state in ("on", "off"):
+        config = {**config, "voice": state == "on"}
+        write_private(CONF, json.dumps(config, indent=2))
+        print(say("voice_on" if state == "on" else "voice_off", config, script=SCRIPT))
+        return 0
+    print(say("voice_is_on" if config.get("voice") else "voice_is_off", config, script=SCRIPT))
+    return 0
 
 
 def update(config: dict) -> bool:
@@ -1587,6 +2185,9 @@ def main(argv=None) -> int:
     go.add_argument("address", help="Gmail address to remove from Keychain and relay")
     go.add_argument("--lang", choices=("pt", "en"), default=None)
     sub.add_parser("whatsapp-app")
+    v = sub.add_parser("voice")
+    v.add_argument("state", nargs="?", choices=("on", "off", "again"),
+                   help="send the audio of voice messages too, stop, or send everything again")
     sub.add_parser("run")
     sub.add_parser("update")
     sub.add_parser("check")
@@ -1622,6 +2223,8 @@ def main(argv=None) -> int:
     if not config.get("host"):
         print(say("not_installed", config))
         return 1
+    if args.cmd == "voice":
+        return voice(config, args.state)
     if args.cmd == "update":
         update(config)
         return run(config)
