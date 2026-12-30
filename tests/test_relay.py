@@ -543,6 +543,39 @@ def test_with_the_copy_app_python_never_opens_whatsapp_and_keeps_no_conversation
     assert [p.name for p in out.iterdir()] == ["Profile"]
 
 
+def test_update_puts_this_file_in_place_of_the_scheduled_copy_and_runs(relay, tmp_path, monkeypatch, capsys):
+    """After a `git pull` the schedule still runs the copy made at install: `update` replaces it
+    with this file, says so, and sends at once. Run again, it has nothing to replace."""
+    conf = tmp_path / "conf"
+    script = conf / "mac_relay.py"
+    ran = []
+    monkeypatch.setattr(relay, "CONF_DIR", conf)
+    monkeypatch.setattr(relay, "SCRIPT", script)
+    monkeypatch.setattr(relay, "run", lambda config: ran.append(config) or 0)
+    monkeypatch.setattr(relay, "load_config", lambda: {"lang": "en", "host": "someone@machine.example"})
+    conf.mkdir()
+    script.write_text("# the copy an older install left\n", encoding="utf-8")
+
+    assert relay.main(["update"]) == 0
+    source = Path(relay.__file__).read_bytes()
+    assert script.read_bytes() == source and not (conf / "mac_relay.py.new").exists()
+    assert len(ran) == 1
+    first = capsys.readouterr().out
+    assert first.strip()
+
+    assert relay.update({"lang": "en"}) is False                  # the same file: nothing to do
+    assert relay.main(["update"]) == 0 and len(ran) == 2          # ... and it still sends
+    again = capsys.readouterr().out
+    assert again.strip() and again != first
+    assert script.read_bytes() == source
+
+    # Not installed: nothing is copied and nothing is sent.
+    script.unlink()
+    monkeypatch.setattr(relay, "load_config", lambda: {"lang": "en"})
+    assert relay.main(["update"]) == 1
+    assert not script.exists() and len(ran) == 2
+
+
 def test_installing_the_app_replaces_the_one_with_the_old_name(relay, tmp_path, monkeypatch, capsys):
     app, old = tmp_path / "Saudade Sync.app", tmp_path / "Old.app"
     old.mkdir()
