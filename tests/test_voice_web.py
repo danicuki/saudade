@@ -1643,3 +1643,73 @@ def test_stop_and_cancel_remain_active_after_sqlite_locked_retry(
     assert done_dl["job"]["status"] == "stopped"
     assert done_dl["job"]["why"] == "cancelled"
     assert voice_api._CONTROLS == {}
+
+
+def test_concurrent_post_race_always_returns_busy_code_and_registers_control_before_thread_starts(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(951), 12)], without_file=0)
+
+    saw_control_on_entry: list[bool] = []
+    saw_total_on_entry: list[int | None] = []
+    work_checked = threading.Event()
+    hold_work = threading.Event()
+
+    class RaceCheckEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, _path):
+            running = server.VOICE_JOBS.running()
+            jid = running["id"] if running else ""
+            with voice_api._LOCK:
+                saw_control_on_entry.append(jid in voice_api._CONTROLS)
+            saw_total_on_entry.append(running.get("total") if running else None)
+            work_checked.set()
+            hold_work.wait(timeout=10)
+            return {"text": "sem corrida", "language": "pt", "seconds": 12}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", RaceCheckEngine())
+
+    # Synchronize two concurrent POSTs so BOTH pass the unlocked `VOICE_JOBS.running()` pre-check
+    # and race directly into `VOICE_JOBS.start(...)`, and hold `VOICE_JOBS.start` return until
+    # the worker thread has already inspected `_CONTROLS` and `job["total"]`.
+    barrier = threading.Barrier(2)
+    real_start = server.VOICE_JOBS.start
+
+    def synced_start(*args, **kwargs):
+        try:
+            barrier.wait(timeout=3)
+        except threading.BrokenBarrierError:
+            pass
+        job = real_start(*args, **kwargs)
+        assert work_checked.wait(timeout=5)
+        return job
+
+    monkeypatch.setattr(server.VOICE_JOBS, "start", synced_start)
+
+    results: list[tuple[int, dict]] = []
+
+    def fire_post():
+        results.append(api_call("POST", "/api/voice/transcribe"))
+
+    t1 = threading.Thread(target=fire_post)
+    t2 = threading.Thread(target=fire_post)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    hold_work.set()
+    _wait_voice_idle(api_call)
+
+    assert len(results) == 2
+    codes = sorted(r[0] for r in results)
+    assert codes == [200, 400]
+    loser = next(r[1] for r in results if "error" in r[1])
+    assert loser["code"] == "busy"
+    assert saw_control_on_entry == [True]
+    assert saw_total_on_entry == [1]
+    assert voice_api._CONTROLS == {}

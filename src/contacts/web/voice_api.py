@@ -301,6 +301,13 @@ def _reset_live_tracker(live: dict[str, Any], base_counts: dict[str, Any] | None
         live["known_files_delta"] = 0
 
 
+def _register_control(job_id: str, kind: str, stop_event: threading.Event, db_k: str) -> None:
+    with _LOCK:
+        _CONTROLS[job_id] = {"kind": kind, "stop": stop_event}
+        _LAST_JOB_BY_DB[db_k] = job_id
+        _AUTO_JOBS_BY_DB.pop(db_k, None)
+
+
 def _drop_control(job_id: str) -> None:
     with _LOCK:
         _CONTROLS.pop(job_id, None)
@@ -678,14 +685,11 @@ def post_voice_transcribe(con, query, body):
         t("transcrever mensagens de voz"),
         work,
         meta=job_meta,
+        total=initial_total,
         stop_event=stop_event,
+        before_start=lambda j: _register_control(j["id"], "voice_transcribe", stop_event, db_k),
         on_finish=lambda j: _drop_control(j["id"]),
     )
-    job["total"] = initial_total
-    with _LOCK:
-        _CONTROLS[job["id"]] = {"kind": "voice_transcribe", "stop": stop_event}
-        _LAST_JOB_BY_DB[db_k] = job["id"]
-        _AUTO_JOBS_BY_DB.pop(db_k, None)
     return {"job": job["id"], "total": initial_total, "model": active_model}
 
 
@@ -885,14 +889,11 @@ def post_voice_model_download(con, query, body):
         t("baixar modelo Whisper {model}", model=model_name),
         work,
         meta=job_meta,
+        total=approx,
         stop_event=stop_event,
+        before_start=lambda j: _register_control(j["id"], "voice_download", stop_event, db_k),
         on_finish=lambda j: _drop_control(j["id"]),
     )
-    job["total"] = approx
-    with _LOCK:
-        _CONTROLS[job["id"]] = {"kind": "voice_download", "stop": stop_event}
-        _LAST_JOB_BY_DB[db_k] = job["id"]
-        _AUTO_JOBS_BY_DB.pop(db_k, None)
     return {"job": job["id"], "model": model_name, "approx_bytes": approx}
 
 

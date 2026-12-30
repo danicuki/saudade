@@ -87,18 +87,21 @@ class Jobs:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
-              *, stop_event: threading.Event | None = None, on_finish=None) -> dict:
+              *, total: int | None = None, stop_event: threading.Event | None = None,
+              before_start=None, on_finish=None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
             busy = self.running()
             if busy:
-                raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]))
+                raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
             ev = stop_event if stop_event is not None else threading.Event()
             job = {"id": secrets.token_hex(6), "label": label, "detail": None, "status": "running", "done": 0,
-                   "total": None, "started": time.time(), "finished": None, "error": None, "result": None,
+                   "total": total, "started": time.time(), "finished": None, "error": None, "result": None,
                    "poll": poll, "meta": meta or {}, "_stop": ev}
             self.items[job["id"]] = job
+            if before_start is not None:
+                before_start(job)
 
         def progress(done: int, total: int | None = None, detail: str | None = None) -> None:
             job["done"] = done
