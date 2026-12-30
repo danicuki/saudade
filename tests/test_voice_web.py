@@ -103,6 +103,8 @@ def env_with_server(tmp_path, monkeypatch):
     paths.activate_root(root, demo=False)
     settings._PATH_CACHE.clear()
     settings.reset_cache()
+    voice_api._LAST_JOB_BY_DB.clear()
+    voice_api._AUTO_JOBS_BY_DB.clear()
 
     srv = server.make_server(0)
     port = srv.server_address[1]
@@ -1108,3 +1110,172 @@ def test_voice_uses_dedicated_job_slot_and_survives_concurrent_long_sqlite_updat
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and gpu_job["status"] == "running":
             time.sleep(0.02)
+
+
+def test_auto_transcribe_time_budget_newest_first_progress_cancel_skip_when_running_and_surfaces_why(
+    env_with_server, monkeypatch
+):
+    from contacts.web import updates_api
+
+    _root, _hf_home, _srv, api_call = env_with_server
+    assert voice.AUTO_BUDGET_SECONDS == 600
+
+    shas = _seed_voice_archive([
+        (_wav_bytes(401), 10),  # oldest (ts = base + 60)
+        (_wav_bytes(402), 10),
+        (_wav_bytes(403), 10),
+        (_wav_bytes(404), 10),
+        (_wav_bytes(405), 10),  # newest (ts = base + 300)
+    ], without_file=0)
+    settings.save({"voice_auto": True})
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key, **kw: None)
+
+    # 1. Time budget (`AUTO_BUDGET_SECONDS`): newest clips first, stops when budget expires,
+    #    leaves older clips pending, reports progress, and surfaces `why == "time_budget"` in `/api/voice/status`!
+    seen_shas: list[str] = []
+
+    class BudgetEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, path):
+            p = str(path)
+            for s in shas:
+                if s in p:
+                    seen_shas.append(s)
+            time.sleep(0.045)
+            return {"text": f"auto {len(seen_shas)}", "language": "pt", "seconds": 10}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", BudgetEngine())
+    monkeypatch.setattr(voice, "AUTO_BUDGET_SECONDS", 0.07)
+
+    prog_seen: list[tuple[int, int]] = []
+    con = db.connect()
+    try:
+        res_budget = voice.auto_transcribe(con, quiet=True, progress=lambda d, tot: prog_seen.append((d, tot)))
+    finally:
+        con.close()
+    assert res_budget is not None
+    assert res_budget["why"] == "time_budget"
+    assert res_budget["budget_reached"] is True
+    assert 1 <= res_budget["done"] < 5
+    assert res_budget["pending"] == 5 - res_budget["done"]
+    # Strictly newest-first!
+    assert seen_shas == list(reversed(shas))[: len(seen_shas)]
+    assert prog_seen[0] == (0, 5) and prog_seen[-1] == (res_budget["done"], 5)
+
+    # 2. Screen update (`updates_api.start_steps(..., auto_voice=True)`): shows progress in job detail
+    #    AND stops immediately when the update is cancelled (`POST /api/jobs/stop`)!
+    monkeypatch.setattr(voice, "AUTO_BUDGET_SECONDS", 600)
+    clip_in_flight = threading.Event()
+    release_clip = threading.Event()
+
+    class CancellableAutoEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, _path):
+            self.calls += 1
+            if self.calls == 1:
+                clip_in_flight.set()
+                release_clip.wait(timeout=10)
+            return {"text": f"auto cancelavel {self.calls}", "language": "pt", "seconds": 10}
+
+    canc_eng = CancellableAutoEngine()
+    monkeypatch.setattr(voice_api, "_ENGINE", canc_eng)
+
+    started_upd = updates_api.start_steps(["pessoas"], "atualizar rápido", auto_voice=True)
+    upd_id = started_upd["job"]
+    assert clip_in_flight.wait(timeout=10)
+
+    # While `auto_transcribe` is running inside the update, `/api/voice/status` shows it live!
+    _, live_st = api_call("GET", "/api/voice/status")
+    assert live_st["job"]["status"] == "running"
+    assert live_st["job"]["auto"] is True
+
+    # Cancel the update job via `POST /api/jobs/stop`: stops after the in-flight clip!
+    st_stop, stop_body = api_call("POST", "/api/jobs/stop", {"job": upd_id})
+    assert st_stop == 200 and stop_body["stopping"] is True
+    release_clip.set()
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        j = server.JOBS.get(upd_id)
+        if j and j["status"] != "running":
+            break
+        time.sleep(0.03)
+    assert server.JOBS.get(upd_id)["status"] == "done"
+    assert canc_eng.calls == 1  # remaining pending clip(s) were NOT transcribed after stop!
+    _, after_upd_stop = api_call("GET", "/api/voice/status")
+    assert after_upd_stop["job"]["status"] == "stopped"
+    assert after_upd_stop["job"]["why"] == "stopped"
+
+    # 3. If a screen transcription is already running in `VOICE_JOBS`, `auto_transcribe` skips
+    #    without starting a second engine!
+    hold_screen = threading.Event()
+    screen_started = threading.Event()
+
+    class ScreenHoldEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, _path):
+            screen_started.set()
+            hold_screen.wait(timeout=10)
+            return {"text": "da tela", "language": "pt", "seconds": 10}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", ScreenHoldEngine())
+    st_scr, _ = api_call("POST", "/api/voice/transcribe")
+    assert st_scr == 200
+    assert screen_started.wait(timeout=5)
+    try:
+        con = db.connect()
+        try:
+            skipped = voice.auto_transcribe(con, quiet=True)
+        finally:
+            con.close()
+        assert skipped is not None
+        assert skipped["why"] == "already_running" and skipped["skipped"] is True
+        check_c = db.connect()
+        try:
+            skip_api = voice_api.run_auto_for_update(check_c)
+        finally:
+            check_c.close()
+        assert skip_api is not None and skip_api["why"] == "already_running"
+    finally:
+        hold_screen.set()
+        _wait_voice_idle(api_call)
+
+    # 4. Non-ok `why` from `auto_transcribe` (e.g. `engine_failing`) is NOT swallowed in silence:
+    #    `/api/voice/status` exposes `job.status == "error"` and `job.why == "engine_failing"` for Sources!
+    _seed_voice_archive([(_wav_bytes(500 + i), 10) for i in range(voice.FAIL_STREAK + 1)], without_file=0)
+
+    class FailingAutoEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, _path):
+            raise RuntimeError("auto engine crashed")
+
+    monkeypatch.setattr(voice_api, "_ENGINE", FailingAutoEngine())
+    started_upd2 = updates_api.start_steps(["pessoas"], "atualizar com erro voz", auto_voice=True)
+    upd2_id = started_upd2["job"]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        j2 = server.JOBS.get(upd2_id)
+        if j2 and j2["status"] != "running":
+            break
+        time.sleep(0.03)
+    # The update itself still succeeded (`status == "done"`), AND `/api/voice/status` surfaces `engine_failing`!
+    assert server.JOBS.get(upd2_id)["status"] == "done"
+    _, st_surfaced = api_call("GET", "/api/voice/status")
+    assert st_surfaced["job"]["status"] == "error"
+    assert st_surfaced["job"]["why"] == "engine_failing"

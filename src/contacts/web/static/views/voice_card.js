@@ -460,6 +460,11 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
         "Transcrição interrompida: o que já foi transcrito ficou salvo ({done} com fala).",
         { done: num(job.result?.done || 0) },
       );
+    } else if (job?.kind === "voice_transcribe" && job.why === "time_budget") {
+      note = t(
+        "A atualização automática transcreveu os áudios mais recentes ({done} com fala) dentro do limite de 10 minutos; o restante continua na fila.",
+        { done: num(job.result?.done || 0) },
+      );
     } else if (job?.kind === "voice_transcribe" && job.status === "done") {
       if (st.failed > 0) {
         note = tn(

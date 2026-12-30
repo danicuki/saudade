@@ -234,12 +234,17 @@ export async function render(el) {
   async function follow(id) {
     if (following === id || ac.signal.aborted) return;
     following = id;
+    let sawAutoVoice = false;
     try {
       const finished = await waitJob(id, (j) => {
         if (ac.signal.aborted) return;
         activeJob = j;
         const bar = $("#src-job", el);
         if (bar) mount(bar, jobMarkup(activeJob, notice));
+        if (!sawAutoVoice && j.total != null && Number(j.done || 0) >= Number(j.total)) {
+          sawAutoVoice = true;
+          voiceCtl?.refresh();
+        }
       }, { every: 600, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
       const isSourcesJob = finished.meta?.kind === "sources" || finished.meta?.kind === "update";

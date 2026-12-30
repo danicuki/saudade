@@ -81,6 +81,7 @@ def voice_app(tmp_path, monkeypatch):
 
     demo.generate(root / "data" / "contacts.db", n_people=24, quiet=True)
     voice_api._LAST_JOB_BY_DB.clear()
+    voice_api._AUTO_JOBS_BY_DB.clear()
 
     srv = server.make_server(0)
     port = srv.server_address[1]

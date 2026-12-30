@@ -83,16 +83,18 @@ class Jobs:
     def running(self) -> dict | None:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
-    def start(self, label: str, work, poll=None, meta: dict | None = None) -> dict:
+    def start(self, label: str, work, poll=None, meta: dict | None = None,
+              *, stop_event: threading.Event | None = None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
             busy = self.running()
             if busy:
                 raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]))
+            ev = stop_event if stop_event is not None else threading.Event()
             job = {"id": secrets.token_hex(6), "label": label, "detail": None, "status": "running", "done": 0,
                    "total": None, "started": time.time(), "finished": None, "error": None, "result": None,
-                   "poll": poll, "meta": meta or {}}
+                   "poll": poll, "meta": meta or {}, "_stop": ev}
             self.items[job["id"]] = job
 
         def progress(done: int, total: int | None = None, detail: str | None = None) -> None:
@@ -138,6 +140,17 @@ class Jobs:
 
     def get(self, job_id: str) -> dict | None:
         return self.items.get(job_id)
+
+    def stop(self, job_id: str | None = None) -> dict | None:
+        """Request cooperative cancellation of the running job (or `job_id`)."""
+        with self.lock:
+            cand = self.items.get(job_id) if job_id else self.running()
+            if cand is None or cand["status"] != "running":
+                return None
+            ev = cand.get("_stop")
+            if isinstance(ev, threading.Event):
+                ev.set()
+            return cand
 
 
 JOBS = Jobs()
@@ -948,7 +961,7 @@ def _public_job(con, job: dict | None) -> dict | None:
         return None
     if job["poll"]:
         job["done"], job["total"] = job["poll"](con)
-    out = {k: v for k, v in job.items() if k not in ("poll", "result")}
+    out = {k: v for k, v in job.items() if k not in ("poll", "result") and not k.startswith("_")}
     out["result"] = job["result"] if job["status"] == "done" and isinstance(job["result"], dict) else None
     return out
 
@@ -956,6 +969,16 @@ def _public_job(con, job: dict | None) -> dict | None:
 @route("GET", "/api/jobs/current")
 def get_current_job(con, query, body):
     return {"job": _public_job(con, JOBS.running())}
+
+
+@route("POST", "/api/jobs/stop")
+def post_stop_job(con, query, body):
+    raw_id = body.get("job")
+    job_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+    stopped = JOBS.stop(job_id)
+    if stopped is None:
+        return {"ok": True, "stopping": False, "job": None}
+    return {"ok": True, "stopping": True, "job": stopped["id"]}
 
 
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")

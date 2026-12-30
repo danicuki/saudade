@@ -9,9 +9,10 @@ mutually exclusive with each other).
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, Callable
 
 from .. import demo_mode, settings, voice, voice_engine, voice_models
 from ..i18n import t
@@ -24,6 +25,7 @@ _ENGINE: Any = None
 _LOCK = threading.Lock()
 _CONTROLS: dict[str, dict[str, Any]] = {}
 _LAST_JOB_BY_DB: dict[str, str] = {}
+_AUTO_JOBS_BY_DB: dict[str, dict[str, Any]] = {}
 
 
 def _db_key(con: sqlite3.Connection | None) -> str:
@@ -132,15 +134,24 @@ def _disk_file_counts(con: sqlite3.Connection, eng_status: dict) -> dict[str, An
 def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool]:
     """Return `(voice_job_codes_or_None, other_job_running)` without any translated text."""
     other_running = JOBS.running() is not None
+    db_k = _db_key(con)
     chosen: dict[str, Any] | None = VOICE_JOBS.running()
 
     if chosen is None:
         with _LOCK:
-            last_id = _LAST_JOB_BY_DB.get(_db_key(con))
+            auto_cur = _AUTO_JOBS_BY_DB.get(db_k)
+            if auto_cur is not None and auto_cur.get("status") in ("running", "stopping"):
+                return {
+                    k: v for k, v in auto_cur.items() if not k.startswith("_")
+                }, other_running
+            last_id = _LAST_JOB_BY_DB.get(db_k)
+            auto_done = dict(auto_cur) if auto_cur is not None else None
         if last_id:
             cand = VOICE_JOBS.get(last_id)
             if cand is not None and (cand.get("meta") or {}).get("kind") in ("voice_transcribe", "voice_download"):
                 chosen = cand
+        elif auto_done is not None:
+            return {k: v for k, v in auto_done.items() if not k.startswith("_")}, other_running
 
     if chosen is None:
         return None, other_running
@@ -257,6 +268,11 @@ def post_voice_transcribe(con, query, body):
     busy = VOICE_JOBS.running()
     if busy is not None:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+    if voice.auto_transcription_running():
+        raise actions.BadRequest(
+            t("já há um trabalho rodando: {label}", label=t("transcrever mensagens de voz")),
+            code="busy",
+        )
 
     retry_key = ("", "") if retry_failed else (eng_st["engine"], eng_st["model"])
     initial_todo = voice.pending(con, retry=retry_key, newest_first=True)
@@ -281,15 +297,16 @@ def post_voice_transcribe(con, query, body):
 
         progress(0, initial_total, t("Transcrevendo mensagens de voz…"))
         try:
-            res = voice.transcribe_pending(
-                job_con,
-                engine=eng,
-                model=active_model,
-                limit=limit,
-                progress=lambda d, tot: progress(d, tot, t("Transcrevendo mensagens de voz…")),
-                should_stop=stop_event.is_set,
-                retry_failed=retry_failed,
-            )
+            with voice.claim_screen_transcription():
+                res = voice.transcribe_pending(
+                    job_con,
+                    engine=eng,
+                    model=active_model,
+                    limit=limit,
+                    progress=lambda d, tot: progress(d, tot, t("Transcrevendo mensagens de voz…")),
+                    should_stop=stop_event.is_set,
+                    retry_failed=retry_failed,
+                )
             refreshed = False
             if res.get("done", 0) > 0:
                 memoria.refresh(con=job_con, quiet=True)
@@ -319,13 +336,114 @@ def post_voice_transcribe(con, query, body):
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_transcribe", "stop": stop_event}
         _LAST_JOB_BY_DB[db_k] = job["id"]
+        _AUTO_JOBS_BY_DB.pop(db_k, None)
     return {"job": job["id"], "total": initial_total, "model": active_model}
+
+
+def run_auto_for_update(
+    con: sqlite3.Connection,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict | None:
+    """Run `voice.auto_transcribe` inside a web update, publishing live progress and any non-ok `why`
+    to `/api/voice/status` so Sources's voice card always reflects what happened."""
+    if not settings.get("voice_auto"):
+        return None
+    if VOICE_JOBS.running() is not None or voice.screen_transcription_running():
+        return {"why": "already_running", "skipped": True, "done": 0, "empty": 0, "failed": 0, "pending": 0}
+
+    db_k = _db_key(con)
+    eng_st = voice_engine.status(engine=_ENGINE)
+    auto_id = secrets.token_hex(6)
+    auto_stop = threading.Event()
+    auto_entry: dict[str, Any] = {
+        "id": auto_id,
+        "kind": "voice_transcribe",
+        "auto": True,
+        "status": "running",
+        "done": 0,
+        "total": None,
+        "model": eng_st.get("model"),
+        "retry_failed": False,
+        "why": None,
+        "result": None,
+        "_stop": auto_stop,
+    }
+    with _LOCK:
+        _AUTO_JOBS_BY_DB[db_k] = auto_entry
+
+    def _combined_stop() -> bool:
+        if auto_stop.is_set():
+            return True
+        return bool(should_stop is not None and should_stop())
+
+    def _auto_prog(done_n: int, total_n: int) -> None:
+        with _LOCK:
+            auto_entry["done"] = int(done_n)
+            auto_entry["total"] = int(total_n)
+            if auto_stop.is_set() or (should_stop is not None and should_stop()):
+                auto_entry["status"] = "stopping"
+        if on_progress is not None:
+            on_progress(done_n, total_n)
+
+    res = voice.auto_transcribe(
+        con,
+        engine=_ENGINE,
+        quiet=True,
+        progress=_auto_prog,
+        should_stop=_combined_stop,
+    )
+    if not isinstance(res, dict):
+        with _LOCK:
+            if _AUTO_JOBS_BY_DB.get(db_k) is auto_entry:
+                _AUTO_JOBS_BY_DB.pop(db_k, None)
+        return res
+
+    why_code = str(res.get("why") or "ok")
+    if why_code == "already_running":
+        with _LOCK:
+            if _AUTO_JOBS_BY_DB.get(db_k) is auto_entry:
+                _AUTO_JOBS_BY_DB.pop(db_k, None)
+        return res
+
+    if why_code == "stopped" or res.get("stopped"):
+        final_status = "stopped"
+        final_why: str | None = "stopped"
+    elif why_code in ("engine_failing", "transcribe_failed", "model_load_failed", "db_locked"):
+        final_status = "error"
+        final_why = why_code
+    elif why_code in ("no_engine", "no_model"):
+        final_status = "error"
+        final_why = why_code
+    else:
+        final_status = "done"
+        final_why = why_code
+
+    with _LOCK:
+        auto_entry.update({
+            "status": final_status,
+            "why": final_why,
+            "result": {k: v for k, v in res.items() if k != "error"},
+        })
+        # Clear manual pointer so `_voice_job_snapshot` surfaces this latest automatic outcome on Sources.
+        _LAST_JOB_BY_DB.pop(db_k, None)
+    return res
 
 
 @route("POST", "/api/voice/stop")
 def post_voice_stop(con, query, body):
     running = VOICE_JOBS.running()
     if running is None or (running.get("meta") or {}).get("kind") != "voice_transcribe":
+        db_k = _db_key(con)
+        with _LOCK:
+            auto_cur = _AUTO_JOBS_BY_DB.get(db_k)
+            if auto_cur is not None and auto_cur.get("status") in ("running", "stopping"):
+                ev = auto_cur.get("_stop")
+                if isinstance(ev, threading.Event):
+                    ev.set()
+                auto_cur["status"] = "stopping"
+                return {"ok": True, "stopping": True, "job": auto_cur["id"]}
         return {"ok": True, "stopping": False, "job": None}
     jid = running["id"]
     with _LOCK:
@@ -353,6 +471,11 @@ def post_voice_model_download(con, query, body):
     busy = VOICE_JOBS.running()
     if busy is not None:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+    if voice.auto_transcription_running():
+        raise actions.BadRequest(
+            t("já há um trabalho rodando: {label}", label=t("transcrever mensagens de voz")),
+            code="busy",
+        )
 
     stop_event = threading.Event()
     db_k = _db_key(con)
@@ -404,6 +527,7 @@ def post_voice_model_download(con, query, body):
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_download", "stop": stop_event}
         _LAST_JOB_BY_DB[db_k] = job["id"]
+        _AUTO_JOBS_BY_DB.pop(db_k, None)
     return {"job": job["id"], "model": model_name, "approx_bytes": approx}
 
 

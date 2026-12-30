@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from typing import Any, BinaryIO, Callable
@@ -30,6 +31,54 @@ from .i18n import N_, t
 ALLOWED_EXTS = ("opus", "ogg", "oga", "m4a", "mp4", "aac", "mp3", "amr", "wav", "caf")
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB ceiling per audio file
 _CHUNK_BYTES = 65536
+AUTO_BUDGET_SECONDS = 10 * 60  # 10-minute wall-clock budget per automatic update run
+
+_RUN_STATE_LOCK = threading.Lock()
+_SCREEN_TRANSCRIBE_ACTIVE = 0
+_AUTO_TRANSCRIBE_ACTIVE = 0
+
+
+@contextlib.contextmanager
+def claim_screen_transcription():
+    """Mark an interactive screen transcription run active so `auto_transcribe` will not start a second one."""
+    global _SCREEN_TRANSCRIBE_ACTIVE
+    with _RUN_STATE_LOCK:
+        _SCREEN_TRANSCRIBE_ACTIVE += 1
+    try:
+        yield
+    finally:
+        with _RUN_STATE_LOCK:
+            _SCREEN_TRANSCRIBE_ACTIVE = max(0, _SCREEN_TRANSCRIBE_ACTIVE - 1)
+
+
+@contextlib.contextmanager
+def _claim_auto_transcription():
+    global _AUTO_TRANSCRIBE_ACTIVE
+    with _RUN_STATE_LOCK:
+        _AUTO_TRANSCRIBE_ACTIVE += 1
+    try:
+        yield
+    finally:
+        with _RUN_STATE_LOCK:
+            _AUTO_TRANSCRIBE_ACTIVE = max(0, _AUTO_TRANSCRIBE_ACTIVE - 1)
+
+
+def screen_transcription_running() -> bool:
+    """True when a screen voice job (`VOICE_JOBS` or `claim_screen_transcription`) is currently running."""
+    with _RUN_STATE_LOCK:
+        if _SCREEN_TRANSCRIBE_ACTIVE > 0:
+            return True
+    vapi = sys.modules.get("contacts.web.voice_api")
+    if vapi is not None:
+        vjobs = getattr(vapi, "VOICE_JOBS", None)
+        if vjobs is not None and callable(getattr(vjobs, "running", None)) and vjobs.running() is not None:
+            return True
+    return False
+
+
+def auto_transcription_running() -> bool:
+    with _RUN_STATE_LOCK:
+        return _AUTO_TRANSCRIBE_ACTIVE > 0
 
 MIME_BY_EXT: dict[str, str] = {
     "opus": "audio/ogg",
@@ -837,16 +886,27 @@ def auto_transcribe(
     engine: Any = None,
     quiet: bool = False,
     progress: Callable[[int, int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    budget_seconds: float | None = None,
 ) -> dict | None:
-    """When `voice_auto` is enabled, transcribe pending voice messages without ever failing an update.
-
-    Runs strictly offline (`voice_engine`), prints aggregate counts only when `not quiet`,
-    and leaves Ask's index refresh to the caller's final indexing step.
+    """When `voice_auto` is enabled, transcribe newest pending voice messages within `AUTO_BUDGET_SECONDS`
+    (10 minutes by default), reporting progress and stopping cooperatively if the update is cancelled,
+    without ever failing an update or starting a second transcription alongside a running screen job.
     """
     from . import settings, voice_engine
 
     if not settings.get("voice_auto"):
         return None
+    if screen_transcription_running():
+        if not quiet:
+            print(t("Transcrição automática de voz adiada: já há uma transcrição rodando."), flush=True)
+        return {"why": "already_running", "skipped": True, "done": 0, "empty": 0, "failed": 0, "pending": 0}
+
+    if engine is None:
+        vapi = sys.modules.get("contacts.web.voice_api")
+        if vapi is not None and getattr(vapi, "_ENGINE", None) is not None:
+            engine = vapi._ENGINE
+
     own_con = con is None
     if own_con:
         if str(db.DB) != ":memory:" and not Path(db.DB).is_file():
@@ -859,8 +919,14 @@ def auto_transcribe(
                     t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__),
                     flush=True,
                 )
-            return {"error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
+            return {"why": "transcribe_failed", "error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
     try:
+        if screen_transcription_running():
+            rem = len(pending(con, newest_first=True))
+            if not quiet:
+                print(t("Transcrição automática de voz adiada: já há uma transcrição rodando."), flush=True)
+            return {"why": "already_running", "skipped": True, "pending": rem, "done": 0, "empty": 0, "failed": 0}
+
         st = voice_engine.status(engine=engine)
         if not st["ok"]:
             if not quiet:
@@ -878,10 +944,61 @@ def auto_transcribe(
         todo = pending(con, retry=(st["engine"], st["model"]), newest_first=True)
         if not todo:
             return {"pending": 0, "done": 0, "empty": 0, "failed": 0}
+        if should_stop is not None and should_stop():
+            return {"why": "stopped", "stopped": True, "pending": len(todo), "done": 0, "empty": 0, "failed": 0}
+
+        budget = AUTO_BUDGET_SECONDS if budget_seconds is None else max(0.0, float(budget_seconds))
+        started = time.monotonic()
+        deadline = started + budget
+        stop_reason: str | None = None
+
+        def _auto_should_stop() -> bool:
+            nonlocal stop_reason
+            if should_stop is not None and should_stop():
+                stop_reason = "stopped"
+                return True
+            if time.monotonic() >= deadline:
+                stop_reason = "time_budget"
+                return True
+            return False
+
+        def _on_progress(done_n: int, total_n: int) -> None:
+            if progress is not None:
+                progress(done_n, total_n)
+            if not quiet:
+                step = 1 if total_n <= 20 else max(10, total_n // 20)
+                if done_n == total_n or done_n % step == 0:
+                    print(
+                        "  "
+                        + t(
+                            "{done} de {total} áudios processados ({secs} s)…",
+                            done=i18n.fmt_num(done_n),
+                            total=i18n.fmt_num(total_n),
+                            secs=i18n.fmt_num(time.monotonic() - started, 1),
+                        ),
+                        flush=True,
+                    )
+
         if not quiet:
             label = t("mensagens de voz novas (voice_auto)")
             print(f"\n=== {label}", flush=True)
-        res = transcribe_pending(con, engine=engine, model=st["model"], progress=progress)
+        if progress is not None:
+            progress(0, len(todo))
+        with _claim_auto_transcription():
+            res = transcribe_pending(
+                con,
+                engine=engine,
+                model=st["model"],
+                progress=_on_progress,
+                should_stop=_auto_should_stop,
+            )
+        if not res.get("why") and res.get("pending", 0) > 0:
+            if stop_reason == "stopped":
+                res["stopped"] = True
+                res["why"] = "stopped"
+            elif stop_reason == "time_budget":
+                res["budget_reached"] = True
+                res["why"] = "time_budget"
         if not quiet:
             print(
                 t(
@@ -898,7 +1015,21 @@ def auto_transcribe(
                 ),
                 flush=True,
             )
+            if res.get("why") == "time_budget":
+                print(
+                    t(
+                        "Orçamento de tempo da transcrição automática atingido ({mins} min): {pending} áudios ficam para a próxima atualização.",
+                        mins=i18n.fmt_num(max(1, round(budget / 60))),
+                        pending=i18n.fmt_num(res["pending"]),
+                    ),
+                    flush=True,
+                )
         return res
+    except KeyboardInterrupt:
+        if con is not None and con.in_transaction:
+            with contextlib.suppress(Exception):
+                con.rollback()
+        raise
     except (Exception, SystemExit) as exc:
         if con is not None and con.in_transaction:
             with contextlib.suppress(Exception):
@@ -908,7 +1039,7 @@ def auto_transcribe(
                 t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__),
                 flush=True,
             )
-        return {"error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
+        return {"why": "transcribe_failed", "error": type(exc).__name__, "done": 0, "empty": 0, "failed": 0}
     finally:
         if own_con and con is not None:
             with contextlib.suppress(Exception):
