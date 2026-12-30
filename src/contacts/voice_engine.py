@@ -153,7 +153,7 @@ def _join_segments(segments: Any) -> str:
 
 
 def _import_faster_whisper() -> Any | None:
-    """Set offline environment guards before lazily importing `faster_whisper`."""
+    """Set offline environment guards before lazily importing `faster_whisper` and its VAD runtime."""
     # Forced, not a default: a value left in the environment must not open the network here.
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -161,6 +161,17 @@ def _import_faster_whisper() -> Any | None:
         import faster_whisper  # type: ignore[import-not-found]
     except ImportError:
         return None
+    get_assets = getattr(getattr(faster_whisper, "utils", None), "get_assets_path", None)
+    if callable(get_assets):
+        try:
+            import onnxruntime  # type: ignore[import-not-found]  # noqa: F401
+        except ImportError:
+            return None
+        try:
+            if not (Path(get_assets()) / "silero_vad_v6.onnx").is_file():
+                return None
+        except OSError:
+            return None
     return faster_whisper
 
 

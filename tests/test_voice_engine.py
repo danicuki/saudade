@@ -337,3 +337,32 @@ def test_installed_models_rejects_partial_directory_and_honors_voice_model_prefe
     assert voice_engine.status("small")["model"] == "small"
     with voice_engine.open_engine() as eng:
         assert eng.model == "tiny"
+
+
+def test_status_reports_no_engine_when_vad_asset_or_onnxruntime_missing(tmp_path, monkeypatch):
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.utils = SimpleNamespace(
+        get_assets_path=lambda: str(assets_dir),
+        download_model=lambda name, **kw: str(tmp_path / name),
+    )
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.ModuleType("onnxruntime"))
+
+    # Missing silero_vad_v6.onnx -> reported as no_engine before any model runs.
+    assert voice_engine.status()["why"] == "no_engine"
+
+    # Present silero_vad_v6.onnx, but onnxruntime missing -> also no_engine.
+    (assets_dir / "silero_vad_v6.onnx").write_bytes(b"onnx")
+    monkeypatch.delitem(sys.modules, "onnxruntime", raising=False)
+    real_import = builtins.__import__
+
+    def block_ort(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "onnxruntime" or name.startswith("onnxruntime."):
+            raise ModuleNotFoundError("No module named 'onnxruntime'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", block_ort)
+    assert voice_engine.status()["why"] == "no_engine"
+
