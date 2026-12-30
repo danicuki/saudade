@@ -400,6 +400,11 @@ def owner_kept(con) -> set[int]:
             if max(_theirs(by), key=lambda r: r[1])[0] == "place":
                 kept.add(pid)
 
+    if _has(con, "owner_name"):
+        for pid, by in _verdicts(con, "owner_name", "t.name, t.created_at, t.identity_id", None).items():
+            if str(max(_theirs(by), key=lambda r: (int(r[1] or 0), int(r[2] or 0)))[0] or "").strip():
+                kept.add(pid)
+
     if _has(con, "owner_identities"):
         has_idents = _has(con, "identities")
         for o_kind, o_val, o_anchor in con.execute("SELECT kind, value, anchor FROM owner_identities").fetchall():

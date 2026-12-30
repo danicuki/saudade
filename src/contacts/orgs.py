@@ -202,8 +202,10 @@ def name_rules(con) -> int:
     per_domain: dict[str, int] = defaultdict(int)   # addresses on each domain, in the whole base
     for (value,) in con.execute("SELECT value FROM identities WHERE kind = 'email'"):
         per_domain[value.partition("@")[2]] += 1
+    p_cols = {r[1] for r in con.execute("PRAGMA table_info(people)")}
+    name_expr = "COALESCE(name_auto, name)" if "name_auto" in p_cols else "name"
     rows, now = [], int(time.time())
-    for pid, name in con.execute("SELECT id, name FROM people WHERE is_me = 0"):
+    for pid, name in con.execute(f"SELECT id, {name_expr} FROM people WHERE is_me = 0"):
         anchor = own.get(pid)
         if pid in judged or pid in said or anchor is None:
             continue
@@ -242,8 +244,11 @@ def person_name_guard(con, min_count: int | None = None) -> int:
         return 0
     if min_count is None:
         min_count = settings.get("person_name_guard_min")
+    p_cols = {r[1] for r in con.execute("PRAGMA table_info(people)")}
+    p_name_expr = "COALESCE(p.name_auto, p.name)" if "name_auto" in p_cols else "p.name"
+    bare_name_expr = "COALESCE(name_auto, name)" if "name_auto" in p_cols else "name"
     firsts: dict[str, int] = {}
-    for (name,) in con.execute("SELECT name FROM people WHERE name != ''"):
+    for (name,) in con.execute(f"SELECT {bare_name_expr} FROM people WHERE {bare_name_expr} != ''"):
         toks = _plain(name).split()
         if toks:
             firsts[toks[0]] = firsts.get(toks[0], 0) + 1
@@ -251,7 +256,7 @@ def person_name_guard(con, min_count: int | None = None) -> int:
     extra_biz = _extra("org_name_words")
     stale = []
     for anchor, name in con.execute(
-            "SELECT g.anchor, p.name FROM person_org g LEFT JOIN person_identities pi ON pi.identity_id = g.anchor"
+            f"SELECT g.anchor, {p_name_expr} FROM person_org g LEFT JOIN person_identities pi ON pi.identity_id = g.anchor"
             " LEFT JOIN people p ON p.id = pi.person_id WHERE g.model = 'regra:nome de pessoa'"):
         toks = _plain(name).split()
         if not (len(toks) >= 2 and toks[0] in common and not business_name(name, extra_biz)):
@@ -260,7 +265,7 @@ def person_name_guard(con, min_count: int | None = None) -> int:
         con.executemany("DELETE FROM person_org WHERE anchor = ?", stale)
     changed = []
     for anchor, name, p in con.execute(
-            "SELECT g.anchor, p.name, g.p FROM person_org g JOIN person_identities pi ON pi.identity_id = g.anchor"
+            f"SELECT g.anchor, {p_name_expr}, g.p FROM person_org g JOIN person_identities pi ON pi.identity_id = g.anchor"
             " JOIN people p ON p.id = pi.person_id WHERE g.p >= ?", (THRESHOLD,)):
         toks = _plain(name).split()
         if len(toks) >= 2 and toks[0] in common and not business_name(name, extra_biz):
