@@ -1,15 +1,17 @@
-"""Content-addressed voice message storage, schema helpers, and per-source statistics.
+"""Content-addressed voice message storage, transcript persistence, and local transcription job.
 
 Audio files extracted from messenger and social archives live under
 `<sources>/voice/<aa>/<sha256>.<ext>`, where `<aa>` is the first two hex digits of
 `<sha256>` and `<ext>` comes strictly from a closed allowlist (`ALLOWED_EXTS`). Archive
-member names never become filesystem paths. No audio decoding or model calls happen here.
+member names never become filesystem paths. Transcription runs locally through
+`voice_engine` (incremental by `sha256`, newest messages first, counts only).
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import lzma
 import os
 from pathlib import Path
@@ -17,11 +19,13 @@ import re
 import secrets
 import sqlite3
 import threading
-from typing import BinaryIO
+import time
+from typing import Any, BinaryIO, Callable
 import zipfile
 import zlib
 
-from . import db, paths
+from . import db, i18n, paths
+from .i18n import N_, t
 
 ALLOWED_EXTS = ("opus", "ogg", "oga", "m4a", "mp4", "aac", "mp3", "amr", "wav", "caf")
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB ceiling per audio file
@@ -78,6 +82,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_media_sha256 ON chat_media(sha256) WHERE sha
 CREATE TABLE IF NOT EXISTS voice_transcripts (
     sha256 TEXT PRIMARY KEY,
     text TEXT,
+    folded TEXT,
     language TEXT,
     engine TEXT,
     model TEXT,
@@ -87,9 +92,45 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
 """
 
 
+def ensure_folded(con: sqlite3.Connection, *, commit: bool = True) -> bool:
+    """Migrate existing `voice_transcripts` tables to add and backfill `folded` without losing rows."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'voice_transcripts'").fetchone():
+        return False
+    own_tx = commit and not con.in_transaction
+    changed = False
+    cols = {r[1] for r in con.execute("PRAGMA table_info(voice_transcripts)")}
+    if "folded" not in cols:
+        try:
+            con.execute("ALTER TABLE voice_transcripts ADD COLUMN folded TEXT")
+            changed = True
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    db.ddl(
+        con,
+        "CREATE INDEX IF NOT EXISTS idx_voice_transcripts_unfolded"
+        " ON voice_transcripts(sha256) WHERE text IS NOT NULL AND folded IS NULL;",
+    )
+    missing = con.execute(
+        "SELECT sha256, text FROM voice_transcripts WHERE text IS NOT NULL AND folded IS NULL"
+    ).fetchall()
+    if missing:
+        from . import text_index
+
+        con.executemany(
+            "UPDATE voice_transcripts SET folded = ? WHERE sha256 = ?",
+            [(text_index.fold_text(txt), sha) for sha, txt in missing],
+        )
+        changed = True
+    if own_tx and con.in_transaction:
+        con.commit()
+    return changed
+
+
 def ensure_schema(con: sqlite3.Connection) -> None:
     """Ensure `chat_media` and `voice_transcripts` exist without committing open transactions."""
     db.ddl(con, VOICE_SCHEMA)
+    ensure_folded(con, commit=False)
 
 
 def voice_dir(sources_dir: Path | str | None = None) -> Path:
@@ -432,23 +473,95 @@ def _tables(con: sqlite3.Connection) -> set[str]:
     return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def pending(con: sqlite3.Connection, *, sources_dir: Path | str | None = None) -> list[dict]:
-    """Distinct voice files present on disk that have no row in `voice_transcripts` yet."""
+def store_transcript(
+    con: sqlite3.Connection,
+    sha256: str,
+    *,
+    text: str | None,
+    language: str | None = None,
+    engine: str | None = None,
+    model: str | None = None,
+    seconds: int | float | None = None,
+) -> None:
+    """Insert or update a `voice_transcripts` row (`created_ts` = now) with its accent-folded copy."""
+    from . import text_index
+
+    clean_sha = normalize_sha256(sha256)
+    own_tx = not con.in_transaction
+    ensure_schema(con)
+    if text is None:
+        clean_text = None
+        folded = None
+    else:
+        clean_text = " ".join(str(text).split())
+        folded = text_index.fold_text(clean_text)
+    clean_lang = (str(language).strip() or None) if isinstance(language, str) else None
+    clean_eng = (str(engine).strip() or None) if isinstance(engine, str) else None
+    clean_mod = (str(model).strip() or None) if isinstance(model, str) else None
+    clean_sec = clean_seconds(seconds)
+    now_ts = int(time.time())
+    con.execute(
+        "INSERT OR REPLACE INTO voice_transcripts"
+        "(sha256, text, folded, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (clean_sha, clean_text, folded, clean_lang, clean_eng, clean_mod, clean_sec, now_ts),
+    )
+    if own_tx:
+        con.commit()
+
+
+def pending(
+    con: sqlite3.Connection,
+    *,
+    sources_dir: Path | str | None = None,
+    retry: tuple[str | None, str | None] | None = None,
+    newest_first: bool = False,
+) -> list[dict]:
+    """Distinct voice files present on disk that need transcription.
+
+    Without `retry`, returns files lacking any row in `voice_transcripts`.
+    With `retry=(engine, model)`, also includes previously failed files (`text IS NULL`)
+    recorded under a different engine or model.
+    """
     have = _tables(con)
     if "chat_media" not in have:
         return []
     has_vt = "voice_transcripts" in have
+    has_cm_msgs = "chat_messages" in have
     vt_join = "LEFT JOIN voice_transcripts vt ON vt.sha256 = cm.sha256" if has_vt else ""
-    vt_where = " AND vt.sha256 IS NULL" if has_vt else ""
+    msg_join = "LEFT JOIN chat_messages m ON m.id = cm.message_id" if (newest_first and has_cm_msgs) else ""
+    args: list[str] = []
+    if not has_vt:
+        vt_where = ""
+    elif retry is None:
+        vt_where = " AND vt.sha256 IS NULL"
+    else:
+        eng_s = str(retry[0] or "").strip()
+        mod_s = str(retry[1] or "").strip()
+        vt_where = (
+            " AND (vt.sha256 IS NULL OR (vt.text IS NULL"
+            " AND (COALESCE(vt.engine, '') != ? OR COALESCE(vt.model, '') != ?)))"
+        )
+        args.extend([eng_s, mod_s])
+    if newest_first:
+        order_sql = (
+            "ORDER BY COALESCE(MAX(m.ts), 0) DESC, MAX(cm.message_id) DESC"
+            if has_cm_msgs
+            else "ORDER BY MAX(cm.message_id) DESC"
+        )
+    else:
+        order_sql = "ORDER BY MIN(cm.message_id)"
     rows = con.execute(
         f"""
         SELECT cm.sha256, MIN(cm.ext), MIN(cm.mime), MAX(cm.bytes), MAX(cm.seconds), COUNT(*)
         FROM chat_media cm
+        {msg_join}
         {vt_join}
         WHERE cm.kind = 'voice' AND cm.sha256 IS NOT NULL AND cm.sha256 != ''{vt_where}
         GROUP BY cm.sha256
-        ORDER BY MIN(cm.message_id)
-        """
+        {order_sql}
+        """,
+        args,
     ).fetchall()
     out: list[dict] = []
     root = voice_dir(sources_dir).resolve()
@@ -470,6 +583,216 @@ def pending(con: sqlite3.Connection, *, sources_dir: Path | str | None = None) -
             "messages": int(n_msgs),
             "path": file_path,
         })
+    return out
+
+
+def _has_valid_header(file_path: Path) -> bool:
+    try:
+        with open(file_path, "rb") as fp:
+            head = fp.read(16)
+    except OSError:
+        return False
+    return is_readable_audio_header(head)
+
+
+# After this many files in a row that the engine could not read, the run asks whether the
+# fault is in the files or in the engine (`_engine_answers`).
+FAIL_STREAK = 8
+
+
+def _engine_answers(eng: Any) -> bool:
+    """Whether the engine still reads a sound file that is certainly good (one second of
+    silence made here). Tells "these files are damaged" from "the engine is broken"."""
+    import tempfile
+    import wave
+
+    folder = Path(tempfile.mkdtemp(prefix="voice-probe-"))
+    probe = folder / "probe.wav"
+    try:
+        with wave.open(str(probe), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(16000)
+            out.writeframes(b"\x00\x00" * 16000)
+        try:
+            return isinstance(eng.transcribe(probe), dict)
+        except Exception:
+            return False
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+def transcribe_pending(
+    con: sqlite3.Connection,
+    *,
+    engine: str | Any | None = None,
+    model: str | None = None,
+    limit: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    sources_dir: Path | str | None = None,
+    retry_failed: bool = False,
+) -> dict:
+    """Transcribe pending voice files newest-first, committing each result incrementally.
+
+    Returns aggregate counts only: `{"pending", "done", "empty", "failed", "audio_seconds", "run_seconds"}`,
+    plus `"why"`: `"no_engine"` or `"no_model"` when the local engine or model is absent, and
+    `"engine_failing"` when the run stopped because the engine itself stopped working.
+    Never calls `memoria` directly.
+
+    A file the engine cannot read is marked as failed and not tried again with the same engine
+    and model, unless `retry_failed` asks for it. So that a broken engine does not mark the
+    whole archive as failed, after `FAIL_STREAK` failures in a row the engine is given a sound
+    file that is certainly good: if it fails that too, the run stops and those marks are taken
+    back; if it reads it, the files are the damaged ones and the run goes on.
+    """
+    from . import voice_engine
+
+    started = time.monotonic()
+    own_tx = not con.in_transaction
+    ensure_schema(con)
+    if own_tx and con.in_transaction:
+        con.commit()
+
+    st = voice_engine.status(model=model, engine=engine)
+    if not st["ok"]:
+        rem = pending(con, sources_dir=sources_dir, newest_first=True)
+        return {
+            "why": st["why"],
+            "pending": len(rem),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    retry_key = ("", "") if retry_failed else (st["engine"], st["model"])
+    all_todo = pending(con, sources_dir=sources_dir, retry=retry_key, newest_first=True)
+    todo = all_todo[: max(0, int(limit))] if limit is not None else all_todo
+    if not todo:
+        return {
+            "pending": len(all_todo),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    try:
+        eng = voice_engine.open_engine(model=st["model"], engine=engine)
+    except voice_engine.EngineUnavailableError as exc:
+        return {
+            "why": exc.why,
+            "pending": len(all_todo),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
+
+    done = empty = failed = audio_seconds = processed = 0
+    streak: list[str] = []      # files in a row that the engine could not read
+    engine_failing = False
+    try:
+        actual_key = (eng.name, eng.model)
+        if not retry_failed and actual_key != retry_key:
+            retry_key = actual_key
+            all_todo = pending(con, sources_dir=sources_dir, retry=retry_key, newest_first=True)
+            todo = all_todo[: max(0, int(limit))] if limit is not None else all_todo
+        total = len(todo)
+        for item in todo:
+            if should_stop is not None and should_stop():
+                break
+            file_path: Path = item["path"]
+            if not _has_valid_header(file_path):
+                store_transcript(
+                    con,
+                    item["sha256"],
+                    text=None,
+                    language=None,
+                    engine=eng.name,
+                    model=eng.model,
+                    seconds=item.get("seconds"),
+                )
+                failed += 1
+            else:
+                try:
+                    res = eng.transcribe(file_path)
+                    raw_txt = res.get("text") if isinstance(res, dict) else None
+                    if raw_txt is None:
+                        raise ValueError("engine returned None text")
+                    txt = " ".join(str(raw_txt).split())
+                    lang = res.get("language") if isinstance(res, dict) else None
+                    secs = clean_seconds(res.get("seconds") if isinstance(res, dict) else None) or item.get("seconds")
+                except Exception:
+                    store_transcript(
+                        con,
+                        item["sha256"],
+                        text=None,
+                        language=None,
+                        engine=eng.name,
+                        model=eng.model,
+                        seconds=item.get("seconds"),
+                    )
+                    failed += 1
+                    streak.append(item["sha256"])
+                    if len(streak) >= FAIL_STREAK:
+                        if _engine_answers(eng):
+                            streak = []         # the engine is fine: those files are the damaged ones
+                        else:
+                            own = not con.in_transaction
+                            con.execute(
+                                "DELETE FROM voice_transcripts WHERE text IS NULL"
+                                " AND sha256 IN (SELECT value FROM json_each(?))",
+                                (json.dumps(streak),),
+                            )
+                            if own:
+                                con.commit()
+                            failed -= len(streak)
+                            processed -= len(streak) - 1
+                            engine_failing = True
+                else:
+                    streak = []
+                    store_transcript(
+                        con,
+                        item["sha256"],
+                        text=txt,
+                        language=lang if txt else None,
+                        engine=eng.name,
+                        model=eng.model,
+                        seconds=secs,
+                    )
+                    if secs:
+                        audio_seconds += int(secs)
+                    if txt:
+                        done += 1
+                    else:
+                        empty += 1
+            if engine_failing:
+                break
+            processed += 1
+            if progress is not None:
+                progress(processed, total)
+    finally:
+        eng.close()
+
+    out = {
+        "pending": max(0, len(all_todo) - processed),
+        "done": done,
+        "empty": empty,
+        "failed": failed,
+        "audio_seconds": audio_seconds,
+        "run_seconds": round(time.monotonic() - started, 3),
+    }
+    if engine_failing:
+        out["why"] = "engine_failing"
     return out
 
 
@@ -516,3 +839,199 @@ def stats(con: sqlite3.Connection) -> dict[str, dict]:
             "transcribed": int(n_tr or 0),
         }
     return out
+
+
+# --- command line ------------------------------------------------------------------
+
+
+def _engine_status_line(eng_status: dict, requested_model: str | None) -> str:
+    if eng_status["ok"]:
+        return t(
+            "Motor de transcrição neste computador: {engine} (modelo {model}).",
+            engine=eng_status["engine"],
+            model=eng_status["model"],
+        )
+    if eng_status["why"] == "no_engine":
+        return t(
+            "Falta o motor de transcrição neste computador ({engine} não está instalado).",
+            engine=eng_status["engine"],
+        )
+    if requested_model:
+        return t(
+            "Falta o modelo {model} no disco deste computador (motor {engine}).",
+            model=requested_model,
+            engine=eng_status["engine"],
+        )
+    return t(
+        "Falta um modelo Whisper no disco deste computador (motor {engine}).",
+        engine=eng_status["engine"],
+    )
+
+
+def print_status(con: sqlite3.Connection, *, model: str | None = None, engine: Any = None) -> dict:
+    """Print aggregate voice message counts and local transcription engine availability."""
+    from . import voice_engine
+
+    st_map = stats(con)
+    total_msgs = sum(s["messages"] for s in st_map.values())
+    with_file = sum(s["with_file"] for s in st_map.values())
+    transcribed = sum(s["transcribed"] for s in st_map.values())
+    eng_status = voice_engine.status(model=model, engine=engine)
+    retry_key = (eng_status["engine"], eng_status["model"]) if eng_status["ok"] else None
+    pend = pending(con, retry=retry_key)
+    n_pending = len(pend)
+    pending_hours = sum(p["seconds"] or 0 for p in pend) / 3600.0
+    print(
+        t(
+            "Mensagens de voz: {messages} ({with_file} com arquivo, {transcribed} transcritas); "
+            "pendentes: {pending} ({hours} h de áudio).",
+            messages=i18n.fmt_num(total_msgs),
+            with_file=i18n.fmt_num(with_file),
+            transcribed=i18n.fmt_num(transcribed),
+            pending=i18n.fmt_num(n_pending),
+            hours=i18n.fmt_num(pending_hours, 1),
+        )
+    )
+    print(_engine_status_line(eng_status, model))
+    return {
+        "messages": total_msgs,
+        "with_file": with_file,
+        "transcribed": transcribed,
+        "pending": n_pending,
+        "pending_hours": pending_hours,
+        "engine": eng_status,
+    }
+
+
+def register(sub) -> list[str]:
+    p = sub.add_parser(
+        "voz",
+        help=N_("estado das mensagens de voz e transcrição neste computador (só números)"),
+    )
+    p.add_argument(
+        "--transcrever",
+        action="store_true",
+        help=N_("transcreve os áudios pendentes neste computador e atualiza a busca do Perguntar"),
+    )
+    p.add_argument(
+        "--limite",
+        type=int,
+        default=None,
+        metavar="N",
+        help=N_("no máximo N áudios nesta rodada (os mais recentes primeiro)"),
+    )
+    p.add_argument(
+        "--modelo",
+        default=None,
+        metavar="NOME",
+        help=N_("modelo Whisper local a usar (padrão: o melhor já instalado neste computador)"),
+    )
+    p.add_argument(
+        "--refazer-falhas",
+        action="store_true",
+        help=N_("tenta de novo também os áudios que já falharam com este motor e modelo"),
+    )
+    return ["voz"]
+
+
+def run(args, *, engine: Any = None) -> dict:
+    from . import memoria, voice_engine
+
+    req_model = getattr(args, "modelo", None)
+    limit = getattr(args, "limite", None)
+    retry_failed = bool(getattr(args, "refazer_falhas", False))
+    do_transcribe = bool(getattr(args, "transcrever", False)) or retry_failed
+
+    con = db.connect()
+    try:
+        if not do_transcribe:
+            return print_status(con, model=req_model, engine=engine)
+
+        eng_status = voice_engine.status(model=req_model, engine=engine)
+        if not eng_status["ok"]:
+            res = transcribe_pending(con, engine=engine, model=req_model, limit=limit)
+            print_status(con, model=req_model, engine=engine)
+            return res
+
+        ensure_schema(con)
+        if con.in_transaction:
+            con.commit()
+        before_done = int(
+            con.execute(
+                "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+            ).fetchone()[0]
+        )
+        started = time.monotonic()
+
+        def on_progress(done_n: int, total_n: int) -> None:
+            step = 1 if total_n <= 20 else max(10, total_n // 20)
+            if done_n == total_n or done_n % step == 0:
+                print(
+                    "  "
+                    + t(
+                        "{done} de {total} áudios processados ({secs} s)…",
+                        done=i18n.fmt_num(done_n),
+                        total=i18n.fmt_num(total_n),
+                        secs=i18n.fmt_num(time.monotonic() - started, 1),
+                    ),
+                    flush=True,
+                )
+
+        try:
+            res = transcribe_pending(
+                con,
+                engine=engine,
+                model=req_model,
+                limit=limit,
+                progress=on_progress,
+                retry_failed=retry_failed,
+            )
+        except KeyboardInterrupt:
+            if con.in_transaction:
+                con.rollback()
+            after_done = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+                ).fetchone()[0]
+            )
+            saved_now = max(0, after_done - before_done)
+            rem_now = len(pending(con, retry=(eng_status["engine"], eng_status["model"])))
+            print(
+                t(
+                    "Transcrição interrompida: {done} com fala gravadas; {pending} pendentes.",
+                    done=i18n.fmt_num(saved_now),
+                    pending=i18n.fmt_num(rem_now),
+                ),
+                flush=True,
+            )
+            if saved_now > 0:
+                memoria.refresh(con=con, quiet=False)
+            return {"interrupted": True, "done": saved_now, "pending": rem_now}
+
+        print(
+            t(
+                "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
+                "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
+                engine=eng_status["engine"],
+                model=eng_status["model"],
+                done=i18n.fmt_num(res["done"]),
+                empty=i18n.fmt_num(res["empty"]),
+                failed=i18n.fmt_num(res["failed"]),
+                pending=i18n.fmt_num(res["pending"]),
+                audio_s=i18n.fmt_num(res["audio_seconds"]),
+                run_s=i18n.fmt_num(res["run_seconds"], 1),
+            )
+        )
+        if res.get("why") == "engine_failing":
+            print(
+                t(
+                    "A transcrição parou: o motor deixou de funcionar ({n} áudios seguidos sem conseguir ler). "
+                    "Esses áudios continuam na fila, nada foi marcado como falha.",
+                    n=i18n.fmt_num(FAIL_STREAK),
+                )
+            )
+        if res.get("done", 0) > 0:
+            memoria.refresh(con=con, quiet=False)
+        return res
+    finally:
+        con.close()

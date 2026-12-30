@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS owner_identities (
 CREATE TABLE IF NOT EXISTS voice_transcripts (
     sha256 TEXT PRIMARY KEY,
     text TEXT,
+    folded TEXT,
     language TEXT,
     engine TEXT,
     model TEXT,
@@ -323,6 +324,10 @@ def _init_schema(con: sqlite3.Connection) -> None:
         from . import kinds  # people built before kinds existed: person or organisation, once
 
         kinds.ensure(con)
+    if "voice_transcripts" in existing and "idx_voice_transcripts_unfolded" not in existing:
+        from . import voice
+
+        voice.ensure_folded(con)
 
 
 def _owner_only(*folders) -> None:

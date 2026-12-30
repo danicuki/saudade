@@ -401,6 +401,9 @@ def test_disguised_demo_transcript_leak_detection_and_no_audio_or_sha256_crossin
     ro_src = db.read_only(src_home / "data" / "contacts.db")
     try:
         assert shape.leaks(ro_src, demo_dir) > 0
+        # Leaking the folded (accent-stripped) transcript text is caught too!
+        leaked_file.write_text("transcricao exclusiva confidencial sobre a viagem de outubro 984512.", encoding="utf-8")
+        assert shape.leaks(ro_src, demo_dir) > 0
         leaked_file.write_text(f"hash={sha_real}", encoding="utf-8")
         assert shape.leaks(ro_src, demo_dir) > 0
         leaked_file.unlink()
@@ -1365,3 +1368,451 @@ def test_a_chat_present_in_three_copies_is_kept_once(isolated_env):
         ]
     finally:
         con.close()
+
+
+def test_folded_column_migration_preserves_and_backfills_old_transcripts(isolated_env):
+    db_path = isolated_env / "data" / "contacts.db"
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+    sha_fail = "c" * 64
+
+    # Simulate an existing Step-1 database where `voice_transcripts` lacks `folded`
+    old = sqlite3.connect(db_path)
+    old.executescript(
+        """
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE voice_transcripts (
+            sha256 TEXT PRIMARY KEY,
+            text TEXT,
+            language TEXT,
+            engine TEXT,
+            model TEXT,
+            seconds INTEGER,
+            created_ts INTEGER
+        );
+        """
+    )
+    old.executemany(
+        "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, ?, 'faster-whisper', 'small', 20, 1700000000)",
+        [
+            (sha_a, "São Paulo e João combinam o almoço!", "pt"),
+            (sha_b, "", None),
+            (sha_fail, None, None),
+        ],
+    )
+    old.commit()
+    old.close()
+    db.invalidate_init_cache()
+
+    con = db.connect()
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(voice_transcripts)")]
+        assert "folded" in cols
+        rows = dict(
+            con.execute("SELECT sha256, folded FROM voice_transcripts").fetchall()
+        )
+        assert rows[sha_a] == "sao paulo e joao combinam o almoco!"
+        assert rows[sha_b] == ""
+        assert rows[sha_fail] is None
+    finally:
+        con.close()
+
+
+def test_transcribe_pending_order_dedup_stop_failure_retry_and_missing_engine(isolated_env, monkeypatch):
+    import builtins
+    import sys
+
+    # Store 5 synthetic audio clips: 4 valid WAV headers + 1 damaged payload
+    b_old = make_wav_bytes(110)
+    b_mid_fail = make_wav_bytes(140)
+    b_silent = make_wav_bytes(170)
+    b_newest = make_wav_bytes(210)
+    b_corrupt = b"\x00\x01\x02\x03not-an-audio-container"
+
+    sha_old, sz_old = voice.store(b_old, "wav")
+    sha_fail, sz_fail = voice.store(b_mid_fail, "wav")
+    sha_silent, sz_silent = voice.store(b_silent, "wav")
+    sha_newest, sz_newest = voice.store(b_newest, "wav")
+    sha_corrupt, sz_corrupt = voice.store(b_corrupt, "opus")
+
+    con = db.connect()
+    try:
+        con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'c1', NULL, 0)")
+        # Note: sha_newest is shared by TWO messages (ts=1000 and ts=5000) -> must be transcribed ONCE, first!
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (1, 1000, None, 1, "voice", None, 1, 0, (sha_newest, "wav", "audio/wav", sz_newest, 12)),
+                (1, 2000, None, 0, "voice", None, 1, 0, (sha_old, "wav", "audio/wav", sz_old, 8)),
+                (1, 3000, None, 0, "voice", None, 1, 0, (sha_fail, "wav", "audio/wav", sz_fail, 15)),
+                (1, 3500, None, 0, "voice", None, 1, 0, (sha_corrupt, "opus", "audio/ogg", sz_corrupt, 9)),
+                (1, 4000, None, 1, "voice", None, 1, 0, (sha_silent, "wav", "audio/wav", sz_silent, 5)),
+                (1, 5000, None, 0, "voice", None, 1, 0, (sha_newest, "wav", "audio/wav", sz_newest, 12)),
+            ],
+        )
+        con.commit()
+
+        # 0. Without faster_whisper installed, `transcribe_pending` returns counts + `why="no_engine"` (not an exception).
+        monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+        real_import = builtins.__import__
+
+        def block_fw(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "faster_whisper" or name.startswith("faster_whisper."):
+                raise ModuleNotFoundError("No module named 'faster_whisper'")
+            return real_import(name, globals, locals, fromlist, level)
+
+        monkeypatch.setattr(builtins, "__import__", block_fw)
+        no_eng = voice.transcribe_pending(con)
+        assert no_eng["why"] == "no_engine"
+        assert no_eng["pending"] == 5
+        assert (no_eng["done"], no_eng["empty"], no_eng["failed"]) == (0, 0, 0)
+        monkeypatch.setattr(builtins, "__import__", real_import)
+
+        # 1. Fake engine run #1: stop after 2 files via `should_stop`, verifying newest-first order
+        #    and that already-finished files remain committed!
+        seen_order: list[str] = []
+        progress_events: list[tuple[int, int]] = []
+
+        class FakeEngine:
+            name = "fake-whisper"
+
+            def __init__(self, model_name: str, *, fail_sha: str | None = sha_fail):
+                self.model = model_name
+                self.fail_sha = fail_sha
+
+            def transcribe(self, audio_path: Path) -> dict:
+                sha = Path(audio_path).stem
+                seen_order.append(sha)
+                if sha == self.fail_sha:
+                    raise RuntimeError("decoder error on audio")
+                if sha == sha_silent:
+                    return {"text": "   ", "language": "pt", "seconds": 5}
+                if sha == sha_newest:
+                    return {"text": "Chego em São Paulo amanhã cedo.", "language": "pt", "seconds": 12}
+                return {"text": " Lembra de trazer o café! ", "language": "pt", "seconds": 8}
+
+        res_partial = voice.transcribe_pending(
+            con,
+            engine=FakeEngine("small"),
+            progress=lambda d, tot: progress_events.append((d, tot)),
+            should_stop=lambda: len(seen_order) >= 2,
+        )
+        assert seen_order == [sha_newest, sha_silent]
+        assert progress_events == [(1, 5), (2, 5)]
+        assert "why" not in res_partial
+        assert res_partial["done"] == 1
+        assert res_partial["empty"] == 1
+        assert res_partial["failed"] == 0
+        assert res_partial["pending"] == 3
+        assert res_partial["audio_seconds"] == 17
+
+        # Verify committed state on a brand-new connection (survives interruption!)
+        check_con = db.read_only(isolated_env / "data" / "contacts.db")
+        try:
+            saved_rows = dict(
+                check_con.execute("SELECT sha256, text FROM voice_transcripts").fetchall()
+            )
+            assert saved_rows == {
+                sha_newest: "Chego em São Paulo amanhã cedo.",
+                sha_silent: "",
+            }
+        finally:
+            check_con.close()
+
+        # 2. Resume with the same engine & model: finishes remaining 3 files
+        #    (sha_corrupt fails header check, sha_fail raises in engine, sha_old succeeds).
+        seen_order.clear()
+        res_rest = voice.transcribe_pending(con, engine=FakeEngine("small"))
+        assert seen_order == [sha_fail, sha_old]  # sha_corrupt rejected by header before engine call!
+        assert res_rest["done"] == 1
+        assert res_rest["empty"] == 0
+        assert res_rest["failed"] == 2
+        assert res_rest["pending"] == 0
+        assert res_rest["audio_seconds"] == 8
+
+        # 3. Running AGAIN with the SAME (engine, model) retries NOTHING (not even failed files).
+        seen_order.clear()
+        res_noop = voice.transcribe_pending(con, engine=FakeEngine("small"))
+        assert seen_order == []
+        assert (res_noop["pending"], res_noop["done"], res_noop["failed"]) == (0, 0, 0)
+        assert voice.pending(con) == []
+
+        # 4. Switching to a NEW model ("medium") retries ONLY the failed files (sha_corrupt & sha_fail),
+        #    leaving succeeded and empty-speech rows untouched!
+        assert [p["sha256"] for p in voice.pending(con, retry=("fake-whisper", "medium"), newest_first=True)] == [
+            sha_corrupt,
+            sha_fail,
+        ]
+        seen_order.clear()
+        res_retry = voice.transcribe_pending(con, engine=FakeEngine("medium", fail_sha=None))
+        assert seen_order == [sha_fail]  # sha_corrupt still fails header check; sha_fail now succeeds!
+        assert res_retry["done"] == 1
+        assert res_retry["failed"] == 1
+        assert res_retry["pending"] == 0
+
+        # Empty transcript does NOT count as `transcribed` in stats; 4 messages (2x sha_newest + sha_old + sha_fail) do!
+        st_wa = voice.stats(con)["whatsapp"]
+        assert st_wa["messages"] == 6
+        assert st_wa["transcribed"] == 4
+    finally:
+        con.close()
+
+
+def test_an_older_base_gets_its_transcripts_folded_and_a_search_never_changes_a_base(isolated_env):
+    """A base made before the `folded` column: opening it for work adds and fills the column;
+    a search over a read-only connection finds the text anyway and changes nothing. The copy of
+    the owner's decisions carries the transcripts."""
+    from contacts.web import messages_api
+
+    db_path = isolated_env / "data" / "contacts.db"
+    sha_old, sha_new = "1" * 64, "2" * 64
+    db.connect().close()
+    old = sqlite3.connect(db_path)
+    old.executescript(
+        """
+        DROP INDEX IF EXISTS idx_voice_transcripts_unfolded;
+        DROP TABLE voice_transcripts;
+        CREATE TABLE voice_transcripts (
+            sha256 TEXT PRIMARY KEY, text TEXT, language TEXT, engine TEXT, model TEXT,
+            seconds INTEGER, created_ts INTEGER);
+        """
+    )
+    old.execute("INSERT INTO voice_transcripts VALUES (?, 'Viagem à Paraíba no verão.', 'pt', 'fake', 'm1', 19, 1700000100)",
+                (sha_old,))
+    old.commit()
+    old.close()
+    have = {"chat_media", "voice_transcripts"}
+
+    # Read-only, before any migration: found, and the base is as it was.
+    ro = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        assert set(messages_api._matching_transcript_shas(ro, have, "paraiba")) == {sha_old}
+        assert set(messages_api._matching_transcript_shas(ro, have, "PARAÍBA")) == {sha_old}
+        assert "folded" not in {r[1] for r in ro.execute("PRAGMA table_info(voice_transcripts)")}
+    finally:
+        ro.close()
+
+    db.invalidate_init_cache()
+    con = db.connect()
+    try:
+        assert con.execute("SELECT folded FROM voice_transcripts WHERE sha256 = ?", (sha_old,)).fetchone() == (
+            "viagem a paraiba no verao.",)
+        voice.store_transcript(con, sha_new, text="Reunião de orçamento na sexta.", language="pt", engine="fake", model="m1")
+        # A row left without its folded copy (written by an older program) is still found.
+        con.execute("UPDATE voice_transcripts SET folded = NULL WHERE sha256 = ?", (sha_new,))
+        con.commit()
+        assert set(messages_api._matching_transcript_shas(con, have, "orcamento")) == {sha_new}
+        assert set(messages_api._matching_transcript_shas(con, have, "paraiba")) == {sha_old}
+        assert messages_api._matching_transcript_shas(con, have, "nada disso") == {}
+        assert con.execute("SELECT folded FROM voice_transcripts WHERE sha256 = ?", (sha_new,)).fetchone() == (None,)
+
+        saved = backup.export(con)["tables"]["voice_transcripts"]
+        assert "text" in saved["columns"] and len(saved["rows"]) == 2
+    finally:
+        con.close()
+
+
+def test_cli_voz_status_without_engine_transcribe_refresh_and_ctrl_c(isolated_env, monkeypatch, capsys):
+    import builtins
+    import sys
+
+    from contacts import cli, i18n, voice_engine
+
+    clip1 = make_wav_bytes(150)
+    clip2 = make_wav_bytes(200)
+    sha1, sz1 = voice.store(clip1, "wav")
+    sha2, sz2 = voice.store(clip2, "wav")
+
+    con = db.connect()
+    try:
+        db.ddl(con, db.CARD_SCHEMA)
+        iid = db.identity_id(con, "phone", "+5511977776666")
+        db.add_card(con, "agenda", "a.vcf", [("phone", "+5511977776666", "cell", "+5511977776666")], name="Helena Segredo")
+        con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'w1', 'Helena Segredo', 0)")
+        con.execute("INSERT INTO chat_members VALUES (1, ?)", (iid,))
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (1, 1730001000, iid, 0, "voice", None, 1, 0, (sha1, "wav", "audio/wav", sz1, 1800)),
+                (1, 1730002000, iid, 0, "voice", None, 1, 0, (sha2, "wav", "audio/wav", sz2, 1800)),
+                (1, 1730003000, None, 1, "voice", None, 1, 0, (None, None, None, None, 40)),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+    people.build_people()
+
+    # 1. Without engine installed: `contacts voz` and `contacts voz --transcrever` report what is missing,
+    #    never leak names or paths, and exit cleanly without error (in both PT and EN).
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    real_import = builtins.__import__
+
+    def block_fw(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise ModuleNotFoundError("No module named 'faster_whisper'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", block_fw)
+    capsys.readouterr()
+
+    cli.main(["voz"])
+    out_pt = capsys.readouterr().out
+    assert "Mensagens de voz: 3 (2 com arquivo, 0 transcritas); pendentes: 2 (1,0 h de áudio)." in out_pt
+    assert "faster-whisper não está instalado" in out_pt
+    assert "Helena" not in out_pt and sha1[:12] not in out_pt
+
+    cli.main(["--lang", "en", "voice", "--transcribe"])
+    out_en = capsys.readouterr().out
+    assert "Voice messages: 3 (2 with file, 0 transcribed); pending: 2 (1.0 h of audio)." in out_en
+    assert "faster-whisper is not installed" in out_en
+    assert "Helena" not in out_en
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 2. Simulate Ctrl+C (`KeyboardInterrupt`) on the second file via registered fake engine:
+    #    the first file stays committed, Ask index (`memoria.db`) refreshes with it, and no traceback escapes!
+    calls = 0
+
+    class InterruptingEngine:
+        name = "faster-whisper"
+        model = "small"
+
+        def transcribe(self, audio_path):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"text": "Palavra-chave orquídea combinada para sábado.", "language": "pt", "seconds": 1800}
+            raise KeyboardInterrupt
+
+    monkeypatch.setitem(
+        voice_engine.ENGINES,
+        "faster-whisper",
+        voice_engine.EngineSpec(
+            status=lambda m: {"engine": "faster-whisper", "model": m or "small", "ok": True, "why": "ok"},
+            open=lambda m: InterruptingEngine(),
+        ),
+    )
+
+    cli.main(["voz", "--transcrever"])
+    out_int = capsys.readouterr().out
+    assert "Transcrição interrompida: 1 com fala gravadas; 1 pendentes." in out_int
+    assert "Helena" not in out_int and "orquídea" not in out_int
+
+    # `memoria.db` already finds the first file's transcript!
+    m = memoria.Memoria()
+    try:
+        assert len(memoria.fts_search(m, ["orquidea"], {})) == 1
+    finally:
+        m.close()
+
+    # 3. Run `contacts voice --transcribe` again without interruption to finish the remaining file!
+    class CleanEngine:
+        name = "faster-whisper"
+        model = "small"
+
+        def transcribe(self, audio_path):
+            return {"text": "Segunda mensagem sobre exposição de gravuras.", "language": "pt", "seconds": 1800}
+
+    monkeypatch.setitem(
+        voice_engine.ENGINES,
+        "faster-whisper",
+        voice_engine.EngineSpec(
+            status=lambda m: {"engine": "faster-whisper", "model": m or "small", "ok": True, "why": "ok"},
+            open=lambda m: CleanEngine(),
+        ),
+    )
+    with i18n.using("en"):
+        cli.main(["voice", "--transcribe"])
+    out_done = capsys.readouterr().out
+    assert "Transcription finished (faster-whisper, small): 1 with speech, 0 without speech, 0 failed, 0 pending" in out_done
+    assert "Helena" not in out_done and "gravuras" not in out_done
+
+    m2 = memoria.Memoria()
+    try:
+        assert len(memoria.fts_search(m2, ["gravuras"], {})) == 1
+    finally:
+        m2.close()
+
+
+def _voice_messages(con, shas):
+    """One voice message per stored file, in one chat with an invented person."""
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 't1', 'Bia', 0)")
+    for n, (sha, size) in enumerate(shas, start=1):
+        con.execute(
+            "INSERT INTO chat_messages(id, thread_id, ts, from_me, kind, text) VALUES (?, 1, ?, 0, 'voice', NULL)",
+            (n, 1_700_000_000 + n))
+        con.execute(
+            "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)"
+            " VALUES (?, 'voice', ?, 'wav', 'audio/wav', ?, 3)", (n, sha, size))
+    con.commit()
+
+
+def test_a_broken_engine_stops_the_run_and_marks_nothing_as_failed(isolated_env):
+    """An engine that cannot read even a file that is certainly good is broken: the run stops
+    after a few files and leaves them all in the queue, instead of marking the whole archive
+    as failed for good."""
+    files = [voice.store(make_wav_bytes(200 + n), "wav") for n in range(voice.FAIL_STREAK + 6)]
+
+    class Broken:
+        name, model = "fake", "m1"
+
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, path):
+            self.calls += 1
+            raise RuntimeError("the engine is broken")
+
+    class Working:
+        name, model = "fake", "m1"
+
+        def transcribe(self, path):
+            return {"text": "bom dia", "language": "pt", "seconds": 3}
+
+    with db.connect() as con:
+        voice.ensure_schema(con)
+        _voice_messages(con, files)
+        broken = Broken()
+        seen = []
+        out = voice.transcribe_pending(con, engine=broken, progress=lambda done, total: seen.append(done))
+        assert out["why"] == "engine_failing"
+        assert (out["done"], out["empty"], out["failed"], out["pending"]) == (0, 0, 0, len(files))
+        assert broken.calls == voice.FAIL_STREAK + 1                  # the files, then the one that is certainly good
+        assert con.execute("SELECT COUNT(*) FROM voice_transcripts").fetchone()[0] == 0
+        assert len(voice.pending(con, retry=("fake", "m1"))) == len(files)
+
+        # The same engine and model, working again: everything is transcribed, nothing was lost.
+        out = voice.transcribe_pending(con, engine=Working())
+        assert (out["done"], out["failed"], out["pending"]) == (len(files), 0, 0) and "why" not in out
+
+
+def test_damaged_files_in_a_row_do_not_stop_a_working_engine_and_can_be_tried_again(isolated_env):
+    """Many unreadable files in a row with an engine that still reads a good file: the files
+    are the damaged ones. They are marked, the run goes on, and `retry_failed` tries them again."""
+    bad = [voice.store(make_wav_bytes(300 + n), "wav") for n in range(voice.FAIL_STREAK + 2)]
+    good = voice.store(make_wav_bytes(900), "wav")
+    bad_paths = {str(voice.path(sha, "wav")) for sha, _ in bad}
+
+    class Picky:
+        name, model = "fake", "m1"
+
+        def __init__(self, refuse):
+            self.refuse = refuse
+
+        def transcribe(self, path):
+            if str(path) in self.refuse:
+                raise ValueError("cannot read this one")
+            return {"text": "tudo certo" if str(path) not in bad_paths else "agora sim", "language": "pt", "seconds": 2}
+
+    with db.connect() as con:
+        voice.ensure_schema(con)
+        _voice_messages(con, [good] + bad)          # the good one is the oldest: it comes last
+        out = voice.transcribe_pending(con, engine=Picky(bad_paths))
+        assert "why" not in out
+        assert (out["done"], out["failed"], out["pending"]) == (1, len(bad), 0)
+        assert voice.transcribe_pending(con, engine=Picky(bad_paths))["failed"] == 0     # not tried again
+
+        out = voice.transcribe_pending(con, engine=Picky(set()), retry_failed=True)
+        assert (out["done"], out["failed"], out["pending"]) == (len(bad), 0, 0)
+        assert con.execute("SELECT COUNT(*) FROM voice_transcripts WHERE text IS NULL").fetchone()[0] == 0

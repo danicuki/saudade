@@ -153,9 +153,6 @@ still lacks to be trusted on a real archive:
   which already clears `memoria._NAMES` immediately for structural and person-scoped queries)
   can also refresh that one person's passage headers in `memoria.db` without invalidating
   their vectors.
-- **Voice transcripts in the passages** (after the voice stream's step 2). `chat_passages`
-  skips messages without text: a transcribed voice message should enter its session as a line
-  marked as transcribed.
 - **Questions that name Instagram or ICQ.** A question that names one of them is not narrowed
   to that channel: the lexicon's `channel.words` and `memoria.CHANNEL_ORDER` do not know them.
 
@@ -208,43 +205,52 @@ still lacks to be trusted on a real archive:
   the Latin alphabet: a name in Greek or Cyrillic letters is found as it is written, not in
   another case. Fold the case of every alphabet (on both sides, byte length kept).
 
-### Voice messages stream (`voice.py`, `web/messages_api.py`, a new transcription job)
+### Voice messages stream (`voice.py`, `voice_engine.py`, `web/messages_api.py`)
 
 Step 1 (voice messages stored as `chat_messages.kind = 'voice'` with `chat_media`, content-addressed
-audio files under `<sources>/voice/`, `voice_transcripts` schema and search, `GET /api/voice/<sha256>`
-with HTTP `Range`, inline player on **Messages**, and per-source audio counts and hints on
-**Sources**) is built. Remaining steps:
+audio files under `<sources>/voice/`, `GET /api/voice/<sha256>` with HTTP `Range`, inline player on
+**Messages**, and per-source audio counts and hints on **Sources**) and Step 2 on the server and
+command line (`voice_engine.py` offline `faster-whisper` adapter, `voice.transcribe_pending`
+newest-first incremental worker with per-model failure retry, `voice_transcripts.folded` SQL search,
+voice transcripts in **Ask** passages, and `contacts voice` / `contacts voz`) are built. Remaining
+steps:
 
-- **Step 2: transcription on this computer, by button.** A job with progress that reads pending
-  audio files (`voice.pending`) and stores the text in `voice_transcripts` (incremental by
-  `sha256`), read by stories and **Ask** like any other message. Engine: Ollama documents
-  `POST /v1/audio/transcriptions` for audio-capable models (WAV input), which needs no new
-  runtime; measure it on Portuguese and English voice notes before settling, and keep the
-  engine behind one function so a Whisper runtime can replace it. Either way the app must
-  decode Opus/OGG and AAC/M4A audio itself, which is what the apps record in. Rules: `:cloud`
-  models refused, another machine only by the same consent as the other steps, one
-  `outbound_log` line per run when remote, nothing transcribed without the person asking.
-- **Search in transcripts needs an index (part of Step 2).** `web/messages_api.py` folds every
-  row of `voice_transcripts` in Python on each search, twice per request, and binds the matching
-  hashes into each per-thread query. Harmless while the table is empty; with tens of thousands of
-  transcripts each search would take about a second. Keep a folded copy of the text (or a word
-  index) written when the transcript is stored, and search it in SQL.
+- **Screen button, progress, and preferences.** A transcription button with live progress on
+  **Sources** / **Messages**, model choice in **Preferences**, and an opt-in "transcribe new
+  arrivals on every update" preference (off by default).
+- **Downloading a model from the UI and bundling the runtime.** Download a Whisper model from a
+  screen (explicit consent, size shown beforehand, logged in `outbound_log`) and bundle the
+  transcription engine in the macOS and Windows installers (measure the installer size first).
+- **Deleting audio files after transcription (opt-in preference).** Requires a durable
+  `message → sha256` mapping table first, because source re-imports rebuild `chat_media` from the
+  audio files currently present on disk.
+- **Measure the engines before the big run.** On a sample: the speed and quality of each model
+  size, the cost of the separate language pass (one more reading of the first seconds of every
+  file, there so a short clip is never read as a language the owner does not speak), and a
+  second engine that can use the graphics card of machines where this one cannot.
+- **The audio reader is held at an older version** (`av<19` in the `voice` extra) because the
+  engine passes it an argument the newer one refuses. Drop the limit when the engine catches up.
+- **Stories, topics, and lists reading voice transcripts.** Feed `voice_transcripts` into
+  relationship stories (`story_notes` and `story`), topic units, and keyword list suggestions the
+  same way typed chat messages are read.
 - **Audio files no message points to.** A file stays under `<sources>/voice/` after its message
   is gone (an archive re-imported without media, or an import that stops at the "incomplete
   download" check after storing some audio). Remove, at the end of an import that finished, the
   files whose `sha256` no `chat_media` row has, as the photo cache already does.
-- **Voice files through the Mac relay.** The relay sends the WhatsApp Desktop database only, so
-  on a machine fed by it every WhatsApp voice message shows its length and "audio not included".
-  Have the relay send the voice files too (audio only, opt-in, with the count and size said
-  first), into the same content-addressed folder.
-- **Signal voice audio.** No Signal audio is stored from any kind of copy. An Android backup and
-  the Mac relay both say which messages are voice messages and how long they are, without the
-  file. Have the relay bring the files too (opt-in, with the count and size said first): recent
-  Signal Desktop versions encrypt what is inside `attachments.noindex` with per-attachment keys
-  kept in the encrypted Signal database (`message_attachments.localKey`), so the relay has to
-  decrypt each one on the Mac and check it before sending. Signal Desktop writes a voice
-  message's length only for some of them: the rest show as voice messages without a length
-  until their audio is here.
+- **The phone's voice messages.** The relay brings the audio WhatsApp Desktop has, which is
+  what that computer downloaded since it was linked; the years before are on the phone only.
+  An iPhone backup on the Mac holds them (`Message/Media/…` of the WhatsApp shared group, found
+  through `Manifest.db`), and that folder needs Full Disk Access, so the copy app is the one to
+  read it: the backup's `ChatStorage.sqlite` and the audio of its voice messages, into a folder
+  of its own in the relay (the import then reads it as one more copy). An encrypted backup
+  cannot be read this way and has to be said. For Android, the audio is in the phone's
+  `WhatsApp/Media/WhatsApp Voice Notes` folder.
+- **The relay's audio is stored twice on the server** (in `sources/relay/…`, where the import
+  finds it at every run, and in `<sources>/voice/` under its hash). A hard link when both are on
+  one disk, or a record of what was already stored so the relay's copy can go, would halve it.
+- **A voice message of Signal recorded on the computer itself** may be kept in a kind of audio
+  the import does not take (the first bytes decide); count how many are left out on a real
+  archive before adding a kind.
 - **Audio files attached to emails.** Recognize voice notes and personal audio attachments in
   email `.mbox` archives separately from generic file attachments.
 

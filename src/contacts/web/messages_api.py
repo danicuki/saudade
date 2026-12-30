@@ -538,19 +538,23 @@ def json_dumps_sorted(items) -> str:
 
 def _matching_transcript_shas(con, have: set[str], q: str) -> dict[str, str]:
     """Return `{sha256: transcript_text}` for `voice_transcripts` rows matching `q`
-    (accent- and case-insensitive)."""
+    (accent- and case-insensitive). The search runs in SQL over the `folded` column
+    (`instr(folded, ?) > 0`); a row not folded yet, or a base opened before the column
+    existed, is folded here. A search never changes the base."""
     if not q or not {"chat_media", "voice_transcripts"} <= have:
         return {}
-    rows = con.execute(
-        "SELECT sha256, text FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
-    ).fetchall()
-    if not rows:
-        return {}
     q_fold = text_index.fold_text(q)
-    if q_fold:
-        return {sha: txt for sha, txt in rows if sha and q_fold in text_index.fold_text(txt)}
     q_low = q.lower()
-    return {sha: txt for sha, txt in rows if sha and q_low in txt.lower()}
+
+    def matches(txt: str) -> bool:
+        return q_fold in text_index.fold_text(txt) if q_fold else q_low in txt.lower()
+
+    base = "SELECT sha256, text FROM voice_transcripts WHERE sha256 IS NOT NULL AND sha256 != '' AND text IS NOT NULL AND text != ''"
+    if q_fold and "folded" in {r[1] for r in con.execute("PRAGMA table_info(voice_transcripts)")}:
+        out = dict(con.execute(base + " AND instr(folded, ?) > 0", (q_fold,)))
+        out.update((sha, txt) for sha, txt in con.execute(base + " AND folded IS NULL") if matches(txt))
+        return out
+    return {sha: txt for sha, txt in con.execute(base) if matches(txt)}
 
 
 def _merge_transcript_chat_groups(

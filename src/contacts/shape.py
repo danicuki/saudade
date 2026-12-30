@@ -2548,6 +2548,9 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 for sent in _iter_long_sentences(vtxt):
                     if it := _emit("sub", sent):
                         yield it
+                    plain_sent = _strip_accents(sent)
+                    if plain_sent != sent and (it_plain := _emit("sub", plain_sent)):
+                        yield it_plain
 
     if "chat_media" in have:
         for (csha,) in source_con.execute("SELECT DISTINCT sha256 FROM chat_media WHERE sha256 IS NOT NULL AND sha256 != ''"):

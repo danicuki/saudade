@@ -2,9 +2,13 @@
 what it sends (contacts.relay_inbox, and the WhatsApp and Signal importers reading both copies).
 Made-up people and numbers only."""
 
+import base64
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import sqlite3
 import subprocess
@@ -425,14 +429,12 @@ def test_whatsapp_desktop_copy_is_consistent_and_counted(relay, tmp_path):
         relay.whatsapp(tmp_path / "out", folder=tmp_path / "nowhere")
 
 
-@pytest.fixture
-def copy_app(tmp_path):
-    """The macOS copy app, compiled here against a made-up home folder -> (home, run)."""
+def _compile_copy_app(tmp_path, *flags):
     compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     home, program = tmp_path / "home", tmp_path / "copy"
     home.mkdir()
     if compiler is None or subprocess.run(
-            [compiler, "-Wall", "-Wextra", "-Werror", f'-DSAUDADE_TEST_HOME="{home}"', "-o", str(program),
+            [compiler, "-Wall", "-Wextra", "-Werror", *flags, f'-DSAUDADE_TEST_HOME="{home}"', "-o", str(program),
              str(ROOT / "relay" / "whatsapp_copy.c"), "-lsqlite3"], capture_output=True).returncode:
         pytest.skip("no C compiler with SQLite")
 
@@ -443,6 +445,18 @@ def copy_app(tmp_path):
         return done.returncode
 
     return home, run
+
+
+@pytest.fixture
+def copy_app(tmp_path):
+    """The macOS copy app, compiled here against a made-up home folder -> (home, run)."""
+    return _compile_copy_app(tmp_path)
+
+
+@pytest.fixture
+def copy_app_voice(tmp_path, relay):
+    """The same app as the relay builds it once the owner turned voice messages on."""
+    return _compile_copy_app(tmp_path, relay.APP_VOICE_FLAG)
 
 
 def _desktop(home):
@@ -474,6 +488,69 @@ def test_copy_app_copies_only_whatsapp_while_it_is_being_written(copy_app, relay
     before = photo.stat().st_ino
     assert run() == 0 and photo.stat().st_ino == before       # an unchanged picture is not copied again
     live.close()
+
+
+def _system_sqlite_says(path):
+    """What the system's own SQLite answers when asked to read this database, for the message of
+    an assertion that failed on a system this was not written on."""
+    import ctypes
+    import ctypes.util
+
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("sqlite3") or "libsqlite3.dylib")
+        lib.sqlite3_libversion.restype = lib.sqlite3_errmsg.restype = ctypes.c_char_p
+        handle, statement = ctypes.c_void_p(), ctypes.c_void_p()
+        said = [lib.sqlite3_libversion().decode()]
+        for flags in (0x1, 0x1 | 0x01000000):                   # read only; read only, no links followed
+            code = lib.sqlite3_open_v2(str(path).encode(), ctypes.byref(handle), flags, None)
+            if code == 0:
+                code = lib.sqlite3_prepare_v2(handle, b"SELECT COUNT(*) FROM sqlite_master", -1, ctypes.byref(statement), None)
+                code = code or lib.sqlite3_step(statement)
+                lib.sqlite3_finalize(statement)
+            said.append(f"{code}: {lib.sqlite3_errmsg(handle).decode()}")
+            lib.sqlite3_close(handle)
+        return said + sorted(p.name for p in Path(path).parent.iterdir())
+    except Exception as error:                                  # a message only: never the reason a test fails
+        return repr(error)
+
+
+def test_copy_app_copies_the_database_whatsapp_left_closed(copy_app, relay):
+    """WhatsApp keeps its database in write-ahead mode. Closed, with no write-ahead file beside
+    it, the database cannot be opened for reading alone where its helper file cannot be made:
+    the app then reads the one file as it stands."""
+    home, run = copy_app
+    src, out = _desktop(home)
+    live = sqlite3.connect(src / "ChatStorage.sqlite")
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("INSERT INTO ZWAMESSAGE VALUES (2, 1, 700000060, 1, 0, 'oi', NULL, 'A2')")
+    live.commit()
+    live.close()
+    assert not (src / "ChatStorage.sqlite-wal").exists()
+    assert run() == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+    assert relay._whatsapp_counts(out) == (1, 2)
+
+    # The same with WhatsApp's folder closed to writing: nothing can be made beside the database.
+    shutil.rmtree(out)
+    for extra in src.glob("ChatStorage.sqlite-*"):
+        extra.unlink()
+    src.chmod(0o500)
+    try:
+        if os.access(src, os.W_OK):
+            pytest.skip("running as root")
+        assert run() == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+        assert relay._whatsapp_counts(out) == (1, 2) and (out / "status.txt").read_text() == "ok\n"
+        assert sorted(p.name for p in src.iterdir()) == ["ChatStorage.sqlite", "ContactsV2.sqlite", "Media"]
+    finally:
+        src.chmod(0o700)
+
+    # Something waiting in a write-ahead file that cannot be read: no copy made of half the story.
+    shutil.rmtree(out)
+    (src / "ChatStorage.sqlite-wal").write_bytes(b"not a write-ahead file, but not empty")
+    src.chmod(0o500)
+    try:
+        assert run() == 1 and not (out / "ChatStorage.sqlite").exists()
+    finally:
+        src.chmod(0o700)
 
 
 def test_copy_app_cannot_be_led_to_write_elsewhere(copy_app, tmp_path):
@@ -543,6 +620,502 @@ def test_with_the_copy_app_python_never_opens_whatsapp_and_keeps_no_conversation
     assert [p.name for p in out.iterdir()] == ["Profile"]
 
 
+# --- the audio of voice messages (off until the owner turns it on) -----------------------------
+
+ANA_JID = "551187654321@s.whatsapp.net"
+OGG = b"OggS" + bytes(range(200))
+NOTES = f"Media/{ANA_JID}/a/b"
+
+
+def _voice_notes(folder: Path, notes) -> None:
+    """Messages with a media row in a ChatStorage made by `_chatstorage`:
+    (media row, message row, WhatsApp's kind, path, the file's bytes or None for no file)."""
+    wa = sqlite3.connect(folder / "ChatStorage.sqlite")
+    if "ZMEDIAITEM" not in {r[1] for r in wa.execute("PRAGMA table_info(ZWAMESSAGE)")}:
+        wa.executescript("""
+            ALTER TABLE ZWAMESSAGE ADD COLUMN ZMEDIAITEM INTEGER;
+            CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZMOVIEDURATION REAL,
+                ZMEDIALOCALPATH TEXT, ZFILESIZE INTEGER);
+        """)
+    for media, message, kind, path, content in notes:
+        wa.execute("INSERT INTO ZWAMESSAGE VALUES (?, 1, ?, 0, ?, NULL, NULL, ?, ?)",
+                   (message, 700001000 + message, kind, f"V{message}", media))
+        wa.execute("INSERT INTO ZWAMEDIAITEM VALUES (?, ?, 7.0, ?, ?)", (media, message, path, len(content or b"") or None))
+        if content is not None:
+            file = folder / "Message" / path.lstrip("/").removeprefix("Message/")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+    wa.commit()
+    wa.close()
+
+
+def _voice_cases(src: Path, outside: Path, relay) -> list[str]:
+    """Voice messages a copy must bring, and everything it must leave -> the paths it brings."""
+    outside.mkdir()
+    (outside / "secret.opus").write_bytes(OGG)
+    up = src / "Message" / "Media" / ".." / ".." / ".." / "upwards"
+    up.mkdir(parents=True)
+    (up / "secret.opus").write_bytes(OGG)
+    _voice_notes(src, [
+        (1, 10, 3, f"{NOTES}/nota1.opus", OGG),                           # a voice message
+        (2, 11, 3, f"/Message/{NOTES}/nota2.opus", OGG + b"2"),           # the same place, written the long way
+        (3, 12, 1, f"{NOTES}/foto.jpg", b"\xff\xd8\xff" + b"x" * 40),     # a photo: never
+        (4, 13, 3, f"{NOTES}/filme.mov", b"x" * 40),                      # sent as audio, not an audio file
+        (5, 14, 3, "Media/../../../upwards/secret.opus", None),           # upwards: never
+        (6, 15, 3, f"Media/{ANA_JID}/link/secret.opus", None),            # through a linked folder
+        (7, 16, 3, f"{NOTES}/atalho.opus", None),                         # the file itself a link
+        (8, 17, 3, f"{NOTES}/sumiu.opus", None),                          # WhatsApp cleaned it up
+        (9, 18, 3, f"{NOTES}/enorme.opus", None),                         # larger than any voice message
+        (10, 19, 3, f"{NOTES}/.oculto.opus", OGG),                        # a hidden name
+        (11, 20, 3, f"{NOTES}/vazio.opus", b""),                          # nothing in it
+    ])
+    (src / "Message" / "Media" / ANA_JID / "link").symlink_to(outside)
+    (src / "Message" / NOTES / "atalho.opus").symlink_to(outside / "secret.opus")
+    with (src / "Message" / NOTES / "enorme.opus").open("wb") as f:
+        f.truncate(relay.VOICE_MAX + 1)
+    return [f"{NOTES}/nota1.opus", f"{NOTES}/nota2.opus"]
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file() or p.is_symlink())
+
+
+def test_copy_app_built_for_voice_brings_only_the_audio_of_voice_messages(copy_app_voice, relay, tmp_path):
+    home, run = copy_app_voice
+    src, out = _desktop(home)
+    outside = tmp_path / "outside"
+    wanted = _voice_cases(src, outside, relay)
+    _voice_notes(src, [(20, 30, 3, f"{NOTES}/cano.opus", None)])
+    os.mkfifo(src / "Message" / NOTES / "cano.opus")              # a pipe under an audio's name: never waited on
+    live = sqlite3.connect(src / "ChatStorage.sqlite")             # as WhatsApp keeps it: in WAL mode, open
+    live.execute("PRAGMA journal_mode = WAL")
+    live.execute("UPDATE ZWAMESSAGE SET ZTEXT = 'oi' WHERE Z_PK = 1")
+    live.commit()
+    assert run() == 0 and (out / "status.txt").read_text() == "ok\n"
+    live.close()
+    assert _files(out / "Message") == wanted
+    # Reading the copy for the audio's paths leaves nothing beside it for the delivery to take along.
+    assert sorted(p.name for p in out.iterdir()) == ["ChatStorage.sqlite", "ContactsV2.sqlite", "Message", "Profile",
+                                                     "status.txt"]
+    note = out / "Message" / NOTES / "nota1.opus"
+    assert note.read_bytes() == OGG and (out / "Message" / NOTES / "nota2.opus").read_bytes() == OGG + b"2"
+    assert all(p.stat().st_mode & 0o077 == 0 for p in (out / "Message").rglob("*"))    # nobody else reads them
+    assert _files(outside) == ["secret.opus"] and not (out.parent / "upwards").exists()
+    first = note.stat()
+    again = run()
+    assert again == 0, ((out / "status.txt").read_text(), _system_sqlite_says(src / "ChatStorage.sqlite"))
+    assert note.stat().st_ino == first.st_ino                      # an unchanged file is not copied again
+
+    # What a delivery took is written down (media row, size, date) and stays out from then on...
+    (out / relay.WA_SENT).write_text(f"1 {first.st_size} {int(first.st_mtime)}\nnot a line of numbers\n\n7 8\n")
+    shutil.rmtree(out / "Message")
+    assert run() == 0 and _files(out / "Message") == [f"{NOTES}/nota2.opus"]
+    # ... unless the file is another one since (WhatsApp started over and reused the row).
+    (src / "Message" / NOTES / "nota1.opus").write_bytes(OGG + b"another")
+    assert run() == 0 and _files(out / "Message") == wanted
+
+    # The folder it writes into, replaced by a link: nothing is written through it.
+    shutil.rmtree(out / "Message")
+    (out / "Message").symlink_to(outside)
+    assert run() == 0 and _files(outside) == ["secret.opus"]
+    (out / "Message").unlink()
+    (out / relay.WA_SENT).unlink()
+    (out / relay.WA_SENT).symlink_to(outside / "secret.opus")      # and the list, a link: not read
+    assert run() == 0 and _files(out / "Message") == wanted
+
+
+def test_copy_app_is_never_led_elsewhere_by_a_link_in_whatsapps_folder(copy_app, relay, tmp_path):
+    """Where another program could write into WhatsApp's folder (older systems), a link put there
+    must not make the app, which may read everything, copy some other file or folder."""
+    home, run = copy_app
+    src, out = _desktop(home)
+    elsewhere = tmp_path / "elsewhere-private"
+    _chatstorage(elsewhere, [(1, ANA_JID, "Outra")], [(1, 1, 700000000, 0, "segredo", "S1")])
+    (elsewhere / "foto.jpg").write_bytes(b"\xff\xd8\xff" + b"p" * 40)
+    assert run() == 0 and _files(out / "Profile") == ["551187654321-1700000000.thumb"]
+
+    # The pictures' folder, or the one above it, replaced by a link: no picture comes from there.
+    shutil.rmtree(out)
+    shutil.rmtree(src / "Media" / "Profile")
+    (src / "Media" / "Profile").symlink_to(elsewhere)
+    assert run() == 0 and not (out / "Profile").exists()
+    (src / "Media" / "Profile").unlink()
+    shutil.rmtree(src / "Media")
+    (src / "Media").symlink_to(tmp_path)
+    (tmp_path / "Profile").mkdir()
+    (tmp_path / "Profile" / "foto.jpg").write_bytes(b"\xff\xd8\xff" + b"p" * 40)
+    assert run() == 0 and not (out / "Profile").exists()
+
+    # The database replaced by a link to another one: nothing is copied, and it says it failed.
+    shutil.rmtree(out)
+    (src / "ChatStorage.sqlite").unlink()
+    (src / "ChatStorage.sqlite").symlink_to(elsewhere / "ChatStorage.sqlite")
+    assert run() == 1 and (out / "status.txt").read_text() == "failed\n"
+    assert not (out / "ChatStorage.sqlite").exists() and not (out / "ChatStorage.sqlite.tmp").exists()
+
+    # WhatsApp's whole folder replaced by a link.
+    (src / "ChatStorage.sqlite").unlink()
+    moved = tmp_path / "moved"
+    src.rename(moved)
+    _chatstorage(moved, [(1, ANA_JID, "Ana")], [(1, 1, 700000000, 0, "oi", "A1")])
+    src.symlink_to(moved)
+    assert run() == 1 and (out / "status.txt").read_text() == "failed\n"
+    assert not (out / "ChatStorage.sqlite").exists()
+    src.unlink()
+    assert run() == 1 and (out / "status.txt").read_text() == "missing\n"
+
+
+def test_copy_app_as_everyone_has_it_never_touches_audio(copy_app, relay, tmp_path):
+    home, run = copy_app
+    src, out = _desktop(home)
+    _voice_cases(src, tmp_path / "outside", relay)
+    assert run() == 0 and (out / "status.txt").read_text() == "ok\n"
+    assert not (out / "Message").exists()
+
+
+def test_python_copies_voice_audio_by_the_same_rules_and_the_import_keeps_it(relay, tmp_path, monkeypatch):
+    """A WhatsApp folder Python may read itself (no copy app): the same files and no others, in the
+    layout the server's inbox has, where the import finds each voice message's audio."""
+    from contacts import voice
+
+    src = tmp_path / "app"
+    _chatstorage(src, [(1, ANA_JID, "Ana")], [(1, 1, 700000000, 0, "oi", "A1")], book=[(ANA_JID, "Ana")])
+    wanted = _voice_cases(src, tmp_path / "outside", relay)
+    inbox = tmp_path / "relay"
+    info = relay.whatsapp(inbox, folder=src)                        # voice not turned on: no audio
+    assert not (inbox / "whatsapp" / "Message").exists() and "voice_files" not in info
+    assert info["voice_here"] == 7                # still said, for `check`: what the database says has audio here
+    info = relay.whatsapp(inbox, folder=src, config={"voice": True})
+    assert _files(inbox / "whatsapp" / "Message") == wanted and info["voice_files"] == 2
+    assert _files(tmp_path / "outside") == ["secret.opus"]
+
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = _base()
+    assert sources.import_whatsapp(con) is True
+    stored = con.execute("SELECT COUNT(*), COUNT(sha256) FROM chat_media WHERE kind = 'voice'").fetchone()
+    assert stored == (10, 2)                                         # ten voice messages, the audio of two
+    assert len(voice.pending(con, sources_dir=tmp_path)) == 2        # ... waiting to become text
+
+    # Delivered: written down in numbers, the copies gone, and nothing goes a second time.
+    relay.whatsapp_voice_delivered(inbox / "whatsapp")
+    assert not (inbox / "whatsapp" / "Message").exists()
+    lines = (inbox / "whatsapp" / relay.WA_SENT).read_text().splitlines()
+    assert sorted(line.split()[0] for line in lines) == ["1", "2"] and all(line.replace(" ", "").isdigit() for line in lines)
+    info = relay.whatsapp(inbox, folder=src, config={"voice": True})
+    assert "voice_files" not in info and not (inbox / "whatsapp" / "Message").exists()
+    _voice_notes(src, [(12, 21, 3, f"{NOTES}/nota3.opus", OGG + b"3")])
+    info = relay.whatsapp(inbox, folder=src, config={"voice": True})
+    assert info["voice_files"] == 1 and _files(inbox / "whatsapp" / "Message") == [f"{NOTES}/nota3.opus"]
+
+
+def test_voice_audio_goes_once_and_does_not_stay_in_the_cache(copy_app_voice, relay, tmp_path, monkeypatch, capsys):
+    home, run_app = copy_app_voice
+    src, out = _desktop(home)
+    _voice_notes(src, [(1, 10, 3, f"{NOTES}/nota1.opus", OGG), (2, 11, 3, f"{NOTES}/nota2.opus", OGG + b"2")])
+    app = tmp_path / "Copy.app"
+    (app / "Contents").mkdir(parents=True)
+    with (app / "Contents" / "Info.plist").open("wb") as f:
+        plistlib.dump({"SaudadeVoice": True}, f)
+    for name, value in (("APP", app), ("OUT", out.parent), ("WHATSAPP", tmp_path / "forbidden"), ("APP_WAIT", 0),
+                        ("CONF_DIR", tmp_path / "conf"), ("CONF", tmp_path / "conf" / "config.json"),
+                        ("LOG", tmp_path / "relay.log")):
+        monkeypatch.setattr(relay, name, value)
+    real_run = subprocess.run
+    monkeypatch.setattr(relay.subprocess, "run",
+                        lambda command, **kw: run_app() if command[0] == relay.OPEN else real_run(command, **kw))
+    sent, broken = [], []
+
+    def send(config, folder, manifest):
+        if broken:
+            raise relay.Problem("no network")
+        sent.append((manifest["sources"]["whatsapp"], _files(folder / "whatsapp" / "Message")))
+
+    monkeypatch.setattr(relay, "send", send)
+    real = relay.whatsapp
+    monkeypatch.setattr(relay, "whatsapp", lambda dst, config=None: real(dst, folder=relay.WHATSAPP, config=config))
+    monkeypatch.setattr(relay, "load_gmail_state", lambda: {"accounts": {}})
+    config = {"host": "server", "sources": ["whatsapp"], "lang": "en", "voice": True}
+
+    # A check says how many there are and how big, sends nothing and leaves no audio behind.
+    assert relay.check(config) == 0
+    said = capsys.readouterr().out
+    assert "2 voice messages have their audio on this Mac" in said and "2 voice message audio files" in said
+    assert not (out / "Message").exists() and not sent
+    # A delivery that fails keeps the audio for the next try and writes nothing down.
+    broken.append(True)
+    assert relay.run(config) == 1
+    assert len(_files(out / "Message")) == 2 and not (out / relay.WA_SENT).exists()
+    broken.clear()
+    assert relay.run(config) == 0
+    assert sent[-1][0]["voice_files"] == 2 and sent[-1][1] == [f"{NOTES}/nota1.opus", f"{NOTES}/nota2.opus"]
+    assert not (out / "Message").exists() and len((out / relay.WA_SENT).read_text().splitlines()) == 2
+    assert sorted(p.name for p in out.iterdir()) == ["Profile", relay.WA_SENT]     # no conversation, no audio
+    # The next run sends none of it again; a new voice message goes alone.
+    assert relay.run(config) == 0 and "voice_files" not in sent[-1][0] and sent[-1][1] == []
+    _voice_notes(src, [(3, 12, 3, f"{NOTES}/nota3.opus", OGG + b"3")])
+    assert relay.run(config) == 0 and sent[-1][1] == [f"{NOTES}/nota3.opus"]
+    # `voice again`: everything goes once more (the server started over).
+    assert relay.main(["voice"]) == 1                                # not installed yet: says so
+    relay.CONF.parent.mkdir(parents=True, exist_ok=True)
+    relay.CONF.write_text(json.dumps(config))
+    capsys.readouterr()
+    assert relay.main(["voice"]) == 0 and "is on" in capsys.readouterr().out
+    assert relay.main(["voice", "again"]) == 0 and not (out / relay.WA_SENT).exists()
+    assert relay.run(config) == 0 and len(sent[-1][1]) == 3
+    # Turned off, with the app built for voice still installed: it copies, and nothing goes.
+    assert relay.main(["voice", "off"]) == 0
+    off = json.loads(relay.CONF.read_text())
+    assert off["voice"] is False and off["host"] == "server"
+    assert relay.main(["voice", "again"]) == 0
+    capsys.readouterr()
+    assert relay.run(off) == 0 and sent[-1][1] == [] and "voice_files" not in sent[-1][0]
+    assert not (out / "Message").exists() and not (out / relay.WA_SENT).exists()
+    assert "audio" not in capsys.readouterr().out
+    assert relay.check(off) == 0 and "sending the audio is off" in capsys.readouterr().out
+    # Turned on with an app that was not built for it: the run says what to do.
+    assert relay.main(["voice", "on"]) == 0 and json.loads(relay.CONF.read_text())["voice"] is True
+    with (app / "Contents" / "Info.plist").open("wb") as f:
+        plistlib.dump({}, f)
+    capsys.readouterr()
+    assert relay.run(config) == 0 and "whatsapp-app" in capsys.readouterr().out
+
+
+def test_the_copy_app_is_built_for_voice_only_when_asked(relay, tmp_path, monkeypatch):
+    source = ROOT / "relay" / "whatsapp_copy.c"
+    commands = []
+    monkeypatch.setattr(relay.subprocess, "run", lambda command, **kw: commands.append(command))
+    relay.build_app(tmp_path / "Plain.app", source)
+    relay.build_app(tmp_path / "Voice.app", source, voice=True)
+    plain, voice = (plistlib.loads((tmp_path / name / "Contents" / "Info.plist").read_bytes())
+                    for name in ("Plain.app", "Voice.app"))
+    assert relay.APP_VOICE_FLAG not in commands[0] and relay.APP_VOICE_FLAG in commands[3]
+    assert (plain["SaudadeVoice"], voice["SaudadeVoice"]) == (False, True)
+    assert plain["SaudadeSource"] == relay.app_mark(source, False) != voice["SaudadeSource"] == relay.app_mark(source, True)
+    assert plain["SaudadeSource"] == hashlib.sha256(source.read_bytes()).hexdigest()   # as before voice existed
+
+
+OPENSSL = shutil.which("openssl")        # only to write made-up files the way Signal does; the relay never runs it
+
+
+def _as_signal_keeps_it(plain: bytes, keys: bytes, padded: int) -> bytes:
+    """An attachment as recent Signal Desktop versions write it to disk."""
+    iv = bytes(range(100, 116))
+    body = subprocess.run([OPENSSL, "enc", "-aes-256-cbc", "-K", keys[:32].hex(), "-iv", iv.hex()],
+                          input=plain + bytes(padded - len(plain)), capture_output=True, check=True).stdout
+    return iv + body + hmac.new(keys[32:], iv + body, hashlib.sha256).digest()
+
+
+def test_aes_is_the_standard_one_with_and_without_the_system_library(relay):
+    """Signal's attachments are opened in this process (a key on a command line could be read by
+    any program): the Mac's own library where there is one, plain Python otherwise, the same result."""
+    key, block = bytes(range(32)), bytes.fromhex("8ea2b7ca516745bfeafc49904b496089")      # FIPS 197, C.3
+    plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+    assert relay._aes256_cbc_plain_python(key, bytes(16), block) == plain
+    assert relay.aes256_cbc_decrypt(key, bytes(16), block) == plain
+    system = relay._aes256_cbc_system(key, bytes(16), block)
+    assert system == (plain if sys.platform == "darwin" else None)       # on a Mac the system does it, for real
+    # Chained blocks: each one is mixed with the block before it (the IV for the first).
+    iv = bytes(range(16, 32))
+    two = relay.aes256_cbc_decrypt(key, iv, block + block)
+    assert two[:16] == bytes(a ^ b for a, b in zip(plain, iv)) and two[16:] == bytes(a ^ b for a, b in zip(plain, block))
+    assert relay._aes256_cbc_plain_python(key, iv, block + block) == two
+    for bad in ((key[:31], iv, block), (key, iv[:15], block), (key, iv, block[:15]), (key, iv, b"")):
+        assert relay.aes256_cbc_decrypt(*bad) is None
+    if OPENSSL:                                                          # and against another implementation
+        data = bytes(range(256)) * 9
+        made = subprocess.run([OPENSSL, "enc", "-aes-256-cbc", "-nopad", "-K", key.hex(), "-iv", iv.hex()],
+                              input=data, capture_output=True, check=True).stdout
+        assert relay.aes256_cbc_decrypt(key, iv, made) == relay._aes256_cbc_plain_python(key, iv, made) == data
+
+
+def test_signal_voice_audio_is_decrypted_checked_and_sent_once(relay, tmp_path, monkeypatch):
+    if not OPENSSL:
+        pytest.skip("no openssl to write a made-up attachment with")
+    folder = tmp_path / "Signal"
+    files = folder / "attachments.noindex"
+    (files / "ab").mkdir(parents=True)
+    (folder / "sql").mkdir()
+    (folder / "sql" / "db.sqlite").write_bytes(b"")
+    keys = bytes(range(64))
+    key = base64.b64encode(keys).decode()
+    m4a = b"\x00\x00\x00\x1cftypM4A " + bytes(range(150))
+    sha = lambda data: hashlib.sha256(data).hexdigest()                   # noqa: E731
+    kept = _as_signal_keeps_it(m4a, keys, 541)
+    (files / "ab" / "abcdef").write_bytes(kept)
+    (files / "ab" / "plain01").write_bytes(OGG)                           # an older version kept files as they are
+    (tmp_path / "outside.bin").write_bytes(OGG)
+
+    # One file at a time: anything that does not check gives nothing. No other program is started.
+    good = {"path": "ab/abcdef", "localKey": key, "size": len(m4a), "plaintextHash": sha(m4a)}
+    with monkeypatch.context() as alone:
+        alone.setattr(relay.subprocess, "run", lambda *a, **kw: pytest.fail("a program was started"))
+        alone.setattr(relay.subprocess, "Popen", lambda *a, **kw: pytest.fail("a program was started"))
+        assert relay.signal_attachment(files, good) == m4a
+    padding_off = kept[:-33] + bytes([kept[-33] ^ 1])               # the last block no longer ends as it must
+    padding_off += hmac.new(keys[32:], padding_off, hashlib.sha256).digest()
+    (files / "ab" / "padding").write_bytes(padding_off)
+    assert relay.signal_attachment(files, {**good, "path": "ab/padding", "plaintextHash": None}) is None
+    assert relay.signal_attachment(files, {**good, "plaintextHash": None}) == m4a
+    (files / "ab" / "touched").write_bytes(kept[:40] + bytes([kept[40] ^ 1]) + kept[41:])
+    for bad in ({**good, "path": "ab/touched"},                           # one bit off on disk
+                {**good, "localKey": base64.b64encode(bytes(64)).decode()},   # another key
+                {**good, "localKey": "short"},
+                {**good, "plaintextHash": sha(b"other")},                 # not what Signal wrote down
+                {**good, "size": 10_000}, {**good, "size": 0}, {**good, "size": True}, {**good, "size": None},
+                {**good, "path": "../outside.bin", "localKey": None, "size": len(OGG)},     # outside Signal's folder
+                {**good, "path": "ab/missing"}, {**good, "path": None}):
+        assert relay.signal_attachment(files, bad) is None, bad
+    assert relay.audio_kind(m4a[:16]) == "m4a" and relay.audio_kind(OGG[:16]) == "ogg"
+    assert relay.audio_kind(b"\xff\xf1\x50\x80") == "aac" and relay.audio_kind(b"\xff\xfb\x90\x00") == "mp3"
+    assert relay.audio_kind(b"\xff\xd8\xff\xe0") is None and relay.audio_kind(b"") is None     # a picture is no audio
+
+    tables = _signal_tables_with_attachment_table()
+    tables["voice_files"] = [
+        {"messageId": "v1", "path": "ab/abcdef", "localKey": key, "size": len(m4a), "plaintextHash": sha(m4a)},
+        {"messageId": "v2", "path": "ab/plain01", "localKey": None, "size": len(OGG), "plaintextHash": None},
+    ]
+    asked = []
+    monkeypatch.setattr(relay, "signal_key", lambda folder, config=None: "ab" * 32)
+    monkeypatch.setattr(relay, "signal_read", lambda folder, key, work, config=None: asked.append(config) or tables)
+    monkeypatch.setattr(relay, "CONF_DIR", tmp_path / "conf")
+    out = tmp_path / "relay"
+    # A check counts what would go by the sizes Signal wrote down: it opens and writes no audio.
+    with monkeypatch.context() as counting:
+        counting.setattr(relay, "signal_attachment", lambda *a: pytest.fail("a check opened an audio file"))
+        info = relay.signal(tmp_path / "check", folder=folder, config={"voice": True}, checking=True)
+    assert (info["voice"], info["voice_files"], info["voice_new"]) == (2, 0, 2)
+    assert not (tmp_path / "check" / "signal" / "attachments").exists() and not (tmp_path / "conf").exists()
+    info = relay.signal(out, folder=folder, config={"voice": True})
+    assert (info["voice"], info["voice_files"], info["voice_new"]) == (2, 2, 2)
+    assert _files(out / "signal" / "attachments") == sorted([sha(m4a) + ".m4a", sha(OGG) + ".ogg"])
+    small = out / "signal" / "signal-desktop.sqlite"
+    assert sqlite3.connect(small).execute("SELECT id, voice_path FROM messages WHERE voice_path IS NOT NULL ORDER BY id"
+                                          ).fetchall() == [("v1", sha(m4a) + ".m4a"), ("v2", sha(OGG) + ".ogg")]
+    assert key.encode() not in small.read_bytes() and b"abcdef" not in small.read_bytes()   # no key, no place
+
+    # On the server, the import finds each file by that name and keeps it for the voice message.
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = _base()
+    assert sources.import_signal(con) is True
+    assert con.execute("SELECT COUNT(*), COUNT(sha256) FROM chat_media WHERE kind = 'voice'").fetchone() == (2, 2)
+    assert {r[0] for r in con.execute("SELECT sha256 FROM chat_media")} == {sha(m4a), sha(OGG)}
+
+    # Delivered: remembered and removed here; the next run names them without reading them again.
+    relay.signal_voice_delivered(out)
+    assert not (out / "signal" / "attachments").exists()
+    assert set(json.loads((tmp_path / "conf" / "voice-sent.json").read_text())) == {"ab/abcdef", "ab/plain01"}
+    shutil.rmtree(files)
+    info = relay.signal(out, folder=folder, config={"voice": True})
+    assert (info["voice_files"], info["voice_new"]) == (2, 0) and not (out / "signal" / "attachments").exists()
+    # With voice off nothing about files goes, as before.
+    info = relay.signal(tmp_path / "plain", folder=folder, config={})
+    assert "voice_files" not in info and asked[-1] == {}
+    plain = sqlite3.connect(tmp_path / "plain" / "signal" / "signal-desktop.sqlite")
+    assert "voice_path" not in [r[1] for r in plain.execute("PRAGMA table_info(messages)")]
+    # A photo marked as a voice message is not sent as audio.
+    (files / "ab").mkdir(parents=True)
+    (files / "ab" / "photo").write_bytes(b"\xff\xd8\xff\xe0" + bytes(60))
+    tables["voice_files"] = [{"messageId": "v1", "path": "ab/photo", "localKey": None, "size": 64, "plaintextHash": None}]
+    (tmp_path / "conf" / "voice-sent.json").unlink()
+    info = relay.signal(tmp_path / "other", folder=folder, config={"voice": True})
+    assert (info["voice_files"], info["voice_new"]) == (0, 0)
+
+
+def _signal_audio_arrives(relay, tmp_path) -> dict:
+    """The relay's small file once more, now naming the audio of both voice messages, with the
+    files beside it as a delivery leaves them -> {message: sha256}."""
+    folder = tmp_path / "relay" / "signal"
+    (folder / "attachments").mkdir(parents=True, exist_ok=True)
+    audio = {"v1": b"\x00\x00\x00\x1cftypM4A " + bytes(range(90)), "v2": OGG + b"v2"}
+    names = {}
+    for message, data in audio.items():
+        kind = relay.audio_kind(data[:16])
+        names[message] = hashlib.sha256(data).hexdigest() + "." + kind
+        (folder / "attachments" / names[message]).write_bytes(data)
+    tables = _signal_tables_with_attachment_table()
+    tables["voice_files"] = [{"messageId": message, "path": "ab/" + message} for message in audio]
+    counts = relay.signal_normalize(tables, folder / "signal-desktop.sqlite",
+                                    audio=lambda attachment: names[attachment["path"][3:]])
+    assert counts["voice_files"] == 2
+    return {message: name.split(".")[0] for message, name in names.items()}
+
+
+def test_signal_audio_reaches_the_voice_messages_that_were_already_here(relay, tmp_path, monkeypatch):
+    """The voice messages came long before their audio (the relay before voice was turned on, and
+    the backup's key put away since): the audio lands on those same rows, once."""
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    target = tmp_path / "relay" / "signal" / "signal-desktop.sqlite"
+    relay.signal_normalize(_signal_tables_with_attachment_table(), target)
+    con = _base()
+    assert sources.import_signal(con) is True
+    state = ("SELECT m.id, m.kind, cm.seconds, cm.sha256, cm.ext FROM chat_messages m"
+             " LEFT JOIN chat_media cm ON cm.message_id = m.id ORDER BY m.ts")
+    before = con.execute(state).fetchall()
+    assert [r[1:4] for r in before if r[1] == "voice"] == [("voice", 12, None), ("voice", None, None)]
+
+    shas = _signal_audio_arrives(relay, tmp_path)
+    for _ in range(2):                                   # the second time changes nothing more
+        assert sources._signal_desktop_on_top(con, target) is True
+        after = con.execute(state).fetchall()
+        assert [r[:3] for r in after] == [r[:3] for r in before]          # the same rows, kinds and lengths
+        assert [r[3:] for r in after if r[1] == "voice"] == [(shas["v1"], "m4a"), (shas["v2"], "ogg")]
+        assert con.execute("SELECT COUNT(*) FROM chat_media").fetchone()[0] == 2
+    from contacts import voice
+
+    assert all(voice.path(sha, ext, sources_dir=tmp_path).is_file() for sha, ext in (r[3:] for r in after if r[1] == "voice"))
+    assert len(voice.pending(con, sources_dir=tmp_path)) == 2            # both waiting to become text
+
+
+def test_signal_audio_from_the_relay_joins_the_voice_message_of_the_backup(relay, tmp_path, monkeypatch):
+    """One voice message in the backup (which carries its length and no audio) and in Signal
+    Desktop (whose audio the relay sent): one message, with both."""
+    import uuid
+
+    from contacts import signal_backup as sb
+    from contacts.proto import signal_backup_pb2 as pb
+
+    def delimited(message) -> bytes:
+        data = message.SerializeToString()
+        size, out = len(data), b""
+        while True:
+            out += bytes([(size & 0x7F) | (0x80 if size > 0x7F else 0)])
+            size >>= 7
+            if not size:
+                return out + data
+
+    recovery = "a1b2c3d4" * 8
+    key = sb.backup_key(recovery)
+    backup_id = sb.backup_id_for(key, bytes(range(16)))
+    hmac_key, aes_key = sb.message_keys(key, backup_id)
+    ana = pb.Frame(recipient=pb.Recipient(id=2, contact=pb.Contact(aci=uuid.UUID(ANA).bytes, e164=5511987654321)))
+    spoken = pb.ChatItem(chatId=10, authorId=2, dateSent=1_700_001_060_000)       # "v1" in the Desktop copy
+    spoken.incoming.SetInParent()
+    note = spoken.standardMessage.attachments.add(flag=pb.MessageAttachment.VOICE_MESSAGE)
+    note.pointer.contentType = "audio/aac"
+    note.pointer.audioDurationSeconds = 31
+    mine = pb.ChatItem(chatId=10, authorId=1, dateSent=1_700_001_120_000)         # "v2": a file of no kind there
+    mine.outgoing.SetInParent()
+    mine.standardMessage.attachments.add().pointer.contentType = "application/octet-stream"
+    stream = delimited(pb.BackupInfo(version=1)) + b"".join(delimited(f) for f in (
+        pb.Frame(recipient=pb.Recipient(id=1, self=pb.Self())), ana, pb.Frame(chat=pb.Chat(id=10, recipientId=2)),
+        pb.Frame(chatItem=spoken), pb.Frame(chatItem=mine)))
+    folder = tmp_path / "signal" / "signal-backup-2026-01-01-00-00-00"
+    folder.mkdir(parents=True)
+    (folder / "main").write_bytes(sb.encrypt_main(stream, hmac_key, aes_key, b"\x07" * 16))
+    (folder / "metadata").write_bytes(sb.encrypt_metadata(key, backup_id, b"\x09" * 12))
+    (tmp_path / "signal" / "key.txt").write_text(recovery)
+    shas = _signal_audio_arrives(relay, tmp_path)
+    monkeypatch.setattr(sources, "SOURCES", tmp_path)
+    con = _base()
+    for _ in range(2):                                   # a full import, twice: the same result
+        assert sources.import_signal(con) is True
+        assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 8      # none doubled
+        assert con.execute("SELECT m.kind, m.from_me, m.n_att, cm.seconds, cm.sha256 FROM chat_messages m"
+                           " JOIN chat_media cm ON cm.message_id = m.id ORDER BY m.ts").fetchall() == [
+            ("voice", 0, 1, 31, shas["v1"]),             # the backup's length, the relay's audio
+            ("voice", 1, 1, None, shas["v2"])]           # the backup only knew a file: now a voice message
+
+
 def test_update_puts_this_file_in_place_of_the_scheduled_copy_and_runs(relay, tmp_path, monkeypatch, capsys):
     """After a `git pull` the schedule still runs the copy made at install: `update` replaces it
     with this file, says so, and sends at once. Run again, it has nothing to replace."""
@@ -581,19 +1154,23 @@ def test_installing_the_app_replaces_the_one_with_the_old_name(relay, tmp_path, 
     old.mkdir()
     built, opened = [], []
 
-    def build(target):
-        built.append(target)
+    def build(target, voice=False):
+        built.append(voice)
         target.mkdir()
 
     for name, value in (("APP", app), ("OLD_APP", old), ("SCRIPT", tmp_path / "none.py"), ("PLIST", tmp_path / "none.plist"),
-                        ("build_app", build), ("app_is_current", app.exists)):
+                        ("build_app", build), ("app_is_current", lambda voice=False: app.exists() and built[-1] == voice)):
         monkeypatch.setattr(relay, name, value)
     monkeypatch.setattr(relay.sys, "platform", "darwin")
     monkeypatch.setattr(relay.subprocess, "run", lambda command, **kw: opened.append(command))
     assert relay.whatsapp_app({"lang": "en"}) == 0
-    assert app.exists() and not old.exists() and len(built) == 1
-    assert relay.whatsapp_app({"lang": "en"}) == 0 and len(built) == 1    # the same app keeps its permission
+    assert app.exists() and not old.exists() and built == [False]
+    assert relay.whatsapp_app({"lang": "en"}) == 0 and built == [False]   # the same app keeps its permission
     assert str(app) in capsys.readouterr().out
+    # Voice messages turned on (or off again): another program, built again.
+    assert relay.whatsapp_app({"lang": "en", "voice": True}) == 0 and built == [False, True]
+    assert relay.whatsapp_app({"lang": "en", "voice": True}) == 0 and built == [False, True]
+    assert relay.whatsapp_app({"lang": "en"}) == 0 and built == [False, True, False]
     relay.uninstall({"lang": "en"})
     assert not app.exists()
 
@@ -661,6 +1238,22 @@ def test_signal_read_takes_only_the_tables_it_needs(relay, tmp_path, monkeypatch
     app.close()
     tables = relay.signal_read(folder, "ab" * 32, work)
     assert tables["attachments"] == [{"messageId": "m1", "contentType": "audio/aac", "flags": 1, "duration": 3.5}]
+    # Where a file is and its key are read only with voice messages turned on, and only for them.
+    assert "voice_files" not in tables
+    older = relay.signal_read(folder, "ab" * 32, work, {"voice": True})      # a version without those columns:
+    assert older["voice_files"] == [] and older["attachments"] == tables["attachments"]   # no audio, the rest as ever
+    app = sqlite3.connect(folder / "sql" / "db.sqlite")
+    app.executescript("ALTER TABLE message_attachments ADD COLUMN size INTEGER;"
+                      " ALTER TABLE message_attachments ADD COLUMN plaintextHash TEXT;"
+                      " UPDATE message_attachments SET size = 9;"
+                      " INSERT INTO message_attachments VALUES"
+                      " ('m1', -1, 'attachment', 'image/png', 0, 'ef/efabcd', 'p-key', NULL, 1, NULL);")
+    app.commit()
+    app.close()
+    assert "voice_files" not in relay.signal_read(folder, "ab" * 32, work, {"lang": "en"})
+    tables = relay.signal_read(folder, "ab" * 32, work, {"voice": True})
+    assert tables["voice_files"] == [{"messageId": "m1", "path": "ab/abcdef", "localKey": "a-key", "size": 9,
+                                      "plaintextHash": None}]
     with pytest.raises(relay.Problem):
         relay.signal_read(folder, "not-hex", work)
 
@@ -695,8 +1288,13 @@ def test_send_goes_through_rrsync_write_only(relay, tmp_path, monkeypatch):
     out = tmp_path / "out"
     (out / "signal").mkdir(parents=True)
     (out / "signal" / "signal-desktop.sqlite").write_bytes(b"x" * 100)
+    (out / "whatsapp" / "Message" / "Media" / "a").mkdir(parents=True)
+    (out / "whatsapp" / "Message" / "Media" / "a" / "nota.opus").write_bytes(b"OggS" + b"y" * 60)
+    (out / "whatsapp" / relay.WA_SENT).write_text("1 2 3\n")
     relay.send({"host": "server"}, out, {"version": 1, "sources": {"signal": {"ok": True}}})
     assert (inbox / "signal" / "signal-desktop.sqlite").read_bytes() == b"x" * 100
+    assert (inbox / "whatsapp" / "Message" / "Media" / "a" / "nota.opus").read_bytes() == b"OggS" + b"y" * 60
+    assert not (inbox / "whatsapp" / relay.WA_SENT).exists()     # the list of what went stays on the Mac
     assert json.loads((inbox / "pronto.json").read_text())["sources"]["signal"]["ok"] is True
     # Write only: the same key cannot read anything back.
     back = subprocess.run(["rsync", "-e", str(fake_ssh), "server:pronto.json", str(tmp_path / "back.json")],

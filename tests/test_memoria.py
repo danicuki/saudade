@@ -840,3 +840,129 @@ def test_fts_match_escapes_double_quotes(archive):
     # Runs cleanly without FTS5 syntax error and still matches the valid term.
     assert memoria.fts_search(m, ['foo"bar', 'retiro'], {})
     assert memoria.fts_search(m, ['"unclosed'], {}) == []
+
+
+def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(archive, tmp_path):
+    from contacts import voice
+
+    m, _ = archive
+    con, mem = m.con, m.mem
+
+    sha_short = "1" * 64
+    sha_empty = "2" * 64
+    sha_fail = "3" * 64
+    sha_long = "4" * 64
+
+    # Insert voice messages into Ana's 1-to-1 WhatsApp thread (thread 1):
+    # - sha_short sits right inside the 2026-11-10 18:00 session (ts 18:03)
+    # - sha_empty and sha_fail sit in their own times and must NOT enter passages
+    # - sha_long (~5,000+ chars) sits in a dedicated session on 2026-11-15
+    voice.insert_chat_messages_with_media(
+        con,
+        [
+            (1, T(2026, 11, 10, 18, 3), ANA_PHONE, 0, "voice", None, 1, 0, (sha_short, "opus", "audio/ogg", 4000, 18)),
+            (1, T(2026, 11, 12, 9, 0), ANA_PHONE, 0, "voice", None, 1, 0, (sha_empty, "opus", "audio/ogg", 1500, 4)),
+            (1, T(2026, 11, 13, 9, 0), ANA_PHONE, 0, "voice", None, 1, 0, (sha_fail, "opus", "audio/ogg", 2500, 7)),
+            (1, T(2026, 11, 15, 14, 0), ANA_PHONE, 0, "voice", None, 1, 0, (sha_long, "opus", "audio/ogg", 90000, 310)),
+        ],
+    )
+    con.commit()
+
+    # Before storing transcripts: zero passages change.
+    before_counts = memoria.index(con, mem, quiet=True)
+    assert (before_counts["new"], before_counts["changed"], before_counts["gone"]) == (0, 0, 0)
+
+    # Store one short transcript, one empty ("") transcript, and one failed (None) transcript.
+    voice.store_transcript(
+        con,
+        sha_short,
+        text="Reservei a pousada das bromélias em Paraty para o feriado.",
+        language="pt",
+        engine="fake",
+        model="small",
+        seconds=18,
+    )
+    voice.store_transcript(con, sha_empty, text="", language=None, engine="fake", model="small", seconds=4)
+    voice.store_transcript(con, sha_fail, text=None, language=None, engine="fake", model="small", seconds=7)
+
+    # Incremental re-index: ONLY the one 2026-11-10 session passage changes!
+    inc = memoria.index(con, mem, quiet=True)
+    assert inc["changed"] == 1
+    assert inc["new"] == 0
+    assert inc["gone"] == 0
+
+    # Keyword search finds the spoken words (accent-insensitive) and `memoria.ask` cites the passage!
+    hit_ids = memoria.fts_search(m, ["bromelias"], {})
+    assert len(hit_ids) == 1
+    hit_key, hit_body = mem.execute("SELECT key, body FROM passages WHERE id = ?", (hit_ids[0],)).fetchone()
+    assert "Ana: [áudio transcrito] Reservei a pousada das bromélias em Paraty para o feriado." in hit_body
+
+    def stub_answer(model, messages, schema):
+        assert "[áudio transcrito]" in messages[-1]["content"]
+        handles = re.findall(r"^\[(P\d+)\]", messages[-1]["content"], re.M)
+        return {
+            "acao": "responder",
+            "consulta": "",
+            "resposta": f"Ela reservou a pousada das bromélias em Paraty [{handles[0]}].",
+            "citacoes": [handles[0]],
+        }
+
+    ans = memoria.ask("O que a Ana Souza falou sobre Paraty?", memoria=m, chat=stub_answer)
+    assert ans["found"] is True
+    assert [c["key"] for c in ans["citations"]] == [hit_key]
+
+    # Now store a >5,000-character voice transcript and verify `_pack` splits at sentences,
+    # repeats "Ana: [áudio transcrito] " on EVERY piece, and preserves 100% of the text!
+    long_sentences = [
+        f"Frase {i}: estamos planejando o roteiro completo pela Serra da Mantiqueira com paradas nas trilhas."
+        for i in range(1, 62)
+    ]
+    long_speech = " ".join(long_sentences)
+    assert len(long_speech) > 5000
+    voice.store_transcript(
+        con, sha_long, text=long_speech, language="pt", engine="fake", model="small", seconds=310
+    )
+
+    inc_long = memoria.index(con, mem, quiet=True)
+    assert inc_long["changed"] == 0
+    assert inc_long["new"] >= 4  # ~5,500 chars / ~1,476 budget -> 4 pieces, nothing else touched!
+    assert inc_long["gone"] == 0
+
+    long_rows = mem.execute(
+        "SELECT part, n_parts, body FROM passages WHERE ts = ? ORDER BY part",
+        (T(2026, 11, 15, 14, 0),),
+    ).fetchall()
+    assert len(long_rows) == inc_long["new"] >= 4
+    prefix = "Ana: [áudio transcrito] "
+    reconstructed: list[str] = []
+    for idx_p, (part_no, n_parts, body) in enumerate(long_rows, start=1):
+        assert part_no == idx_p and n_parts == len(long_rows)
+        assert body.startswith(prefix), f"part {part_no} lost speaker/transcript prefix: {body[:60]!r}"
+        assert "\n" not in body
+        assert len(body) <= memoria.CHUNK_CHARS + memoria.MIN_TAIL
+        reconstructed.append(body[len(prefix) :])
+    assert " ".join(reconstructed) == long_speech
+
+    # Databases without `chat_media` or `voice_transcripts` still build passages cleanly.
+    bare = sqlite3.connect(tmp_path / "bare.db")
+    try:
+        bare.executescript(
+            """
+            CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT, value TEXT);
+            CREATE TABLE chat_threads (id INTEGER PRIMARY KEY, source TEXT, ext_id TEXT, title TEXT, is_group INTEGER);
+            CREATE TABLE chat_members (thread_id INTEGER, identity_id INTEGER);
+            CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, thread_id INTEGER, ts INTEGER, sender_id INTEGER, from_me INTEGER, kind TEXT, text TEXT);
+            INSERT INTO identities VALUES (1, 'phone', '+5511999990000');
+            INSERT INTO chat_threads VALUES (1, 'whatsapp', 'w1', NULL, 0);
+            INSERT INTO chat_members VALUES (1, 1);
+            INSERT INTO chat_messages VALUES (1, 1, 1730000000, 1, 0, 'text', 'Mensagem em base antiga sem tabelas de voz.');
+            """
+        )
+        bare_mem = memoria.connect(":memory:")
+        try:
+            bare_res = memoria.index(bare, bare_mem, quiet=True)
+            assert bare_res["chat"] == 1
+        finally:
+            bare_mem.close()
+    finally:
+        bare.close()

@@ -150,8 +150,8 @@ touches the WhatsApp folder only after the person clicks **Trazer do WhatsApp de
 macOS prompt never appears just because a card opened): it counts first, shows how many voice
 messages there are and their size, and copies audio only when the person then chooses to.
 
-**Voice messages** (`voice.py`, Step 1 — no model) are stored as first-class `chat_messages` rows
-with `kind = 'voice'` (counted identically to `media` by `interactions`, `closeness`,
+**Voice messages** (`voice.py`, `voice_engine.py`, `contacts voice`) are stored as first-class
+`chat_messages` rows with `kind = 'voice'` (counted identically to `media` by `interactions`, `closeness`,
 `kinds.known_where`, `people_query`, and `memoria.owed_replies`, so closeness scores and known
 layers stay invariant) alongside a recomputable metadata row in
 `chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)`. When a source archive carries
@@ -164,16 +164,48 @@ in HTML) — `voice.store` writes it content-addressed under
 `opus ogg oga m4a mp4 aac mp3 amr wav caf`, 50 MB per-file cap; erased with `<sources>/` on
 **Start over**). An audio file that cannot be read (damaged, protected by a password, too big)
 costs that one audio, never the import: the message stays a voice message without a file
-(`voice.try_store_member`). Signal brings no audio file yet: an Android backup says which
+(`voice.try_store_member`). A Signal Android backup brings no audio file: it says which
 messages are voice messages (`VOICE_MESSAGE`) and how long they are, and so does the Mac relay
 (from the message row in older Signal Desktop versions and from the `message_attachments` table
 in recent ones: only how many attachments a message has, the voice mark and, when the app wrote
-it, the length; no path, name or key). Duplicate copies of the same voice message merge duration and `sha256` without
+it, the length; no path, name or key). The relay sends audio only after the owner turns it on
+there (`mac_relay.py voice on`), and then only the audio of voice messages. WhatsApp Desktop's
+files are copied by the copy app built for it (`-DSAUDADE_VOICE`: the choice is compiled in, so
+nothing else on that computer can turn it on), by the paths the database gives, one folder at a
+time and never through a link, into `whatsapp/Message/`, where the import already looks.
+Signal Desktop's are decrypted on the Mac (16-byte IV, AES-256-CBC, HMAC-SHA256, with the
+64-byte key the app keeps per file), cut to their real size, checked against the hash Signal
+wrote down and by their first bytes, and sent as `signal/attachments/<sha256>.<kind>`, named
+in the small file's `voice_path` column. A file goes once: the Mac keeps a list of what was
+delivered (media row, size and date for WhatsApp; file names for Signal) and deletes its
+copies after each delivery, and the copies in `sources/relay/` stay as the import's source. Duplicate copies of the same voice message merge duration and `sha256` without
 duplicating the message or the blob; an Android WhatsApp export without media writes the same
 "media omitted" line for a photo and for a voice message, so such a line is taken as the same
 message as a voice message another copy knows at that minute. Transcriptions live separately in durable
-`voice_transcripts(sha256 PRIMARY KEY, text, language, engine, model, seconds, created_ts)`,
-keyed by content hash so re-importing sources never discards a transcription. In exported
+`voice_transcripts(sha256 PRIMARY KEY, text, folded, language, engine, model, seconds, created_ts)`
+(migrating older tables in place and backfilling `folded = text_index.fold_text(text)` once),
+keyed by content hash so re-importing sources never discards a transcription. Local transcription
+(`voice_engine.py`, `voice.transcribe_pending`, `contacts voice --transcribe`; the engine is the
+optional `voice` extra, `uv sync --extra voice`, and without it the command says the engine is
+missing) lazily loads an
+offline `faster-whisper` model (`HF_HUB_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`, both forced,
+`local_files_only=True` everywhere, refusing `:cloud` tags and never downloading models; default
+on-disk search order `large-v3-turbo → large-v3 → medium → small → base → tiny`, half of logical
+CPU threads), reuses the loaded model across files, picks the highest-probability language among
+the owner's archive languages (`data_languages` in the owner's order, then the language of the
+screens, which never goes first; with nothing heard to tell them apart the model decides) before
+decoding speech
+with `vad_filter=True` and `condition_on_previous_text=False`, and drops segments flagged as
+non-speech (`no_speech_prob ≥ 0.6` with `avg_logprob ≤ -0.8`). Pending files are processed
+newest-first (`voice.pending(..., retry=(engine, model), newest_first=True)`), committing each
+file so `Ctrl+C` or `should_stop()` preserves completed work; damaged or failing files record
+`text = NULL` with the `(engine, model)` tried so subsequent runs skip them until the engine or
+model changes, or `--retry-failed` asks for them again. A broken engine must not mark the whole
+archive as failed: after `voice.FAIL_STREAK` failures in a row the engine is given a sound file
+that is certainly good, and if it fails that too the run stops (`"why": "engine_failing"`) and
+those files go back to the queue. A search over transcripts never changes the base (rows not
+folded yet are folded on the fly). `contacts voice` prints aggregate counts only and calls `memoria.refresh()` after
+saving new speech transcripts. In exported
 WhatsApp chats, the owner's sender name comes from `settings.get("whatsapp_my_names")`, else the
 single sender present in every received export (when 2 or more exist), else the non-title sender
 of a two-person chat (otherwise the UI asks `whatsapp_who_is_me` without guessing); each other
@@ -396,7 +428,7 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 | Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first; imported addresses nobody has wait in a queue with name-based candidates, to be linked to a person or set aside) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
 | Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
 | Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
-| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
+| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence, including non-empty voice transcriptions formatted as `"{speaker}: [áudio transcrito] {text}"` and sentence-split with repeated prefix when longer than `CHUNK_CHARS`; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
 
 `story_notes.py` and `story.py` split relationship stories into two local-model roles so a fast
 MoE reader can process the whole archive once while a denser writer crafts the prose:
@@ -762,7 +794,8 @@ only (never raw quoted `body`). Text search uses an in-database FTS5 trigram ind
 `messages.subject`/`body_new`, with `trigram remove_diacritics 1`, `content=''`, and
 `contentless_delete=1` on SQLite ≥ 3.45), preserving substring and phrase matching while
 ignoring case and diacritics (`"joao"` matches `"João"` and vice versa) across search,
-snippets, and browser highlights, and also matches `voice_transcripts.text` joined through
+snippets, and browser highlights, and also matches `voice_transcripts.folded` in SQL
+(`instr(folded, ?) > 0`) joined through
 `chat_media.sha256`; user queries are quoted as literal phrases so quotes, `*`,
 `-`, `AND`, and `:` never trigger FTS syntax. Lightweight triggers on `chat_messages`,
 `messages`, and `message_flags` log modified row IDs into `text_index_dirty`, and
@@ -1033,7 +1066,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `owner_gender` | User-confirmed person gender (`f`, `m`, or `none` to keep unidentified) by identity |
 | `owner_place` | User-confirmed person place (free text and resolved country, region, city, and coordinates, or `mode = 'none'` to keep unknown) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
-| `voice_transcripts` | Local voice-message transcriptions keyed by audio `sha256` (`text`, `language`, `engine`, `model`, `seconds`, `created_ts`), preserved across source re-imports and backed up in `OWNER_TABLES` |
+| `voice_transcripts` | Local voice-message transcriptions keyed by audio `sha256` (`text`, `folded`, `language`, `engine`, `model`, `seconds`, `created_ts`), preserved across source re-imports and backed up/restored in `OWNER_TABLES` (`backup.restore` backfills `folded` on legacy exports) |
 
 ## Configuration
 
