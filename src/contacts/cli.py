@@ -23,7 +23,8 @@ from .i18n import N_, NX_, t
 PLUGINS = (
     "sources_facebook", "sources_instagram", "sources_twitter", "deliverability", "interactions", "resolve",
     "topics", "story", "dossier", "campaigns", "enrich", "web", "pipeline", "backup",
-    "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "gender", "places", "relay_inbox",
+    "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "gender", "places", "voice",
+    "relay_inbox",
 )
 
 # Canonical (internal) command path -> English alias(es), preferred name first.
@@ -49,6 +50,7 @@ COMMAND_ALIASES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("sincronizador", "instalar"): ("install",),
     ("sincronizador", "receber"): ("receive",),
     ("sincronizador", "estado"): ("status",),
+    ("voz",): ("voice",),
 }
 
 _ALIAS_TO_CANON: dict[tuple[tuple[str, ...], str], str] = {
@@ -90,6 +92,7 @@ OPTION_ALIASES: dict[str, str] = {
     "--atrasadas": "--outdated",
     "--estado": "--status",
     "--leitor": "--reader",
+    "--transcrever": "--transcribe",
 }
 
 _METAVARS: dict[str, str] = {

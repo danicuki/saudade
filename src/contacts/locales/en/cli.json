@@ -663,5 +663,17 @@
   "nenhum": "none",
   "Lugares: {n} pessoas com lugar ({cities} com cidade, {countries} países: {top}; {likely} só provável); {unknown} sem lugar conhecido; em {sec} s.": "Places: {n} people with a place ({cities} with city, {countries} countries: {top}; {likely} likely only); {unknown} with no known place; in {sec} s.",
   "escreva uma cidade ou um país": "enter a city or a country",
-  "lugar não reconhecido; escreva cidade e país (ex.: Lisboa, Portugal) ou só o país": "place not recognized; enter a city and country (e.g. Lisbon, Portugal) or just the country"
+  "lugar não reconhecido; escreva cidade e país (ex.: Lisboa, Portugal) ou só o país": "place not recognized; enter a city and country (e.g. Lisbon, Portugal) or just the country",
+  "estado das mensagens de voz e transcrição neste computador (só números)": "voice message status and local transcription on this computer (counts only)",
+  "transcreve os áudios pendentes neste computador e atualiza a busca do Perguntar": "transcribe pending audio files on this computer and update the Ask search index",
+  "no máximo N áudios nesta rodada (os mais recentes primeiro)": "at most N audio files in this run (most recent first)",
+  "modelo Whisper local a usar (padrão: o melhor já instalado neste computador)": "local Whisper model to use (default: the best one already on this computer)",
+  "Motor de transcrição neste computador: {engine} (modelo {model}).": "Transcription engine on this computer: {engine} (model {model}).",
+  "Falta o motor de transcrição neste computador ({engine} não está instalado).": "Missing transcription engine on this computer ({engine} is not installed).",
+  "Falta o modelo {model} no disco deste computador (motor {engine}).": "Model {model} is missing on this computer's disk (engine {engine}).",
+  "Falta um modelo Whisper no disco deste computador (motor {engine}).": "No Whisper model found on this computer's disk (engine {engine}).",
+  "Mensagens de voz: {messages} ({with_file} com arquivo, {transcribed} transcritas); pendentes: {pending} ({hours} h de áudio).": "Voice messages: {messages} ({with_file} with file, {transcribed} transcribed); pending: {pending} ({hours} h of audio).",
+  "{done} de {total} áudios processados ({secs} s)…": "{done} of {total} audio files processed ({secs} s)…",
+  "Transcrição interrompida: {done} com fala gravadas; {pending} pendentes.": "Transcription interrupted: {done} with speech saved; {pending} pending.",
+  "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, {failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).": "Transcription finished ({engine}, {model}): {done} with speech, {empty} without speech, {failed} failed, {pending} pending ({audio_s} s of audio in {run_s} s)."
 }

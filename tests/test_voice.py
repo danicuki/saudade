@@ -1627,3 +1627,125 @@ def test_backup_and_restore_voice_transcripts_new_and_legacy_without_folded(isol
         assert sha2 in messages_api._matching_transcript_shas(c2, {"chat_media", "voice_transcripts"}, "paraiba")
     finally:
         c2.close()
+
+
+def test_cli_voz_status_without_engine_transcribe_refresh_and_ctrl_c(isolated_env, monkeypatch, capsys):
+    import builtins
+    import sys
+
+    from contacts import cli, i18n, voice_engine
+
+    clip1 = make_wav_bytes(150)
+    clip2 = make_wav_bytes(200)
+    sha1, sz1 = voice.store(clip1, "wav")
+    sha2, sz2 = voice.store(clip2, "wav")
+
+    con = db.connect()
+    try:
+        db.ddl(con, db.CARD_SCHEMA)
+        iid = db.identity_id(con, "phone", "+5511977776666")
+        db.add_card(con, "agenda", "a.vcf", [("phone", "+5511977776666", "cell", "+5511977776666")], name="Helena Segredo")
+        con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'w1', 'Helena Segredo', 0)")
+        con.execute("INSERT INTO chat_members VALUES (1, ?)", (iid,))
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (1, 1730001000, iid, 0, "voice", None, 1, 0, (sha1, "wav", "audio/wav", sz1, 1800)),
+                (1, 1730002000, iid, 0, "voice", None, 1, 0, (sha2, "wav", "audio/wav", sz2, 1800)),
+                (1, 1730003000, None, 1, "voice", None, 1, 0, (None, None, None, None, 40)),
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+    people.build_people()
+
+    # 1. Without engine installed: `contacts voz` and `contacts voz --transcrever` report what is missing,
+    #    never leak names or paths, and exit cleanly without error (in both PT and EN).
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    real_import = builtins.__import__
+
+    def block_fw(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise ModuleNotFoundError("No module named 'faster_whisper'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", block_fw)
+    capsys.readouterr()
+
+    cli.main(["voz"])
+    out_pt = capsys.readouterr().out
+    assert "Mensagens de voz: 3 (2 com arquivo, 0 transcritas); pendentes: 2 (1,0 h de áudio)." in out_pt
+    assert "faster-whisper não está instalado" in out_pt
+    assert "Helena" not in out_pt and sha1[:12] not in out_pt
+
+    cli.main(["--lang", "en", "voice", "--transcribe"])
+    out_en = capsys.readouterr().out
+    assert "Voice messages: 3 (2 with file, 0 transcribed); pending: 2 (1.0 h of audio)." in out_en
+    assert "faster-whisper is not installed" in out_en
+    assert "Helena" not in out_en
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 2. Simulate Ctrl+C (`KeyboardInterrupt`) on the second file via registered fake engine:
+    #    the first file stays committed, Ask index (`memoria.db`) refreshes with it, and no traceback escapes!
+    calls = 0
+
+    class InterruptingEngine:
+        name = "faster-whisper"
+        model = "small"
+
+        def transcribe(self, audio_path):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"text": "Palavra-chave orquídea combinada para sábado.", "language": "pt", "seconds": 1800}
+            raise KeyboardInterrupt
+
+    monkeypatch.setitem(
+        voice_engine.ENGINES,
+        "faster-whisper",
+        voice_engine.EngineSpec(
+            status=lambda m: {"engine": "faster-whisper", "model": m or "small", "ok": True, "why": "ok"},
+            open=lambda m: InterruptingEngine(),
+        ),
+    )
+
+    cli.main(["voz", "--transcrever"])
+    out_int = capsys.readouterr().out
+    assert "Transcrição interrompida: 1 com fala gravadas; 1 pendentes." in out_int
+    assert "Helena" not in out_int and "orquídea" not in out_int
+
+    # `memoria.db` already finds the first file's transcript!
+    m = memoria.Memoria()
+    try:
+        assert len(memoria.fts_search(m, ["orquidea"], {})) == 1
+    finally:
+        m.close()
+
+    # 3. Run `contacts voice --transcribe` again without interruption to finish the remaining file!
+    class CleanEngine:
+        name = "faster-whisper"
+        model = "small"
+
+        def transcribe(self, audio_path):
+            return {"text": "Segunda mensagem sobre exposição de gravuras.", "language": "pt", "seconds": 1800}
+
+    monkeypatch.setitem(
+        voice_engine.ENGINES,
+        "faster-whisper",
+        voice_engine.EngineSpec(
+            status=lambda m: {"engine": "faster-whisper", "model": m or "small", "ok": True, "why": "ok"},
+            open=lambda m: CleanEngine(),
+        ),
+    )
+    with i18n.using("en"):
+        cli.main(["voice", "--transcribe"])
+    out_done = capsys.readouterr().out
+    assert "Transcription finished (faster-whisper, small): 1 with speech, 0 without speech, 0 failed, 0 pending" in out_done
+    assert "Helena" not in out_done and "gravuras" not in out_done
+
+    m2 = memoria.Memoria()
+    try:
+        assert len(memoria.fts_search(m2, ["gravuras"], {})) == 1
+    finally:
+        m2.close()

@@ -23,7 +23,8 @@ from typing import Any, BinaryIO, Callable
 import zipfile
 import zlib
 
-from . import db, paths
+from . import db, i18n, paths
+from .i18n import N_, t
 
 ALLOWED_EXTS = ("opus", "ogg", "oga", "m4a", "mp4", "aac", "mp3", "amr", "wav", "caf")
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB ceiling per audio file
@@ -774,3 +775,184 @@ def stats(con: sqlite3.Connection) -> dict[str, dict]:
             "transcribed": int(n_tr or 0),
         }
     return out
+
+
+# --- command line ------------------------------------------------------------------
+
+
+def _engine_status_line(eng_status: dict, requested_model: str | None) -> str:
+    if eng_status["ok"]:
+        return t(
+            "Motor de transcrição neste computador: {engine} (modelo {model}).",
+            engine=eng_status["engine"],
+            model=eng_status["model"],
+        )
+    if eng_status["why"] == "no_engine":
+        return t(
+            "Falta o motor de transcrição neste computador ({engine} não está instalado).",
+            engine=eng_status["engine"],
+        )
+    if requested_model:
+        return t(
+            "Falta o modelo {model} no disco deste computador (motor {engine}).",
+            model=requested_model,
+            engine=eng_status["engine"],
+        )
+    return t(
+        "Falta um modelo Whisper no disco deste computador (motor {engine}).",
+        engine=eng_status["engine"],
+    )
+
+
+def print_status(con: sqlite3.Connection, *, model: str | None = None, engine: Any = None) -> dict:
+    """Print aggregate voice message counts and local transcription engine availability."""
+    from . import voice_engine
+
+    st_map = stats(con)
+    total_msgs = sum(s["messages"] for s in st_map.values())
+    with_file = sum(s["with_file"] for s in st_map.values())
+    transcribed = sum(s["transcribed"] for s in st_map.values())
+    eng_status = voice_engine.status(model=model, engine=engine)
+    retry_key = (eng_status["engine"], eng_status["model"]) if eng_status["ok"] else None
+    pend = pending(con, retry=retry_key)
+    n_pending = len(pend)
+    pending_hours = sum(p["seconds"] or 0 for p in pend) / 3600.0
+    print(
+        t(
+            "Mensagens de voz: {messages} ({with_file} com arquivo, {transcribed} transcritas); "
+            "pendentes: {pending} ({hours} h de áudio).",
+            messages=i18n.fmt_num(total_msgs),
+            with_file=i18n.fmt_num(with_file),
+            transcribed=i18n.fmt_num(transcribed),
+            pending=i18n.fmt_num(n_pending),
+            hours=i18n.fmt_num(pending_hours, 1),
+        )
+    )
+    print(_engine_status_line(eng_status, model))
+    return {
+        "messages": total_msgs,
+        "with_file": with_file,
+        "transcribed": transcribed,
+        "pending": n_pending,
+        "pending_hours": pending_hours,
+        "engine": eng_status,
+    }
+
+
+def register(sub) -> list[str]:
+    p = sub.add_parser(
+        "voz",
+        help=N_("estado das mensagens de voz e transcrição neste computador (só números)"),
+    )
+    p.add_argument(
+        "--transcrever",
+        action="store_true",
+        help=N_("transcreve os áudios pendentes neste computador e atualiza a busca do Perguntar"),
+    )
+    p.add_argument(
+        "--limite",
+        type=int,
+        default=None,
+        metavar="N",
+        help=N_("no máximo N áudios nesta rodada (os mais recentes primeiro)"),
+    )
+    p.add_argument(
+        "--modelo",
+        default=None,
+        metavar="NOME",
+        help=N_("modelo Whisper local a usar (padrão: o melhor já instalado neste computador)"),
+    )
+    return ["voz"]
+
+
+def run(args, *, engine: Any = None) -> dict:
+    from . import memoria, voice_engine
+
+    req_model = getattr(args, "modelo", None)
+    limit = getattr(args, "limite", None)
+    do_transcribe = bool(getattr(args, "transcrever", False))
+
+    con = db.connect()
+    try:
+        if not do_transcribe:
+            return print_status(con, model=req_model, engine=engine)
+
+        eng_status = voice_engine.status(model=req_model, engine=engine)
+        if not eng_status["ok"]:
+            res = transcribe_pending(con, engine=engine, model=req_model, limit=limit)
+            print_status(con, model=req_model, engine=engine)
+            return res
+
+        ensure_schema(con)
+        if con.in_transaction:
+            con.commit()
+        before_done = int(
+            con.execute(
+                "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+            ).fetchone()[0]
+        )
+        started = time.monotonic()
+
+        def on_progress(done_n: int, total_n: int) -> None:
+            step = 1 if total_n <= 20 else max(10, total_n // 20)
+            if done_n == total_n or done_n % step == 0:
+                print(
+                    "  "
+                    + t(
+                        "{done} de {total} áudios processados ({secs} s)…",
+                        done=i18n.fmt_num(done_n),
+                        total=i18n.fmt_num(total_n),
+                        secs=i18n.fmt_num(time.monotonic() - started, 1),
+                    ),
+                    flush=True,
+                )
+
+        try:
+            res = transcribe_pending(
+                con,
+                engine=engine,
+                model=req_model,
+                limit=limit,
+                progress=on_progress,
+            )
+        except KeyboardInterrupt:
+            if con.in_transaction:
+                con.rollback()
+            after_done = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+                ).fetchone()[0]
+            )
+            saved_now = max(0, after_done - before_done)
+            rem_now = len(pending(con, retry=(eng_status["engine"], eng_status["model"])))
+            print(
+                t(
+                    "Transcrição interrompida: {done} com fala gravadas; {pending} pendentes.",
+                    done=i18n.fmt_num(saved_now),
+                    pending=i18n.fmt_num(rem_now),
+                ),
+                flush=True,
+            )
+            if saved_now > 0:
+                memoria.refresh(con=con, quiet=False)
+            return {"interrupted": True, "done": saved_now, "pending": rem_now}
+
+        print(
+            t(
+                "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
+                "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
+                engine=eng_status["engine"],
+                model=eng_status["model"],
+                done=i18n.fmt_num(res["done"]),
+                empty=i18n.fmt_num(res["empty"]),
+                failed=i18n.fmt_num(res["failed"]),
+                pending=i18n.fmt_num(res["pending"]),
+                audio_s=i18n.fmt_num(res["audio_seconds"]),
+                run_s=i18n.fmt_num(res["run_seconds"], 1),
+            )
+        )
+        if res.get("done", 0) > 0:
+            memoria.refresh(con=con, quiet=False)
+        return res
+    finally:
+        con.close()
