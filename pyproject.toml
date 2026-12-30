@@ -20,6 +20,15 @@ dependencies = [
 contacts = "contacts.cli:main"
 saudade = "contacts.desktop:main"
 
+[project.optional-dependencies]
+# Local transcription of voice messages (`contacts voice`). Optional: without it the program
+# says the engine is missing. The audio reader is held below 19 because the engine still
+# passes it an argument that version 19 no longer accepts.
+voice = [
+    "faster-whisper>=1.1",
+    "av<19",
+]
+
 [build-system]
 requires = ["uv_build>=0.11.13,<0.12"]
 build-backend = "uv_build"
