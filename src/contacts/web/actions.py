@@ -28,7 +28,7 @@ import json
 import re
 import time
 
-from .. import i18n, kinds, settings, sources_twitter
+from .. import i18n, kinds, settings, sources_twitter, surface
 from ..i18n import N_, t, tn
 from . import basic, context, data
 
@@ -559,7 +559,15 @@ def set_kin(con, uid: str, kind) -> dict:
     pid = _pid(con, uid)
     me = relations.owner_person(con)
     if me is None:
-        raise BadRequest(t("não sei quem é você nesta base (rode contacts identify)"), code="owner_unknown")
+        raise BadRequest(
+            surface.say(
+                terminal=N_("não sei quem é você nesta base (rode contacts identify)"),
+                screen=N_(
+                    "não sei quem é você nesta base (abra a tela Fontes e atualize a etapa Identificar seus endereços)"
+                ),
+            ),
+            code="owner_unknown",
+        )
     if me == pid:
         raise BadRequest(t("esta pessoa é você"), code="is_owner")
     if kind is not None and kind != "nenhuma" and kind not in relations.KIN:

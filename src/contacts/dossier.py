@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from statistics import median
 
-from . import closeness, db, i18n, interactions, kinds, settings, tags
+from . import closeness, db, i18n, interactions, kinds, settings, surface, tags
 from .i18n import N_, t, tn, tx
 from .identity import norm_name
 from .people import own_text, person_name
@@ -100,7 +100,10 @@ _STATIC_EMAIL_REASONS = frozenset({
     N_("o DNS do domínio não respondeu (ou ainda não foi consultado)"),
     N_("nunca trocaram e-mail por este endereço (veio da agenda ou de outra fonte)"),
     N_("ainda não verificado (rode `contacts emails`)"),
+    N_("ainda não verificado (a etapa E-mails da tela Fontes verifica)"),
 })
+_UNCHECKED_EMAIL_CLI = N_("ainda não verificado (rode `contacts emails`)")
+_UNCHECKED_EMAIL_SCREEN = N_("ainda não verificado (a etapa E-mails da tela Fontes verifica)")
 
 _RE_BOUNCE = re.compile(
     r"^erro permanente de entrega em (\d{4}-\d{2})(?: \(([^)]+)\))?, sem e-mail deste endereço depois"
@@ -159,6 +162,8 @@ def _source_name(channel: str) -> str:
 def translate_email_reason(reason: str | None) -> str | None:
     """Render a stored deliverability reason (written in Portuguese in SQLite) in the active
     interface language. Returns Portuguese rows verbatim and unrecognized texts untouched."""
+    if reason == _UNCHECKED_EMAIL_CLI:
+        return surface.say(terminal=_UNCHECKED_EMAIL_CLI, screen=_UNCHECKED_EMAIL_SCREEN)
     if not reason or i18n.current() == i18n.DEFAULT:
         return reason
     if reason in _STATIC_EMAIL_REASONS:

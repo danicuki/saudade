@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.robotparser import RobotFileParser
 
-from . import db, i18n, paths
+from . import db, i18n, paths, surface
 
 VERSION = 1                 # bump when what a provider reads changes, so lookups are redone
 REFRESH_DAYS = 365          # public profiles change: look again after a year
@@ -781,7 +781,10 @@ def targets(con, limit: int | None, uid: str | None = None) -> list[tuple[int, s
             return []
         return found
     if not _has(con, "closeness"):
-        raise SystemExit(i18n.t("Falta a proximidade: rode `contacts people` antes."))
+        raise SystemExit(surface.say(
+            terminal=i18n.N_("Falta a proximidade: rode `contacts people` antes."),
+            screen=i18n.N_("Falta a proximidade: abra a tela Fontes e atualize a etapa Pessoas antes."),
+        ))
     kept = "".join(f" AND NOT EXISTS ({sql})" for table, _reason, sql in _left_out_rules() if _has(con, table))
     out: list[tuple[int, str]] = []
     for person_id, person_uid in con.execute(

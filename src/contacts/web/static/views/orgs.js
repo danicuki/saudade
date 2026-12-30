@@ -75,7 +75,9 @@ async function list(el) {
       <tbody>${d.rows.map(row)}</tbody></table>`
       : empty(
         state.q ? t("Nada com essa busca.") : t("Nenhuma empresa separada das pessoas."),
-        state.q ? t("Tente outro nome ou domínio.") : t("Rode contacts orgs (ou contacts atualizar) para o sistema separar as empresas."),
+        state.q
+          ? t("Tente outro nome ou domínio.")
+          : t("Abra a tela Fontes e clique em Atualizar tudo (ou na etapa Empresas, com o modelo local) para separar as empresas."),
       ));
     mount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
   }

@@ -628,11 +628,15 @@ def run_step(con, key: str, on_progress=None) -> None:
             use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
             cli.main(["emails", "--dns"] if use_dns else ["emails"])
     elif key == "circulos":
+        if "people" not in data.tables(con):
+            raise SystemExit(circles.no_people_message())
         closeness.build(con)   # the circles stand on closeness, whose rule is in the same preferences
         circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
     elif key == "lacos":
         ties.build(con)
     elif key == "orgs_regras":
+        if "people" not in data.tables(con):
+            raise SystemExit(t("As pessoas ainda não foram reunidas: abra a tela Fontes e atualize a etapa Pessoas antes."))
         orgs.name_rules(con)
         orgs.person_name_guard(con)
         closeness.build(con)

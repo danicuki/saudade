@@ -35,7 +35,7 @@ import time
 from collections import Counter, defaultdict
 from itertools import combinations
 
-from . import db, i18n, lexicon
+from . import db, i18n, lexicon, surface
 from .identity import MINE, norm_name
 
 # A full name on more addresses than this is a generic sender ("Atendimento Loja"),
@@ -190,7 +190,7 @@ def signature_phones(con, min_n: int = 2) -> dict[int, dict[str, int]]:
     if not exists or db.get_meta(con, "signature_phones_version") != "2" or \
             db.get_meta(con, "signature_phones_ingest", "") != stamp:
         if _flags_stale(con):  # who wrote each message (from_me) is another ingest's: wait for identify
-            raise SystemExit(i18n.t(STALE_MAIL))
+            raise SystemExit(stale_mail_message())
         if not con.in_transaction:  # sqlite3 opens transactions only before DML: DROP would autocommit
             con.execute("BEGIN")
         con.execute("DROP TABLE IF EXISTS signature_phones")  # another ingest, or built from quoted text too
@@ -455,6 +455,13 @@ def _merge_rows(pid: int, nodes: list, edges: list, node_idents) -> list[tuple]:
 
 
 STALE_MAIL = i18n.N_("Rode `contacts identify` antes (o e-mail foi reindexado).")
+STALE_MAIL_SCREEN = i18n.N_(
+    "O e-mail foi reindexado: abra a tela Fontes e atualize a etapa Identificar seus endereços antes."
+)
+
+
+def stale_mail_message() -> str:
+    return surface.say(terminal=STALE_MAIL, screen=STALE_MAIL_SCREEN)
 
 
 def _flags_stale(con) -> bool:
@@ -1269,7 +1276,7 @@ def build_people() -> None:
         )
     if mail_is_stale(con):
         con.close()
-        raise SystemExit(i18n.t(STALE_MAIL))
+        raise SystemExit(stale_mail_message())
     has_cards = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cards'").fetchone())
     # Before the reset: a cache rebuilt here lands with the people, or neither does.
     written = signature_phones(con) if has_cards else {}

@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
-from . import db, i18n, paths
+from . import db, i18n, paths, surface
 from .mbox import GMAIL_FROM, parse_message, scan_boundaries
 from .paths import MBOX
 
@@ -328,7 +328,13 @@ def ingest(
     files = mboxes()
     primary = _mbox_primary()
     if not files:
-        raise SystemExit(i18n.t("{mbox} não existe; rode `contacts extract` primeiro", mbox=primary))
+        raise SystemExit(surface.say(
+            terminal=i18n.N_("{mbox} não existe; rode `contacts extract` primeiro"),
+            screen=i18n.N_(
+                "O arquivo de e-mail ainda não foi extraído: abra a tela Fontes e atualize a etapa Extrair e-mail primeiro."
+            ),
+            mbox=primary,
+        ))
     started = time.monotonic()
     total = sum(f.stat().st_size for f in files)
     print(i18n.t("Procurando mensagens em {gb} GB ({accounts} conta(s) do Gmail)...",

@@ -13,8 +13,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import db, i18n, paths
-from .i18n import t
+from . import db, i18n, paths, surface
+from .i18n import N_, t
 
 _CONFIG_AT_IMPORT = paths.CONFIG
 CONFIG = _CONFIG_AT_IMPORT
@@ -101,13 +101,24 @@ def load_seeds() -> list[str]:
 
     cfg = Path(CONFIG) if CONFIG != _CONFIG_AT_IMPORT else settings.path()
     if not cfg.exists():
-        raise SystemExit(t(
-            'Crie {cfg} com seu endereço principal, por exemplo: {"me": ["voce@exemplo.com"]}',
+        raise SystemExit(surface.say(
+            terminal=N_('Crie {cfg} com seu endereço principal, por exemplo: {"me": ["voce@exemplo.com"]}'),
+            screen=N_(
+                "Informe o seu endereço de e-mail principal em Preferências → Seus endereços de e-mail "
+                "antes de identificar as mensagens."
+            ),
             cfg=cfg,
         ))
     seeds = [s.strip().lower() for s in json.loads(cfg.read_text()).get("me", [])]
     if not seeds:
-        raise SystemExit(t('{cfg} precisa de pelo menos um endereço em "me"', cfg=cfg))
+        raise SystemExit(surface.say(
+            terminal=N_('{cfg} precisa de pelo menos um endereço em "me"'),
+            screen=N_(
+                "Informe pelo menos um endereço seu em Preferências → Seus endereços de e-mail "
+                "antes de identificar as mensagens."
+            ),
+            cfg=cfg,
+        ))
     return seeds
 
 
@@ -705,9 +716,15 @@ def identify() -> None:
     con = db.connect()
     if db.get_meta(con, "ingest_state") not in (None, "done"):
         con.close()
-        raise SystemExit(t(
-            "A indexação do e-mail não terminou: espere `contacts ingest` acabar (ou rode de novo, "
-            "se ele parou no meio) e depois rode `contacts identify`."
+        raise SystemExit(surface.say(
+            terminal=N_(
+                "A indexação do e-mail não terminou: espere `contacts ingest` acabar (ou rode de novo, "
+                "se ele parou no meio) e depois rode `contacts identify`."
+            ),
+            screen=N_(
+                "A indexação do e-mail não terminou: na tela Fontes, espere a etapa Indexar e-mail acabar "
+                "(ou atualize essa etapa de novo, se parou no meio) e depois atualize Identificar seus endereços."
+            ),
         ))
     from . import ingest
 
@@ -745,9 +762,15 @@ def identify() -> None:
     con.close()
     print(t("Pronto."))
     if pending:
-        print(t(
-            "{pending} endereço(s) aguardando sua conferência; os que só têm o seu nome não contam como "
-            "seus até você confirmar (rode `contacts me --review`).",
+        print(surface.say(
+            terminal=N_(
+                "{pending} endereço(s) aguardando sua conferência; os que só têm o seu nome não contam como "
+                "seus até você confirmar (rode `contacts me --review`)."
+            ),
+            screen=N_(
+                "{pending} endereço(s) aguardando sua conferência; os que só têm o seu nome não contam como "
+                "seus até você confirmar em Preferências → Seus endereços de e-mail."
+            ),
             pending=pending,
         ))
 

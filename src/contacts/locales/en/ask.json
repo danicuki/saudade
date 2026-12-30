@@ -267,6 +267,7 @@
   "(ligações, {channel})": "(calls, {channel})",
   "(ligações)": "(calls)",
   "Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.": "Circles have not been built yet: run `contacts circles` and ask again.",
+  "Os círculos ainda não foram montados: abra a tela Fontes, atualize a etapa Círculos e pergunte de novo.": "Circles have not been built yet: open the Sources screen, update the Circles step, and ask again.",
   "{total} (você fez {sent}, recebeu {received})": "{total} (you made {sent}, received {received})",
   "fez {received} para você (você fez {sent})": "made {received} to you (you made {sent})",
   "você fez {sent} (recebeu {received})": "you made {sent} (received {received})",

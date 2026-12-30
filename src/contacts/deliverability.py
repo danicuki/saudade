@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import db, enrich, i18n, paths
+from . import db, enrich, i18n, paths, surface
 from .mbox import GMAIL_FROM
 from .paths import MBOX
 from .text import html_to_text, smart_decode
@@ -793,7 +793,12 @@ def refresh(con, resolver=resolve, mbox: Path | None = MBOX, today: date | None 
     logged in outbound_log). Writes only this module's tables (and that log). Returns
     aggregate counts."""
     if not _has(con, "address_stats"):
-        raise SystemExit(i18n.t("Faltam os números por endereço: rode `contacts identify` primeiro."))
+        raise SystemExit(surface.say(
+            terminal=i18n.N_("Faltam os números por endereço: rode `contacts identify` primeiro."),
+            screen=i18n.N_(
+                "Faltam os números por endereço: abra a tela Fontes e atualize a etapa Identificar seus endereços primeiro."
+            ),
+        ))
     ensure_schema(con)
     con.commit()
     now = int(datetime.combine(today, datetime.min.time(), timezone.utc).timestamp()) if today else int(time.time())
@@ -889,7 +894,10 @@ def status_of(con, address: str) -> tuple[str, str]:
         return OWNER_VERDICT[said][0], translate_email_reason(OWNER_VERDICT[said][2]) or ""
     if addr in owner_added_emails(con):
         return "unknown", translate_email_reason(OWNER_ADDED_REASON) or ""
-    return "unknown", i18n.t("ainda não verificado (rode `contacts emails`)")
+    return "unknown", surface.say(
+        terminal=i18n.N_("ainda não verificado (rode `contacts emails`)"),
+        screen=i18n.N_("ainda não verificado (a etapa E-mails da tela Fontes verifica)"),
+    )
 
 
 def _rank(status: str | None, last_in: int | None, last_out: int | None) -> tuple:

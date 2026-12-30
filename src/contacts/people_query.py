@@ -63,7 +63,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timezone
 
-from . import closeness, i18n, interactions, kinds, lexicon, settings
+from . import closeness, i18n, interactions, kinds, lexicon, settings, surface
 from .closeness import circle
 from .i18n import N_, NX_, fmt_num, label, msg, msgn, render, t, tn
 
@@ -2663,7 +2663,12 @@ def describe(found: dict, lang: str | None = None, by_model=False, unused: list[
             if "place" in found["missing"] and "language" not in found["missing"] and "circles" not in found["missing"]:
                 return head + " " + t("Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")
             if "circles" in found["missing"] and "language" not in found["missing"]:
-                return head + " " + t("Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo.")
+                return head + " " + surface.say(
+                    terminal=N_("Os círculos ainda não foram montados: rode `contacts circulos` e pergunte de novo."),
+                    screen=N_(
+                        "Os círculos ainda não foram montados: abra a tela Fontes, atualize a etapa Círculos e pergunte de novo."
+                    ),
+                )
             return head + " " + t("Ainda não sei a língua de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.")
         if not total:
             head += " " + t("Não encontrei ninguém assim.")

@@ -25,7 +25,7 @@ import time
 import traceback
 import urllib.request
 
-from . import i18n, ollama
+from . import i18n, ollama, surface
 from .i18n import N_, t
 
 FAST = [
@@ -103,9 +103,15 @@ def missing_models() -> list[str]:
         with ollama.urlopen(OLLAMA_TAGS, timeout=10) as response:
             listed = json.load(response).get("models", [])
     except (OSError, ValueError) as exc:
-        raise SystemExit(t(
-            "O Ollama não respondeu em {address} ({error}). Inicie o Ollama "
-            "ou rode só os passos rápidos: uv run contacts atualizar --sem-gpu",
+        raise SystemExit(surface.say(
+            terminal=N_(
+                "O Ollama não respondeu em {address} ({error}). Inicie o Ollama "
+                "ou rode só os passos rápidos: uv run contacts atualizar --sem-gpu"
+            ),
+            screen=N_(
+                "O Ollama não respondeu em {address} ({error}). Inicie o Ollama "
+                "ou use Atualizar tudo na tela Fontes para os passos rápidos."
+            ),
             address=ollama.address(),
             error=type(exc).__name__,
         ))
@@ -169,19 +175,32 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
         raise SystemExit(t("Nenhum passo a rodar: --desde vai de 1 a {total}.", total=total))
     if any(n > len(FAST) for n, _, _ in steps) and (missing := missing_models()):
         pulls = "\n".join(f"  ollama pull {model}" for model in missing)
-        raise SystemExit(t(
-            "Faltam modelos no Ollama ({address}). Baixe-os e rode de novo:\n{pulls}\n"
-            "Ou só os passos rápidos: uv run contacts atualizar --sem-gpu",
+        raise SystemExit(surface.say(
+            terminal=N_(
+                "Faltam modelos no Ollama ({address}). Baixe-os e rode de novo:\n{pulls}\n"
+                "Ou só os passos rápidos: uv run contacts atualizar --sem-gpu"
+            ),
+            screen=N_(
+                "Faltam modelos no Ollama ({address}): {models}. Baixe-os no cartão Inteligência local "
+                "(Fontes → Adicionar dados) ou use Atualizar tudo na tela Fontes para os passos rápidos."
+            ),
             address=ollama.address(),
             pulls=pulls,
+            models=", ".join(missing),
         ))
     started = time.monotonic()
     if backup:
         print("\n=== " + t("cópia de segurança (contacts backup; pule com --sem-backup)"), flush=True)
         if failed := _call(main, ["backup"]):
-            raise SystemExit(t(
-                "A cópia de segurança falhou ({failed}); nada foi mudado. "
-                "Para seguir sem ela: uv run contacts atualizar --sem-backup",
+            raise SystemExit(surface.say(
+                terminal=N_(
+                    "A cópia de segurança falhou ({failed}); nada foi mudado. "
+                    "Para seguir sem ela: uv run contacts atualizar --sem-backup"
+                ),
+                screen=N_(
+                    "A cópia de segurança falhou ({failed}); nada foi mudado. "
+                    "Verifique o espaço em disco e tente de novo pela tela Fontes."
+                ),
                 failed=failed,
             ))
     import_failed = None
@@ -207,9 +226,11 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
             import_failed = failed
             print(t("{failed}; continuando com o que já estava importado.", failed=failed), flush=True)
         elif failed:
-            raise SystemExit("\n" + t(
-                "Passo {n} falhou ({failed}). Para retomar sem reimportar: {cmd}",
-                n=n, failed=failed, cmd=_resume(n, gpu, dns, relations_model),
+            lead = "" if surface.on_screen() else "\n"
+            raise SystemExit(lead + surface.say(
+                terminal=N_("Passo {n} falhou ({failed}). Para retomar sem reimportar: {cmd}"),
+                screen=N_("A etapa {step} falhou ({failed}). Corrija o problema e tente essa etapa de novo pela tela Fontes."),
+                n=n, step=label, failed=failed, cmd=_resume(n, gpu, dns, relations_model),
             ))
         print(f"=== {label}: {(time.monotonic() - step_started) / 60:.1f} min", flush=True)
     if not gpu and settings.get("story_auto"):
@@ -223,9 +244,16 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
             text_index.sync()
     minutes = (time.monotonic() - started) / 60
     if import_failed:
-        raise SystemExit("\n" + t(
-            "Pronto em {minutes} min, mas a importação teve falhas ({failed}): o resto "
-            "usou o que já estava importado. Troque o arquivo e rode de novo.",
+        lead = "" if surface.on_screen() else "\n"
+        raise SystemExit(lead + surface.say(
+            terminal=N_(
+                "Pronto em {minutes} min, mas a importação teve falhas ({failed}): o resto "
+                "usou o que já estava importado. Troque o arquivo e rode de novo."
+            ),
+            screen=N_(
+                "Pronto em {minutes} min, mas a importação teve falhas ({failed}): o resto "
+                "usou o que já estava importado. Envie o arquivo corrigido em Fontes → Adicionar dados e atualize de novo."
+            ),
             minutes=f"{minutes:.0f}", failed=import_failed,
         ))
     print("\n" + t("Tudo pronto em {minutes} min.", minutes=f"{minutes:.0f}"))
