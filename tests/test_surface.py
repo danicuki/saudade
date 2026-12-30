@@ -455,6 +455,7 @@ def test_every_swapped_message_keeps_terminal_wording_and_uses_screen_wording(tm
     with surface.screen():
         s_pt, s_en = both_langs(lambda: exit_text(extract.find_zip))
     assert "Fontes → Adicionar dados" in s_pt and "Sources → Add data" in s_en
+    assert "data/" not in s_pt and "data/" not in s_en   # a screen names a screen, never a folder
     _assert_screen_clean(s_pt, s_en, "extract.multiple_zips")
 
     # 12. people_query.py / memoria.ask: missing circles

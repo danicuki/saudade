@@ -64,8 +64,8 @@ def find_zip() -> Path:
         raise SystemExit(surface.say(
             terminal=N_("Mais de um zip de Takeout encontrado; passe o caminho com --zip"),
             screen=N_(
-                "Há mais de um arquivo .zip do Gmail na pasta de entrada; deixe apenas um em data/takeout/ "
-                "ou envie pela tela Fontes → Adicionar dados."
+                "Há mais de um arquivo .zip do Gmail guardado para a mesma conta: envie o arquivo certo de novo "
+                "em Fontes → Adicionar dados, e ele fica no lugar dos outros."
             ),
         ))
     return zips[0]

@@ -210,7 +210,7 @@
   "Pronto: {done} unidades vetorizadas em {mins} min.": "Done: {done} units embedded in {mins} min.",
   "Nenhum zip de Takeout encontrado em {root} nem em {takeout}": "No Takeout zip found in {root} or in {takeout}",
   "Mais de um zip de Takeout encontrado; passe o caminho com --zip": "More than one Takeout zip found; pass the path with --zip",
-  "Há mais de um arquivo .zip do Gmail na pasta de entrada; deixe apenas um em data/takeout/ ou envie pela tela Fontes → Adicionar dados.": "More than one Gmail .zip file was found in the intake folder; keep only one in data/takeout/ or upload it through Sources → Add data.",
+  "Há mais de um arquivo .zip do Gmail guardado para a mesma conta: envie o arquivo certo de novo em Fontes → Adicionar dados, e ele fica no lugar dos outros.": "More than one Gmail .zip file is stored for the same account: upload the right file again in Sources → Add data, and it takes the place of the others.",
   "já extraído: {name}": "already extracted: {name}",
   "extraído: {name} ({gb} GB em {secs}s)": "extracted: {name} ({gb} GB in {secs}s)",
   "Esperava 1 arquivo .mbox no zip, encontrei {n}": "Expected 1 .mbox file in the zip, found {n}",
