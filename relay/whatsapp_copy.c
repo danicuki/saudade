@@ -66,28 +66,52 @@ static int folder_in(int parent, const char *name) {
     return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
-/* A consistent copy of a live database (WhatsApp may be writing), put in place in one step. */
-static enum outcome copy_database(const char *source, int source_folder, int target, const char *target_path,
-                                  const char *name) {
-    char from[PATH_MAX], part[NAME_MAX], to[PATH_MAX];
-    struct stat st;
-    int probe, code, tries = 0;
+/* The address of a database to be read as a file that nobody is changing: no lock is taken
+ * and nothing is written beside it. */
+static int still_database(char *out, size_t room, const char *folder, const char *name) {
+    static const char HEX[] = "0123456789ABCDEF";
+    char path[PATH_MAX];
+    size_t n = 0;
+    const char *c;
+
+    if (snprintf(path, sizeof path, "%s/%s", folder, name) >= (int)sizeof path || room < 32) return -1;
+    memcpy(out, "file:", 5);
+    n = 5;
+    for (c = path; *c; c++) {
+        if (n + 16 >= room) return -1;
+        if (*c == '%' || *c == '?' || *c == '#') { /* the three characters an address reads differently */
+            out[n++] = '%';
+            out[n++] = HEX[(unsigned char)*c >> 4];
+            out[n++] = HEX[(unsigned char)*c & 15];
+        } else {
+            out[n++] = *c;
+        }
+    }
+    memcpy(out + n, "?immutable=1", 13);
+    return 0;
+}
+
+/* Whether the database is a plain file with nothing waiting in a write-ahead file beside it,
+ * so that the file alone is the whole database -> its size and time in `st`. */
+static int whole_in_one_file(int folder, const char *name, struct stat *st) {
+    char wal[NAME_MAX];
+    struct stat beside;
+
+    if (snprintf(wal, sizeof wal, "%s-wal", name) >= (int)sizeof wal) return 0;
+    if (fstatat(folder, name, st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st->st_mode)) return 0;
+    if (fstatat(folder, wal, &beside, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT;
+    return S_ISREG(beside.st_mode) && beside.st_size == 0;
+}
+
+/* One consistent copy of the database at `from` (a path, or an address with `more` flags)
+ * into the new file `to`. */
+static enum outcome copy_pages(const char *from, int more, const char *to) {
     sqlite3 *src = NULL, *dst = NULL;
     sqlite3_backup *backup;
     enum outcome result = FAILED;
+    int code, tries = 0;
 
-    if (snprintf(from, sizeof from, "%s/%s", source, name) >= (int)sizeof from
-        || snprintf(part, sizeof part, "%s.tmp", name) >= (int)sizeof part
-        || snprintf(to, sizeof to, "%s/%s", target_path, part) >= (int)sizeof to) return FAILED;
-    /* Tells "no permission" from "not there"; and the database must be a plain file, never a
-     * link to some other one this program could read. */
-    probe = openat(source_folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (probe < 0) return why(errno);
-    code = fstat(probe, &st) == 0 && S_ISREG(st.st_mode);
-    close(probe);
-    if (!code) return FAILED;
-    if (unlinkat(target, part, 0) != 0 && errno != ENOENT) return FAILED;
-    if (sqlite3_open_v2(from, &src, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK
+    if (sqlite3_open_v2(from, &src, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | more, NULL) == SQLITE_OK
         && sqlite3_open_v2(to, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK) {
         backup = sqlite3_backup_init(dst, "main", src, "main");
         if (backup) {
@@ -100,6 +124,41 @@ static enum outcome copy_database(const char *source, int source_folder, int tar
     }
     if (dst && sqlite3_close(dst) != SQLITE_OK) result = FAILED;
     if (src) sqlite3_close(src);
+    return result;
+}
+
+/* A consistent copy of a live database (WhatsApp may be writing), put in place in one step. */
+static enum outcome copy_database(const char *source, int source_folder, int target, const char *target_path,
+                                  const char *name) {
+    char from[PATH_MAX], part[NAME_MAX], to[PATH_MAX], address[PATH_MAX * 3 + 32];
+    struct stat st, after;
+    int probe, code;
+    enum outcome result;
+
+    if (snprintf(from, sizeof from, "%s/%s", source, name) >= (int)sizeof from
+        || snprintf(part, sizeof part, "%s.tmp", name) >= (int)sizeof part
+        || snprintf(to, sizeof to, "%s/%s", target_path, part) >= (int)sizeof to) return FAILED;
+    /* Tells "no permission" from "not there"; and the database must be a plain file, never a
+     * link to some other one this program could read. */
+    probe = openat(source_folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (probe < 0) return why(errno);
+    code = fstat(probe, &st) == 0 && S_ISREG(st.st_mode);
+    close(probe);
+    if (!code) return FAILED;
+    if (unlinkat(target, part, 0) != 0 && errno != ENOENT) return FAILED;
+    result = copy_pages(from, 0, to);
+    /* WhatsApp keeps its database in write-ahead mode. Left closed, with no write-ahead file
+     * beside it, some systems cannot open it for reading alone (that needs a helper file made
+     * in WhatsApp's folder). The file is then the whole database: read it as it stands, and
+     * keep the copy only if nothing touched the file meanwhile. */
+    if (result != OK && whole_in_one_file(source_folder, name, &st)
+        && still_database(address, sizeof address, source, name) == 0) {
+        unlinkat(target, part, 0);
+        result = copy_pages(address, SQLITE_OPEN_URI, to);
+        if (result == OK && !(whole_in_one_file(source_folder, name, &after) && after.st_size == st.st_size
+                              && after.st_mtime == st.st_mtime && after.st_ino == st.st_ino))
+            result = FAILED;
+    }
     if (result == OK && renameat(target, part, target, name) != 0) result = FAILED;
     if (result != OK) unlinkat(target, part, 0);
     return result;
@@ -291,31 +350,6 @@ static void copy_voice_file(int from_root, int to_root, const char *path, long l
         close(to);
     }
     close(from);
-}
-
-/* The address of a database nobody is writing, for SQLite to read that one file and create
- * none beside it (the copy of a database kept in WAL mode would get two more otherwise). */
-static int still_database(char *out, size_t room, const char *folder, const char *name) {
-    static const char HEX[] = "0123456789ABCDEF";
-    char path[PATH_MAX];
-    size_t n = 0;
-    const char *c;
-
-    if (snprintf(path, sizeof path, "%s/%s", folder, name) >= (int)sizeof path || room < 32) return -1;
-    memcpy(out, "file:", 5);
-    n = 5;
-    for (c = path; *c; c++) {
-        if (n + 16 >= room) return -1;
-        if (*c == '%' || *c == '?' || *c == '#') { /* the three characters an address reads differently */
-            out[n++] = '%';
-            out[n++] = HEX[(unsigned char)*c >> 4];
-            out[n++] = HEX[(unsigned char)*c & 15];
-        } else {
-            out[n++] = *c;
-        }
-    }
-    memcpy(out + n, "?immutable=1", 13);
-    return 0;
 }
 
 /* The audio of the voice messages: the rows come from the copy of the database just made, the
