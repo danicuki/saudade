@@ -6591,6 +6591,121 @@ def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, t
 
 
 
+def test_voice_filter_in_messages_and_its_link_from_sources(app, tmp_path, monkeypatch):
+    """Messages has a voice filter (shown only when the archive holds voice messages): it lists
+    the conversations with voice messages, counts by them and walks them one by one; "with audio"
+    keeps only those that can be played. Sources links each source's voice line to it."""
+    from contacts import db, voice
+
+    browser, _, _ = app
+    monkeypatch.setattr(voice.paths, "SOURCES", tmp_path / "sources")
+    sha_wav, size_wav = voice.store(_tiny_valid_wav(300), "wav")
+
+    inserted_mids: list[int] = []
+    con = db.connect()
+    try:
+        voice.ensure_schema(con)
+        tid, src_key, max_ts = con.execute(
+            """
+            SELECT t.id, t.source, COALESCE((SELECT MAX(ts) FROM chat_messages WHERE thread_id = t.id), 1710000000)
+            FROM chat_threads t
+            WHERE t.is_group = 0 AND t.source IN ('whatsapp', 'telegram', 'signal')
+            ORDER BY t.source = 'whatsapp' DESC, t.id ASC LIMIT 1
+            """
+        ).fetchone()
+        base_max_id = int(con.execute("SELECT COALESCE(MAX(id), 0) FROM chat_messages").fetchone()[0] or 0)
+        voice.insert_chat_messages_with_media(con, [
+            (tid, max_ts + 100, None, 0, "voice", None, 1, 0, (sha_wav, "wav", "audio/wav", size_wav, 42)),
+            (tid, max_ts + 200, None, 1, "voice", None, 1, 0, (None, None, None, None, 18)),
+        ])
+        inserted_mids = [base_max_id + 1, base_max_id + 2]
+        con.commit()
+        in_thread = con.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ? AND kind = 'voice'", (tid,)).fetchone()[0]
+        with_audio = con.execute(
+            "SELECT COUNT(*) FROM chat_media cm JOIN chat_messages m ON m.id = cm.message_id"
+            " WHERE m.thread_id = ? AND cm.sha256 IS NOT NULL", (tid,)).fetchone()[0]
+    finally:
+        con.close()
+    mid_wav, mid_mine = inserted_mids
+    assert with_audio == 1
+
+    try:
+        show(browser, "#/messages", "document.querySelector('#msg-voice-filter [data-voz=\"1\"]')")
+        assert browser.run("[...document.querySelectorAll('#msg-voice-filter [data-voz]')].map((b) => b.textContent.trim())") == [
+            "Tudo", "Só voz", "Com áudio"]
+        assert browser.run("document.querySelector('#msg-voice-filter [data-voz=\"\"]').classList.contains('on')")
+
+        # Voice messages only: the address keeps the choice, the list counts by them.
+        click(browser, '#msg-voice-filter [data-voz="1"]')
+        browser.wait("location.hash.includes('voice=1') && document.querySelector('#msg-sub')?.textContent.includes('de voz')")
+        browser.wait(f"document.querySelector('[data-open-thread=\"chat:{tid}\"]')")
+        assert browser.run("document.querySelector('#msg-voice-filter [data-voz=\"1\"]').classList.contains('on')")
+        assert browser.run("[...document.querySelectorAll('.msg-thr-item [data-thr-snip]')].every((n) => n.textContent.startsWith('mensagem de voz'))")
+
+        # The conversation opens at its first voice message and walks them.
+        # (Each wait names what this conversation must show: the reader still holds the one before.)
+        show(browser, f"#/messages?voice=1&thread=chat:{tid}",
+             f"document.querySelector('.msg-thr-item.active[data-open-thread=\"chat:{tid}\"]')"
+             f" && document.querySelector('.msg-hit-nav .num')?.textContent.trim() === 'Mensagem de voz 1 de {in_thread}'"
+             " && document.querySelector('.msg-bubble.is-hit')")
+        assert browser.run("document.querySelector('.msg-bubble.is-hit')?.classList.contains('is-voice')") is True
+        for _ in range(in_thread - 1):
+            click(browser, "#msg-hit-next")
+        browser.wait(f"document.querySelector('.msg-hit-nav .num')?.textContent.trim() === 'Mensagem de voz {in_thread} de {in_thread}'")
+        browser.wait(f"document.querySelector('[data-msg-id=\"{mid_mine}\"] .msg-bubble.is-hit')")
+
+        # With audio to play: only the one whose file is here.
+        click(browser, '#msg-voice-filter [data-voz="audio"]')
+        browser.wait("location.hash.includes('voice=audio')")
+        show(browser, f"#/messages?voice=audio&thread=chat:{tid}",
+             "document.querySelector('.msg-hit-nav .num')?.textContent.trim() === 'Mensagem de voz 1 de 1'"
+             f" && document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-bubble.is-hit audio.msg-voice-player')")
+
+        # "Limpar filtros" takes the voice filter away too.
+        click(browser, "#msg-clear-filters")
+        browser.wait("!location.hash.includes('voice=') && document.querySelector('#msg-voice-filter [data-voz=\"\"]')?.classList.contains('on')")
+
+        # Sources: each source's voice line leads to the filter (to the playable ones, when there are).
+        show(browser, "#/sources", f"document.querySelector('.src-voice-item[data-voice-source=\"{src_key}\"] a.src-voice-open')")
+        link = browser.run(
+            f"""(() => {{
+                const a = document.querySelector('.src-voice-item[data-voice-source="{src_key}"] a.src-voice-open');
+                return {{ text: a.textContent.trim(), href: a.getAttribute('href') }};
+            }})()"""
+        )
+        assert link == {"text": "Ouvir em Mensagens", "href": f"#/messages?source={src_key}&voice=audio"}
+        click(browser, f'.src-voice-item[data-voice-source="{src_key}"] a.src-voice-open')
+        browser.wait("location.hash.startsWith('#/messages') && document.querySelector('#msg-voice-filter [data-voz=\"audio\"]')?.classList.contains('on')")
+
+        # In English.
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        browser.wait("document.querySelector('#msg-voice-filter [data-voz=\"1\"]')?.textContent.trim() === 'Voice only'")
+        assert browser.run("[...document.querySelectorAll('#msg-voice-filter [data-voz]')].map((b) => b.textContent.trim())") == [
+            "Everything", "Voice only", "With audio"]
+
+        # Narrow screen: the filter row fits.
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        show(browser, "#/messages?voice=1", "document.querySelector('#msg-voice-filter [data-voz=\"1\"].on')")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        con_clean = db.connect()
+        try:
+            if inserted_mids:
+                marks = ",".join("?" * len(inserted_mids))
+                con_clean.execute(f"DELETE FROM chat_media WHERE message_id IN ({marks})", inserted_mids)
+                con_clean.execute(f"DELETE FROM chat_messages WHERE id IN ({marks})", inserted_mids)
+            con_clean.commit()
+        finally:
+            con_clean.close()
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
+
 def test_whatsapp_on_this_mac_is_looked_at_after_the_click_and_audio_comes_only_when_chosen(tmp_path, monkeypatch):
     """The "Deste Mac" box of the WhatsApp card: opening the card touches nothing of WhatsApp (macOS
     would ask for its permission out of the blue); the click counts first and says how many voice

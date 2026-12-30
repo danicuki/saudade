@@ -165,8 +165,10 @@ in HTML) — `voice.store` writes it content-addressed under
 **Start over**). An audio file that cannot be read (damaged, protected by a password, too big)
 costs that one audio, never the import: the message stays a voice message without a file
 (`voice.try_store_member`). Signal brings no audio file yet: an Android backup says which
-messages are voice messages (`VOICE_MESSAGE`) and how long they are, and the Mac relay does not
-say even that. Duplicate copies of the same voice message merge duration and `sha256` without
+messages are voice messages (`VOICE_MESSAGE`) and how long they are, and so does the Mac relay
+(from the message row in older Signal Desktop versions and from the `message_attachments` table
+in recent ones: only how many attachments a message has, the voice mark and, when the app wrote
+it, the length; no path, name or key). Duplicate copies of the same voice message merge duration and `sha256` without
 duplicating the message or the blob; an Android WhatsApp export without media writes the same
 "media omitted" line for a photo and for a voice message, so such a line is taken as the same
 message as a voice message another copy knows at that minute. Transcriptions live separately in durable
@@ -184,7 +186,9 @@ count once (WhatsApp SQLite copies by `ZSTANZAID` or text within 2 s; WhatsApp c
 conversation, side, `kind`, and text within 90 s because Android drops seconds; Signal by
 conversation, second, direction, and sender), deduplicating only across copies while preserving
 repeated identical messages within the same copy. If the Signal Android backup key is absent,
-previously imported rows stay and Signal Desktop adds newer history. Signal Desktop arrives in a
+previously imported rows stay and Signal Desktop adds newer history; a row without text already
+here is corrected in place when the new copy names it better (an "other item" that is a photo
+or a voice message, a voice message whose length is now known). Signal Desktop arrives in a
 minimal normalized SQLite format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw
 encrypted database or account keys.
 
@@ -736,7 +740,7 @@ its moment with `#/messages?person=&thread=&at=<epoch>`: the reader loads the wi
 
 **Messages** (`#/messages`, `web/messages_api.py`, `text_index.py`): read-only conversation
 browser across personal email and all messenger archives (`whatsapp`, `signal`, `telegram`,
-`facebook`, `linkedin`, `twitter`, `instagram`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&page=&size=`
+`facebook`, `linkedin`, `twitter`, `instagram`, `icq`). `GET /api/messages/threads?fonte=&pessoa=&q=&de=&ate=&dir=&grupos=&voice=&page=&size=`
 returns paginated conversations (up to 100 per page, ordered by the latest message matching the
 filters) alongside per-source message counts (`facets`) computed with all non-source filters
 applied. Personal email threads group by `gm_thrid` (falling back to normalized subject) using
@@ -764,7 +768,11 @@ browser's `canPlayType` returns empty for that MIME type: a download, not a new 
 desktop app has one window only; a quiet notice when the export omitted
 the audio file, and any local transcript underneath). `GET /api/voice/<sha256>` streams stored
 voice files with HTTP `Range` (`206 Partial Content`) only when `sha256` exists in the active
-database's `chat_media` table, never using the request as a filesystem path. On **Sources**
+database's `chat_media` table, never using the request as a filesystem path. The **voice
+filter** (`voice=1`, or `voice=audio` for voice messages whose file is kept; offered only when
+`voice` in the list answer says the archive has any) lists the conversations that hold voice
+messages, counted by them, with no email; in an open chat its hits are the voice messages, walked
+like search hits, and a search text then looks in transcripts only. On **Sources**
 (`GET /api/sources`), `voice.stats(con)` reports per-source voice message totals, files present,
 hours, and a short source-specific hint whenever audio files are missing. Message and transcript
 text is rendered in the browser exclusively via DOM `Text` and `<mark>` nodes (never `innerHTML`),

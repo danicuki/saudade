@@ -387,6 +387,8 @@
     "other": "{n} voice messages"
   },
   "{m} com o áudio": "{m} with audio",
+  "Ouvir em Mensagens": "Play in Messages",
+  "Ver em Mensagens": "See in Messages",
   "1 hora": "1 hour",
   "{hours} horas": "{hours} hours",
   "Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp; no aplicativo para Mac, escolha trazer com os áudios ao trazer do WhatsApp deste Mac.": "To bring the missing audio files, export the chat with media in WhatsApp; in the Mac app, choose to bring the audio when importing from WhatsApp on this Mac.",

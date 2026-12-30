@@ -553,6 +553,92 @@ def test_open_thread_cursors_months_search_matches_and_email_details(msg_con):
     assert em_sub["messages"][1]["text"] == "Sim, já comprei passagem!"
 
 
+def test_voice_filter_lists_and_walks_only_voice_messages(msg_con, monkeypatch):
+    """The voice filter: conversations that hold voice messages, counted by them; "audio" keeps
+    only those whose file is here; an open conversation walks its voice messages as hits."""
+    from contacts import voice
+
+    con, path = msg_con
+    before = messages_api.list_threads(con)
+    assert before["voice"] == {"messages": False, "audio": False}
+
+    sha = "ab" * 32
+    voice.insert_chat_messages_with_media(con, [
+        (20, utc_ts(2026, 5, 2, 9), 3, 0, "voice", None, 1, 0, (sha, "ogg", "audio/ogg", 2048, 42)),   # Clara, with audio
+        (20, utc_ts(2026, 5, 3, 9), None, 1, "voice", None, 1, 0, (None, None, None, None, 18)),       # the owner, no file
+        (40, utc_ts(2025, 11, 4, 8), 6, 0, "voice", None, 1, 0, (None, None, None, None, 7)),          # in the group
+    ])
+    con.commit()
+    v_clara, v_mine = (r[0] for r in con.execute(
+        "SELECT id FROM chat_messages WHERE thread_id = 20 AND kind = 'voice' ORDER BY ts"))
+
+    everything = messages_api.list_threads(con)
+    assert everything["total"] == before["total"] and everything["voice"] == {"messages": True, "audio": True}
+    assert messages_api.list_threads(con, voz="talvez")["total"] == before["total"]   # an unknown value is no filter
+
+    only_voice = messages_api.list_threads(con, voz="1")
+    assert [(thr["id"], thr["count"]) for thr in only_voice["threads"]] == [("chat:20", 2), ("chat:40", 1)]
+    assert only_voice["total_messages"] == 3
+    assert only_voice["facets"]["whatsapp"] == 3 and only_voice["facets"]["email"] == 0 and only_voice["facets"]["icq"] == 0
+    newest = only_voice["threads"][0]
+    assert (newest["snippet_kind"], newest["snippet_seconds"], newest["snippet_from_me"], newest["snippet"]) == (
+        "voice", 18, True, "")
+    assert (newest["first_day"], newest["last_day"]) == ("2026-05-02", "2026-05-03")
+
+    with_audio = messages_api.list_threads(con, voz="audio")
+    assert [(thr["id"], thr["count"], thr["snippet_seconds"], thr["snippet_from_me"]) for thr in with_audio["threads"]] == [
+        ("chat:20", 1, 42, False)]
+
+    # The other filters still apply, over the voice messages only.
+    assert [(thr["id"], thr["count"]) for thr in messages_api.list_threads(con, voz="1", dir="enviadas")["threads"]] == [
+        ("chat:20", 1)]
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", grupos="so")["threads"]] == ["chat:40"]
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", grupos="excluir")["threads"]] == ["chat:20"]
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", de="2026")["threads"]] == ["chat:20"]
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", fonte="signal")["threads"]] == []
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", pessoa="u_clara")["threads"]] == [
+        "chat:20", "chat:40"]
+    assert [thr["id"] for thr in messages_api.list_threads(con, voz="1", pessoa="u_mateo")["threads"]] == ["chat:40"]
+
+    # A search text with the voice filter looks in the transcripts only.
+    assert messages_api.list_threads(con, voz="1", q="Clara")["total"] == 0
+    con.execute("INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+                " VALUES (?, 'Passo na padaria nova antes do almoço.', 'pt', 'manual', 'test', 42, 1)", (sha,))
+    con.commit()
+    said = messages_api.list_threads(con, voz="1", q="padaria")
+    assert [(thr["id"], thr["count"]) for thr in said["threads"]] == [("chat:20", 1)]
+    assert "padaria" in said["threads"][0]["snippet"]
+
+    # An open conversation walks its voice messages, oldest first, and opens at the first.
+    opened = messages_api.get_thread(con, "chat:20", voz="1")
+    assert [m["id"] for m in opened["matches"]] == [v_clara, v_mine] and opened["total_matches"] == 2
+    assert opened["focus_id"] == v_clara
+    assert [m["id"] for m in messages_api.get_thread(con, "chat:20", voz="audio")["matches"]] == [v_clara]
+    assert messages_api.get_thread(con, "chat:20", voz="1", q="padaria")["total_matches"] == 1
+    assert messages_api.get_thread(con, "chat:30", voz="1")["matches"] == []      # none there: the latest messages
+    assert messages_api.get_thread(con, "chat:20")["matches"] == []
+
+    from contacts import paths
+
+    monkeypatch.setattr(db, "DB", path)
+    monkeypatch.setattr(paths, "DB", path)
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def http_get(rel: str):
+        req = urllib.request.Request(base + rel, headers={"X-Contatos-Key": srv.key})
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read())
+
+    try:
+        assert [thr["id"] for thr in http_get("/api/messages/threads?voice=audio")["threads"]] == ["chat:20"]
+        assert http_get("/api/messages/thread?id=chat:20&voice=1")["total_matches"] == 2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_invalid_inputs_and_http_routes(msg_con, monkeypatch):
     con, path = msg_con
 

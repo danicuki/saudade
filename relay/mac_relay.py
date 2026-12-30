@@ -11,7 +11,8 @@ password, session or key of your accounts.
                      profile pictures it keeps (Media/Profile)
   Signal Desktop     the database is encrypted; its key is in your Keychain. The relay opens it
                      here (sqlcipher) and sends only contacts, groups and messages in a small
-                     format of its own: no keys, no sessions, no attachments.
+                     format of its own: no keys, no sessions, no attachment files (only how
+                     many a message has, and a voice message's length).
   Gmail              optional OAuth 2.0 read-only login (gmail.readonly); refresh tokens stay in
                      your Keychain and new messages are sent as Takeout-style incremental mboxes.
 
