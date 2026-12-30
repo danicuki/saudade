@@ -5957,11 +5957,53 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
         click(browser, "#clear")
         browser.wait("!location.hash.includes('gender=') && !location.hash.includes('circle=')")
 
-        # 2. Profile: quiet line inside Fatos (never a header badge), inline correction + Undo + Clear
+        # 2. Profile: a line at the top with its own button (never a chip among the roles) and the
+        # quiet line inside Fatos; both correct in place, with Undo and Clear
         show(browser, f"#/p/{target_uid}", "document.querySelector('#person-facts-card dd.fact-gender')")
-        assert "mulher" not in browser.run("document.querySelector('.dossier-head').textContent").lower()
+        head_gender = "document.querySelector('.dossier-head [data-head-said=\"gender\"]')"
+        head_text = browser.run(f"{head_gender}.textContent")
+        assert "mulher" in head_text and "corrigir" in head_text
+        assert "mulher" not in browser.run("document.querySelector('.dossier-head .chips').textContent").lower()
         row_text = browser.run("document.querySelector('dd.fact-gender').textContent")
         assert "mulher" in row_text and "corrigir" in row_text
+
+        # At the top: one click opens the choices right there, a choice is saved and shown in both places
+        click(browser, '.dossier-head [data-gender-toggle="head"]')
+        browser.wait("document.querySelector('#head-said .head-said-options [data-set-gender=\"m\"]')")
+        assert not browser.run("!!document.querySelector('dd.fact-gender [data-set-gender]')")   # one set of choices at a time
+        click(browser, '#head-said .head-said-options [data-set-gender="m"]')
+        browser.wait(f"{head_gender}?.textContent.includes('homem') && document.querySelector('#toast.show button')")
+        assert "você" in browser.run(f"{head_gender}.textContent")
+        assert "homem" in browser.run("document.querySelector('dd.fact-gender').textContent")
+        assert not browser.run("!!document.querySelector('#head-said .head-said-options')")
+        assert api(browser, f"/api/person/{target_uid}")["web"]["gender"]["owner_said"] == "m"
+        click(browser, "#toast button")
+        browser.wait(f"{head_gender}?.textContent.includes('mulher') && !document.querySelector('.dossier-head [data-head-said=\"gender\"] .src.owner')")
+        browser.wait("!document.querySelector('#toast.show')", timeout=12)
+
+        # The side panel of People has the same line, so one can go down the list filling it in:
+        # Escape closes the choices and leaves the panel open; a choice is saved from there
+        drawer_gender = "document.querySelector('#drawer [data-head-said=\"gender\"]')"
+        show(browser, f"#/people?p={target_uid}",
+             "document.querySelector('#drawer:not([hidden])')?.dataset.loaded && document.querySelector('#drawer [data-gender-toggle=\"head\"]')")
+        assert browser.run("!!document.querySelector('#drawer [data-place-toggle=\"head\"]')")
+        click(browser, '#drawer [data-gender-toggle="head"]')
+        browser.wait("document.querySelector('#drawer .head-said-options [data-set-gender=\"m\"]')")
+        browser.run("document.querySelector('#drawer [data-gender-toggle=\"head\"]')"
+                    ".dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))")
+        browser.wait("!document.querySelector('#drawer .head-said-options')")
+        assert browser.run("document.querySelector('#drawer').hidden") is False
+        assert browser.run("document.activeElement?.dataset.genderToggle") == "head"
+        click(browser, '#drawer [data-gender-toggle="head"]')
+        browser.wait("document.querySelector('#drawer .head-said-options [data-set-gender=\"m\"]')")
+        click(browser, '#drawer .head-said-options [data-set-gender="m"]')
+        browser.wait(f"{drawer_gender}?.textContent.includes('homem') && document.querySelector('#toast.show button')")
+        assert api(browser, f"/api/person/{target_uid}")["web"]["gender"]["owner_said"] == "m"
+        click(browser, "#toast button")
+        browser.wait(f"{drawer_gender}?.textContent.includes('mulher')")
+        browser.wait("!document.querySelector('#toast.show')", timeout=12)
+        assert api(browser, f"/api/person/{target_uid}")["web"]["gender"]["owner_said"] is None
+        show(browser, f"#/p/{target_uid}", "document.querySelector('#view #person-facts-card dd.fact-gender') && document.querySelector('#drawer').hidden")
 
         click(browser, "dd.fact-gender [data-gender-toggle]")
         browser.wait("document.querySelector('dd.fact-gender [data-set-gender=\"m\"]')")
@@ -5976,6 +6018,7 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
         click(browser, 'dd.fact-gender [data-set-gender="m"]')
         browser.wait("document.querySelector('dd.fact-gender')?.textContent.includes('homem') && document.querySelector('#toast.show button')")
         assert "você" in browser.run("document.querySelector('dd.fact-gender').textContent")
+        assert "homem" in browser.run(f"{head_gender}.textContent")
 
         # Undo via toast button restores automatic 'mulher'
         click(browser, "#toast button")
@@ -5986,10 +6029,13 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
         browser.wait("document.querySelector('dd.fact-gender [data-set-gender=\"none\"]')")
         click(browser, 'dd.fact-gender [data-set-gender="none"]')
         browser.wait("document.querySelector('dd.fact-gender')?.textContent.includes('não identificado')")
+        cleared_head = browser.run(f"{head_gender}.textContent")
+        assert "gênero não informado" in cleared_head and "informar" in cleared_head
 
-        # 3. Company profile has NO gender row
+        # 3. Company profile has NO gender row, nor a line at the top
         show(browser, f"#/p/{org_uid}", "document.querySelector('.dossier-head h1')")
         assert not browser.run("!!document.querySelector('dd.fact-gender')")
+        assert not browser.run("!!document.querySelector('.dossier-head [data-head-said]')")
 
         # 4. English switch translates People filter and Profile gender line immediately
         click(browser, '.lang-switch [data-lang="en"]')
@@ -5999,6 +6045,8 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
         assert "Gender" in chips_en and "Women" in chips_en and "Men" in chips_en and "Not identified" in chips_en
         show(browser, f"#/p/{target_uid}", "document.querySelector('#person-facts-card dd.fact-gender')")
         assert "not identified" in browser.run("document.querySelector('dd.fact-gender').textContent")
+        en_head = browser.run(f"{head_gender}.textContent")
+        assert "gender not known" in en_head and "add" in en_head
 
         # 5. Turning preference off hides People filter and Profile line immediately
         api(browser, "/api/preferences", {"values": {"estimate_gender": False}})
@@ -6006,6 +6054,7 @@ def test_people_gender_filter_profile_inline_correction_i18n_preference_and_390p
         assert browser.run("document.querySelector('#gender-chips').hidden") is True
         show(browser, f"#/p/{target_uid}", "document.querySelector('.dossier-head h1')")
         assert not browser.run("!!document.querySelector('dd.fact-gender')")
+        assert not browser.run("!!document.querySelector('.dossier-head [data-head-said=\"gender\"]')")
 
         # Turning preference back on restores them (including the saved 'none' override)
         api(browser, "/api/preferences", {"values": {"estimate_gender": True}})
@@ -6272,11 +6321,38 @@ def test_places_world_map_people_filters_profile_override_english_and_mobile(app
         browser.wait("document.querySelector('dd.fact-place')?.textContent.includes('Sem lugar conhecido')")
         assert not browser.run("!!document.querySelector('.dossier-head .head-place')")
 
+        cleared_head = browser.run("document.querySelector('.dossier-head [data-head-said=\"place\"]').textContent")
+        assert "lugar não informado" in cleared_head and "informar" in cleared_head
+
         # Return to automatic
         click(browser, "dd.fact-place [data-place-toggle]")
         browser.wait("document.querySelector('[data-place-auto]')")
         click(browser, "[data-place-auto]")
         browser.wait("!document.querySelector('dd.fact-place .src.owner')")
+        assert browser.run("document.querySelector('.dossier-head .head-place').textContent") == head0
+
+        # The same editor opens at the top of the profile, by its own visible button: one form at a
+        # time on the page, saved from there, shown in both places, with Undo
+        browser.wait("!document.querySelector('#toast.show')", timeout=12)
+        assert "corrigir" in browser.run("document.querySelector('.dossier-head [data-place-toggle=\"head\"]').textContent")
+        click(browser, "dd.fact-place [data-place-toggle]")
+        browser.wait("document.querySelector('dd.fact-place #place-edit-input')")
+        click(browser, '.dossier-head [data-place-toggle="head"]')
+        browser.wait("document.querySelector('#head-said #place-edit-input') && document.activeElement?.id === 'place-edit-input'")
+        assert browser.run("document.querySelectorAll('#place-edit-input').length") == 1
+        browser.run("""(() => {
+            const inp = document.querySelector('#head-said #place-edit-input');
+            inp.value = 'Lisboa, Portugal';
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            document.querySelector('#place-edit-form').requestSubmit();
+        })()""")
+        browser.wait("document.querySelector('.dossier-head [data-head-said=\"place\"] .src.owner') && document.querySelector('#toast.show button')")
+        assert "mora em Lisboa, Portugal" in browser.run("document.querySelector('.dossier-head .head-place').textContent")
+        assert "Lisboa, Portugal" in browser.run("document.querySelector('dd.fact-place').textContent")
+        assert not browser.run("!!document.querySelector('#place-edit-input')")
+        assert api(browser, f"/api/person/{target_uid}")["web"]["place"]["owner_said"]["city"]
+        click(browser, "#toast button")
+        browser.wait("!document.querySelector('.dossier-head [data-head-said=\"place\"] .src.owner')")
         assert browser.run("document.querySelector('.dossier-head .head-place').textContent") == head0
 
         # 5. Switch to English: Places, People filters, and Profile place line translate cleanly
@@ -6296,6 +6372,9 @@ def test_places_world_map_people_filters_profile_override_english_and_mobile(app
         browser.wait("window.innerWidth === 390")
         click(browser, "dd.fact-place [data-place-toggle]")
         browser.wait("document.querySelector('#place-edit-input')")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+        click(browser, '.dossier-head [data-place-toggle="head"]')
+        browser.wait("document.querySelector('#head-said #place-edit-input')")
         assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
 
         show(browser, "#/places", "document.querySelector('#places-svg .pl-land.is-active')")

@@ -62,7 +62,7 @@ function verdict(area, ref, current) {
     <button type="button" data-verdict="errado" class="${current === "errado" ? "on" : ""}" aria-pressed="${current === "errado"}" title="${t("errado")}">${icon("x")}</button></span>`;
 }
 
-function header(d, isDrawer = false) {
+function header(d, isDrawer = false, genderOpen = false, placeEdit = null) {
   const facts = d.facts || [];
   const first = (field) => facts.find((f) => f.field === field)?.value;
   const c = d.closeness;
@@ -72,9 +72,9 @@ function header(d, isDrawer = false) {
   const wLines = workLines(pctx, { maxWork: 3, maxDomains: 2 });
   const profLinks = profileLinks(pctx, { max: 6 });
   const pInfo = d.web.place || null;
-  const placeHeadHtml = pInfo?.label
-    ? html`<span class="head-place">${pInfo.sure ? t("mora em {place}", { place: pInfo.label }) : t("provável: {place}", { place: pInfo.label })}</span>`
-    : (!pInfo?.owner_said && first("location") ? html`<span>${first("location")}</span>` : "");
+  // With a place of its own the person's place has its line below (headSaid); a place only a
+  // fact tells (an organisation's, for one) stays here.
+  const placeHeadHtml = !pInfo && first("location") ? html`<span>${first("location")}</span>` : "";
   const whatItems = [
     !wLines.length && what ? html`<span>${what}</span>` : "",
     placeHeadHtml,
@@ -99,6 +99,7 @@ function header(d, isDrawer = false) {
         ${d.aliases?.length ? html`<p class="aliases">${t("também: {aliases}", { aliases: d.aliases.join(" · ") })}</p>` : ""}
         ${wLines.length ? html`<div class="ctx-work-block">${wLines}</div>` : ""}
         ${whatItems.length ? html`<p class="what">${whatItems}</p>` : ""}
+        <div id="head-said">${headSaid(d, genderOpen, placeEdit)}</div>
         ${profLinks}
         <div class="chips">
           ${circle ? tempChip(circle) : ""}
@@ -797,22 +798,81 @@ function factRow(f) {
       ${f.source !== "owner" ? verdict("fact", f.ref, f.verdict) : ""}</dd>`;
 }
 
+/** The owner's choices for a person's gender: woman, man, clear, back to the automatic answer. */
+function genderOptions(g) {
+  const canClear = Boolean(g.gender || g.owner_said);
+  const clearVal = g.has_auto ? "none" : "";
+  return html`<button type="button" class="rel-opt ${g.owner_said === "f" ? "on" : ""}" data-set-gender="f" aria-pressed="${g.owner_said === "f"}">${g.owner_said === "f" ? icon("check") : ""}${t("Mulher")}</button>
+    <button type="button" class="rel-opt ${g.owner_said === "m" ? "on" : ""}" data-set-gender="m" aria-pressed="${g.owner_said === "m"}">${g.owner_said === "m" ? icon("check") : ""}${t("Homem")}</button>
+    ${canClear ? html`<button type="button" class="rel-opt ${g.owner_said === "none" ? "on" : ""}" data-set-gender="${clearVal}" aria-pressed="${g.owner_said === "none"}">${g.owner_said === "none" ? icon("check") : ""}${t("Limpar")}</button>` : ""}
+    ${g.owner_said && g.has_auto ? html`<button type="button" class="rel-opt rel-quiet" data-set-gender="" title="${t("voltar à estimativa automática")}">${t("automático")}</button>` : ""}`;
+}
+
+/** The form where the owner types where a person lives. One at a time on the page (its ids). */
+function placeEditForm(p, edit) {
+  const canClear = Boolean(p.country || (p.owner_said && p.owner_said.mode !== "none") || (!p.owner_said && p.has_auto));
+  return html`<form class="place-edit-form" id="place-edit-form" novalidate>
+    <div class="place-edit-row">
+      <input type="text" id="place-edit-input" maxlength="120" autocomplete="off"
+        placeholder="${t("Cidade e país (ex.: Lisboa, Portugal)")}"
+        aria-label="${t("Cidade ou país")}"
+        value="${edit.value ?? ""}" ${edit.saving ? "disabled" : ""}>
+      <button type="submit" class="btn primary sm" id="place-edit-save" ${edit.saving ? "disabled" : ""}>${t("Salvar")}</button>
+      ${canClear ? html`<button type="button" class="btn sm" data-place-clear ${edit.saving ? "disabled" : ""}>${t("Não sei / apagar")}</button>` : ""}
+      ${p.owner_said && p.has_auto ? html`<button type="button" class="btn ghost sm" data-place-auto title="${t("voltar à estimativa automática")}" ${edit.saving ? "disabled" : ""}>${t("automático")}</button>` : ""}
+    </div>
+    ${edit.suggestions?.length ? html`<div class="place-suggestions">${edit.suggestions.map((s) => html`<button type="button" class="rel-opt" data-place-pick="${s.label}">${s.label}</button>`)}</div>` : ""}
+    ${edit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${edit.error}</span></div>` : ""}
+  </form>`;
+}
+
+/** Where the person lives and their gender, at the top of the profile: what the archive says,
+ *  and one visible button each for the owner's own word (the same editors as in Facts).
+ *  `genderOpen` and `placeEdit.at` say which of the two places holds the open editor. */
+function headSaid(d, genderOpen = false, placeEdit = null) {
+  const p = d.web.place || null;
+  const g = d.web.gender || null;
+  if (!p && !g) return "";
+  const placeOpen = placeEdit?.at === "head";
+  const gOpen = genderOpen === "head";
+  const word = g?.gender ? (GENDER_WORD[g.gender] || g.gender) : null;
+  const filterUrl = p?.country
+    ? link("/people", p.city ? { country: p.country, city: p.city } : { country: p.country })
+    : "";
+  return html`<div class="head-said">
+    ${p ? html`<span class="head-said-item" data-head-said="place">
+      ${icon("places")}
+      ${p.label
+        ? html`<a class="place-val-link head-place" href="${filterUrl}" title="${t("Ver pessoas neste lugar")}">${p.sure ? t("mora em {place}", { place: p.label }) : t("provável: {place}", { place: p.label })}</a>`
+        : html`<span class="muted">${p.two_country_phones ? t("números de dois países") : t("lugar não informado")}</span>`}
+      ${p.source === "owner" && p.label ? html`<span class="src owner">${SOURCE_LABEL.owner || "owner"}</span>` : ""}
+      <button type="button" class="rel-opt head-said-btn" data-place-toggle="head" aria-expanded="${placeOpen}">${
+        placeOpen ? t("cancelar") : html`${icon("edit")}${p.label ? t("corrigir") : t("informar")}`}</button>
+    </span>` : ""}
+    ${g ? html`<span class="head-said-item" data-head-said="gender">
+      ${icon("people")}
+      ${word ? html`<span>${word}</span>` : html`<span class="muted">${t("gênero não informado")}</span>`}
+      ${g.gender && g.sure === false ? html`<span class="muted small">${t("provável")}</span>` : ""}
+      ${g.source === "owner" && g.gender ? html`<span class="src owner">${SOURCE_LABEL.owner || "owner"}</span>` : ""}
+      <button type="button" class="rel-opt head-said-btn" data-gender-toggle="head" aria-expanded="${gOpen}">${
+        gOpen ? t("cancelar") : html`${icon("edit")}${g.gender ? t("corrigir") : t("informar")}`}</button>
+    </span>` : ""}
+  </div>
+  ${placeOpen ? placeEditForm(p, placeEdit) : ""}
+  ${gOpen ? html`<div class="head-said-options gender-edit" role="group" aria-label="${FIELD_LABEL.gender}">${genderOptions(g)}</div>` : ""}`;
+}
+
 function genderFactRows(g, open = false) {
   if (!g) return "";
   const word = g.gender ? (GENDER_WORD[g.gender] || g.gender) : null;
   const toggleLabel = open ? t("fechar") : (g.gender ? t("corrigir…") : t("definir…"));
-  const canClear = Boolean(g.gender || g.owner_said);
-  const clearVal = g.has_auto ? "none" : "";
   return html`<dt>${FIELD_LABEL.gender}</dt>
     <dd class="fact-gender">${word ? html`<span>${word}</span>` : html`<span class="muted">${t("não identificado")}</span>`}
       ${g.gender && g.sure === false ? html`<span class="muted small">${t("provável")}</span>` : ""}
       ${g.source ? html`<span class="src ${g.source === "owner" ? "owner" : ""}"${g.confidence != null && g.source !== "owner" ? html` title="${t("confiança {pct}", { pct: pct(g.confidence) })}"` : ""}>${SOURCE_LABEL[g.source] || g.source}</span>` : ""}
       <span class="gender-edit">
-        ${open ? html`<button type="button" class="rel-opt ${g.owner_said === "f" ? "on" : ""}" data-set-gender="f" aria-pressed="${g.owner_said === "f"}">${g.owner_said === "f" ? icon("check") : ""}${t("Mulher")}</button>
-          <button type="button" class="rel-opt ${g.owner_said === "m" ? "on" : ""}" data-set-gender="m" aria-pressed="${g.owner_said === "m"}">${g.owner_said === "m" ? icon("check") : ""}${t("Homem")}</button>
-          ${canClear ? html`<button type="button" class="rel-opt ${g.owner_said === "none" ? "on" : ""}" data-set-gender="${clearVal}" aria-pressed="${g.owner_said === "none"}">${g.owner_said === "none" ? icon("check") : ""}${t("Limpar")}</button>` : ""}
-          ${g.owner_said && g.has_auto ? html`<button type="button" class="rel-opt rel-quiet" data-set-gender="" title="${t("voltar à estimativa automática")}">${t("automático")}</button>` : ""}` : ""}
-        <button type="button" class="rel-opt rel-quiet" data-gender-toggle aria-expanded="${open}">${toggleLabel}</button>
+        ${open ? genderOptions(g) : ""}
+        <button type="button" class="rel-opt rel-quiet" data-gender-toggle="facts" aria-expanded="${open}">${toggleLabel}</button>
       </span></dd>`;
 }
 
@@ -820,7 +880,6 @@ function placeFactRows(p, edit = null) {
   if (!p) return "";
   const open = Boolean(edit);
   const toggleLabel = open ? t("fechar") : (p.country ? t("corrigir…") : t("definir…"));
-  const canClear = Boolean(p.country || (p.owner_said && p.owner_said.mode !== "none") || (!p.owner_said && p.has_auto));
   const filterUrl = p.country
     ? link("/people", p.city ? { country: p.country, city: p.city } : { country: p.country })
     : "";
@@ -835,22 +894,10 @@ function placeFactRows(p, edit = null) {
             ? html`<span class="muted">${t("números de dois países — nenhum vence sozinho")}</span>`
             : html`<span class="muted">${t("Sem lugar conhecido")}</span>`}
         ${p.source ? html`<span class="src ${p.source === "owner" ? "owner" : ""}"${p.confidence != null && p.source !== "owner" ? html` title="${t("confiança {pct}", { pct: pct(p.confidence) })}"` : ""}>${SOURCE_LABEL[p.source] || p.source}</span>` : ""}
-        <button type="button" class="rel-opt rel-quiet" data-place-toggle aria-expanded="${open}">${toggleLabel}</button>
+        <button type="button" class="rel-opt rel-quiet" data-place-toggle="facts" aria-expanded="${open}">${toggleLabel}</button>
       </div>
       ${showEvs ? html`<div class="place-evidences muted small">${t("evidências:")} ${evs.map((ev, idx) => html`${idx ? " · " : ""}<span class="place-ev"><span class="src">${SOURCE_LABEL[ev.source] || ev.source}</span> ${ev.label}${ev.when ? ` (${ev.when.slice(0, 4)})` : ""}</span>`)}</div>` : ""}
-      ${open ? html`<form class="place-edit-form" id="place-edit-form" novalidate>
-        <div class="place-edit-row">
-          <input type="text" id="place-edit-input" maxlength="120" autocomplete="off"
-            placeholder="${t("Cidade e país (ex.: Lisboa, Portugal)")}"
-            aria-label="${t("Cidade ou país")}"
-            value="${edit.value ?? ""}" ${edit.saving ? "disabled" : ""}>
-          <button type="submit" class="btn primary sm" id="place-edit-save" ${edit.saving ? "disabled" : ""}>${t("Salvar")}</button>
-          ${canClear ? html`<button type="button" class="btn sm" data-place-clear ${edit.saving ? "disabled" : ""}>${t("Não sei / apagar")}</button>` : ""}
-          ${p.owner_said && p.has_auto ? html`<button type="button" class="btn ghost sm" data-place-auto title="${t("voltar à estimativa automática")}" ${edit.saving ? "disabled" : ""}>${t("automático")}</button>` : ""}
-        </div>
-        ${edit.suggestions?.length ? html`<div class="place-suggestions">${edit.suggestions.map((s) => html`<button type="button" class="rel-opt" data-place-pick="${s.label}">${s.label}</button>`)}</div>` : ""}
-        ${edit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${edit.error}</span></div>` : ""}
-      </form>` : ""}
+      ${open ? placeEditForm(p, edit) : ""}
     </dd>`;
 }
 
@@ -872,7 +919,7 @@ function topicsAndFacts(d, genderOpen = false, placeEdit = null) {
   </section>` : "";
   const fCard = facts.length || wrong.length || gInfo || pInfo ? html`<section class="card" id="person-facts-card">
     <div class="card-head"><h2>${t("Fatos")}</h2><span class="hint">${facts.length ? tHtml("cada um com a origem · {ok} certo {wrong} errado", { ok: icon("check"), wrong: icon("x") }) : t("cada um com a origem")}</span></div>
-    ${facts.length || gInfo || pInfo ? html`<dl class="facts">${placeFactRows(pInfo, placeEdit)}${facts.map(factRow)}${genderFactRows(gInfo, genderOpen)}</dl>` : ""}
+    ${facts.length || gInfo || pInfo ? html`<dl class="facts">${placeFactRows(pInfo, placeEdit?.at === "facts" ? placeEdit : null)}${facts.map(factRow)}${genderFactRows(gInfo, genderOpen === "facts")}</dl>` : ""}
     ${wrong.length ? html`<details class="wrong-facts"><summary>${tn(wrong.length, "{n} fato que você marcou como errado não aparece", "{n} fatos que você marcou como errados não aparecem")}</summary>
       <ul class="list-plain">${wrong.map((f) => html`<li><span>${FIELD_LABEL[f.field] || f.field}: ${f.value} <span class="src">${SOURCE_LABEL[f.source] || f.source}</span></span>
         <button class="btn ghost sm" data-unwrong="${f.ref}">${t("não está errado")}</button></li>`)}</ul></details>` : ""}
@@ -930,8 +977,8 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   let draft = { ...(unsaved.get(uid)?.roles || startingRoles(d)) };
   const extraRoles = new Set();  // roles added via "Outro papel…" stay visible while editing
   let pickerOpen = false;
-  let genderOpen = false;
-  let placeEdit = null;  // inline place editor state: {value, suggestions, error, saving}
+  let genderOpen = false;  // where the gender choices are open: false, "head" or "facts"
+  let placeEdit = null;  // inline place editor state: {at: "head" | "facts", value, suggestions, error, saving}
   let picking = null;  // the identities marked to split off, while choosing them
   let joining = false;  // looking for the other entry of this same person
   let addingEmail = null;  // inline form state: {value, error, saving}
@@ -956,7 +1003,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   const reachCard = reach(d);
   const askCard = d.is_me ? "" : askBox();
   mount(el, html`<div class="page${isDrawer ? " drawer-page" : ""}">
-    ${header(d, isDrawer)}
+    ${header(d, isDrawer, genderOpen, placeEdit)}
     ${d.web.partial ? html`<p class="tag-note">${t("Dossiê básico: o módulo do dossiê completo não está disponível agora.")}</p>` : ""}
     <div class="person-reach-grid">
       ${reachCard}
@@ -1004,10 +1051,16 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     const oldHead = $("#person-head-card", el);
     if (!oldHead) return;
     const tmp = document.createElement("div");
-    mount(tmp, header(d, isDrawer));
+    mount(tmp, header(d, isDrawer, genderOpen, placeEdit));
     if (tmp.firstElementChild) oldHead.replaceWith(tmp.firstElementChild);
   };
-  const refreshFacts = () => { const box = $("#facts-wrap", el); if (box) mount(box, topicsAndFacts(d, genderOpen, placeEdit)); };
+  // Place and gender show (and are corrected) in two places: the top of the profile and Facts.
+  const refreshFacts = () => {
+    const box = $("#facts-wrap", el);
+    if (box) mount(box, topicsAndFacts(d, genderOpen, placeEdit));
+    const top = $("#head-said", el);
+    if (top) mount(top, headSaid(d, genderOpen, placeEdit));
+  };
   const savePlace = async (payload, toastText, undoing = false) => {
     if (placeEdit) {
       placeEdit = { ...placeEdit, saving: true, error: null };
@@ -1181,18 +1234,23 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
   });
   el.addEventListener("keydown", (e) => {
+    // (Escape closes the open editor only: in the side panel it must not close the panel too.)
     if (e.key === "Escape" && placeEdit) {
       e.preventDefault();
+      e.stopPropagation();
+      const at = placeEdit.at;
       placeEdit = null;
       refreshFacts();
-      $("[data-place-toggle]", el)?.focus();
+      $(`[data-place-toggle="${at}"]`, el)?.focus();
       return;
     }
     if (e.key === "Escape" && genderOpen) {
       e.preventDefault();
+      e.stopPropagation();
+      const at = genderOpen;
       genderOpen = false;
       refreshFacts();
-      $("[data-gender-toggle]", el)?.focus();
+      $(`[data-gender-toggle="${at}"]`, el)?.focus();
       return;
     }
     if (e.key === "Escape" && addingEmail && e.target.closest("#add-email-form")) {
@@ -1280,13 +1338,15 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     const copy = e.target.closest("[data-copy]");
     if (copy) return copyText(copy.dataset.copy);
-    if (e.target.closest("[data-place-toggle]")) {
-      if (placeEdit) {
+    const placeToggle = e.target.closest("[data-place-toggle]");
+    if (placeToggle) {
+      const at = placeToggle.dataset.placeToggle === "head" ? "head" : "facts";
+      if (placeEdit?.at === at) {
         placeEdit = null;
         refreshFacts();
       } else {
         const p = d.web.place || {};
-        placeEdit = { value: p.owner_said?.text || p.label || "", suggestions: [], error: null, saving: false };
+        placeEdit = { at, value: placeEdit?.value ?? p.owner_said?.text ?? p.label ?? "", suggestions: [], error: null, saving: false };
         refreshFacts();
         $("#place-edit-input", el)?.focus();
       }
@@ -1307,8 +1367,10 @@ export async function render(el, [routeUid], ctx, opts = {}) {
       await savePlace({ place: null }, t("Lugar voltou à estimativa automática"));
       return;
     }
-    if (e.target.closest("[data-gender-toggle]")) {
-      genderOpen = !genderOpen;
+    const genderToggle = e.target.closest("[data-gender-toggle]");
+    if (genderToggle) {
+      const at = genderToggle.dataset.genderToggle === "head" ? "head" : "facts";
+      genderOpen = genderOpen === at ? false : at;
       refreshFacts();
       return;
     }
