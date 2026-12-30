@@ -19,7 +19,7 @@ from datetime import date
 
 from .. import db, demo_mode, identity, intake, ollama, settings
 from ..i18n import t, tn
-from . import actions, updates_api
+from . import actions, data, updates_api
 from .server import JOBS, Handler, _public_job, route
 
 UPLOAD_CHUNK = 2 * 1024 * 1024  # 2 MB streaming chunks
@@ -484,7 +484,7 @@ def post_intake_build(con, query, body):
     ordered.extend(updates_api.FAST_CHAIN)
 
     def work(job_con, progress):
-        total = len(ordered)
+        total = len(ordered) + 1
         progress(0, total, t("Cópia de segurança…"))
         try:
             updates_api.run_backup()
@@ -522,6 +522,36 @@ def post_intake_build(con, query, body):
             done_labels.append(step_label)
 
         intake.mark_imported_fingerprints(job_con)
+        job_con.commit()
+        idx_step = len(ordered)
+        index_label = t("Índice de busca")
+        progress(
+            idx_step,
+            total,
+            t("Etapa {step}/{total}: {label}…", step=idx_step + 1, total=total, label=index_label),
+        )
+        try:
+            from .. import memoria
+
+            def _idx_prog(_n_passages: int, _tot=None, detail_text: str | None = None) -> None:
+                if detail_text:
+                    progress(
+                        idx_step,
+                        total,
+                        t(
+                            "Etapa {step}/{total}: {label} ({detail})",
+                            step=idx_step + 1,
+                            total=total,
+                            label=index_label,
+                            detail=detail_text,
+                        ),
+                    )
+
+            memoria.index(con=job_con, quiet=True, progress=_idx_prog)
+            done_labels.append(index_label)
+        except (Exception, SystemExit) as exc:
+            data.log(t("índice de busca ao fim da montagem falhou ({error})", error=type(exc).__name__))
+
         progress(total, total, t("Pronto."))
         done_text = ", ".join(done_labels) if done_labels else t("concluído")
         if warnings:
