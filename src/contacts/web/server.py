@@ -579,6 +579,13 @@ def post_gender(con, query, body, uid):
     return actions.set_gender(con, uid, body.get("gender"))
 
 
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/name")
+def post_person_name(con, query, body, uid):
+    if "name" not in body:
+        raise actions.BadRequest(t("nome inválido"), code="invalid_name")
+    return actions.set_name(con, uid, body.get("name"))
+
+
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/place")
 def post_place(con, query, body, uid):
     return actions.set_place(con, uid, body)

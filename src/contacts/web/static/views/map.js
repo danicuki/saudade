@@ -397,6 +397,10 @@ export async function render(el, _params, ctx) {
       relayout();
       return;
     }
+    if (det.name !== undefined) {
+      p.name = det.name;
+      draw();
+    }
     if (det.roles) {
       const top = det.roles[0]?.tag || null;
       const next = top ? (ORDER.includes(roleKey(top)) ? roleKey(top) : "conhecido") : "none";

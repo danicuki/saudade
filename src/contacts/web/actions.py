@@ -40,6 +40,8 @@ MAX_UNDO = 5000
 _VALUE_ERRORS = frozenset({
     N_("é a mesma pessoa"),
     N_("pessoa sem identidades"),
+    N_("identidade compartilhada: separe antes"),
+    N_("nome inválido"),
     N_("as duas pessoas dividem a mesma identidade: separe antes"),
     N_("pares inválidos"),
     N_("identidades iguais"),
@@ -299,6 +301,62 @@ def set_gender(con, uid: str, value) -> dict:
     return {"previous": previous, "gender": _gender_of(con, pid, is_me=False, kind=kinds.PESSOA)}
 
 
+def _name_of(con, pid: int) -> dict:
+    """Name state (`name`, `name_auto`, `source`, `owner_said`) for any entity in `people`."""
+    names_mod = data.optional("names_owner")
+    if names_mod is None:
+        row = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()
+        cur = (row[0] or "") if row else ""
+        return {"name": cur, "name_auto": cur, "source": "auto" if cur else None, "owner_said": None}
+    owner_said = names_mod.said(con, pid)
+    cur, auto = names_mod.current_and_auto(con, pid)
+    return {
+        "name": cur,
+        "name_auto": auto,
+        "source": "owner" if owner_said is not None else ("auto" if cur else None),
+        "owner_said": owner_said,
+    }
+
+
+def _aliases_of(con, pid: int) -> list[str]:
+    dossier_mod = data.optional("dossier")
+    if dossier_mod is not None and hasattr(dossier_mod, "_Person"):
+        row = con.execute("SELECT id, uid, name, is_me, merged_by FROM people WHERE id = ?", (pid,)).fetchone()
+        if row is not None:
+            return dossier_mod._Person(con, row, int(time.time())).aliases()
+    return basic.build(con, pid).get("aliases") or []
+
+
+def set_name(con, uid: str, value) -> dict:
+    """Record the owner's chosen name for `uid` (person, company/other, or `is_me`), or clear
+    it (`None` or empty string) to restore `name_auto` immediately. Returns structured codes
+    and fields only."""
+    names_mod = need("names_owner", "say", "said", "current_and_auto")
+    if value is not None and not isinstance(value, str):
+        raise BadRequest(t("nome inválido"), code="invalid_name")
+    pid = _pid(con, uid)
+    previous = names_mod.said(con, pid)
+    try:
+        names_mod.say(con, pid, value)
+    except ValueError as exc:
+        raise BadRequest(translate_value_error(exc), code=getattr(exc, "code", "invalid_name")) from exc
+    p_cols = {r[1] for r in con.execute("PRAGMA table_info(people)")}
+    k_expr = "kind" if "kind" in p_cols else f"'{kinds.PESSOA}'"
+    row = con.execute(f"SELECT is_me, {k_expr} FROM people WHERE id = ?", (pid,)).fetchone()
+    is_me = bool(row[0]) if row else False
+    kind = (row[1] if row else None) or kinds.PESSOA
+    info = _name_of(con, pid)
+    return {
+        "previous": previous,
+        "name": info["name"],
+        "name_auto": info["name_auto"],
+        "source": info["source"],
+        "owner_said": info["owner_said"],
+        "aliases": _aliases_of(con, pid),
+        "gender": _gender_of(con, pid, is_me=is_me, kind=kind),
+    }
+
+
 def _place_of(con, pid: int, *, is_me: bool, kind: str) -> dict | None:
     """Place state and evidences for the person dossier (`None` for the owner and organisations)."""
     import contextlib
@@ -502,6 +560,7 @@ def dossier(con, uid: str) -> dict:
         "circles": _circles_of(con, pid),
         "lists": _lists_of(con, pid),
         "relations": _relations_of(con, pid, found),
+        "name": _name_of(con, pid),
         "gender": _gender_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
         "place": _place_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
         "context": pctx,

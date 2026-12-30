@@ -190,7 +190,7 @@ def detail(con, uid: str) -> dict:
     reason = actions.shut_reason(con, pid)
     return {**_row(*head, domains, len(people), explicit_dnc or reason is not None),
             "uid": alive, "kind": kind, "identities": identities, "people": people[:MAX_PEOPLE],
-            "said": kinds.said(con, pid), "dnc_explicit": explicit_dnc,
+            "said": kinds.said(con, pid), "name_info": actions._name_of(con, pid), "dnc_explicit": explicit_dnc,
             "shut": reason is not None, "shut_reason": reason}
 
 

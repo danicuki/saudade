@@ -522,6 +522,7 @@ async function renderOne(el, key, ctx) {
       return;
     }
     if (det.roles) c.members[idx].main_role = det.roles[0]?.tag || null;
+    if (det.name !== undefined) c.members[idx].name = det.name;
     if (det.dnc !== undefined) {
       c.members[idx].dnc_owner = det.dnc;
       c.members[idx].dnc = Boolean(det.dnc || c.members[idx].shut);

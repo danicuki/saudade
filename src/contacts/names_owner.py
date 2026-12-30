@@ -19,6 +19,15 @@ from .i18n import t
 
 MAX_NAME = 200
 
+
+class OwnerNameError(ValueError):
+    """Validation or anchor error carrying a neutral machine `code`."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS owner_name (
     identity_id INTEGER PRIMARY KEY,  -- exclusive anchor identity of the person when named
@@ -42,7 +51,7 @@ def clean_name(raw: str | None) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise ValueError(t("nome inválido"))
+        raise OwnerNameError(t("nome inválido"), "invalid_name")
     buf = [(" " if ch.isspace() else ch) for ch in raw if ch.isspace() or unicodedata.category(ch) != "Cc"]
     cleaned = " ".join("".join(buf).split())[:MAX_NAME].rstrip()
     return cleaned or None
@@ -202,9 +211,9 @@ def say(con: sqlite3.Connection, person_id: int, name: str | None) -> str | None
     )
     if cleaned is not None:
         if not has_any_ident:
-            raise ValueError(t("pessoa sem identidades"))
+            raise OwnerNameError(t("pessoa sem identidades"), "no_identities")
         if not own:
-            raise ValueError(t("identidade compartilhada: separe antes"))
+            raise OwnerNameError(t("identidade compartilhada: separe antes"), "shared_identity")
 
     ensure_schema(con)
     if own:

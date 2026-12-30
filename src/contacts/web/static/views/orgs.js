@@ -121,48 +121,106 @@ async function one(el, uid) {
     }
     throw err;
   }
-  document.title = pageTitle(o.name || t("Empresas"));
-  const isOrg = o.kind !== "pessoa";
-  const other = o.kind === "outro";
-  const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
-  const dncFlag = o.shut ? t("não contatar · {reason}", { reason: o.shut_reason }) : o.dnc ? t("não contatar") : "";
-  mount(el, html`<div class="page">
-    <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
-    <div class="page-head"><div><h1>${o.name || t("(sem nome)")}</h1>
-      <p class="sub">${other ? t("Nem pessoa nem empresa (robô, agente, serviço automático) · {why}", { why: o.why })
-        : isOrg ? t("Empresa ou serviço · {why}", { why: o.why }) : t("Agora conta como pessoa")}
-        ${dncFlag ? html` · <span class="flag bad">${icon("ban")}${dncFlag}</span>` : ""}</p></div>
-      <div class="actions">
-        ${isOrg
-          ? html`<button class="btn" id="is-person" type="button" title="${t("volta para a lista de pessoas e para as contagens")}">${icon("people")}${t("É uma pessoa")}</button>
-                 ${other ? html`<button class="btn ghost" id="is-org" type="button">${icon("building")}${t("É uma empresa")}</button>`
-                   : html`<button class="btn ghost" id="is-other" type="button" title="${t("robô, agente de IA, serviço automático")}">${icon("bot")}${t("Nem pessoa nem empresa")}</button>`}`
-          : html`<a class="btn" href="#/p/${o.uid}">${icon("people")}${t("Abrir como pessoa")}</a>
-                 <button class="btn ghost" id="is-org" type="button">${icon("building")}${t("Voltar a ser empresa")}</button>`}
-        ${o.shut && !dncExplicit ? html`<span class="flag bad">${icon("ban")}${o.shut_reason}</span>`
-          : html`<button class="btn ghost" id="dnc" type="button">${icon("ban")}${dncExplicit ? t("Pode contatar") : t("Não contatar")}</button>`}
+  let nameEdit = null;
+  function drawOne() {
+    document.title = pageTitle(o.name || t("Empresas"));
+    const isOrg = o.kind !== "pessoa";
+    const other = o.kind === "outro";
+    const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
+    const dncFlag = o.shut ? t("não contatar · {reason}", { reason: o.shut_reason }) : o.dnc ? t("não contatar") : "";
+    const nInfo = o.name_info || {};
+    const ownerNamed = Boolean(nInfo.owner_said);
+    const origName = nInfo.name_auto ?? "";
+    mount(el, html`<div class="page">
+      <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
+      <div class="page-head"><div>
+        ${nameEdit
+          ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
+              <div class="name-edit-row">
+                <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
+                  placeholder="${origName || t("Nome")}" aria-label="${t("Nome")}"
+                  value="${nameEdit.value ?? ""}" ${nameEdit.saving ? "disabled" : ""}>
+                <button type="submit" class="btn primary sm" id="name-edit-save" ${nameEdit.saving ? "disabled" : ""}>${t("Salvar")}</button>
+                <button type="button" class="btn ghost sm" id="name-edit-cancel" ${nameEdit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
+              </div>
+              ${nameEdit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${nameEdit.error}</span></div>` : ""}
+            </form>`
+          : html`<div class="person-title-row">
+              <h1>${o.name || t("(sem nome)")}</h1>
+              <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
+                title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
+            </div>`}
+        ${ownerNamed ? html`<p class="owner-name-note small muted" data-owner-name-note>
+          <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
+          <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
+        </p>` : ""}
+        <p class="sub">${other ? t("Nem pessoa nem empresa (robô, agente, serviço automático) · {why}", { why: o.why })
+          : isOrg ? t("Empresa ou serviço · {why}", { why: o.why }) : t("Agora conta como pessoa")}
+          ${dncFlag ? html` · <span class="flag bad">${icon("ban")}${dncFlag}</span>` : ""}</p></div>
+        <div class="actions">
+          ${isOrg
+            ? html`<button class="btn" id="is-person" type="button" title="${t("volta para a lista de pessoas e para as contagens")}">${icon("people")}${t("É uma pessoa")}</button>
+                   ${other ? html`<button class="btn ghost" id="is-org" type="button">${icon("building")}${t("É uma empresa")}</button>`
+                     : html`<button class="btn ghost" id="is-other" type="button" title="${t("robô, agente de IA, serviço automático")}">${icon("bot")}${t("Nem pessoa nem empresa")}</button>`}`
+            : html`<a class="btn" href="#/p/${o.uid}">${icon("people")}${t("Abrir como pessoa")}</a>
+                   <button class="btn ghost" id="is-org" type="button">${icon("building")}${t("Voltar a ser empresa")}</button>`}
+          ${o.shut && !dncExplicit ? html`<span class="flag bad">${icon("ban")}${o.shut_reason}</span>`
+            : html`<button class="btn ghost" id="dnc" type="button">${icon("ban")}${dncExplicit ? t("Pode contatar") : t("Não contatar")}</button>`}
+        </div>
       </div>
-    </div>
-    <div class="grid cols-2">
-      <section class="card"><div class="card-head"><h2>${t("Histórico")}</h2><span class="hint">${t("mensagens trocadas")}</span></div>
-        <div class="kv">
-          <span>${t("Eles escreveram")}</span><span class="v">${num(o.n_in)}</span>
-          <span>${t("Você escreveu")}</span><span class="v">${num(o.n_out)}</span>
-          <span>${t("Primeira mensagem")}</span><span class="v">${o.first ? date(o.first) : "–"}</span>
-          <span>${t("Último contato")}</span><span class="v">${o.last ? `${date(o.last)} (${ago(o.last)})` : "–"}</span>
-        </div></section>
-      <section class="card"><div class="card-head"><h2>${t("Endereços")}</h2><span class="hint">${tn(o.identities.length, "{n} forma de contato", "{n} formas de contato")}</span></div>
-        ${o.identities.length ? html`<div class="kv">${o.identities.map((i) => html`<span>${i.value}</span><span class="v">${KIND_LABEL[i.kind] || i.kind}</span>`)}</div>`
-          : html`<p class="muted">${t("Nenhum.")}</p>`}</section>
-    </div>
-    <section class="card"><div class="card-head"><h2>${t("Suas pessoas lá")}</h2>
-      <span class="hint">${t("mesmo domínio de e-mail da empresa, ou a empresa na ficha da pessoa")}</span></div>
-      ${o.people.length ? html`<div class="faces">${o.people.map((p) => html`<a href="#/p/${p.uid}">${p.name || t("(sem nome)")}</a>`)}</div>
-        ${o.n_people > o.people.length ? html`<p class="tag-note">${t("e mais {n}", { n: num(o.n_people - o.people.length) })}.</p>` : ""}`
-        : html`<p class="muted">${t("Ninguém que o sistema saiba.")}</p>`}
-    </section>
-    <p class="tag-note">${t("Conversar com empresas e ver o histórico com cada uma é outro produto, para depois. Aqui elas só ficam fora das pessoas.")}</p>
-  </div>`);
+      <div class="grid cols-2">
+        <section class="card"><div class="card-head"><h2>${t("Histórico")}</h2><span class="hint">${t("mensagens trocadas")}</span></div>
+          <div class="kv">
+            <span>${t("Eles escreveram")}</span><span class="v">${num(o.n_in)}</span>
+            <span>${t("Você escreveu")}</span><span class="v">${num(o.n_out)}</span>
+            <span>${t("Primeira mensagem")}</span><span class="v">${o.first ? date(o.first) : "–"}</span>
+            <span>${t("Último contato")}</span><span class="v">${o.last ? `${date(o.last)} (${ago(o.last)})` : "–"}</span>
+          </div></section>
+        <section class="card"><div class="card-head"><h2>${t("Endereços")}</h2><span class="hint">${tn(o.identities.length, "{n} forma de contato", "{n} formas de contato")}</span></div>
+          ${o.identities.length ? html`<div class="kv">${o.identities.map((i) => html`<span>${i.value}</span><span class="v">${KIND_LABEL[i.kind] || i.kind}</span>`)}</div>`
+            : html`<p class="muted">${t("Nenhum.")}</p>`}</section>
+      </div>
+      <section class="card"><div class="card-head"><h2>${t("Suas pessoas lá")}</h2>
+        <span class="hint">${t("mesmo domínio de e-mail da empresa, ou a empresa na ficha da pessoa")}</span></div>
+        ${o.people.length ? html`<div class="faces">${o.people.map((p) => html`<a href="#/p/${p.uid}">${p.name || t("(sem nome)")}</a>`)}</div>
+          ${o.n_people > o.people.length ? html`<p class="tag-note">${t("e mais {n}", { n: num(o.n_people - o.people.length) })}.</p>` : ""}`
+          : html`<p class="muted">${t("Ninguém que o sistema saiba.")}</p>`}
+      </section>
+      <p class="tag-note">${t("Conversar com empresas e ver o histórico com cada uma é outro produto, para depois. Aqui elas só ficam fora das pessoas.")}</p>
+    </div>`);
+  }
+
+  async function saveOrgName(value, undoing = false) {
+    if (nameEdit) {
+      nameEdit = { ...nameEdit, saving: true, error: null };
+      drawOne();
+    }
+    try {
+      const r = await api.post(`/api/person/${o.uid}/name`, { name: value });
+      o.name = r.name || "";
+      o.name_info = {
+        name: r.name || "",
+        name_auto: r.name_auto ?? "",
+        source: r.source || null,
+        owner_said: r.owner_said ?? null,
+      };
+      nameEdit = null;
+      drawOne();
+      if (undoing) return toast(t("Desfeito"));
+      toast(r.owner_said ? t("Nome salvo") : t("Voltou ao nome original"), "", {
+        label: t("Desfazer"),
+        run: () => saveOrgName(r.previous ?? null, true).catch((err) => toast(err.message, "bad")),
+      });
+    } catch (err) {
+      if (nameEdit) {
+        nameEdit = { ...nameEdit, saving: false, error: err.message };
+        drawOne();
+        $("#name-edit-input", el)?.focus();
+      } else {
+        toast(err.message, "bad");
+      }
+    }
+  }
 
   async function kind(value) {
     try {
@@ -171,16 +229,58 @@ async function one(el, uid) {
       window.dispatchEvent(new Event("reroute"));
     } catch (err) { toast(t("Não gravou ({error})", { error: err.message }), "bad"); }
   }
-  $("#is-person")?.addEventListener("click", () => kind("pessoa"));
-  $("#is-org")?.addEventListener("click", () => kind("organizacao"));
-  $("#is-other")?.addEventListener("click", () => kind("outro"));
-  $("#dnc")?.addEventListener("click", async () => {
-    try {
-      const r = await api.post(`/api/person/${o.uid}/dnc`, { value: !dncExplicit, reason: "code:orgs" });
-      if (r.available === false) return toast(t("Ainda não disponível"), "bad");
-      toast(r.dnc ? t("Gravado: não contatar.") : t("Gravado: pode contatar."));
-      window.dispatchEvent(new Event("reroute"));
-    } catch (err) { toast(t("Não gravou ({error})", { error: err.message }), "bad"); }
+
+  drawOne();
+  el.addEventListener("submit", async (e) => {
+    if (e.target.id !== "name-edit-form" || !nameEdit || nameEdit.saving) return;
+    e.preventDefault();
+    await saveOrgName($("#name-edit-input", el)?.value ?? nameEdit.value ?? "");
+  });
+  el.addEventListener("input", (e) => {
+    if (e.target.id === "name-edit-input" && nameEdit) {
+      nameEdit.value = e.target.value;
+      nameEdit.error = null;
+    }
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && nameEdit) {
+      e.preventDefault();
+      e.stopPropagation();
+      nameEdit = null;
+      drawOne();
+      $("#name-edit-open", el)?.focus();
+    }
+  });
+  el.addEventListener("click", async (e) => {
+    if (e.target.closest("#name-edit-open")) {
+      nameEdit = { value: o.name || "", error: null, saving: false };
+      drawOne();
+      const inp = $("#name-edit-input", el);
+      if (inp) { inp.focus(); try { inp.select(); } catch { /* ignore */ } }
+      return;
+    }
+    if (e.target.closest("#name-edit-cancel")) {
+      nameEdit = null;
+      drawOne();
+      $("#name-edit-open", el)?.focus();
+      return;
+    }
+    if (e.target.closest("#name-reset-orig")) {
+      await saveOrgName(null);
+      return;
+    }
+    if (e.target.closest("#is-person")) return kind("pessoa");
+    if (e.target.closest("#is-org")) return kind("organizacao");
+    if (e.target.closest("#is-other")) return kind("outro");
+    if (e.target.closest("#dnc")) {
+      const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
+      try {
+        const r = await api.post(`/api/person/${o.uid}/dnc`, { value: !dncExplicit, reason: "code:orgs" });
+        if (r.available === false) return toast(t("Ainda não disponível"), "bad");
+        toast(r.dnc ? t("Gravado: não contatar.") : t("Gravado: pode contatar."));
+        window.dispatchEvent(new Event("reroute"));
+      } catch (err) { toast(t("Não gravou ({error})", { error: err.message }), "bad"); }
+    }
   });
   return () => { document.title = BRAND; };
 }

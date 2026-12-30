@@ -512,5 +512,8 @@
   "gênero deve ser f, m, none ou nulo": "gender must be f, m, none, or null",
   "empresas e outros não recebem gênero": "companies and non-person records do not carry a gender",
   "empresas e outros não recebem lugar": "companies and non-person records do not carry a place",
-  "lugar inválido": "invalid place"
+  "lugar inválido": "invalid place",
+  "Nome dado por você · original: {name}": "Name set by you · original: {name}",
+  "voltar ao original": "restore original",
+  "Voltou ao nome original": "Restored original name"
 }
