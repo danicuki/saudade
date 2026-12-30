@@ -7,6 +7,7 @@ Ofcom TV/drama ranges, and synthetic zero-padded subscriber numbers)."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -368,6 +369,17 @@ def test_evidence_rules_two_country_phones_declared_recency_and_homonyms(tmp_pat
         con.execute("INSERT INTO cards(id, origin, source, name, city, country) VALUES (6, 'icq', 'icq', 'Rafael Antigo', 'Recife', 'Brasil')")
         con.execute("INSERT INTO person_cards VALUES (7, 6)")
 
+        # 10: Archival ICQ card (Curitiba) plus a phone of the same country but another state ->
+        #     still likely: the phone does not confirm a city of twenty years ago
+        _add_person(con, 10, "picq_phone_far", "Otávio Antigo", email="otavio@mail.example", phones=("+5511900000002",))
+        con.execute("INSERT INTO cards(id, origin, source, name, city, country) VALUES (8, 'icq', 'icq', 'Otávio Antigo', 'Curitiba', 'Brasil')")
+        con.execute("INSERT INTO person_cards VALUES (10, 8)")
+
+        # 11: Archival ICQ card (Campinas, SP) plus a phone of that same state -> sure
+        _add_person(con, 11, "picq_phone_near", "Noêmia Antiga", email="noemia@mail.example", phones=("+5511900000003",))
+        con.execute("INSERT INTO cards(id, origin, source, name, city, country) VALUES (9, 'icq', 'icq', 'Noêmia Antiga', 'Campinas', 'Brasil')")
+        con.execute("INSERT INTO person_cards VALUES (11, 9)")
+
         # 8: GitHub enrichment `location` ("Bay Area") -> US, CA, San Francisco
         _add_person(con, 8, "pgithub", "Lívia Dev", email="livia@dev.example")
         con.executescript("""
@@ -413,6 +425,14 @@ def test_evidence_rules_two_country_phones_declared_recency_and_homonyms(tmp_pat
         p7 = places.of_person(con, 7)
         assert p7 is not None and p7["country"] == "BR" and p7["city"] == "Recife"
         assert p7["source"] == "icq" and p7["sure"] is False
+
+        p10 = places.of_person(con, 10)
+        assert p10 is not None and p10["country"] == "BR" and p10["city"] == "Curitiba"
+        assert p10["source"] == "icq" and p10["sure"] is False and p10["n_sources"] == 2
+
+        p11 = places.of_person(con, 11)
+        assert p11 is not None and p11["country"] == "BR" and p11["city"] == "Campinas"
+        assert p11["source"] == "icq" and p11["sure"] is True and p11["n_sources"] == 2
 
         p8 = places.of_person(con, 8)
         assert p8 is not None and p8["country"] == "US" and p8["region"] == "CA" and p8["city"] == "San Francisco"
@@ -496,6 +516,18 @@ def test_owner_place_override_clear_restore_backup_kinds_and_rebuild(tmp_path):
         assert places.of_person(con, 2)["country"] == "US" and places.of_person(con, 2)["source"] == "phone"
         places.restore_said(con, 2, 40, snap2)
         assert places.of_person(con, 2)["country"] == "JP" and places.of_person(con, 2)["source"] == "owner"
+
+        # A snapshot with made-up fields cannot write them: the text is resolved again, and a
+        # snapshot without a text that resolves is refused
+        forged = {**snap2, "country": "<x>", "city": '"><svg onload=1>', "lat": "a", "lon": "b"}
+        places.restore_said(con, 2, 40, forged)
+        again = places.of_person(con, 2)
+        assert again["country"] == "JP" and again["city"] == places.of_person(con, 2)["city"]
+        assert "<" not in json.dumps([list(r) for r in con.execute("SELECT * FROM owner_place")])
+        for bad_snap in ({**snap2, "text": None}, {**snap2, "text": "Lugar Que Nao Existe Xyzzy"}, {"mode": "place"}):
+            with pytest.raises(ValueError):
+                places.restore_said(con, 2, 40, bad_snap)
+        assert places.of_person(con, 2)["country"] == "JP"
 
         # Removing clear override (`text=None, clear=False`) restores automatic Lisbon on contact 3
         places.set_said(con, 3, 60, None, clear=False)

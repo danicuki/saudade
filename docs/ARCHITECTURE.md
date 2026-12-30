@@ -339,7 +339,7 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 | Closeness today / at peak | `closeness.py` | `closeness` |
 | Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, or with one or two agreeing days of real text; likely with one or two agreeing days of little text, or when only all the short days together say it; the profile, the People filter and Ask say a likely answer as likely, drafts and groups use a sure one) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
 | Person's gender (`f` / `m` or not identified; Step 1, no model: combines the embedded public first-name census/registry table in `src/contacts/namedata/` — built by `tools/build_names_data.py`, see [NAME_SOURCES.md](NAME_SOURCES.md) — resolved across countries by `person_language`, phone/card country, `default_region`, and `data_languages`, the name-ending fallback strictly for names absent from the table, first-person gendered self-reference in `messages.body_new` and chats, the owner's 1-to-1 greetings, card honorifics/suffixes, and gendered kinship; companies and the owner never receive a row; sure vs. likely, cached by identity signature in `person_gender_cache`, and emptied when `estimate_gender` is off) | `gender.py` | `person_gender(person_id, gender, sure, confidence, source, n_sources)` (+ user overrides in `owner_gender`), rebuilt alongside people |
-| Person's place (country, region, city, and coordinates; Step 1, offline and no model: matches free-text places and offline `phonenumbers.geocoder` prefixes against embedded GeoNames CC BY 4.0 cities/regions/countries and Natural Earth 1:110m shapes in `src/contacts/placedata/` — built by `tools/build_places_data.py`, see [PLACE_SOURCES.md](PLACE_SOURCES.md) — combining address-book/X/ICQ cards, LinkedIn `contact_info.jsonl` `location`, GitHub/Gravatar `location`, and phone numbers; phones and lone ICQ cards stay likely on their own, agreeing sources raise certainty, two phones from different countries with nothing else stay undecided, and companies and the owner never receive a row; `since_year` and `until_year` stay `NULL` for Step 2) | `places.py` | `person_place(person_id, country, region, city, lat, lon, source, confidence, n_sources, since_year, until_year)`, `person_place_evidence` (+ user overrides in `owner_place`), rebuilt alongside people |
+| Person's place (country, region, city, and coordinates; Step 1, offline and no model: matches free-text places and offline `phonenumbers.geocoder` prefixes against embedded GeoNames CC BY 4.0 cities/regions/countries and Natural Earth 1:110m shapes in `src/contacts/placedata/` — built by `tools/build_places_data.py`, see [PLACE_SOURCES.md](PLACE_SOURCES.md) — combining address-book/X/ICQ cards, LinkedIn `contact_info.jsonl` `location`, GitHub/Gravatar `location`, and phone numbers; phones and lone ICQ cards stay likely on their own (an ICQ card backed only by a phone of the same country stays likely too; a phone of the same city or region confirms it), agreeing sources raise certainty, two phones from different countries with nothing else stay undecided, and companies and the owner never receive a row; `since_year` and `until_year` stay `NULL` for Step 2) | `places.py` | `person_place(person_id, country, region, city, lat, lon, source, confidence, n_sources, since_year, until_year)`, `person_place_evidence` (+ user overrides in `owner_place`), rebuilt alongside people |
 | Roles with probability and period | `tags.py` | `person_tags` (+ user overrides in `profile_overrides`) |
 | Estimated roles for everyone (rules + fast classifier, no LLM) | `roles_estimate.py` | `role_estimates` |
 | Company vs. person verdicts | `orgs.py` | `person_org` |
@@ -754,8 +754,10 @@ click on a country, city, circle, or unknown/likely summary card opens `#/people
 `country`, `city`, `place_sure`, and `scope` parameters (`people_query.place_filter_sql`).
 `GET /api/places`, `GET /api/places/filters`, `GET /api/places/world`, and
 `GET /api/places/suggest?q=` are read-only; `POST /api/person/<uid>/place` records or clears an
-identity-anchored place override in `owner_place` (`mode = 'set'` or `'none'`, surviving
-rebuilds, merges, and splits, and treated as a positive user mark by `kinds.owner_kept`).
+identity-anchored place override in `owner_place` (`mode = 'place'` or `'none'`, surviving
+rebuilds, merges, and splits, and treated as a positive user mark by `kinds.owner_kept`). What
+is stored always comes from the resolver: an undo resolves the text of the snapshot again and
+never writes fields taken from the request.
 
 #### Circles (`contacts circles`)
 
@@ -998,7 +1000,9 @@ positional indices `0..N-1`, writes and re-reads `demo/shape.json` through the c
 firewall `shape.check` (bounded non-negative integers, booleans, ISO dates, and declared code
 sets only), builds an in-memory salted `HMAC-SHA256` collision filter (`shape.build_avoid`, no
 plaintext kept, including free-text values in `owner_place`, which never cross into the
-disguised database), and **closes** the real database before calling `demo.generate_from_shape`
+disguised database; a place text that is nothing but names of the program's own public tables
+of cities, regions and countries is public geography and is left out of the filter and of the
+final check, `shape._public_place`), and **closes** the real database before calling `demo.generate_from_shape`
 (zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
 and a UI notice when scaled). At the end it reopens the source database read-only strictly to
 run `shape.leaks` across the raw bytes of every file in `demo.building/` (databases, `-wal`,

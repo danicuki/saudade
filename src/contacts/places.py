@@ -455,6 +455,30 @@ def _extract_flag_countries(raw: str, valid_countries: dict[str, dict]) -> list[
     return found
 
 
+def is_public_place_text(text: str | None) -> bool:
+    """True when `text` is nothing but names of cities, regions and countries that the
+    embedded public tables hold ("São Paulo", "Lisboa, Portugal", "Campinas - SP"). Such a
+    text is public geography, not a text of anyone's archive. Anything else in it (a street,
+    a joke, a town the tables do not hold) makes it False."""
+    raw = " ".join(str(text or "").split())
+    if not raw or len(raw) > 80:
+        return False
+    idx = _index()
+    segs = [seg for seg in _SPLIT_SEG_RE.split(raw) if seg and seg.strip()]
+    if not segs:
+        return False
+    for seg in segs:
+        tok = _norm_token(seg)
+        if not tok:
+            return False
+        if tok in idx.country_by_alias or tok in idx.cities_primary or tok in idx.cities_alt or tok in idx.regions_global:
+            continue
+        if len(tok) <= 3 and any(tok in cmap for cmap in idx.regions_by_country.values()):
+            continue   # a state or province code: "SP", "RJ", "CA"
+        return False
+    return True
+
+
 def is_sure(confidence: float | None) -> bool:
     return float(confidence or 0.0) >= SURE_CONFIDENCE
 
@@ -1192,8 +1216,25 @@ def combine_evidences(evidences: list[PlaceEvidence]) -> tuple[Place, str, float
 
     n_sources = len(agreeing_sources)
 
+    # An archival ICQ card says where the person was two decades ago. A phone of the same
+    # country does not confirm that city today; a phone of the same city or region does.
+    icq_backed_by_country_only = (
+        lead.source == SRC_ICQ
+        and agreeing_sources <= {SRC_ICQ, SRC_PHONE}
+        and not any(
+            ev.place.country == best_place.country
+            and (
+                (best_place.city and ev.place.city == best_place.city)
+                or (best_place.region and ev.place.region == best_place.region)
+            )
+            for ev in phones
+        )
+    )
+
     if has_rival_declared and n_sources == 1:
         conf = round(min(0.76, max(0.65, lead.weight - 0.12)), 2)
+    elif icq_backed_by_country_only:
+        conf = 0.72 if n_sources >= 2 else 0.68
     elif n_sources >= 2:
         # Declared + agreeing phone (or 2+ agreeing declared sources) = sure ("certo")
         conf = round(min(0.98, max(0.90, lead.weight + 0.08 + 0.02 * (n_sources - 2))), 2)
@@ -1305,43 +1346,21 @@ def set_said(
 
 
 def restore_said(con, person_id: int, anchor: int | None, previous: dict | None) -> None:
-    """Restore a previous `said(con, person_id)` snapshot (for Undo). Does not commit."""
+    """Restore a previous `said(con, person_id)` snapshot (for Undo). The place is resolved
+    again from the snapshot's text: what is stored always comes from the tables of this
+    program, never from the fields of a request. Does not commit."""
     if previous is None:
         set_said(con, person_id, anchor, None, clear=False)
         return
+    if not isinstance(previous, dict):
+        raise ValueError(t("lugar inválido"))
     if previous.get("mode") == MODE_NONE:
         set_said(con, person_id, anchor, None, clear=True)
         return
-    if anchor is None:
-        raise ValueError(t("identidade ausente"))
-    ensure_owner_schema(con)
-    own = [
-        r[0]
-        for r in con.execute(
-            "SELECT pi.identity_id FROM person_identities pi WHERE pi.person_id = ? AND NOT EXISTS"
-            " (SELECT 1 FROM person_identities o WHERE o.identity_id = pi.identity_id AND o.person_id != pi.person_id)",
-            (person_id,),
-        )
-    ]
-    if own:
-        con.execute("DELETE FROM owner_place WHERE identity_id IN (SELECT value FROM json_each(?))", (json.dumps(own),))
-    con.execute(
-        "INSERT OR REPLACE INTO owner_place(identity_id, text, country, region, city, lat, lon, mode, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            anchor,
-            previous.get("text"),
-            previous.get("country"),
-            previous.get("region"),
-            previous.get("city"),
-            previous.get("lat"),
-            previous.get("lon"),
-            MODE_PLACE,
-            int(previous.get("created_at") or time.time()),
-        ),
-    )
-    if _has(con, "person_place"):
-        refresh_people(con, [person_id])
+    text = previous.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(t("lugar inválido"))
+    set_said(con, person_id, anchor, text, clear=False)
 
 
 # --- Freshness fingerprint & batch computation ---------------------------------------

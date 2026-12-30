@@ -334,15 +334,24 @@ def generate_from_shape(
 
     owner_name, _owner_first, owner_last, owner_emails = pick_owner()
 
+    def _place_name_bad(val: str | None) -> bool:
+        """A place name the invented base would hold. One everyday word of the program's own
+        text ("Brasil", "Recife") is let through, as the final check lets it through: a group
+        of the source called "Brasil" does not take the country off the map. Any other name
+        (two words or more, or a word the program does not write) is asked to the filter."""
+        if not val or shape_mod._is_single_common_word(val):
+            return False
+        return is_bad(val)
+
     def _phone_place_bad(ph: str) -> bool:
         from . import places
 
         pl = places.phone_place(ph)
         if pl is None:
             return False
-        if pl.city and is_bad(pl.city):
+        if pl.city and _place_name_bad(pl.city):
             return True
-        if pl.region and len(pl.region) >= 3 and is_bad(pl.region):
+        if pl.region and len(pl.region) >= 3 and _place_name_bad(pl.region):
             return True
         return False
 
@@ -604,13 +613,13 @@ def generate_from_shape(
     def _city_pair_safe(city: str, country: str) -> bool:
         from . import places
 
-        if is_bad(city) or is_bad(country):
+        if _place_name_bad(city) or _place_name_bad(country):
             return False
         pl = places.resolve(city, country_hint=country)
         if pl is not None:
-            if pl.city and is_bad(pl.city):
+            if pl.city and _place_name_bad(pl.city):
                 return False
-            if pl.region and len(pl.region) >= 3 and is_bad(pl.region):
+            if pl.region and len(pl.region) >= 3 and _place_name_bad(pl.region):
                 return False
         return True
 

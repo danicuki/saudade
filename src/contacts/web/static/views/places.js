@@ -2,7 +2,7 @@
 // and GeoNames cities — zero network requests, country choropleth shading, area-proportional
 // city circles, zoom/pan + region shortcuts, and direct links into #/people with matching scope.
 import {
-  $, api, debounce, hashQuery, html, icon, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn,
+  $, api, debounce, esc, hashQuery, html, icon, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn,
 } from "../lib.js";
 
 const MAP_W = 960;
@@ -333,7 +333,7 @@ export async function render(el, _params, ctx) {
       if (!info) {
         return `<path class="pl-land tier-0" d="${s.d}"/>`;
       }
-      return `<path class="pl-land tier-${tier} is-active" data-country="${s.id}" data-tip="${ tip.replace(/"/g, "&quot;") }" tabindex="0" role="link" aria-label="${tip.replace(/"/g, "&quot;")}" d="${s.d}"/>`;
+      return `<path class="pl-land tier-${tier} is-active" data-country="${esc(s.id)}" data-tip="${esc(tip)}" tabindex="0" role="link" aria-label="${esc(tip)}" d="${s.d}"/>`;
     }).join("");
 
     // Draw largest city circles first so smaller nearby cities sit on top and stay clickable.
@@ -346,12 +346,12 @@ export async function render(el, _params, ctx) {
       const tip = c.likely > 0
         ? tn(c.count, "{place}: {n} pessoa ({likely} só provável)", "{place}: {n} pessoas ({likely} só provável)", { place: c.label, likely: num(c.likely) })
         : tn(c.count, "{place}: {n} pessoa", "{place}: {n} pessoas", { place: c.label });
-      const escCity = c.city.replace(/"/g, "&quot;");
-      const escTip = tip.replace(/"/g, "&quot;");
-      return `<circle class="pl-city${onlyLikely ? " is-likely" : ""}" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" data-base-r="${baseR.toFixed(2)}" stroke-width="${strokeW}" data-city="${escCity}" data-country="${c.country}" data-tip="${escTip}" tabindex="0" role="link" aria-label="${escTip}"/>`;
+      const escCity = esc(c.city);
+      const escTip = esc(tip);
+      return `<circle class="pl-city${onlyLikely ? " is-likely" : ""}" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r}" data-base-r="${baseR.toFixed(2)}" stroke-width="${strokeW}" data-city="${escCity}" data-country="${esc(c.country)}" data-tip="${escTip}" tabindex="0" role="link" aria-label="${escTip}"/>`;
     }).join("");
 
-    const svgMarkup = `<svg id="places-svg" viewBox="${currentViewBox()}" role="img" aria-label="${t("Mapa-múndi com a distribuição das pessoas")}">
+    const svgMarkup = `<svg id="places-svg" viewBox="${currentViewBox()}" role="img" aria-label="${esc(t("Mapa-múndi com a distribuição das pessoas"))}">
       <path class="pl-sphere" d="${worldData.sphereD}"/>
       <path class="pl-graticule" d="${worldData.graticuleD}"/>
       <g class="pl-countries">${countryPaths}</g>

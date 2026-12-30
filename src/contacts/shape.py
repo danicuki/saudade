@@ -1388,10 +1388,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             if title:
                 _add_word_phrase(title, min_words=1, min_len=3)
                 _add_raw(title, min_len=3)
-            if city:
+            if city and not _public_place(city):
                 _add_word_phrase(city, min_words=1, min_len=3)
                 _add_raw(city, min_len=3)
-            if country and not _is_single_common_word(country):
+            if country and not _is_single_common_word(country) and not _public_place(country):
                 _add_word_phrase(country, min_words=1, min_len=3)
                 _add_raw(country, min_len=3)
             if note:
@@ -1403,7 +1403,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         if op_sel:
             for row in source_con.execute(f"SELECT {', '.join(op_sel)} FROM owner_place"):
                 for val in row:
-                    if val:
+                    if val and not _public_place(val):
                         _add_word_phrase(val, min_words=1, min_len=3)
                         _add_raw(val, min_len=3)
                         for sent in _iter_long_sentences(val):
@@ -1499,7 +1499,8 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 rec = dict(zip(sel, row))
                 _add_handle(rec.get("handle"))
                 _add_word_phrase(rec.get("name"), min_words=2, min_len=5)
-                _add_word_phrase(rec.get("location"), min_words=1, min_len=3)
+                if not _public_place(rec.get("location")):
+                    _add_word_phrase(rec.get("location"), min_words=1, min_len=3)
                 _add_raw(rec.get("website"), min_len=5)
                 for sent in _iter_long_sentences(rec.get("bio") or ""):
                     _add_sentence(sent)
@@ -1541,6 +1542,8 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 url_v = row[2] if has_pe_url else None
                 if fld == "name":
                     _add_word_phrase(val, min_words=2, min_len=5)
+                elif fld == "location" and _public_place(val):
+                    pass
                 elif fld in ("org", "title", "location"):
                     _add_word_phrase(val, min_words=1, min_len=4)
                     _add_raw(val, min_len=4)
@@ -1845,6 +1848,19 @@ def _schema_text(con: sqlite3.Connection) -> bytes:
             elif isinstance(value, str) and value:
                 pieces.append(_fold_utf8_lower(value.encode("utf-8", "ignore")))
     return b"\x00".join(pieces)
+
+
+def _public_place(text) -> bool:
+    """A place text of the source that is nothing but names from the program's own public
+    tables of cities, regions and countries (places.py). That is public geography: an invented
+    person may live in a city where a real one lives, so such a text is neither avoided nor
+    looked for. Who lives where never crosses (the shape carries no place), and a place text
+    with anything else in it (a street, a town the tables do not hold) stays forbidden."""
+    if not text or not isinstance(text, str):
+        return False
+    from . import places
+
+    return places.is_public_place_text(text)
 
 
 def _is_single_common_word(text: str) -> bool:
@@ -2262,8 +2278,10 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             yield from _from_title_or_org(nick, min_len=5)
             yield from _from_title_or_org(org, min_len=4)
             yield from _from_title_or_org(title, min_len=5)
-            yield from _from_title_or_org(city, min_len=5)
-            yield from _from_title_or_org(country, min_len=5)
+            if not _public_place(city):
+                yield from _from_title_or_org(city, min_len=5)
+            if not _public_place(country):
+                yield from _from_title_or_org(country, min_len=5)
             if note:
                 for sent in _iter_long_sentences(note):
                     if it := _emit("sub", sent):
@@ -2275,7 +2293,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         if op_sel:
             for row in source_con.execute(f"SELECT {', '.join(op_sel)} FROM owner_place"):
                 for val in row:
-                    if val:
+                    if val and not _public_place(val):
                         for sent in _iter_long_sentences(val):
                             if it := _emit("sub", sent):
                                 yield it
@@ -2371,7 +2389,8 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 rec = dict(zip(sel, row))
                 yield from _from_handle(rec.get("handle"))
                 yield from _from_full_name(rec.get("name"))
-                yield from _from_title_or_org(rec.get("location"), min_len=5)
+                if not _public_place(rec.get("location")):
+                    yield from _from_title_or_org(rec.get("location"), min_len=5)
                 if rec.get("website") and len(rec["website"].strip()) >= 6:
                     if it := _emit("sub", rec["website"].strip()):
                         yield it
@@ -2427,6 +2446,8 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 url_v = row[2] if has_pe_url else None
                 if fld == "name":
                     yield from _from_full_name(val)
+                elif fld == "location" and _public_place(val):
+                    pass
                 elif fld in ("org", "title", "location"):
                     yield from _from_title_or_org(val, min_len=5)
                 elif fld == "bio":

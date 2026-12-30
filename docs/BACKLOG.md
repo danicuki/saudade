@@ -212,11 +212,8 @@ Where the people of the archive are, and were over the years, on a map. Everythi
 this machine: no map tiles come from the internet (a tile server would learn which regions the
 person looks at).
 
-Step 1 (embedded GeoNames CC BY 4.0 and Natural Earth 1:110m tables in `placedata/`, offline
-`phonenumbers.geocoder`, card/profile/LinkedIn `contact_info.jsonl` `location` combination,
-`person_place` and `person_place_evidence`, identity-anchored overrides in `owner_place`,
-**People** country/city filters, **Profile** place line and editor, and the **Places** world map)
-is built. Remaining steps:
+The place each source already says, the People filters, the profile line with its correction
+and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
 
 - **Step 2: over the years.** `messages.tz_min` keeps the time zone each e-mail was written
   in: per person and year it says the band of the world they were in, and a change of three
@@ -224,6 +221,15 @@ is built. Remaining steps:
   apart, and mail sent by a service comes in UTC and says nothing). The same reading from the
   hours a person writes at in the messengers (the quiet hours move with them). A year slider
   on the Places page.
+- **An old declared place is still taken as today's.** A place read from a profile or a card
+  counts the same whatever its age (only the ICQ cards are treated as old). With Step 2, a
+  declared place seen many years ago should become "likely" and show its year.
+- **Coordinates written as text.** Some profiles give a location as two numbers (latitude and
+  longitude), with or without a label. The nearest city of the tables would resolve them.
+- **The disguised demonstration does not mirror the map.** Its invented people get cities from
+  a fixed list, so the share of people with a place and the spread by country are not those of
+  the source. The shape could carry both as numbers per country code (a closed set), under the
+  same checks as the rest.
 - **Step 3, optional.** Some mail headers still carry the sender's own network address
   (`X-Originating-IP`, or the first `Received` hop when it is not the provider's server).
   Turning an address into a place needs a file of address ranges, downloaded once: opt-in and

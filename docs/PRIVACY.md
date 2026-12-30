@@ -86,6 +86,14 @@ What **My data disguised** reads and what crosses into `demo/shape.json`:
   is not text (pictures, search indexes, packed numbers), where a few bytes can spell a short
   word by chance, the check looks for what cannot appear by chance: addresses, links, names of
   two words or more and long sentences.
+- The name of a city, region or country is public geography, not something of yours: an
+  invented person may live in a city where someone you know lives. The invented places are
+  drawn from a fixed list in the program and from the area codes of the invented phone
+  numbers, never from your data, and who lives where never crosses (the shape carries no
+  place, and your own corrections of a person's place stay behind). So a place text of your
+  database that is nothing but names found in the program's own tables of cities, regions and
+  countries ("Lisboa, Portugal") is not looked for. A place text with anything else in it (a
+  street, a note, a town those tables do not hold) is forbidden like any other text.
 - The invented people and texts are written in the language most of your conversations are
   in; that language crosses as a two-letter code.
 - **What viewers can still see:** the overall shape is yours — anyone watching sees how many
