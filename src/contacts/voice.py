@@ -473,6 +473,28 @@ def _tables(con: sqlite3.Connection) -> set[str]:
     return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
+_WRITE_RETRY_DELAYS = (0.05, 0.15, 0.4, 1.0, 2.5, 5.0)
+
+
+def _run_voice_write(con: sqlite3.Connection, own_tx: bool, fn: Callable[[], None]) -> None:
+    """Execute one incremental voice write, retrying transient SQLite lock/snapshot conflicts
+    when we own the transaction so a concurrent update never drops a finished transcription."""
+    for attempt in range(len(_WRITE_RETRY_DELAYS) + 1):
+        try:
+            fn()
+            if own_tx and con.in_transaction:
+                con.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            is_lock = "locked" in msg or "busy" in msg
+            if not own_tx or not is_lock or attempt == len(_WRITE_RETRY_DELAYS):
+                raise
+            with contextlib.suppress(sqlite3.Error):
+                con.rollback()
+            time.sleep(_WRITE_RETRY_DELAYS[attempt])
+
+
 def store_transcript(
     con: sqlite3.Connection,
     sha256: str,
@@ -488,7 +510,6 @@ def store_transcript(
 
     clean_sha = normalize_sha256(sha256)
     own_tx = not con.in_transaction
-    ensure_schema(con)
     if text is None:
         clean_text = None
         folded = None
@@ -500,14 +521,25 @@ def store_transcript(
     clean_mod = (str(model).strip() or None) if isinstance(model, str) else None
     clean_sec = clean_seconds(seconds)
     now_ts = int(time.time())
-    con.execute(
+    sql = (
         "INSERT OR REPLACE INTO voice_transcripts"
         "(sha256, text, folded, language, engine, model, seconds, created_ts)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (clean_sha, clean_text, folded, clean_lang, clean_eng, clean_mod, clean_sec, now_ts),
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     )
-    if own_tx:
-        con.commit()
+    params = (clean_sha, clean_text, folded, clean_lang, clean_eng, clean_mod, clean_sec, now_ts)
+
+    def _write_one() -> None:
+        try:
+            con.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            low = str(exc).lower()
+            if "no such table" in low or "no column named folded" in low:
+                ensure_schema(con)
+                con.execute(sql, params)
+            else:
+                raise
+
+    _run_voice_write(con, own_tx, _write_one)
 
 
 def pending(
@@ -748,13 +780,16 @@ def transcribe_pending(
                             streak = []         # the engine is fine: those files are the damaged ones
                         else:
                             own = not con.in_transaction
-                            con.execute(
-                                "DELETE FROM voice_transcripts WHERE text IS NULL"
-                                " AND sha256 IN (SELECT value FROM json_each(?))",
-                                (json.dumps(streak),),
+                            streak_json = json.dumps(streak)
+                            _run_voice_write(
+                                con,
+                                own,
+                                lambda: con.execute(
+                                    "DELETE FROM voice_transcripts WHERE text IS NULL"
+                                    " AND sha256 IN (SELECT value FROM json_each(?))",
+                                    (streak_json,),
+                                ),
                             )
-                            if own:
-                                con.commit()
                             failed -= len(streak)
                             processed -= len(streak) - 1
                             engine_failing = True

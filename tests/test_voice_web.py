@@ -136,7 +136,9 @@ def env_with_server(tmp_path, monkeypatch):
     finally:
         # Wait for any background job to finish before closing server or cleaning tmp_path (Windows safety).
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and server.JOBS.running() is not None:
+        while time.monotonic() < deadline and (
+            server.JOBS.running() is not None or server.VOICE_JOBS.running() is not None
+        ):
             time.sleep(0.05)
         srv.shutdown()
         srv.server_close()
@@ -1005,3 +1007,104 @@ def test_small_file_git_sha1_verification_and_wrong_206_content_range_restarts_f
         snap = repo_dir / "snapshots" / commit_sha
         assert (snap / "config.json").read_bytes() == cfg_bytes
         assert (snap / "model.bin").read_bytes() == model_bytes
+
+
+def test_voice_uses_dedicated_job_slot_and_survives_concurrent_long_sqlite_update(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(200 + i), 20) for i in range(4)], without_file=0)
+
+    voice_in_flight = threading.Event()
+    release_voice = threading.Event()
+
+    class SlowEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def __init__(self):
+            self.n = 0
+
+        def transcribe(self, _path):
+            self.n += 1
+            if self.n == 1:
+                voice_in_flight.set()
+                release_voice.wait(timeout=10)
+            else:
+                time.sleep(0.03)
+            return {"text": f"clipe concorrente {self.n}", "language": "pt", "seconds": 20}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", SlowEngine())
+
+    # 1. Start a voice transcription job in `VOICE_JOBS`.
+    st_v, started_v = api_call("POST", "/api/voice/transcribe")
+    assert st_v == 200 and started_v["total"] == 4
+    assert voice_in_flight.wait(timeout=10)
+
+    # Voice transcription and Whisper model download stay mutually exclusive in `VOICE_JOBS`.
+    st_v2, err_v2 = api_call("POST", "/api/voice/transcribe")
+    assert st_v2 == 400 and err_v2["code"] == "busy"
+    st_dl, err_dl = api_call("POST", "/api/voice/models/download", {"model": "tiny", "accept": True})
+    assert st_dl == 400 and err_dl["code"] == "busy"
+
+    # 2. Meanwhile, `server.JOBS` is FREE: an update / rebuild / Ask / story job starts immediately
+    #    and writes repeatedly to SQLite (`BEGIN IMMEDIATE` transactions holding the write lock briefly)
+    #    while voice finishes and commits all 4 clips one by one — neither job fails!
+    update_holding_lock = threading.Event()
+    update_done = threading.Event()
+
+    def long_sqlite_update(job_con, progress):
+        progress(0, 3, "atualizando base")
+        for step_idx in range(1, 4):
+            job_con.execute("BEGIN IMMEDIATE")
+            db.set_meta(job_con, f"concurrent_step_{step_idx}", str(step_idx))
+            if step_idx == 1:
+                update_holding_lock.set()
+            time.sleep(0.08)
+            job_con.commit()
+            progress(step_idx, 3, f"passo {step_idx}")
+        update_done.set()
+        return {"ok": True}
+
+    upd_job = server.JOBS.start("atualização concorrente", long_sqlite_update, meta={"kind": "sources"})
+    assert update_holding_lock.wait(timeout=10)
+
+    # Release voice while the update currently holds `BEGIN IMMEDIATE`: SQLite busy_timeout + retry
+    # lets both complete cleanly without `database is locked`!
+    release_voice.set()
+    assert update_done.wait(timeout=10)
+    final_voice = _wait_voice_idle(api_call)
+    assert final_voice["job"]["status"] == "done"
+    assert final_voice["transcribed"] == 4
+    assert final_voice["pending"] == 0
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and upd_job["status"] == "running":
+        time.sleep(0.02)
+    assert upd_job["status"] == "done" and upd_job["result"] == {"ok": True}
+
+    # 3. Reverse direction: while a non-voice GPU/update job runs in `server.JOBS`, starting a new
+    #    voice transcription in `VOICE_JOBS` ALSO succeeds (not blocked by `JOBS`).
+    hold_gpu = threading.Event()
+    gpu_started = threading.Event()
+
+    def fake_gpu_job(_con, _prog):
+        gpu_started.set()
+        hold_gpu.wait(timeout=10)
+        return {"ok": True}
+
+    gpu_job = server.JOBS.start("histórias GPU", fake_gpu_job, meta={"kind": "story"})
+    try:
+        assert gpu_started.wait(timeout=5)
+        _seed_voice_archive([(_wav_bytes(301), 15)], without_file=0)
+        st_v3, started_v3 = api_call("POST", "/api/voice/transcribe")
+        assert st_v3 == 200 and started_v3["total"] == 1
+        done_v3 = _wait_voice_idle(api_call)
+        assert done_v3["job"]["status"] == "done"
+        assert done_v3["transcribed"] == 5
+    finally:
+        hold_gpu.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and gpu_job["status"] == "running":
+            time.sleep(0.02)

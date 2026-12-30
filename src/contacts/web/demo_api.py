@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import db, demo_mode, paths, shape as shape_mod
 from ..i18n import t, tn
 from . import actions, desktop_api
-from .server import JOBS, RawResponse, _public_job, key_file, route, stored_key
+from .server import JOBS, VOICE_JOBS, RawResponse, _public_job, key_file, route, stored_key
 
 
 def _in_desktop() -> bool:
@@ -126,7 +126,7 @@ def post_demo_switch(con, query, body):
     target = body.get("target")
     if target not in ("demo", "real"):
         raise actions.BadRequest(t("destino inválido"), code="invalid_target")
-    busy = JOBS.running()
+    busy = JOBS.running() or VOICE_JOBS.running()
     if busy:
         raise actions.BadRequest(
             t("Há um trabalho rodando ({label}). Espere terminar antes de trocar de base.", label=busy["label"]),

@@ -440,6 +440,11 @@ class Awake:
         return self.held
 
 
+def _jobs_busy(jobs) -> bool:
+    check = getattr(jobs, "any_running", None)
+    return (check() if callable(check) else jobs.running()) is not None
+
+
 def _guard_close(window, jobs, stop: threading.Event) -> None:
     """While a job runs, closing the window asks first, and the computer stays awake."""
     awake = Awake()
@@ -447,7 +452,7 @@ def _guard_close(window, jobs, stop: threading.Event) -> None:
         while not stop.wait(1.0):
             running = False
             with contextlib.suppress(Exception):
-                running = jobs.running() is not None
+                running = _jobs_busy(jobs)
                 if window is not None:
                     window.confirm_close = running
             awake.set(running)
@@ -526,7 +531,7 @@ def _serve_browser(shell: Shell, url: str, jobs) -> None:
     try:
         while not shell.leaving.wait(5.0):
             idle = time.monotonic() - shell.seen
-            if idle > IDLE_QUIT and jobs.running() is None:
+            if idle > IDLE_QUIT and not _jobs_busy(jobs):
                 break
     except KeyboardInterrupt:
         pass

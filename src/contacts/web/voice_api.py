@@ -1,9 +1,10 @@
 """HTTP routes for local voice transcription and opt-in Whisper model downloads.
 
 All responses from `/api/voice/*` return **codes, booleans, and numbers only** — never
-translated prose and never transcript text. Background work runs one job at a time through
-`server.JOBS`, supporting cooperative cancellation (`should_stop`) so already-transcribed
-files (or partial model blobs) stay intact on disk.
+translated prose and never transcript text. Background voice work runs in its own dedicated
+CPU slot (`server.VOICE_JOBS`), so long transcriptions or model downloads never block GPU,
+Ask, campaign, update, or preference jobs (while transcription and model download remain
+mutually exclusive with each other).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 from .. import demo_mode, settings, voice, voice_engine, voice_models
 from ..i18n import t
 from . import actions, data
-from .server import JOBS, route
+from .server import JOBS, VOICE_JOBS, route
 
 # Test seam: monkeypatched in unit/browser tests so no real Whisper runtime or audio decoding runs.
 _ENGINE: Any = None
@@ -130,21 +131,14 @@ def _disk_file_counts(con: sqlite3.Connection, eng_status: dict) -> dict[str, An
 
 def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool]:
     """Return `(voice_job_codes_or_None, other_job_running)` without any translated text."""
-    running = JOBS.running()
-    other_running = False
-    chosen: dict[str, Any] | None = None
-    if running is not None:
-        r_kind = (running.get("meta") or {}).get("kind")
-        if r_kind in ("voice_transcribe", "voice_download"):
-            chosen = running
-        else:
-            other_running = True
+    other_running = JOBS.running() is not None
+    chosen: dict[str, Any] | None = VOICE_JOBS.running()
 
     if chosen is None:
         with _LOCK:
             last_id = _LAST_JOB_BY_DB.get(_db_key(con))
         if last_id:
-            cand = JOBS.get(last_id)
+            cand = VOICE_JOBS.get(last_id)
             if cand is not None and (cand.get("meta") or {}).get("kind") in ("voice_transcribe", "voice_download"):
                 chosen = cand
 
@@ -193,6 +187,10 @@ def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None,
 
 def voice_status(con: sqlite3.Connection) -> dict[str, Any]:
     """Full voice status payload containing strictly codes, booleans, and numbers."""
+    # Read job snapshot FIRST so a job transitioning to `done` mid-request never pairs `status='done'`
+    # with pre-completion SQLite counts.
+    vjob, other_busy = _voice_job_snapshot(con)
+
     st_by_source = voice.stats(con)
     total_msgs = sum(s["messages"] for s in st_by_source.values())
     with_file = sum(s["with_file"] for s in st_by_source.values())
@@ -204,7 +202,6 @@ def voice_status(con: sqlite3.Connection) -> dict[str, Any]:
     eng_st = voice_engine.status(engine=_ENGINE)
     disk = _disk_file_counts(con, eng_st)
     dl = voice_models.catalog_status(installed=installed)
-    vjob, other_busy = _voice_job_snapshot(con)
 
     return {
         "messages": total_msgs,
@@ -257,7 +254,7 @@ def post_voice_transcribe(con, query, body):
             raise actions.BadRequest(t("motor de transcrição ausente"), code="no_engine")
         raise actions.BadRequest(t("nenhum modelo Whisper instalado neste computador"), code="no_model")
 
-    busy = JOBS.running()
+    busy = VOICE_JOBS.running()
     if busy is not None:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
 
@@ -276,6 +273,8 @@ def post_voice_transcribe(con, query, body):
         "retry_failed": retry_failed,
         "why": None,
     }
+
+    job_id_holder: list[str] = []
 
     def work(job_con, progress):
         from .. import memoria
@@ -310,10 +309,12 @@ def post_voice_transcribe(con, query, body):
                 "refreshed_ask": refreshed,
             }
         finally:
-            with _LOCK:
-                _CONTROLS.pop(job["id"], None)
+            if job_id_holder:
+                with _LOCK:
+                    _CONTROLS.pop(job_id_holder[0], None)
 
-    job = JOBS.start(t("transcrever mensagens de voz"), work, meta=job_meta)
+    job = VOICE_JOBS.start(t("transcrever mensagens de voz"), work, meta=job_meta)
+    job_id_holder.append(job["id"])
     job["total"] = initial_total
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_transcribe", "stop": stop_event}
@@ -323,7 +324,7 @@ def post_voice_transcribe(con, query, body):
 
 @route("POST", "/api/voice/stop")
 def post_voice_stop(con, query, body):
-    running = JOBS.running()
+    running = VOICE_JOBS.running()
     if running is None or (running.get("meta") or {}).get("kind") != "voice_transcribe":
         return {"ok": True, "stopping": False, "job": None}
     jid = running["id"]
@@ -349,7 +350,7 @@ def post_voice_model_download(con, query, body):
         raise actions.BadRequest(t("modelo Whisper inválido"), code="invalid_model")
     model_name = raw_model.strip()
 
-    busy = JOBS.running()
+    busy = VOICE_JOBS.running()
     if busy is not None:
         raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
 
@@ -362,6 +363,8 @@ def post_voice_model_download(con, query, body):
         "model": model_name,
         "why": None,
     }
+
+    dl_id_holder: list[str] = []
 
     def work(job_con, progress):
         progress(0, approx, t("Baixando modelo Whisper {model}…", model=model_name))
@@ -391,10 +394,12 @@ def post_voice_model_download(con, query, body):
             job_meta["why"] = exc.code
             raise
         finally:
-            with _LOCK:
-                _CONTROLS.pop(job["id"], None)
+            if dl_id_holder:
+                with _LOCK:
+                    _CONTROLS.pop(dl_id_holder[0], None)
 
-    job = JOBS.start(t("baixar modelo Whisper {model}", model=model_name), work, meta=job_meta)
+    job = VOICE_JOBS.start(t("baixar modelo Whisper {model}", model=model_name), work, meta=job_meta)
+    dl_id_holder.append(job["id"])
     job["total"] = approx
     with _LOCK:
         _CONTROLS[job["id"]] = {"kind": "voice_download", "stop": stop_event}
@@ -404,7 +409,7 @@ def post_voice_model_download(con, query, body):
 
 @route("POST", "/api/voice/models/cancel")
 def post_voice_model_cancel(con, query, body):
-    running = JOBS.running()
+    running = VOICE_JOBS.running()
     if running is None or (running.get("meta") or {}).get("kind") != "voice_download":
         return {"ok": True, "cancelling": False, "job": None}
     jid = running["id"]

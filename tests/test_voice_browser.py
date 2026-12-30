@@ -94,7 +94,9 @@ def voice_app(tmp_path, monkeypatch):
         yield browser, root, hf_home, srv
     finally:
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and server.JOBS.running() is not None:
+        while time.monotonic() < deadline and (
+            server.JOBS.running() is not None or server.VOICE_JOBS.running() is not None
+        ):
             time.sleep(0.05)
         browser.close()
         srv.shutdown()
@@ -427,6 +429,56 @@ def test_voice_screen_states_consent_download_live_progress_stop_retry_messages_
         assert not browser.run("document.documentElement.scrollWidth > window.innerWidth"), route_hash
     en_voice = _text(browser, "#view")
     assert "Local voice transcription model" in en_voice
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+
+def test_other_screens_do_not_mistake_foreign_or_voice_jobs_for_their_own(voice_app, monkeypatch):
+    from contacts import settings
+    from contacts.web import server
+
+    browser, _root, _hf_home, _srv = voice_app
+    browser.run("window.__errors = []")
+    settings.save({"interface_language": "pt"})
+    browser.run("window.dispatchEvent(new CustomEvent('set-locale'))")
+
+    # Put a foreign non-intake/non-settings job (e.g. a story job) in `server.JOBS` and a voice job in `VOICE_JOBS`.
+    release_story = threading.Event()
+    story_started = threading.Event()
+    release_voice = threading.Event()
+    voice_started = threading.Event()
+
+    story_job = server.JOBS.start(
+        "reescrever história",
+        lambda _con, _p: (story_started.set(), release_story.wait(timeout=10), {"stories": 1})[2],
+        meta={"kind": "story", "uid": "u-1"},
+    )
+    v_job = server.VOICE_JOBS.start(
+        "transcrever mensagens de voz",
+        lambda _con, _p: (voice_started.set(), release_voice.wait(timeout=10), {"done": 1})[2],
+        meta={"kind": "voice_transcribe", "model": "small"},
+    )
+    try:
+        assert story_started.wait(timeout=5) and voice_started.wait(timeout=5)
+
+        # 1. `#/sources/add` (welcome.js) must open on step 2 ("Seus dados"), NEVER jumping to step 3!
+        _show(browser, "#/sources/add", "document.querySelector('.welcome-page')")
+        assert browser.run("document.querySelector('.welcome-page')?.dataset.welcomeStep") == "2"
+
+        # 2. `#/preferences` (settings.js): when the foreign `story` job finishes while Preferences is open,
+        #    it must NOT display "Mudanças aplicadas."!
+        _show(browser, "#/preferences", "document.querySelector('#set-status .jobbar')")
+        release_story.set()
+        browser.wait("!document.querySelector('#set-status .jobbar')", timeout=10)
+        assert "Mudanças aplicadas" not in _text(browser, "#view")
+        assert "Mudanças aplicadas" not in _text(browser, "#toast")
+    finally:
+        release_story.set()
+        release_voice.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (story_job["status"] == "running" or v_job["status"] == "running"):
+            time.sleep(0.02)
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []

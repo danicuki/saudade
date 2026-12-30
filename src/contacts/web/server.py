@@ -141,6 +141,8 @@ class Jobs:
 
 
 JOBS = Jobs()
+VOICE_JOBS = Jobs()
+JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running()  # type: ignore[attr-defined]
 _ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
 
 
@@ -958,7 +960,7 @@ def get_current_job(con, query, body):
 
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")
 def get_job(con, query, body, job_id):
-    job = JOBS.get(job_id)
+    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id)
     if job is None:
         raise actions.NotFound(job_id)
     return _public_job(con, job)

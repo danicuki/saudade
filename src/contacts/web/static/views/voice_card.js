@@ -274,7 +274,6 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     }
 
     const job = st.job;
-    const busyOther = Boolean(st.other_job_running);
     const dlRunning = job?.kind === "voice_download" && (job.status === "running" || job.status === "stopping");
     const trRunning = job?.kind === "voice_transcribe" && (job.status === "running" || job.status === "stopping");
 
@@ -412,7 +411,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
         ? t("O modelo {model} escolhido nas Preferências não está neste computador.", { model: cfg })
         : t("Escolha e baixe um modelo Whisper para transcrever os áudios neste computador.");
       const actions = st.download?.available
-        ? html`<button class="btn sm" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>
+        ? html`<button class="btn sm" type="button" data-voice-open-models>
             ${icon("download")}${t("Escolher e baixar modelo…")}
           </button>`
         : html`<span class="muted small">${t("Download desligado na demonstração")}</span>`;
@@ -432,11 +431,11 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
         "O motor de transcrição parou de funcionar após falhas seguidas. Os áudios continuam na fila e nada foi marcado como perdido.",
       );
       const actions = html`<div class="row voice-actions-row">
-        <button class="btn sm" type="button" data-voice-start ${busyOther ? "disabled" : ""}>
+        <button class="btn sm" type="button" data-voice-start>
           ${icon("refresh")}${t("Tentar de novo")}
         </button>
         ${st.download?.available && mode === "card"
-          ? html`<button class="btn sm ghost" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>${t("Modelos…")}</button>`
+          ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${t("Modelos…")}</button>`
           : ""}
       </div>`;
       return {
@@ -492,17 +491,17 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
 
     const actions = html`<div class="row voice-actions-row">
       ${st.pending > 0
-        ? html`<button class="btn sm" type="button" data-voice-start ${busyOther ? "disabled" : ""}>
+        ? html`<button class="btn sm" type="button" data-voice-start>
             ${icon("mic")}${t("Transcrever")}
           </button>`
         : ""}
       ${st.failed > 0
-        ? html`<button class="btn sm ghost" type="button" data-voice-retry ${busyOther ? "disabled" : ""}>
+        ? html`<button class="btn sm ghost" type="button" data-voice-retry>
             ${icon("refresh")}${t("Tentar de novo as que falharam")}
           </button>`
         : ""}
       ${st.download?.available && mode === "card"
-        ? html`<button class="btn sm ghost" type="button" data-voice-open-models ${busyOther ? "disabled" : ""}>${t("Modelos…")}</button>`
+        ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${t("Modelos…")}</button>`
         : ""}
       ${mode === "card" && st.transcribed > 0
         ? html`<a class="btn sm ghost" href="#/messages?voice=1">${t("Ler em Mensagens")}</a>`

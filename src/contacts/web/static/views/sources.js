@@ -242,9 +242,9 @@ export async function render(el) {
         if (bar) mount(bar, jobMarkup(activeJob, notice));
       }, { every: 600, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
-      const wasVoice = finished.meta?.kind === "voice_transcribe" || finished.meta?.kind === "voice_download";
+      const isSourcesJob = finished.meta?.kind === "sources" || finished.meta?.kind === "update";
       activeJob = null;
-      if (!wasVoice) {
+      if (isSourcesJob) {
         if (finished.status === "done") {
           notice = { bad: false, text: renderMsg(finished.result?.message) || t("Atualização concluída.") };
           toast(t("Atualização concluída."));
