@@ -144,8 +144,10 @@ function transcribeErrorSentence(job, st) {
   );
 }
 
-export function mountVoiceCard(container, signal, { mode = "card", onDone = null, pollMs = 450 } = {}) {
-  const basePollMs = Math.max(100, Number(pollMs) || 450);
+export const VOICE_POLL_MS = 1500;
+
+export function mountVoiceCard(container, signal, { mode = "card", onDone = null, pollMs = VOICE_POLL_MS } = {}) {
+  const basePollMs = Math.max(100, Number(pollMs) || VOICE_POLL_MS);
   let st = null;
   let loadErr = "";
   let pollTimer = null;

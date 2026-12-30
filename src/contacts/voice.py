@@ -36,6 +36,19 @@ AUTO_BUDGET_SECONDS = 10 * 60  # 10-minute wall-clock budget per automatic updat
 _RUN_STATE_LOCK = threading.Lock()
 _SCREEN_TRANSCRIBE_ACTIVE = 0
 _AUTO_TRANSCRIBE_ACTIVE = 0
+_DISK_EPOCH = 0
+
+
+def bump_disk_epoch() -> None:
+    """Signal that stored voice files or imported voice rows changed on disk/DB."""
+    global _DISK_EPOCH
+    with _RUN_STATE_LOCK:
+        _DISK_EPOCH += 1
+
+
+def disk_epoch() -> int:
+    with _RUN_STATE_LOCK:
+        return _DISK_EPOCH
 
 
 @contextlib.contextmanager
@@ -364,6 +377,7 @@ def store(
             for chunk in chunks:
                 out.write(chunk)
         os.replace(tmp, dest)
+        bump_disk_epoch()
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
@@ -516,6 +530,7 @@ def insert_chat_messages_with_media(con: sqlite3.Connection, rows: list[tuple]) 
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             media_rows,
         )
+        bump_disk_epoch()
 
 
 def _tables(con: sqlite3.Connection) -> set[str]:
@@ -632,9 +647,10 @@ def pending(
         )
     else:
         order_sql = "ORDER BY MIN(cm.message_id)"
+    vt_flag = "MAX(CASE WHEN vt.sha256 IS NOT NULL THEN 1 ELSE 0 END)" if has_vt else "0"
     rows = con.execute(
         f"""
-        SELECT cm.sha256, MIN(cm.ext), MIN(cm.mime), MAX(cm.bytes), MAX(cm.seconds), COUNT(*)
+        SELECT cm.sha256, MIN(cm.ext), MIN(cm.mime), MAX(cm.bytes), MAX(cm.seconds), COUNT(*), {vt_flag}
         FROM chat_media cm
         {msg_join}
         {vt_join}
@@ -646,7 +662,7 @@ def pending(
     ).fetchall()
     out: list[dict] = []
     root = voice_dir(sources_dir).resolve()
-    for sha, ext, mime, n_bytes, seconds, n_msgs in rows:
+    for sha, ext, mime, n_bytes, seconds, n_msgs, had_vt in rows:
         if not is_sha256(sha) or not isinstance(ext, str) or ext not in MIME_BY_EXT:
             continue
         try:
@@ -662,6 +678,7 @@ def pending(
             "bytes": int(n_bytes) if n_bytes is not None else file_path.stat().st_size,
             "seconds": int(seconds) if seconds is not None else None,
             "messages": int(n_msgs),
+            "had_row": bool(had_vt),
             "path": file_path,
         })
     return out
@@ -714,6 +731,7 @@ def transcribe_pending(
     model: str | None = None,
     limit: int | None = None,
     progress: Callable[[int, int], None] | None = None,
+    on_item: Callable[[dict, str, list[dict] | None], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     sources_dir: Path | str | None = None,
     retry_failed: bool = False,
@@ -790,6 +808,7 @@ def transcribe_pending(
 
     done = empty = failed = audio_seconds = processed = 0
     streak: list[str] = []      # files in a row that the engine could not read
+    streak_items: list[dict] = []
     engine_failing = False
     try:
         actual_key = (eng.name, eng.model)
@@ -813,6 +832,8 @@ def transcribe_pending(
                     seconds=item.get("seconds"),
                 )
                 failed += 1
+                if on_item is not None:
+                    on_item(item, "failed", None)
             else:
                 try:
                     res = eng.transcribe(file_path)
@@ -834,9 +855,13 @@ def transcribe_pending(
                     )
                     failed += 1
                     streak.append(item["sha256"])
+                    streak_items.append(item)
+                    if on_item is not None:
+                        on_item(item, "failed", None)
                     if len(streak) >= FAIL_STREAK:
                         if _engine_answers(eng):
                             streak = []         # the engine is fine: those files are the damaged ones
+                            streak_items = []
                         else:
                             own = not con.in_transaction
                             streak_json = json.dumps(streak)
@@ -851,9 +876,12 @@ def transcribe_pending(
                             )
                             failed -= len(streak)
                             processed -= len(streak) - 1
+                            if on_item is not None:
+                                on_item(item, "undo_streak", list(streak_items))
                             engine_failing = True
                 else:
                     streak = []
+                    streak_items = []
                     store_transcript(
                         con,
                         item["sha256"],
@@ -867,8 +895,12 @@ def transcribe_pending(
                         audio_seconds += int(secs)
                     if txt:
                         done += 1
+                        if on_item is not None:
+                            on_item(item, "speech", None)
                     else:
                         empty += 1
+                        if on_item is not None:
+                            on_item(item, "empty", None)
             if engine_failing:
                 break
             processed += 1
@@ -896,6 +928,7 @@ def auto_transcribe(
     engine: Any = None,
     quiet: bool = False,
     progress: Callable[[int, int], None] | None = None,
+    on_item: Callable[[dict, str, list[dict] | None], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     budget_seconds: float | None = None,
 ) -> dict | None:
@@ -1000,6 +1033,7 @@ def auto_transcribe(
                 engine=engine,
                 model=st["model"],
                 progress=_on_progress,
+                on_item=on_item,
                 should_stop=_auto_should_stop,
             )
         if not res.get("why") and res.get("pending", 0) > 0:

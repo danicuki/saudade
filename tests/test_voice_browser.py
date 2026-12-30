@@ -82,6 +82,7 @@ def voice_app(tmp_path, monkeypatch):
     demo.generate(root / "data" / "contacts.db", n_people=24, quiet=True)
     voice_api._LAST_JOB_BY_DB.clear()
     voice_api._AUTO_JOBS_BY_DB.clear()
+    voice_api.invalidate_status_cache(include_disk=True)
 
     srv = server.make_server(0)
     port = srv.server_address[1]
@@ -573,7 +574,7 @@ def test_voice_card_reschedules_poll_with_backoff_after_failed_status_checks(voi
     try:
         release.set()
         # Without user action, exponential backoff retries and unfreezes the card to `"done"`!
-        browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"done\"]')", timeout=15)
+        browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"done\"]')", timeout=30)
         times = browser.run("window.__voicePollTimes")
         assert len(times) >= 3
         first_gap = times[1] - times[0]
@@ -582,6 +583,31 @@ def test_voice_card_reschedules_poll_with_backoff_after_failed_status_checks(voi
         assert second_gap > first_gap * 1.4, (first_gap, second_gap)
     finally:
         browser.run("if (window.__origFetchVoice) { window.fetch = window.__origFetchVoice; delete window.__origFetchVoice; }")
+
+    # Verify default `VOICE_POLL_MS >= 1500` and that redrawing filters on `#/messages?voice=audio`
+    # does NOT fire redundant `/api/voice/status` fetches!
+    poll_const = browser.run("import('/static/views/voice_card.js').then(m => m.VOICE_POLL_MS)")
+    assert poll_const >= 1500
+
+    _show(browser, "#/messages?voice=audio", "document.querySelector('[data-voice-card]')")
+    browser.run("""(() => {
+      window.__origFetchMsg = window.fetch.bind(window);
+      window.__voiceStatusHits = 0;
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.includes('/api/voice/status')) window.__voiceStatusHits += 1;
+        return window.__origFetchMsg(input, init);
+      };
+    })()""")
+    try:
+        _click(browser, '[data-dir="recebidas"]')
+        browser.wait("document.querySelector('[data-dir=\"recebidas\"]').classList.contains('on')")
+        _click(browser, '[data-grupos="excluir"]')
+        browser.wait("document.querySelector('[data-grupos=\"excluir\"]').classList.contains('on')")
+        time.sleep(0.25)
+        assert browser.run("window.__voiceStatusHits") == 0
+    finally:
+        browser.run("if (window.__origFetchMsg) { window.fetch = window.__origFetchMsg; delete window.__origFetchMsg; }")
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []

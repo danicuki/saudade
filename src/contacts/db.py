@@ -486,6 +486,9 @@ def clear_chats(con: sqlite3.Connection, source: str) -> None:
             f"DELETE FROM chat_media WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id IN ({threads}))",
             (source,),
         )
+        from . import voice as _voice_mod
+
+        _voice_mod.bump_disk_epoch()
     con.execute(f"DELETE FROM chat_messages WHERE thread_id IN ({threads})", (source,))
     con.execute(f"DELETE FROM chat_members WHERE thread_id IN ({threads})", (source,))
     con.execute("DELETE FROM chat_threads WHERE source = ?", (source,))

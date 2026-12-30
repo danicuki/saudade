@@ -962,6 +962,8 @@ def _public_job(con, job: dict | None) -> dict | None:
     if job["poll"]:
         job["done"], job["total"] = job["poll"](con)
     out = {k: v for k, v in job.items() if k not in ("poll", "result") and not k.startswith("_")}
+    if isinstance(out.get("meta"), dict):
+        out["meta"] = {mk: mv for mk, mv in out["meta"].items() if not str(mk).startswith("_")}
     out["result"] = job["result"] if job["status"] == "done" and isinstance(job["result"], dict) else None
     return out
 

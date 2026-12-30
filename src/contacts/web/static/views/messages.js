@@ -713,8 +713,6 @@ export async function render(el) {
               if (alive) loadList();
             },
           });
-        } else {
-          voiceStripCtl?.refresh();
         }
       }
     }

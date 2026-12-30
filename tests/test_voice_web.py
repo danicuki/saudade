@@ -105,6 +105,7 @@ def env_with_server(tmp_path, monkeypatch):
     settings.reset_cache()
     voice_api._LAST_JOB_BY_DB.clear()
     voice_api._AUTO_JOBS_BY_DB.clear()
+    voice_api.invalidate_status_cache(include_disk=True)
 
     srv = server.make_server(0)
     port = srv.server_address[1]
@@ -1468,3 +1469,85 @@ def test_mid_run_error_still_refreshes_ask_index_and_model_load_error_reports_co
         assert hit >= 1
     finally:
         mem_con.close()
+
+
+def test_voice_status_uses_disk_cache_and_in_memory_counters_during_running_job(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(801), 30), (_wav_bytes(802), 30)], without_file=0)
+
+    scan_calls = 0
+    real_scan = voice_api._scan_voice_dir_files
+
+    def counted_scan(vdir):
+        nonlocal scan_calls
+        scan_calls += 1
+        return real_scan(vdir)
+
+    monkeypatch.setattr(voice_api, "_scan_voice_dir_files", counted_scan)
+
+    clip1_done = threading.Event()
+    release_clip2 = threading.Event()
+
+    class LiveCounterEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def __init__(self):
+            self.n = 0
+
+        def transcribe(self, _path):
+            self.n += 1
+            if self.n == 1:
+                return {"text": "primeiro em memoria", "language": "pt", "seconds": 30}
+            clip1_done.set()
+            release_clip2.wait(timeout=10)
+            return {"text": "segundo em memoria", "language": "pt", "seconds": 30}
+
+    monkeypatch.setattr(voice_api, "_ENGINE", LiveCounterEngine())
+
+    # First idle GET scans disk once; repeated idle GETs reuse cache (0 extra disk scans!).
+    voice_api.invalidate_status_cache(include_disk=True)
+    _, st_idle1 = api_call("GET", "/api/voice/status")
+    assert st_idle1["files"] == 2 and st_idle1["pending"] == 2
+    assert scan_calls == 1
+    for _ in range(4):
+        _, st_cached = api_call("GET", "/api/voice/status")
+        assert st_cached["pending"] == 2
+    assert scan_calls == 1
+
+    # Start job and wait until clip 1 finished and clip 2 is running.
+    code_start, _ = api_call("POST", "/api/voice/transcribe")
+    assert code_start == 200
+    assert clip1_done.wait(timeout=10)
+
+    # Forbid ANY SQLite/disk recount while the job is running: status MUST come from in-memory counters!
+    real_compute = voice_api._compute_or_cached_counts
+    monkeypatch.setattr(
+        voice_api,
+        "_compute_or_cached_counts",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not query disk/SQLite counts while job runs")),
+    )
+    _, st_live = api_call("GET", "/api/voice/status")
+    assert st_live["job"]["status"] == "running"
+    assert st_live["job"]["done"] == 1
+    assert st_live["transcribed"] == 1
+    assert st_live["pending"] == 1
+    assert st_live["pending_seconds"] == 30
+    assert scan_calls == 1
+
+    # Restore `_compute_or_cached_counts` for post-job refresh; when the round ends, counts refresh
+    # from SQLite STILL without re-scanning `<sources>/voice/` on disk (`scan_calls` stays 1)!
+    monkeypatch.setattr(voice_api, "_compute_or_cached_counts", real_compute)
+    release_clip2.set()
+    st_done = _wait_voice_idle(api_call)
+    assert st_done["transcribed"] == 2 and st_done["pending"] == 0
+    assert scan_calls == 1
+
+    # Importing a new audio file bumps disk epoch and refreshes the disk cache automatically!
+    _seed_voice_archive([(_wav_bytes(803), 15)], without_file=0)
+    _, st_after_import = api_call("GET", "/api/voice/status")
+    assert st_after_import["files"] == 3 and st_after_import["pending"] == 1
+    assert scan_calls == 2
