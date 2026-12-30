@@ -483,3 +483,37 @@ def test_other_screens_do_not_mistake_foreign_or_voice_jobs_for_their_own(voice_
 
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []
+
+
+def test_voice_card_surfaces_transcription_error_state_and_actions(voice_app, monkeypatch):
+    from contacts.web import voice_api
+
+    browser, _root, _hf_home, _srv = voice_app
+    browser.run("window.__errors = []")
+    _add_voice_messages(2, 0, tag_base=2200)
+
+    class BrokenLoadEngine:
+        name = "faster-whisper"
+
+        def installed_models(self):
+            return ["small"]
+
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req or "small", "ok": True, "why": "ok"}
+
+        def open(self, req=None):
+            raise RuntimeError("cannot mmap model.bin")
+
+    monkeypatch.setattr(voice_api, "_ENGINE", BrokenLoadEngine())
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-start]')")
+    _click(browser, "#src-voice-card [data-voice-start]")
+    browser.wait("document.querySelector('#src-voice-card[data-voice-state=\"error\"]')", timeout=15)
+
+    card_txt = _text(browser, "#src-voice-card")
+    assert "Não foi possível carregar o modelo Whisper small" in card_txt
+    assert "Tentar de novo" in card_txt
+    assert "Escolher outro modelo" in card_txt
+    assert browser.run("document.querySelector('#src-voice-card').classList.contains('is-bad')") is True
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []

@@ -170,7 +170,7 @@ def _voice_job_snapshot(con: sqlite3.Connection) -> tuple[dict[str, Any] | None,
     elif raw_status == "done":
         if res and (res.get("stopped") or res.get("cancelled")):
             status_code = "stopped"
-        elif res and res.get("why") == "engine_failing":
+        elif res and res.get("why") in ("engine_failing", "model_load_failed", "no_engine", "no_model"):
             status_code = "error"
         else:
             status_code = "done"
@@ -296,9 +296,20 @@ def post_voice_transcribe(con, query, body):
 
     job_id_holder: list[str] = []
 
+    def _count_saved_transcripts(c: sqlite3.Connection) -> int:
+        if "voice_transcripts" not in data.tables(c):
+            return 0
+        row = c.execute(
+            "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+        ).fetchone()
+        return int(row[0] or 0) if row else 0
+
     def work(job_con, progress):
         from .. import memoria
 
+        job_meta["error_code"] = None
+        job_meta["why"] = None
+        before_saved = _count_saved_transcripts(job_con)
         progress(0, initial_total, t("Transcrevendo mensagens de voz…"))
         try:
             with voice.claim_screen_transcription():
@@ -312,7 +323,7 @@ def post_voice_transcribe(con, query, body):
                     retry_failed=retry_failed,
                 )
             refreshed = False
-            if res.get("done", 0) > 0:
+            if res.get("done", 0) > 0 or _count_saved_transcripts(job_con) > before_saved:
                 memoria.refresh(con=job_con, quiet=True)
                 refreshed = True
             why_code = str(res.get("why") or "ok")
@@ -329,6 +340,28 @@ def post_voice_transcribe(con, query, body):
                 "why": why_code,
                 "refreshed_ask": refreshed,
             }
+        except BaseException as exc:
+            if isinstance(exc, voice_engine.EngineUnavailableError):
+                err_code = str(exc.why or "no_engine")
+            elif isinstance(exc, sqlite3.OperationalError) and (
+                "locked" in str(exc).lower() or "busy" in str(exc).lower()
+            ):
+                err_code = "db_locked"
+            else:
+                err_code = "transcribe_failed"
+            job_meta["error_code"] = err_code
+            job_meta["why"] = err_code
+            if job_con.in_transaction:
+                import contextlib as _ctx
+
+                with _ctx.suppress(Exception):
+                    job_con.rollback()
+            try:
+                if _count_saved_transcripts(job_con) > before_saved:
+                    memoria.refresh(con=job_con, quiet=True)
+            except Exception:
+                pass
+            raise
         finally:
             if job_id_holder:
                 with _LOCK:

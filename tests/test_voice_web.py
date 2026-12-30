@@ -1395,3 +1395,76 @@ def test_missing_configured_model_falls_back_to_best_installed_and_transcribes(
     assert st_save == 200
     _, st2 = api_call("GET", "/api/voice/status")
     assert st2["engine"]["why"] == "ok" and st2["engine"]["active_model"] == "small"
+
+
+def test_mid_run_error_still_refreshes_ask_index_and_model_load_error_reports_code(
+    env_with_server, monkeypatch
+):
+    _root, _hf_home, _srv, api_call = env_with_server
+    _seed_voice_archive([(_wav_bytes(701), 15), (_wav_bytes(702), 15)], without_file=0)
+
+    con = db.connect()
+    try:
+        memoria.index(con=con, quiet=True)
+    finally:
+        con.close()
+
+    # 1. Model fails to load in `open` -> `status == "error"`, `why == "model_load_failed"`.
+    class UnloadableModelEngine:
+        name = "faster-whisper"
+
+        def installed_models(self):
+            return ["small"]
+
+        def status(self, req=None):
+            return {"engine": "faster-whisper", "model": req or "small", "ok": True, "why": "ok"}
+
+        def open(self, req=None):
+            raise RuntimeError("corrupted model.bin weights")
+
+    monkeypatch.setattr(voice_api, "_ENGINE", UnloadableModelEngine())
+    st_code, _ = api_call("POST", "/api/voice/transcribe")
+    assert st_code == 200
+    st_err1 = _wait_voice_idle(api_call)
+    assert st_err1["job"]["status"] == "error"
+    assert st_err1["job"]["why"] == "model_load_failed"
+
+    # 2. Unhandled fatal exception AFTER clip 1 already saved a transcript -> job ends in `error`
+    #    (`why == "transcribe_failed"`), AND Ask's index (`memoria.db`) is STILL refreshed with clip 1!
+    real_store_transcript = voice.store_transcript
+    store_calls = 0
+
+    def fail_on_second_store(con, sha256, **kwargs):
+        nonlocal store_calls
+        store_calls += 1
+        if store_calls == 2:
+            raise RuntimeError("simulated mid-run storage crash")
+        return real_store_transcript(con, sha256, **kwargs)
+
+    class TwoClipEngine:
+        name = "fake-fw"
+        model = "small"
+        models = ["small"]
+
+        def transcribe(self, _path):
+            return {"text": "achado raro salvo antes da falha", "language": "pt", "seconds": 15}
+
+    monkeypatch.setattr(voice, "store_transcript", fail_on_second_store)
+    monkeypatch.setattr(voice_api, "_ENGINE", TwoClipEngine())
+
+    st_code2, _ = api_call("POST", "/api/voice/transcribe")
+    assert st_code2 == 200
+    st_err2 = _wait_voice_idle(api_call)
+    assert st_err2["job"]["status"] == "error"
+    assert st_err2["job"]["why"] == "transcribe_failed"
+    assert st_err2["transcribed"] == 1
+    assert st_err2["pending"] == 1
+
+    mem_con = memoria.connect()
+    try:
+        hit = mem_con.execute(
+            "SELECT COUNT(*) FROM passages_fts WHERE passages_fts MATCH '\"raro\"'"
+        ).fetchone()[0]
+        assert hit >= 1
+    finally:
+        mem_con.close()

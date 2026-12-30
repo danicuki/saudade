@@ -777,6 +777,16 @@ def transcribe_pending(
             "audio_seconds": 0,
             "run_seconds": round(time.monotonic() - started, 3),
         }
+    except Exception:
+        return {
+            "why": "model_load_failed",
+            "pending": len(all_todo),
+            "done": 0,
+            "empty": 0,
+            "failed": 0,
+            "audio_seconds": 0,
+            "run_seconds": round(time.monotonic() - started, 3),
+        }
 
     done = empty = failed = audio_seconds = processed = 0
     streak: list[str] = []      # files in a row that the engine could not read
@@ -1264,6 +1274,19 @@ def run(args, *, engine: Any = None) -> dict:
             if saved_now > 0:
                 memoria.refresh(con=con, quiet=False)
             return {"interrupted": True, "done": saved_now, "pending": rem_now}
+        except BaseException:
+            if con.in_transaction:
+                with contextlib.suppress(Exception):
+                    con.rollback()
+            with contextlib.suppress(Exception):
+                after_err = int(
+                    con.execute(
+                        "SELECT COUNT(*) FROM voice_transcripts WHERE text IS NOT NULL AND text != ''"
+                    ).fetchone()[0]
+                )
+                if after_err > before_done:
+                    memoria.refresh(con=con, quiet=True)
+            raise
 
         print(
             t(

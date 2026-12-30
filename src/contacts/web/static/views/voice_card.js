@@ -118,6 +118,32 @@ function modelQualityHint(name) {
   }
 }
 
+function transcribeErrorSentence(job, st) {
+  const why = job?.why || "";
+  if (why === "engine_failing") {
+    return t(
+      "O motor de transcrição parou de funcionar após falhas seguidas. Os áudios continuam na fila e nada foi marcado como perdido.",
+    );
+  }
+  if (why === "model_load_failed") {
+    const modelName = job?.model || st?.engine?.active_model || "";
+    return modelName
+      ? t(
+          "Não foi possível carregar o modelo Whisper {model} neste computador. Experimente outro modelo ou baixe-o novamente.",
+          { model: modelName },
+        )
+      : t("Não foi possível carregar o modelo Whisper neste computador. Experimente escolher ou baixar outro modelo.");
+  }
+  if (why === "db_locked") {
+    return t(
+      "A transcrição parou porque o banco de dados estava ocupado. O que já foi transcrito ficou salvo; tente continuar em instantes.",
+    );
+  }
+  return t(
+    "A transcrição parou por um erro inesperado. O que já foi transcrito ficou salvo; você pode tentar continuar.",
+  );
+}
+
 export function mountVoiceCard(container, signal, { mode = "card", onDone = null } = {}) {
   let st = null;
   let loadErr = "";
@@ -176,10 +202,17 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
           lastNotifiedJobId = curJob.id;
           if (curJob.kind === "voice_download" && curJob.status === "done") {
             toast(t("Modelo Whisper {model} pronto neste computador.", { model: curJob.model || "" }));
+          } else if (curJob.kind === "voice_download" && curJob.status === "error") {
+            toast(
+              t("Não foi possível concluir o download do modelo. Você pode tentar novamente e retomar de onde parou."),
+              "bad",
+            );
           } else if (curJob.kind === "voice_transcribe" && (curJob.status === "done" || curJob.status === "stopped")) {
             if (curJob.status === "done") {
               toast(t("Transcrição de voz concluída."));
             }
+          } else if (curJob.kind === "voice_transcribe" && curJob.status === "error") {
+            toast(transcribeErrorSentence(curJob, st), "bad");
           }
           if (onDone) onDone(st);
         } else if (prevJobId && curJob && curJob.id === prevJobId && prevActive && onDone) {
@@ -445,21 +478,29 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       };
     }
 
-    // 6. Broken engine (`why === "engine_failing"`)
-    if (job?.kind === "voice_transcribe" && job?.why === "engine_failing") {
-      const note = t(
-        "O motor de transcrição parou de funcionar após falhas seguidas. Os áudios continuam na fila e nada foi marcado como perdido.",
-      );
+    // 6. Transcription run ended in error (`engine_failing`, `model_load_failed`, `db_locked`, `job_failed`, etc.)
+    if (job?.kind === "voice_transcribe" && (job?.status === "error" || job?.why === "engine_failing")) {
+      const isEngineFailing = job.why === "engine_failing";
+      const isModelLoad = job.why === "model_load_failed";
+      const note = transcribeErrorSentence(job, st);
       const actions = html`<div class="row voice-actions-row">
         <button class="btn sm" type="button" data-voice-start>
           ${icon("refresh")}${t("Tentar de novo")}
         </button>
-        ${st.download?.available && mode === "card"
-          ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${t("Modelos…")}</button>`
+        ${st.download?.available && (mode === "card" || isModelLoad)
+          ? html`<button class="btn sm ghost" type="button" data-voice-open-models>${
+              isModelLoad ? t("Escolher outro modelo…") : t("Modelos…")
+            }</button>`
+          : ""}
+        ${mode === "card" && st.transcribed > 0
+          ? html`<a class="btn sm ghost" href="#/messages?voice=1">${t("Ler em Mensagens")}</a>`
+          : ""}
+        ${mode === "strip"
+          ? html`<a class="btn sm ghost" href="#/sources">${t("Fontes")}</a>`
           : ""}
       </div>`;
       return {
-        state: "engine_failing",
+        state: isEngineFailing ? "engine_failing" : "error",
         bad: true,
         headline: countsHeadline(st),
         meta,
