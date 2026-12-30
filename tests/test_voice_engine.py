@@ -1,0 +1,265 @@
+"""Unit tests for `contacts.voice_engine` using synthetic fake modules and engines only.
+
+Never imports a real transcription runtime, never loads a real model, and never uses the network.
+"""
+
+from __future__ import annotations
+
+import builtins
+import os
+import sys
+import types
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from contacts import paths, settings, voice_engine
+
+
+@pytest.fixture()
+def isolated_settings(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(paths, "CONFIG", cfg)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg))
+    settings._PATH_CACHE.clear()
+    settings.reset_cache()
+    yield cfg
+    settings._PATH_CACHE.clear()
+    settings.reset_cache()
+
+
+def _install_MissingFasterWhisper(monkeypatch):
+    """Ensure `import faster_whisper` raises ModuleNotFoundError even if installed globally."""
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.delitem(sys.modules, "faster_whisper.utils", raising=False)
+    real_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise ModuleNotFoundError("No module named 'faster_whisper'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+
+
+def test_status_and_open_when_library_not_installed(monkeypatch):
+    _install_MissingFasterWhisper(monkeypatch)
+
+    st = voice_engine.status()
+    assert st == {
+        "engine": "faster-whisper",
+        "model": None,
+        "ok": False,
+        "why": "no_engine",
+    }
+    st_named = voice_engine.status("small")
+    assert st_named == {
+        "engine": "faster-whisper",
+        "model": "small",
+        "ok": False,
+        "why": "no_engine",
+    }
+    with pytest.raises(voice_engine.EngineUnavailableError) as exc:
+        voice_engine.open_engine()
+    assert exc.value.why == "no_engine"
+
+
+def test_faster_whisper_adapter_offline_env_model_order_owner_language_and_reuse(
+    tmp_path, monkeypatch, isolated_settings
+):
+    # Remove offline env vars beforehand so we can prove they are set BEFORE faster_whisper imports.
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("HF_HUB_DISABLE_TELEMETRY", raising=False)
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.delitem(sys.modules, "faster_whisper.utils", raising=False)
+
+    # Owner's archive languages: only Portuguese and English (NOT Welsh or Spanish!).
+    settings.save({"language": "pt", "data_languages": ["pt", "en"]})
+
+    events: dict[str, list] = {
+        "env_at_import": [],
+        "download_calls": [],
+        "init_calls": [],
+        "decode_calls": [],
+        "detect_calls": [],
+        "transcribe_calls": [],
+    }
+    available_on_disk = {"small": "/fake/hf-cache/faster-whisper-small", "tiny": "/fake/hf-cache/faster-whisper-tiny"}
+
+    def fake_download_model(name: str, *, local_files_only: bool = False):
+        events["download_calls"].append((name, local_files_only))
+        assert local_files_only is True, "download_model must always set local_files_only=True"
+        if name not in available_on_disk:
+            raise FileNotFoundError(f"{name} not in local cache")
+        return available_on_disk[name]
+
+    def fake_decode_audio(file_path: str, sampling_rate: int = 16000):
+        events["decode_calls"].append((file_path, sampling_rate))
+        if file_path.endswith("silent.opus"):
+            return np.zeros(sampling_rate * 2, dtype=np.float32)
+        return np.ones(sampling_rate * 5, dtype=np.float32) * 0.1
+
+    class FakeWhisperModel:
+        def __init__(self, model_path, *, device="auto", compute_type="auto", cpu_threads=0, local_files_only=False):
+            assert local_files_only is True, "WhisperModel must always set local_files_only=True"
+            self.feature_extractor = SimpleNamespace(sampling_rate=16000)
+            events["init_calls"].append({
+                "model_path": model_path,
+                "device": device,
+                "compute_type": compute_type,
+                "cpu_threads": cpu_threads,
+                "local_files_only": local_files_only,
+            })
+
+        def detect_language(self, audio, *, vad_filter=False):
+            events["detect_calls"].append((len(audio), vad_filter))
+            # Short clip fools raw Whisper into ranking Welsh ('cy') and Spanish ('es') higher,
+            # while among the owner's languages ('pt', 'en') English (0.21) beats Portuguese (0.14).
+            probs = [("cy", 0.42), ("es", 0.23), ("en", 0.21), ("pt", 0.14)]
+            return ("cy", 0.42, probs)
+
+        def transcribe(self, audio, *, language=None, vad_filter=False, condition_on_previous_text=True, **kwargs):
+            events["transcribe_calls"].append({
+                "samples": len(audio),
+                "language": language,
+                "vad_filter": vad_filter,
+                "condition_on_previous_text": condition_on_previous_text,
+            })
+            if float(np.max(np.abs(audio))) == 0.0:
+                # Hallucinated noise segment with high no_speech_prob and low avg_logprob -> must be discarded!
+                segs = [
+                    SimpleNamespace(text=" Subtitles by community ", no_speech_prob=0.91, avg_logprob=-1.35),
+                ]
+                return segs, SimpleNamespace(duration=2.0, language=language)
+            segs = [
+                SimpleNamespace(text="  Let's   meet  ", no_speech_prob=0.04, avg_logprob=-0.18),
+                # Mid-clip noise hallucination discarded:
+                SimpleNamespace(text="Thank you for watching", no_speech_prob=0.82, avg_logprob=-1.10),
+                SimpleNamespace(text=" tomorrow   at  noon. ", no_speech_prob=0.08, avg_logprob=-0.22),
+            ]
+            return segs, SimpleNamespace(duration=5.2, language=language)
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = FakeWhisperModel
+    fake_fw.decode_audio = fake_decode_audio
+    fake_fw.utils = SimpleNamespace(download_model=fake_download_model)
+
+    real_import = builtins.__import__
+
+    def intercept_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper":
+            events["env_at_import"].append((
+                os.environ.get("HF_HUB_OFFLINE"),
+                os.environ.get("HF_HUB_DISABLE_TELEMETRY"),
+            ))
+            monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+            return fake_fw
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", intercept_import)
+
+    # 1. `status()` checks models in priority order WITHOUT loading WhisperModel, and sets offline env first.
+    st = voice_engine.status()
+    assert events["env_at_import"] == [("1", "1")]
+    assert st == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+    assert events["init_calls"] == []
+    # Checked large-v3-turbo, large-v3, medium (missing), then stopped at small (present).
+    assert [c[0] for c in events["download_calls"]] == ["large-v3-turbo", "large-v3", "medium", "small"]
+    assert all(c[1] is True for c in events["download_calls"])
+
+    # Asking for a model not on disk reports `no_model` without loading anything.
+    assert voice_engine.status("large-v3") == {
+        "engine": "faster-whisper",
+        "model": "large-v3",
+        "ok": False,
+        "why": "no_model",
+    }
+    # Cloud tags are always refused.
+    assert voice_engine.status("whisper:cloud")["why"] == "no_model"
+
+    # 2. `open_engine()` loads WhisperModel ONCE and reuses it across multiple files.
+    clip1 = tmp_path / "note1.opus"
+    clip2 = tmp_path / "silent.opus"
+    clip1.write_bytes(b"OggS-fake-1")
+    clip2.write_bytes(b"OggS-fake-2")
+
+    with voice_engine.open_engine() as eng:
+        assert eng.name == "faster-whisper"
+        assert eng.model == "small"
+        assert len(events["init_calls"]) == 1
+        init_cfg = events["init_calls"][0]
+        assert init_cfg["model_path"] == "/fake/hf-cache/faster-whisper-small"
+        assert init_cfg["local_files_only"] is True
+        assert init_cfg["device"] == "auto"
+        assert init_cfg["compute_type"] == "auto"
+        assert init_cfg["cpu_threads"] == max(1, (os.cpu_count() or 2) // 2)
+
+        r1 = eng.transcribe(clip1)
+        assert r1 == {
+            "text": "Let's meet tomorrow at noon.",
+            "language": "en",  # chosen strictly from owner's ["pt", "en"], never "cy" or "es"
+            "seconds": 5,
+        }
+
+        r2 = eng.transcribe(clip2)
+        assert r2 == {
+            "text": "",
+            "language": None,
+            "seconds": 2,
+        }
+
+        # Still only ONE WhisperModel load across multiple transcriptions!
+        assert len(events["init_calls"]) == 1
+        assert len(events["transcribe_calls"]) == 2
+        for call in events["transcribe_calls"]:
+            assert call["language"] == "en"
+            assert call["vad_filter"] is True
+            assert call["condition_on_previous_text"] is False
+
+    # After closing, transcribing raises cleanly.
+    with pytest.raises(RuntimeError):
+        eng.transcribe(clip1)
+
+
+def test_fake_engine_via_parameter_and_registry(tmp_path, monkeypatch):
+    class StubEngine:
+        name = "stub"
+        model = "stub-v1"
+
+        def __init__(self):
+            self.closed = False
+            self.seen = []
+
+        def transcribe(self, path):
+            self.seen.append(str(path))
+            return {"text": "  Olá   mundo  ", "language": "pt", "seconds": 12.4}
+
+        def close(self):
+            self.closed = True
+
+    stub = StubEngine()
+    assert voice_engine.status(engine=stub) == {
+        "engine": "stub",
+        "model": "stub-v1",
+        "ok": True,
+        "why": "ok",
+    }
+    with voice_engine.open_engine(engine=stub) as opened:
+        assert (opened.name, opened.model) == ("stub", "stub-v1")
+        out = opened.transcribe(tmp_path / "a.opus")
+        assert out == {"text": "Olá mundo", "language": "pt", "seconds": 12}
+    assert stub.closed is True
+
+    # Registry (`ENGINES`) entry works by name too.
+    monkeypatch.setitem(
+        voice_engine.ENGINES,
+        "registered-stub",
+        voice_engine.EngineSpec(
+            status=lambda m: {"engine": "registered-stub", "model": m or "m0", "ok": True, "why": "ok"},
+            open=lambda m: StubEngine(),
+        ),
+    )
+    assert voice_engine.status(engine="registered-stub")["ok"] is True
+    with voice_engine.open_engine(engine="registered-stub") as reg_eng:
+        assert reg_eng.transcribe(tmp_path / "b.opus")["text"] == "Olá mundo"
