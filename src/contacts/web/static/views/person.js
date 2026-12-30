@@ -62,7 +62,7 @@ function verdict(area, ref, current) {
     <button type="button" data-verdict="errado" class="${current === "errado" ? "on" : ""}" aria-pressed="${current === "errado"}" title="${t("errado")}">${icon("x")}</button></span>`;
 }
 
-function header(d, isDrawer = false, genderOpen = false, placeEdit = null) {
+function header(d, isDrawer = false, genderOpen = false, placeEdit = null, nameEdit = null) {
   const facts = d.facts || [];
   const first = (field) => facts.find((f) => f.field === field)?.value;
   const c = d.closeness;
@@ -72,6 +72,9 @@ function header(d, isDrawer = false, genderOpen = false, placeEdit = null) {
   const wLines = workLines(pctx, { maxWork: 3, maxDomains: 2 });
   const profLinks = profileLinks(pctx, { max: 6 });
   const pInfo = d.web.place || null;
+  const nInfo = d.web.name || {};
+  const ownerNamed = Boolean(nInfo.owner_said);
+  const origName = nInfo.name_auto ?? "";
   // With a place of its own the person's place has its line below (headSaid); a place only a
   // fact tells (an organisation's, for one) stays here.
   const placeHeadHtml = !pInfo && first("location") ? html`<span>${first("location")}</span>` : "";
@@ -95,7 +98,27 @@ function header(d, isDrawer = false, genderOpen = false, placeEdit = null) {
     <div class="dossier-head" ${isDrawer ? "" : html`style="margin-top:10px"`}>
       ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo, circle, today: c?.today, peak: c?.peak }, d.name, main, isDrawer ? "lg" : "xl")}
       <div class="who">
-        <h1>${d.name || t("(sem nome)")}</h1>
+        ${nameEdit
+          ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
+              <div class="name-edit-row">
+                <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
+                  placeholder="${origName || t("Nome")}"
+                  aria-label="${t("Nome")}"
+                  value="${nameEdit.value ?? ""}" ${nameEdit.saving ? "disabled" : ""}>
+                <button type="submit" class="btn primary sm" id="name-edit-save" ${nameEdit.saving ? "disabled" : ""}>${t("Salvar")}</button>
+                <button type="button" class="btn ghost sm" id="name-edit-cancel" ${nameEdit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
+              </div>
+              ${nameEdit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${nameEdit.error}</span></div>` : ""}
+            </form>`
+          : html`<div class="person-title-row">
+              <h1>${d.name || t("(sem nome)")}</h1>
+              <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
+                title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
+            </div>`}
+        ${ownerNamed ? html`<p class="owner-name-note small muted" data-owner-name-note>
+          <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
+          <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
+        </p>` : ""}
         ${d.aliases?.length ? html`<p class="aliases">${t("também: {aliases}", { aliases: d.aliases.join(" · ") })}</p>` : ""}
         ${wLines.length ? html`<div class="ctx-work-block">${wLines}</div>` : ""}
         ${whatItems.length ? html`<p class="what">${whatItems}</p>` : ""}
@@ -979,6 +1002,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   let pickerOpen = false;
   let genderOpen = false;  // where the gender choices are open: false, "head" or "facts"
   let placeEdit = null;  // inline place editor state: {at: "head" | "facts", value, suggestions, error, saving}
+  let nameEdit = null;  // inline name editor state: {value, error, saving}
   let picking = null;  // the identities marked to split off, while choosing them
   let joining = false;  // looking for the other entry of this same person
   let addingEmail = null;  // inline form state: {value, error, saving}
@@ -1003,7 +1027,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   const reachCard = reach(d);
   const askCard = d.is_me ? "" : askBox();
   mount(el, html`<div class="page${isDrawer ? " drawer-page" : ""}">
-    ${header(d, isDrawer, genderOpen, placeEdit)}
+    ${header(d, isDrawer, genderOpen, placeEdit, nameEdit)}
     ${d.web.partial ? html`<p class="tag-note">${t("Dossiê básico: o módulo do dossiê completo não está disponível agora.")}</p>` : ""}
     <div class="person-reach-grid">
       ${reachCard}
@@ -1051,7 +1075,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     const oldHead = $("#person-head-card", el);
     if (!oldHead) return;
     const tmp = document.createElement("div");
-    mount(tmp, header(d, isDrawer, genderOpen, placeEdit));
+    mount(tmp, header(d, isDrawer, genderOpen, placeEdit, nameEdit));
     if (tmp.firstElementChild) oldHead.replaceWith(tmp.firstElementChild);
   };
   // Place and gender show (and are corrected) in two places: the top of the profile and Facts.
@@ -1060,6 +1084,50 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     if (box) mount(box, topicsAndFacts(d, genderOpen, placeEdit));
     const top = $("#head-said", el);
     if (top) mount(top, headSaid(d, genderOpen, placeEdit));
+  };
+  const saveName = async (value, undoing = false) => {
+    if (nameEdit) {
+      nameEdit = { ...nameEdit, saving: true, error: null };
+      refreshHeader();
+    }
+    try {
+      const r = await api.post(`/api/person/${uid}/name`, { name: value });
+      d.name = r.name || "";
+      if (Array.isArray(r.aliases)) d.aliases = r.aliases;
+      d.web.name = {
+        name: r.name || "",
+        name_auto: r.name_auto ?? "",
+        source: r.source || null,
+        owner_said: r.owner_said ?? null,
+      };
+      const prevGender = d.web.gender?.gender ?? null;
+      if (r.gender !== undefined) d.web.gender = r.gender;
+      nameEdit = null;
+      if (!isDrawer) document.title = pageTitle(d.name || t("Pessoa"));
+      refreshHeader();
+      if ((d.web.gender?.gender ?? null) !== prevGender) refreshFacts();
+      notifyChange({
+        name: d.name,
+        ...((d.web.gender?.gender ?? null) !== prevGender ? { gender: d.web.gender?.gender ?? null } : {}),
+      });
+      if (undoing) {
+        toast(t("Desfeito"));
+        return;
+      }
+      const msg = r.owner_said ? t("Nome salvo") : t("Voltou ao nome original");
+      toast(msg, "", {
+        label: t("Desfazer"),
+        run: () => saveName(r.previous ?? null, true).catch((err) => toast(err.message, "bad")),
+      });
+    } catch (err) {
+      if (nameEdit) {
+        nameEdit = { ...nameEdit, saving: false, error: err.message };
+        refreshHeader();
+        $("#name-edit-input", el)?.focus();
+      } else {
+        toast(err.message, "bad");
+      }
+    }
   };
   const savePlace = async (payload, toastText, undoing = false) => {
     if (placeEdit) {
@@ -1204,6 +1272,14 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     location.hash = `#/ask?${new URLSearchParams({ uid, q, go: "1" })}`;
   });
   el.addEventListener("submit", async (e) => {
+    if (e.target.id === "name-edit-form") {
+      e.preventDefault();
+      if (!nameEdit || nameEdit.saving) return;
+      const val = $("#name-edit-input", el)?.value ?? nameEdit.value ?? "";
+      nameEdit.value = val;
+      await saveName(val);
+      return;
+    }
     if (e.target.id === "place-edit-form") {
       e.preventDefault();
       if (!placeEdit || placeEdit.saving) return;
@@ -1235,6 +1311,14 @@ export async function render(el, [routeUid], ctx, opts = {}) {
   });
   el.addEventListener("keydown", (e) => {
     // (Escape closes the open editor only: in the side panel it must not close the panel too.)
+    if (e.key === "Escape" && nameEdit) {
+      e.preventDefault();
+      e.stopPropagation();
+      nameEdit = null;
+      refreshHeader();
+      $("#name-edit-open", el)?.focus();
+      return;
+    }
     if (e.key === "Escape" && placeEdit) {
       e.preventDefault();
       e.stopPropagation();
@@ -1261,6 +1345,11 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
   });
   el.addEventListener("input", (e) => {
+    if (e.target.id === "name-edit-input" && nameEdit) {
+      nameEdit.value = e.target.value;
+      nameEdit.error = null;
+      return;
+    }
     if (e.target.id === "place-edit-input" && placeEdit) {
       placeEdit.value = e.target.value;
       placeEdit.error = null;
@@ -1338,6 +1427,28 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     const copy = e.target.closest("[data-copy]");
     if (copy) return copyText(copy.dataset.copy);
+    if (e.target.closest("#name-edit-open")) {
+      nameEdit = { value: d.name || "", error: null, saving: false };
+      refreshHeader();
+      const inp = $("#name-edit-input", el);
+      if (inp) {
+        inp.focus();
+        try { inp.select(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (e.target.closest("#name-edit-cancel")) {
+      nameEdit = null;
+      refreshHeader();
+      $("#name-edit-open", el)?.focus();
+      return;
+    }
+    const resetNameBtn = e.target.closest("#name-reset-orig");
+    if (resetNameBtn) {
+      resetNameBtn.disabled = true;
+      try { await saveName(null); } finally { resetNameBtn.disabled = false; }
+      return;
+    }
     const placeToggle = e.target.closest("[data-place-toggle]");
     if (placeToggle) {
       const at = placeToggle.dataset.placeToggle === "head" ? "head" : "facts";

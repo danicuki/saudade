@@ -1373,12 +1373,16 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
     if "people" in have:
         p_cols = {r[1] for r in source_con.execute("PRAGMA table_info(people)")}
         k_expr = "kind" if "kind" in p_cols else "'pessoa'"
-        for name, pkind in source_con.execute(f"SELECT name, {k_expr} FROM people WHERE name IS NOT NULL AND name != ''"):
-            if pkind != "pessoa":
-                _add_word_phrase(name, min_words=1, min_len=3)
-                _add_raw(name, min_len=3)
-            else:
-                _add_word_phrase(name, min_words=2, min_len=5)
+        n_cols = ["name", *(["name_auto"] if "name_auto" in p_cols else [])]
+        for *pnames, pkind in source_con.execute(f"SELECT {', '.join(n_cols)}, {k_expr} FROM people"):
+            for name in pnames:
+                if not name:
+                    continue
+                if pkind != "pessoa":
+                    _add_word_phrase(name, min_words=1, min_len=3)
+                    _add_raw(name, min_len=3)
+                else:
+                    _add_word_phrase(name, min_words=2, min_len=5)
 
     # 2. Cards (names, nicknames, orgs, titles, cities, countries)
     if "cards" in have:
@@ -1419,6 +1423,14 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                         _add_raw(val, min_len=3)
                         for sent in _iter_long_sentences(val):
                             _add_sentence(sent)
+    if "owner_name" in have:
+        for (oname,) in source_con.execute("SELECT name FROM owner_name WHERE name IS NOT NULL AND name != ''"):
+            _add_word_phrase(oname, min_words=2, min_len=5)
+            if not _is_single_common_word(oname):
+                _add_word_phrase(oname, min_words=1, min_len=3)
+                _add_raw(oname, min_len=3)
+            for sent in _iter_long_sentences(oname):
+                _add_sentence(sent)
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):
             if "@" in raw_val:
@@ -2360,11 +2372,15 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     if "people" in have:
         p_cols = {r[1] for r in source_con.execute("PRAGMA table_info(people)")}
         k_expr = "kind" if "kind" in p_cols else "'pessoa'"
-        for name, pkind in source_con.execute(f"SELECT name, {k_expr} FROM people WHERE name IS NOT NULL AND name != ''"):
-            if pkind != "pessoa":
-                yield from _from_title_or_org(name, min_len=4)
-            else:
-                yield from _from_full_name(name)
+        n_cols = ["name", *(["name_auto"] if "name_auto" in p_cols else [])]
+        for *pnames, pkind in source_con.execute(f"SELECT {', '.join(n_cols)}, {k_expr} FROM people"):
+            for name in pnames:
+                if not name:
+                    continue
+                if pkind != "pessoa":
+                    yield from _from_title_or_org(name, min_len=4)
+                else:
+                    yield from _from_full_name(name)
 
     if "cards" in have:
         for name, given, family, nick, org, title, city, country, note in source_con.execute(
@@ -2397,6 +2413,14 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                                 yield it
                         if len(str(val).strip()) < 25:
                             yield from _from_title_or_org(val, min_len=5)
+
+    if "owner_name" in have:
+        for (oname,) in source_con.execute("SELECT name FROM owner_name WHERE name IS NOT NULL AND name != ''"):
+            yield from _from_full_name(oname)
+            yield from _from_title_or_org(oname, min_len=4)
+            for sent in _iter_long_sentences(oname):
+                if it := _emit("sub", sent):
+                    yield it
 
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):

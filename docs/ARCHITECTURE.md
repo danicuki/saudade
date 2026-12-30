@@ -14,9 +14,9 @@ one personal message at a time.
    machine without explicit permission *per provider*, and every outbound request is logged
    beforehand (`outbound_log`). The system never sends a message on its own: it prepares drafts,
    and the user approves and sends them.
-2. **The user is the authority.** Every user correction (same person / different people, role,
-   note, "do not contact") is stored separately, anchored to stable identities (email, phone,
-   social profile), and survives every rebuild.
+2. **The user is the authority.** Every user correction (same person / different people, chosen
+   display name, role, note, "do not contact") is stored separately, anchored to stable
+   identities (email, phone, social profile), and survives every rebuild.
 3. **Everything is recomputable except the user's word.** Sources → identities → people →
    understanding → actions. Each layer can be rebuilt from scratch from the layer before it;
    expensive local-model jobs store an input hash and only rerun when inputs change. User
@@ -318,6 +318,17 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   people**, **Split**, and **Merge** save immediately and take effect on the next people rebuild
   (`contacts people`, `contacts update`, or **Apply my decisions now**); the last decision can be
   undone.
+- `owner_name(identity_id, name, created_at)` (`names_owner.py`, `POST /api/person/<uid>/name`)
+  stores the user's chosen display name for any person, company/`outro`, or the user's own
+  `is_me` record, anchored to an exclusive identity (`created_at` wins on merges; splitting
+  restores each identity's row). It applies at the end of `contacts people` and immediately on
+  save — updating `people.name`, keeping the computed source name in `people.name_auto` so
+  clearing restores it on the spot, and invalidating `memoria`'s in-process name cache — while
+  changing display, search, and sort order only: it never joins or splits identities, never
+  flips `people.kind` when a chosen name contains business words (`orgs.py` reads
+  `COALESCE(name_auto, name)`), and never overwrites `owner_gender` (automatic `gender.py`
+  estimation may read the new first name). A saved-only contact explicitly named by the user
+  counts as kept in `kinds.owner_kept`.
 - The user record (`is_me`) comprises only the user's confirmed or Sent-derived email addresses
   (`identity.MINE`; addresses matching by name alone wait for the user's word, on the
   **Preferences** screen or with `contacts me --review`) and cards
@@ -1051,6 +1062,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `circle_overrides` | User-assigned circle names and hidden circles |
 | `owner_relations` | User-confirmed relations between people (by identity, including `nenhuma`) |
 | `owner_kind` | User-confirmed entity kind (`pessoa`, `organizacao`, `outro`) by identity |
+| `owner_name` | User-chosen display name for a person, company, or the user (by exclusive identity; newest wins on merges, while `people.name_auto` keeps the computed source name) |
 | `owner_gender` | User-confirmed person gender (`f`, `m`, or `none` to keep unidentified) by identity |
 | `owner_place` | User-confirmed person place (free text and resolved country, region, city, and coordinates, or `mode = 'none'` to keep unknown) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
@@ -1082,10 +1094,10 @@ that coarsen dates to `YYYY` or `YYYY-MM-01` and map people, companies, groups, 
 positional indices `0..N-1`, writes and re-reads `demo/shape.json` through the closed-set
 firewall `shape.check` (bounded non-negative integers, booleans, ISO dates, and declared code
 sets only), builds an in-memory salted `HMAC-SHA256` collision filter (`shape.build_avoid`, no
-plaintext kept, including free-text values in `owner_place`, which never cross into the
-disguised database; a place text that is nothing but names of the program's own public tables
-of cities, regions and countries is public geography and is left out of the filter and of the
-final check, `shape._public_place`), and **closes** the real database before calling `demo.generate_from_shape`
+plaintext kept, including `owner_name.name`, `people.name_auto`, and free-text values in
+`owner_place`, none of which ever cross into the disguised database; a place text that is
+nothing but names of the program's own public tables of cities, regions and countries is public
+geography and is left out of the filter and of the final check, `shape._public_place`), and **closes** the real database before calling `demo.generate_from_shape`
 (zero model calls; caps of 1,500 detailed people and 400,000 messages with proportional scaling
 and a UI notice when scaled; `voice_in` and `voice_out` activity codes produce invented `voice`
 messages with invented durations, `sha256 = NULL`, and zero audio files copied into `demo/`). At the end it reopens the source database read-only strictly to

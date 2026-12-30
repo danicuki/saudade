@@ -149,7 +149,14 @@ still lacks to be trusted on a real archive:
 - **A vector is thrown away when only the passage's header changed.** The header names the
   people, so a person renamed or joined to another makes every passage of theirs lose its
   vector. Measure how many passages an ordinary update redoes and, if many, give the embedding
-  a text that changes less.
+  a text that changes less. Once decoupled, an inline rename on **Profile** (`owner_name`,
+  which already clears `memoria._NAMES` immediately for structural and person-scoped queries)
+  can also refresh that one person's passage headers in `memoria.db` without invalidating
+  their vectors.
+- **A name the owner gave, in a campaign's greeting.** Drafts greet people by `people.name`, so
+  a private nickname given on **Profile** would appear in a message to that person. Let the
+  campaign choose between the given name and the name the sources give, and show which one a
+  draft uses.
 - **Questions that name Instagram or ICQ.** A question that names one of them is not narrowed
   to that channel: the lexicon's `channel.words` and `memoria.CHANNEL_ORDER` do not know them.
 

@@ -143,7 +143,7 @@ def listing(con, q: str = "", sort: str = "volume", desc: bool = True, limit: in
     con.create_function("plain", 1, lambda s: data.plain(s or ""), deterministic=True)
     where, args = [ORG_WHERE], []
     if q.strip():
-        clause, found = data.search_clause(q.strip())
+        clause, found = data.search_clause(q.strip(), "name_auto" in data.columns(con, "people"))
         where.append(clause)
         args += found
     sql_where = " AND ".join(where)
@@ -190,7 +190,7 @@ def detail(con, uid: str) -> dict:
     reason = actions.shut_reason(con, pid)
     return {**_row(*head, domains, len(people), explicit_dnc or reason is not None),
             "uid": alive, "kind": kind, "identities": identities, "people": people[:MAX_PEOPLE],
-            "said": kinds.said(con, pid), "dnc_explicit": explicit_dnc,
+            "said": kinds.said(con, pid), "name_info": actions._name_of(con, pid), "dnc_explicit": explicit_dnc,
             "shut": reason is not None, "shut_reason": reason}
 
 

@@ -1950,15 +1950,17 @@ def build_people() -> None:
         idents_by_person.setdefault(row[0], set())
     uid_of = assign_uids(con, idents_by_person, seeds)
     con.executemany(
-        "INSERT INTO people(id, uid, name, is_me, n_emails, n_phones, n_cards, in_agenda, merged_by,"
+        "INSERT INTO people(id, uid, name, name_auto, is_me, n_emails, n_phones, n_cards, in_agenda, merged_by,"
         " n_in_personal, n_out, n_out_small, n_out_direct, first_ts, last_ts)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(row[0], uid_of[row[0]], *row[1:]) for row in people],
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(row[0], uid_of[row[0]], row[1], row[1], *row[2:]) for row in people],
     )
     con.executemany("INSERT INTO person_identities VALUES (?, ?)", person_idents)
     con.executemany("INSERT INTO person_cards VALUES (?, ?)", person_cards)
     con.executemany("INSERT INTO person_merges VALUES (?, ?, ?, ?, ?, ?, ?)", merges)
-    from . import interactions
+    from . import interactions, names_owner
+
+    names_owner.apply(con)
 
     db.ddl(con, 
         """

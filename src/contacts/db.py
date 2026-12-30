@@ -253,7 +253,8 @@ CREATE TABLE people (
     chat_first_ts INTEGER, chat_last_ts INTEGER,
     n_groups INTEGER NOT NULL DEFAULT 0,     -- group chats shared with the owner
     kind TEXT NOT NULL DEFAULT 'pessoa',     -- pessoa | organizacao | outro (kinds.py decides)
-    kind_by TEXT                             -- who said so: dono | modelo | regra:... | NULL (default)
+    kind_by TEXT,                            -- who said so: dono | modelo | regra:... | NULL (default)
+    name_auto TEXT                           -- automatic name computed before owner_name override
 );
 CREATE TABLE person_identities (
     person_id INTEGER NOT NULL,

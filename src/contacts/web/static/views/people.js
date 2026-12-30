@@ -1036,6 +1036,11 @@ export async function render(el, _params, ctx) {
       r.dnc_owner = det.dnc;
       r.dnc = Boolean(det.dnc || r.shut);
     }
+    if (det.name !== undefined) {
+      if (state.q || state.sort === "name") { load(); return; }
+      r.name = det.name;
+      if (det.name) r.hint = "";
+    }
     if (det.email_changed || det.gender !== undefined || det.place !== undefined) { load(); return; }
     drawTable();
   };

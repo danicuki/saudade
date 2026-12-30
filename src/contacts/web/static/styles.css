@@ -602,6 +602,14 @@ input[type=number].pager-input::-webkit-inner-spin-button { -webkit-appearance: 
 
 .dossier-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18px; align-items: start; }
 .dossier-head .who h1 { font-size: 26px; }
+.person-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.person-title-row h1 { min-width: 0; overflow-wrap: anywhere; }
+.name-edit-btn { flex: none; padding: 0 5px; min-width: 26px; height: 26px; color: var(--muted); opacity: .78; }
+.name-edit-btn:hover, .name-edit-btn:focus-visible { color: var(--text); opacity: 1; }
+.name-edit-form { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 480px; }
+.name-edit-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.name-edit-row input { flex: 1 1 160px; min-width: 0; font-family: var(--font-serif); font-size: 16px; font-weight: 600; }
+.owner-name-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; line-height: 1.4; overflow-wrap: anywhere; }
 .dossier-head .aliases { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 .dossier-head .what { color: var(--text-2); margin-top: 6px; display: flex; gap: 6px 14px; flex-wrap: wrap; }
 .dossier-head .what span { display: inline-flex; gap: 5px; align-items: center; }
