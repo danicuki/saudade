@@ -2,7 +2,7 @@
 // Renders work/LinkedIn ("conexão desde…"), company domains, profile links, local card
 // photos (never loading external images over the network), shared groups, recent email
 // subjects, and recent conversations across channels with "abrir no Gmail" links.
-import { CHANNEL_LABEL, html, icon, N_, num, SOURCE_LABEL, t, tn, vocab } from "./lib.js";
+import { CHANNEL_LABEL, html, icon, N_, num, SOURCE_LABEL, t, tn, vocab, voiceSampleLabel } from "./lib.js";
 import { avatar } from "./views/people.js";
 
 const GROUP_LABEL = vocab({ list: N_("lista de e-mail") });
@@ -59,13 +59,15 @@ export function conversationList(r, opts = {}) {
   if (!items.length) return "";
   const tab = opts.noTab ? -1 : null;
   return html`<ul class="msgs ctx-msgs">${items.map((x) => {
-    const text = (x.text || "").length > clip ? `${x.text.slice(0, clip - 1)}…` : (x.text || "");
+    const isVoice = x.kind === "voice";
+    const rawText = isVoice ? voiceSampleLabel(x.seconds) : (x.text || "");
+    const text = rawText.length > clip ? `${rawText.slice(0, clip - 1)}…` : rawText;
     const showBody = text && text !== x.subject;
     return html`<li class="${x.from_me ? "mine" : ""}">
       <span class="ctx-msg-head muted small"><span>${x.day} · ${CHANNEL_LABEL[x.channel] || x.channel} · ${x.from_me ? t("você") : t("a pessoa")}</span>
         ${x.gmail ? html`<a class="gmail-link" href="${x.gmail}" target="_blank" rel="noreferrer noopener" ${tab != null ? html`tabindex="${tab}"` : ""} title="${t("abrir esta conversa no Gmail (só no seu navegador)")}">${t("abrir no Gmail")} ${icon("external")}</a>` : ""}</span>
       ${x.subject ? html`<span class="ctx-subject">${x.subject}</span>` : ""}
-      ${showBody ? html`<span class="ctx-snippet">${text}</span>` : ""}
+      ${showBody ? html`<span class="ctx-snippet ${isVoice ? "muted italic" : ""}">${text}</span>` : ""}
     </li>`;
   })}</ul>
   ${r.total ? html`<p class="muted small">${r.first

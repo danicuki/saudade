@@ -4,8 +4,9 @@
 // as DOM Text nodes and <mark> elements.
 import { personAvatar } from "../context.js";
 import {
-  $, $$, api, bindPager, CHANNEL_LABEL, currentTag, date, debounce, empty, hashQuery, html,
-  icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast, vocab,
+  $, $$, api, bindPager, CHANNEL_LABEL, currentTag, date, debounce, empty, formatVoiceDuration,
+  hashQuery, html, icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast,
+  vocab, voiceSampleLabel,
 } from "../lib.js";
 
 const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq"];
@@ -19,6 +20,7 @@ const EMAIL_CLIP = 4000;
 const DESKTOP_MQ = "(min-width: 861px)";
 
 const KIND_LABEL = vocab({
+  voice: N_("mensagem de voz"),
   media: N_("foto ou arquivo"),
   sticker: N_("figurinha"),
   call: N_("ligação"),
@@ -26,6 +28,14 @@ const KIND_LABEL = vocab({
   deleted: N_("mensagem apagada"),
   other: N_("outro item"),
 });
+
+let probeAudioEl = null;
+function browserCanPlayAudio(mime) {
+  if (!mime || typeof document === "undefined") return false;
+  if (!probeAudioEl) probeAudioEl = document.createElement("audio");
+  if (typeof probeAudioEl.canPlayType !== "function") return false;
+  return Boolean(probeAudioEl.canPlayType(String(mime)));
+}
 
 // ---------------------------------------------------------------- safe text & <mark> nodes
 
@@ -351,6 +361,8 @@ function hydrateThreadListText(root, threadsData, q) {
     if (!snipNode) return;
     if (thr.snippet) {
       fillHighlighted(snipNode, thr.snippet, q);
+    } else if (thr.snippet_kind === "voice") {
+      snipNode.replaceChildren(document.createTextNode(voiceSampleLabel(thr.snippet_seconds)));
     } else if (thr.snippet_kind && thr.snippet_kind !== "text") {
       snipNode.replaceChildren(document.createTextNode(KIND_LABEL[thr.snippet_kind] || KIND_LABEL.other));
     } else {
@@ -453,14 +465,46 @@ function readerPaneHtml(thread, { loadingThread, errThread, q, hitIndex, expande
             ? html`<a class="msg-sender" href="#/p/${encodeURIComponent(m.sender.uid)}">${m.sender.name || t("Participante")}</a>`
             : html`<span class="msg-sender">${m.sender?.name || t("Participante")}</span>`)
         : "";
-      const nonText = m.kind && m.kind !== "text"
+      const isVoice = m.kind === "voice";
+      let voiceBlock = "";
+      if (isVoice) {
+        const dur = formatVoiceDuration(m.seconds);
+        const hasAudio = Boolean(m.has_file && m.sha256);
+        const headText = hasAudio
+          ? (dur ? t("Mensagem de voz · {duration}", { duration: dur }) : t("Mensagem de voz"))
+          : (dur
+              ? t("Mensagem de voz · {duration} · o áudio não veio neste arquivo", { duration: dur })
+              : t("Mensagem de voz · o áudio não veio neste arquivo"));
+        if (hasAudio) {
+          const voiceUrl = `/api/voice/${encodeURIComponent(m.sha256)}`;
+          const fallbackLink = !browserCanPlayAudio(m.mime);
+          // A format this browser does not play is saved, not opened: the app's own window is the
+          // only one it has, and a link to the file would take the person away from the screen.
+          const voiceFileName = `voice-${String(m.sha256).slice(0, 8)}${m.ext ? `.${m.ext}` : ""}`;
+          voiceBlock = html`<div class="msg-voice">
+            <div class="msg-voice-head">${icon("mic")}<span>${headText}</span></div>
+            <audio class="msg-voice-player" controls preload="none" src="${voiceUrl}"></audio>
+            ${fallbackLink ? html`<a class="msg-voice-open small" href="${voiceUrl}" download="${voiceFileName}">${icon("download")}${t("Baixar o áudio")}</a>` : ""}
+          </div>`;
+        } else {
+          voiceBlock = html`<div class="msg-voice msg-voice-missing">
+            <div class="msg-voice-head">${icon("mic")}<span>${headText}</span></div>
+          </div>`;
+        }
+      }
+      const nonText = !isVoice && m.kind && m.kind !== "text"
         ? html`<span class="msg-kind-pill">${KIND_LABEL[m.kind] || KIND_LABEL.other}</span>`
         : "";
       items.push(html`<div class="msg-row ${m.from_me ? "mine" : "theirs"}" data-msg-id="${m.id}">
-        <div class="msg-bubble ${isHit ? "is-hit" : ""}">
+        <div class="msg-bubble ${isVoice ? "is-voice" : ""} ${isHit ? "is-hit" : ""}">
           ${senderNode}
+          ${voiceBlock}
           ${nonText}
           ${m.text ? html`<div class="msg-text" data-msg-body="${idx}"></div>` : ""}
+          ${isVoice && m.transcript ? html`<div class="msg-voice-tr">
+            <div class="msg-text msg-voice-tr-text" data-msg-transcript="${idx}"></div>
+            <span class="msg-voice-tr-note">${t("transcrito neste computador")}</span>
+          </div>` : ""}
           <time class="msg-time muted num">${formatLocalTime(m.ts)}</time>
         </div>
       </div>`);
@@ -548,9 +592,15 @@ function hydrateReaderText(root, thread, q, expandedEmails) {
           : full;
         fillHighlighted(bodyEl, shown, q);
       }
-    } else if (m.text) {
-      const bodyEl = $(`[data-msg-body="${idx}"]`, root);
-      if (bodyEl) fillHighlighted(bodyEl, m.text, q);
+    } else {
+      if (m.text) {
+        const bodyEl = $(`[data-msg-body="${idx}"]`, root);
+        if (bodyEl) fillHighlighted(bodyEl, m.text, q);
+      }
+      if (m.kind === "voice" && m.transcript) {
+        const trEl = $(`[data-msg-transcript="${idx}"]`, root);
+        if (trEl) fillHighlighted(trEl, m.transcript, q);
+      }
     }
   });
 }
@@ -909,6 +959,15 @@ export async function render(el) {
       loadThread(openThreadId, { around: `${hit.ts}:${hit.id}`, hitIndex: nextIdx, scrollMsgId: hit.id });
     }
   }
+
+  // Pause any other playing voice note when starting playback on one
+  el.addEventListener("play", (e) => {
+    if (e.target?.tagName === "AUDIO") {
+      for (const a of $$("audio", el)) {
+        if (a !== e.target && !a.paused) a.pause();
+      }
+    }
+  }, true);
 
   // Event delegation on `el`
   el.addEventListener("input", (e) => {

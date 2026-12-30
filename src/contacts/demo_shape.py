@@ -1010,6 +1010,7 @@ def generate_from_shape(
         label_rows.append((msg_id, "Sent" if mine else "Inbox"))
 
     # 6a. 1-on-1 messages for `people_gen`
+    voice_seconds_by_idx: dict[int, int] = {}
     for pg in people_gen:
         c_map = pg["spec"].get("contact") or {}
         wrote_person = 0
@@ -1023,7 +1024,9 @@ def generate_from_shape(
                 n_in = scale_cnt(int(dir_map.get("in", 0)))
                 n_out = scale_cnt(int(dir_map.get("out", 0)))
                 n_call = scale_cnt(int(dir_map.get("call", 0)))
-                if n_in + n_out + n_call == 0:
+                n_voice_in = scale_cnt(int(dir_map.get("voice_in", 0)))
+                n_voice_out = scale_cnt(int(dir_map.get("voice_out", 0)))
+                if n_in + n_out + n_call + n_voice_in + n_voice_out == 0:
                     continue
 
                 if ch == "email":
@@ -1091,6 +1094,15 @@ def generate_from_shape(
                         else:
                             got_person += 1
                         chat_rows.append((tid, c_ts, None if is_mine else member_iid, int(is_mine), "call", None, 0, 0))
+                    for v_idx in range(n_voice_in + n_voice_out):
+                        v_ts = _ts_in_person_year(yr, pg["first_ym"], pg["last_ym"], rnd)
+                        is_mine = v_idx >= n_voice_in
+                        if is_mine:
+                            wrote_person += 1
+                        else:
+                            got_person += 1
+                        voice_seconds_by_idx[len(chat_rows)] = rnd.randint(5, 95)
+                        chat_rows.append((tid, v_ts, None if is_mine else member_iid, int(is_mine), "voice", None, 1, 0))
 
         # Guarantee exact layer preservation even under aggressive scaling (`msg_scale < 1`)!
         want_in = pg["layer"] in ("conversou", "so_elas")
@@ -1284,10 +1296,16 @@ def generate_from_shape(
     con.executemany("INSERT INTO message_addresses VALUES (?, ?, ?, ?)", maddr_rows)
     con.executemany("INSERT INTO message_labels VALUES (?, ?)", label_rows)
     con.executemany(
-        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        chat_rows,
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text, n_att, n_reactions)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(idx + 1, *row) for idx, row in enumerate(chat_rows)],
     )
+    if voice_seconds_by_idx:
+        con.executemany(
+            "INSERT INTO chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)"
+            " VALUES (?, 'voice', NULL, NULL, NULL, NULL, ?)",
+            [(idx + 1, secs) for idx, secs in sorted(voice_seconds_by_idx.items())],
+        )
     con.executescript(db.RAW_INDEXES)
 
     # 6g. Contact cards & social events

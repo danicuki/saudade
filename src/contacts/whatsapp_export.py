@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-from . import settings
+from . import settings, voice
 from .phones import normalize_phone
 
 # Unicode bidi / zero-width marks WhatsApp inserts around timestamps, names, and media markers.
@@ -96,13 +96,51 @@ _DELETED_RE = re.compile(
     r")\.?$",
     re.I,
 )
+_VOICE_OMITTED_RE = re.compile(
+    r"^<?(?:"
+    r"(?:[aá]udio|audio) (?:ocultado|oculto|omitido|omitted|omesso)"
+    r"|mensagem de voz (?:omitida|ocultada|oculta)"
+    r"|voice (?:message|note) omitted"
+    r"|mensaje de voz omitido"
+    r"|nota de voz omitida"
+    r"|messaggio vocale omesso"
+    r")>?\.?$",
+    re.I,
+)
+_ATTACHED_ANGLE_RE = re.compile(
+    r"^<\s*(?:anexado|attached|adjunto|allegato)\s*:\s*(?P<name>[^>\r\n]+?)\s*>?\.?$",
+    re.I,
+)
+_ATTACHED_PAREN_RE = re.compile(
+    r"^(?P<name>[^\r\n]+?)\s*\((?:arquivo anexado|file attached|archivo adjunto|file allegato)\)\.?$",
+    re.I,
+)
+_WA_VOICE_NAME_RE = re.compile(
+    r"^(?:"
+    r"(?:\d{8}|[A-Za-z0-9_.-]+)-AUDIO-[\w.-]+"
+    r"|(?:PTT|AUD)-\d{8}-WA\d+[\w.-]*"
+    r"|(?:PTT|AUD)-[\w.-]+"
+    r"|WhatsApp (?:Audio|Ptt) .+"
+    r"|(?:[AÁ]udio) do WhatsApp .+"
+    r"|Audio de WhatsApp .+"
+    r")\.[a-z0-9]{2,6}$",
+    re.I,
+)
+# The placeholder that hides what the media was: an Android export without media writes it for a
+# photo, a video and a voice message alike, unlike "image omitted" or "audio omitted".
+_UNTYPED_MEDIA_RE = re.compile(
+    r"^(?:"
+    r"<(?:m[ií]dia (?:oculta|omitida)|media (?:omitted|omessi|omesso)|multimedia omitido)>"
+    r"|(?:m[ií]dia|media|multimedia) (?:oculta|ocultada|omitida|omitido|omitted|omessi|omesso)"
+    r")\.?$",
+    re.I,
+)
 _MEDIA_OMITTED_RE = re.compile(
     r"^(?:"
     r"<(?:m[ií]dia (?:oculta|omitida)|media (?:omitted|omessi|omesso)|multimedia omitido)>"
     r"|(?:m[ií]dia|media|multimedia) (?:oculta|ocultada|omitida|omitido|omitted|omessi|omesso)"
     r"|(?:imagem|image|imagen|immagine) (?:ocultada|oculta|omitida|omitted|omessa)"
     r"|(?:v[ií]deo|video) (?:omitido|ocultado|oculto|omitted|omesso)"
-    r"|(?:[aá]udio|audio) (?:ocultado|oculto|omitido|omitted|omesso)"
     r"|(?:documento|document) (?:omitido|ocultado|oculto|omitted|omesso)"
     r"|.+ • \d+ [^\r\n]+ (?:documento (?:omitido|ocultado|omesso)|document omitted)"
     r"|gif (?:omitido|ocultado|oculto|omitted|omesso)"
@@ -228,18 +266,50 @@ def _split_sender_and_body(rest: str) -> tuple[str, str] | None:
         pos = idx + 1
 
 
-def classify_body(raw_body: str) -> tuple[str, str | None]:
-    """Classify a message body into `(kind, text)` where non-text markers store `text=None`."""
+def is_whatsapp_voice_filename(raw_name: str | None) -> str | None:
+    """Return canonical basename when `raw_name` is a WhatsApp voice/recorded-audio attachment
+    with an extension in `voice.ALLOWED_EXTS` (music/files sent as documents return `None`)."""
+    if not raw_name:
+        return None
+    leaf = strip_bidi(Path(str(raw_name).replace("\\", "/")).name).strip()
+    if not leaf or not _WA_VOICE_NAME_RE.match(leaf):
+        return None
+    return leaf if voice.ext_for(name=leaf) is not None else None
+
+
+def is_untyped_media(raw_body: str) -> bool:
+    """True when the body is the placeholder that does not say what the media was (it may have
+    been a voice message)."""
+    probe = strip_bidi(raw_body).replace("\u00a0", " ").replace("\u202f", " ").strip()
+    return bool(probe) and "\n" not in probe and _UNTYPED_MEDIA_RE.match(probe) is not None
+
+
+def classify_body_with_attachment(raw_body: str) -> tuple[str, str | None, str | None]:
+    """Classify a message body into `(kind, text, voice_filename)`."""
     probe = strip_bidi(raw_body).replace("\u00a0", " ").replace("\u202f", " ").strip()
     if probe and "\n" not in probe:
         if _STICKER_RE.match(probe):
-            return "sticker", None
+            return "sticker", None, None
         if _DELETED_RE.match(probe):
-            return "deleted", None
+            return "deleted", None, None
+        if _VOICE_OMITTED_RE.match(probe):
+            return "voice", None, None
+        m_att = _ATTACHED_ANGLE_RE.match(probe) or _ATTACHED_PAREN_RE.match(probe)
+        if m_att is not None:
+            vleaf = is_whatsapp_voice_filename(m_att.group("name"))
+            if vleaf is not None:
+                return "voice", None, vleaf
+            return "media", None, None
         if _MEDIA_OMITTED_RE.match(probe):
-            return "media", None
+            return "media", None, None
     cleaned = strip_bidi(raw_body)
-    return "text", cleaned
+    return "text", cleaned, None
+
+
+def classify_body(raw_body: str) -> tuple[str, str | None]:
+    """Classify a message body into `(kind, text)` where non-text markers store `text=None`."""
+    kind, text, _ = classify_body_with_attachment(raw_body)
+    return kind, text
 
 
 def _hour_24(hour: int, ampm_raw: str | None) -> int | None:
@@ -456,6 +526,8 @@ def parse(
     fmt_choice = formats.most_common(1)[0][0] if formats else None
 
     messages: list[tuple[int, str, str, str | None]] = []
+    voice_attachments: dict[int, str] = {}
+    untyped_media: set[int] = set()  # positions in `messages`
     seen_senders: dict[str, None] = {}
     for (n1, n2, year, h24, mi, sec), sender, body_lines in raw_entries:
         if sender is None:
@@ -468,7 +540,11 @@ def parse(
             if ts is None:
                 continue
         full_body = "\n".join(body_lines)
-        kind, text = classify_body(full_body)
+        kind, text, vleaf = classify_body_with_attachment(full_body)
+        if vleaf is not None:
+            voice_attachments[len(messages)] = vleaf
+        if kind == "media" and is_untyped_media(full_body):
+            untyped_media.add(len(messages))
         messages.append((ts, sender, kind, text))
         seen_senders.setdefault(sender, None)
 
@@ -477,6 +553,8 @@ def parse(
         "format": fmt_choice,
         "day_first": day_first,
         "messages": messages,
+        "voice_attachments": voice_attachments,
+        "untyped_media": untyped_media,
         "senders": list(seen_senders),
     }
 

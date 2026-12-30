@@ -76,7 +76,7 @@ SOURCE_CODES = frozenset({
 IDENTITY_KINDS = frozenset({
     "email", "phone", "whatsapp", "signal", "telegram", "linkedin", "facebook", "instagram", "twitter", "icq",
 })
-DIRECTION_CODES = frozenset({"in", "out", "call"})
+DIRECTION_CODES = frozenset({"in", "out", "call", "voice_in", "voice_out"})
 ROLE_CODES = frozenset({
     "familia", "romance", "amigo", "socio", "equipe", "colega", "negocios", "academico", "prestador", "conhecido",
 })
@@ -736,7 +736,10 @@ def extract(
         for pid, yr_raw, ch, dir_code, cnt in con.execute(
             """
             SELECT person_id, CAST(substr(day, 1, 4) AS INTEGER) AS yr, channel,
-                   CASE WHEN kind = 'call' THEN 'call' ELSE direction END AS dir,
+                   CASE WHEN kind = 'call' THEN 'call'
+                        WHEN kind = 'voice' AND direction = 'out' THEN 'voice_out'
+                        WHEN kind = 'voice' THEN 'voice_in'
+                        ELSE direction END AS dir,
                    COUNT(*)
             FROM interactions
             WHERE day >= '1990-01-01'
@@ -798,7 +801,9 @@ def extract(
                 if yr_c is not None:
                     yr_s = f"{yr_c:04d}"
                     ch_s = src if src in CHANNEL_CODES else "whatsapp"
-                    d_s = "call" if kind_m == "call" else ("out" if f_me else "in")
+                    d_s = "call" if kind_m == "call" else (
+                        ("voice_out" if f_me else "voice_in") if kind_m == "voice" else ("out" if f_me else "in")
+                    )
                     contact_by_pid[int(pid)][yr_s][ch_s][d_s] += int(cnt)
                     totals_by_year[yr_s][ch_s] += int(cnt)
                     all_years.add(yr_c)
@@ -1526,6 +1531,16 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for (ctxt,) in source_con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL AND LENGTH(text) >= 25"):
             for sent in _iter_long_sentences(ctxt):
                 _add_sentence(sent)
+    if "voice_transcripts" in have:
+        for vsha, vtxt in source_con.execute("SELECT sha256, text FROM voice_transcripts"):
+            if vsha:
+                _add_raw(vsha, min_len=16)
+            if vtxt and len(vtxt) >= 25:
+                for sent in _iter_long_sentences(vtxt):
+                    _add_sentence(sent)
+    if "chat_media" in have:
+        for (csha,) in source_con.execute("SELECT DISTINCT sha256 FROM chat_media WHERE sha256 IS NOT NULL AND sha256 != ''"):
+            _add_raw(csha, min_len=16)
     if "profile_overrides" in have:
         for (note,) in source_con.execute("SELECT note FROM profile_overrides WHERE note IS NOT NULL AND note != ''"):
             _add_raw(note[:120], min_len=6)
@@ -2499,6 +2514,22 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             for sent in _iter_long_sentences(ctxt):
                 if it := _emit("sub", sent):
                     yield it
+
+    if "voice_transcripts" in have:
+        for vsha, vtxt in source_con.execute("SELECT sha256, text FROM voice_transcripts"):
+            if vsha and len(str(vsha).strip()) >= 16:
+                if it_sha := _emit("sub", str(vsha).strip()):
+                    yield it_sha
+            if texts and vtxt and len(vtxt) >= 25:
+                for sent in _iter_long_sentences(vtxt):
+                    if it := _emit("sub", sent):
+                        yield it
+
+    if "chat_media" in have:
+        for (csha,) in source_con.execute("SELECT DISTINCT sha256 FROM chat_media WHERE sha256 IS NOT NULL AND sha256 != ''"):
+            if len(str(csha).strip()) >= 16:
+                if it_sha := _emit("sub", str(csha).strip()):
+                    yield it_sha
 
     if "profile_overrides" in have:
         for (note,) in source_con.execute("SELECT note FROM profile_overrides WHERE note IS NOT NULL AND note != ''"):

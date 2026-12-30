@@ -11,7 +11,8 @@ import re
 from collections import Counter
 from urllib.parse import quote
 
-from .. import settings
+from .. import settings, voice
+from ..i18n import t
 from . import data
 
 _UNSET = object()
@@ -324,26 +325,45 @@ def recent_conversations(con, pid: int, n: int = 8) -> dict:
             tmarks = ",".join("?" * len(own_tids))
             cstats = con.execute(
                 f"SELECT COUNT(*), MIN(ts) FROM chat_messages WHERE thread_id IN ({tmarks})"
-                " AND kind = 'text' AND text IS NOT NULL AND TRIM(text) != ''",
+                " AND ((kind = 'text' AND text IS NOT NULL AND TRIM(text) != '') OR kind = 'voice')",
                 own_tids,
             ).fetchone()
             if cstats:
                 total += cstats[0] or 0
                 if cstats[1] and (first_ts is None or cstats[1] < first_ts):
                     first_ts = cstats[1]
-            for ts, source, from_me, text in con.execute(
-                f"SELECT m.ts, t.source, m.from_me, m.text FROM chat_messages m"
-                f" JOIN chat_threads t ON t.id = m.thread_id"
-                f" WHERE m.thread_id IN ({tmarks}) AND m.kind = 'text'"
-                f"   AND m.text IS NOT NULL AND TRIM(m.text) != ''"
+            has_cm = "chat_media" in tables
+            cm_join = "LEFT JOIN chat_media cm ON cm.message_id = m.id AND cm.kind = 'voice'" if has_cm else ""
+            sec_sel = "cm.seconds" if has_cm else "NULL"
+            for ts, source, from_me, kind, text, seconds in con.execute(
+                f"SELECT m.ts, t.source, m.from_me, m.kind, m.text, {sec_sel} FROM chat_messages m"
+                f" JOIN chat_threads t ON t.id = m.thread_id {cm_join}"
+                f" WHERE m.thread_id IN ({tmarks})"
+                f"   AND ((m.kind = 'text' AND m.text IS NOT NULL AND TRIM(text) != '') OR m.kind = 'voice')"
                 f" ORDER BY m.ts DESC LIMIT 40",
                 own_tids,
             ):
                 if ts:
-                    entries.append((ts, {
+                    is_voice = kind == "voice"
+                    secs = int(seconds) if (is_voice and seconds is not None) else None
+                    if is_voice:
+                        dur = voice.format_duration(secs)
+                        voice_label = (
+                            t("mensagem de voz · {duration}", duration=dur)
+                            if dur
+                            else t("mensagem de voz")
+                        )
+                        body_text = _clip(text, 240) or voice_label
+                    else:
+                        body_text = _clip(text, 240)
+                    item: dict = {
                         "day": data.day(ts), "channel": source, "from_me": bool(from_me),
-                        "subject": "", "text": _clip(text, 240), "gmail": None,
-                    }))
+                        "kind": "voice" if is_voice else "text",
+                        "subject": "", "text": body_text, "gmail": None,
+                    }
+                    if is_voice:
+                        item["seconds"] = secs
+                    entries.append((ts, item))
 
     entries.sort(key=lambda r: -r[0])
     # Also guarantee channel diversity when a single chat app dominates recent items:

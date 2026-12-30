@@ -54,7 +54,7 @@
   "WhatsApp Chat - …zip ou Conversa do WhatsApp com …txt": "WhatsApp Chat - …zip or WhatsApp Chat with …txt",
   "No celular, abra o WhatsApp e entre na conversa que você quer trazer.": "On your phone, open WhatsApp and enter the conversation you want to bring in.",
   "No iPhone, toque no nome da pessoa ou do grupo, no alto da tela, e role até o fim. No Android, toque em ⋮ e depois em \"Mais\".": "On iPhone, tap the person's or group's name at the top of the screen and scroll to the bottom. On Android, tap ⋮ and then \"More\".",
-  "Toque em \"Exportar conversa\" e escolha \"Sem mídia\".": "Tap \"Export chat\" and choose \"Without media\".",
+  "Toque em \"Exportar conversa\" e escolha \"Sem mídia\" (ou \"Incluir mídia\", se quiser trazer também as mensagens de voz).": "Tap \"Export chat\" and choose \"Without media\" (or \"Include media\" if you also want to bring in voice messages).",
   "Envie o arquivo para este computador: por AirDrop, por e-mail para você mesmo, ou salvando no Google Drive ou no iCloud.": "Send the file to this computer: via AirDrop, by emailing it to yourself, or by saving it to Google Drive or iCloud.",
   "Arraste o arquivo para cá como veio (.zip ou .txt). Pode arrastar vários de uma vez.": "Drag the file here as it came (.zip or .txt). You can drag several at once.",
   "O WhatsApp exporta uma conversa por vez. Comece pelas pessoas mais próximas; dá para acrescentar outras quando quiser.": "WhatsApp exports one conversation at a time. Start with the people closest to you; you can add more whenever you want.",
@@ -364,5 +364,19 @@
   "Digite ou escolha qual nome é o seu.": "Type or choose which name is yours.",
   "Índice de busca": "Search index",
   "Etapa {step}/{total}: {label} ({detail})": "Step {step}/{total}: {label} ({detail})",
-  "índice de busca ao fim da montagem falhou ({error})": "search index at the end of map build failed ({error})"
+  "índice de busca ao fim da montagem falhou ({error})": "search index at the end of map build failed ({error})",
+  "Copiando mensagens de voz ({done} de {total})…": "Copying voice messages ({done} of {total})…",
+  "Este Mac guarda {n} mensagem de voz ({size}). Trazer o áudio também?|Este Mac guarda {n} mensagens de voz ({size}). Trazer os áudios também?": {
+    "one": "This Mac keeps {n} voice message ({size}). Bring the audio too?",
+    "other": "This Mac keeps {n} voice messages ({size}). Bring the audio too?"
+  },
+  "Trazer com os áudios": "Bring with the audio",
+  "Só as conversas": "Chats only",
+  "Conferindo o que o WhatsApp deste Mac guarda…": "Checking what WhatsApp on this Mac keeps…",
+  "Só os áudios das conversas são copiados; fotos e vídeos ficam de fora.": "Only voice messages from chats are copied; photos and videos are left out.",
+  "Conversas copiadas do WhatsApp deste Mac: {threads}, {messages} e {voice}.": "Copied from WhatsApp on this Mac: {threads}, {messages}, and {voice}.",
+  "{n} áudio de voz|{n} áudios de voz": {
+    "one": "{n} voice message",
+    "other": "{n} voice messages"
+  }
 }

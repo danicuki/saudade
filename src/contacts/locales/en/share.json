@@ -382,6 +382,18 @@
   "Antes de mudar qualquer dado, o sistema faz uma cópia de segurança das suas decisões e, na primeira atualização do dia, do banco inteiro. Nenhuma etapa com modelo local (GPU) roda aqui.": "Before changing any data, the system backs up your decisions and, on the first update of the day, the entire database. No local-model (GPU) steps run here.",
   "Só as etapas marcadas saem desta máquina, como você ligou em Preferências; as outras rodam só aqui.": "Only the marked steps leave this machine, as you enabled in Preferences; the others run locally only.",
   "Confirmar e atualizar": "Confirm and update",
+  "{n} mensagem de voz|{n} mensagens de voz": {
+    "one": "{n} voice message",
+    "other": "{n} voice messages"
+  },
+  "{m} com o áudio": "{m} with audio",
+  "1 hora": "1 hour",
+  "{hours} horas": "{hours} hours",
+  "Para trazer os áudios que faltam, exporte a conversa com mídia no WhatsApp; no aplicativo para Mac, escolha trazer com os áudios ao trazer do WhatsApp deste Mac.": "To bring the missing audio files, export the chat with media in WhatsApp; in the Mac app, choose to bring the audio when importing from WhatsApp on this Mac.",
+  "Para trazer os áudios que faltam, marque mensagens de voz ao exportar no Telegram Desktop.": "To bring the missing audio files, check voice messages when exporting in Telegram Desktop.",
+  "Para trazer os áudios que faltam, inclua arquivos de mídia ao pedir o download dos dados e envie todas as partes do zip.": "To bring the missing audio files, include media files when requesting your data download and upload all parts of the zip.",
+  "O áudio das mensagens de voz do Signal ainda não é trazido: ficam a mensagem e a duração.": "The audio of Signal voice messages is not brought in yet: the message and its length are kept.",
+  "Algumas mensagens de voz vieram sem o arquivo de áudio nesta exportação.": "Some voice messages came without their audio file in this export.",
 
   "Quem é a pessoa mais importante da minha vida hoje?": "Who is the most important person in my life today?",
   "Os e-mails das 100 pessoas mais próximas que falam português": "Emails of the 100 closest people who speak English",

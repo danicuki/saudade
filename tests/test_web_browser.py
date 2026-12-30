@@ -6326,3 +6326,411 @@ def test_places_world_map_people_filters_profile_override_english_and_mobile(app
             browser.wait("document.documentElement.lang === 'pt-BR'")
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
 
+
+def _tiny_valid_wav(duration_ms: int = 250, sample_rate: int = 8000) -> bytes:
+    """Build a valid PCM WAV audio clip that Chromium's `<audio>` decoder loads cleanly."""
+    import struct
+
+    n_samples = max(1, (sample_rate * duration_ms) // 1000)
+    pcm = b"\x00\x00" * n_samples
+    byte_rate = sample_rate * 2
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + len(pcm),
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        sample_rate,
+        byte_rate,
+        2,
+        16,
+        b"data",
+        len(pcm),
+    )
+    return header + pcm
+
+
+def test_voice_messages_player_missing_file_transcript_sources_and_mobile(app, tmp_path, monkeypatch):
+    from contacts import db, voice
+
+    browser, _, _ = app
+    monkeypatch.setattr(voice.paths, "SOURCES", tmp_path / "sources")
+
+    wav_bytes = _tiny_valid_wav(300)
+    sha_wav, size_wav = voice.store(wav_bytes, "wav")
+    amr_bytes = b"#!AMR\n" + (b"\x3c" * 64)
+    sha_amr, size_amr = voice.store(amr_bytes, "amr")
+
+    inserted_mids: list[int] = []
+    con = db.connect()
+    try:
+        voice.ensure_schema(con)
+        row = con.execute(
+            """
+            SELECT t.id, t.source, p.uid, COALESCE((SELECT MAX(ts) FROM chat_messages WHERE thread_id = t.id), 1710000000)
+            FROM chat_threads t
+            JOIN chat_members cm ON cm.thread_id = t.id
+            JOIN person_identities pi ON pi.identity_id = cm.identity_id
+            JOIN people p ON p.id = pi.person_id
+            WHERE t.is_group = 0 AND p.is_me = 0 AND t.source IN ('whatsapp', 'telegram', 'signal')
+            ORDER BY t.source = 'whatsapp' DESC, t.id ASC
+            LIMIT 1
+            """
+        ).fetchone()
+        assert row is not None
+        tid, src_key, person_uid, max_ts = int(row[0]), str(row[1]), str(row[2]), int(row[3])
+        base_max_id = int(con.execute("SELECT COALESCE(MAX(id), 0) FROM chat_messages").fetchone()[0] or 0)
+        voice.insert_chat_messages_with_media(
+            con,
+            [
+                (tid, max_ts + 100, None, 0, "voice", None, 1, 0, (sha_wav, "wav", "audio/wav", size_wav, 42)),
+                (tid, max_ts + 200, None, 1, "voice", None, 1, 0, (sha_amr, "amr", "audio/amr", size_amr, 75)),
+                (tid, max_ts + 300, None, 0, "voice", None, 1, 0, (None, None, None, None, 18)),
+            ],
+        )
+        inserted_mids = [base_max_id + 1, base_max_id + 2, base_max_id + 3]
+        con.execute(
+            "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+            " VALUES (?, ?, 'pt', 'manual', 'test', 42, ?)",
+            (sha_wav, "Trouxe os cadernos azuis da biblioteca central.", max_ts + 400),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    mid_wav, mid_amr, mid_missing = inserted_mids
+    try:
+        # 1. Open the conversation on #/messages: check list preview + all three voice bubble variants
+        show(
+            browser,
+            f"#/messages?thread=chat:{tid}",
+            f"document.querySelector('[data-msg-id=\"{mid_missing}\"]') && !document.querySelector('#msg-reader-pane .loading')",
+        )
+        active_snip = browser.run("document.querySelector('.msg-thr-item.active [data-thr-snip]')?.textContent || ''")
+        assert active_snip == "mensagem de voz · 0:18"
+
+        # Bubble 1: playable WAV -> <audio controls preload="none">, never autoplay, loads metadata via HTTP Range,
+        # and displays the transcript below marked "transcrito neste computador"
+        b1 = browser.run(
+            f"""(() => {{
+                const row = document.querySelector('[data-msg-id="{mid_wav}"]');
+                const audio = row.querySelector('audio.msg-voice-player');
+                return {{
+                    head: row.querySelector('.msg-voice-head')?.textContent || '',
+                    hasAudio: Boolean(audio),
+                    controls: Boolean(audio?.controls),
+                    preload: audio?.getAttribute('preload'),
+                    autoplay: Boolean(audio?.autoplay || audio?.hasAttribute('autoplay')),
+                    src: audio?.getAttribute('src'),
+                    hasOpenLink: Boolean(row.querySelector('.msg-voice-open')),
+                    transcript: row.querySelector('.msg-voice-tr-text')?.textContent || '',
+                    trNote: row.querySelector('.msg-voice-tr-note')?.textContent || '',
+                }};
+            }})()"""
+        )
+        assert b1 == {
+            "head": "Mensagem de voz · 0:42",
+            "hasAudio": True,
+            "controls": True,
+            "preload": "none",
+            "autoplay": False,
+            "src": f"/api/voice/{sha_wav}",
+            "hasOpenLink": False,
+            "transcript": "Trouxe os cadernos azuis da biblioteca central.",
+            "trNote": "transcrito neste computador",
+        }
+        # Verify Chromium actually fetches `/api/voice/<sha>` without CSP or Range errors when requested
+        loaded_meta = browser.run(
+            f"""new Promise((resolve) => {{
+                const audio = document.querySelector('[data-msg-id="{mid_wav}"] audio.msg-voice-player');
+                if (audio.readyState >= 1) return resolve({{ ok: true, dur: audio.duration }});
+                const timer = setTimeout(() => resolve({{ ok: false, timeout: true, ns: audio.networkState, rs: audio.readyState }}), 5000);
+                const finish = (val) => {{ clearTimeout(timer); resolve(val); }};
+                audio.addEventListener('loadedmetadata', () => finish({{ ok: true, dur: audio.duration }}), {{ once: true }});
+                audio.addEventListener('error', () => finish({{ ok: false, err: audio.error?.code }}), {{ once: true }});
+                audio.preload = 'metadata';
+                audio.load();
+            }})"""
+        )
+        assert loaded_meta["ok"] is True and loaded_meta["dur"] > 0
+
+        # Bubble 2: AMR (`canPlayType('audio/amr') === ''` in Chromium) -> shows the "Baixar o áudio" fallback link too
+        b2 = browser.run(
+            f"""(() => {{
+                const row = document.querySelector('[data-msg-id="{mid_amr}"]');
+                const link = row.querySelector('a.msg-voice-open');
+                return {{
+                    head: row.querySelector('.msg-voice-head')?.textContent || '',
+                    hasAudio: Boolean(row.querySelector('audio.msg-voice-player')),
+                    linkText: link?.textContent?.trim() || '',
+                    linkHref: link?.getAttribute('href') || '',
+                    saves: link?.getAttribute('download') || '',
+                    newTab: link?.getAttribute('target') || '',
+                }};
+            }})()"""
+        )
+        # A download, never a new tab: inside the desktop app a link to the file would take the only
+        # window away from the screen.
+        assert b2 == {
+            "head": "Mensagem de voz · 1:15",
+            "hasAudio": True,
+            "linkText": "Baixar o áudio",
+            "linkHref": f"/api/voice/{sha_amr}",
+            "saves": f"voice-{sha_amr[:8]}.amr",
+            "newTab": "",
+        }
+
+        # Bubble 3: missing audio file -> "Mensagem de voz · 0:18 · o áudio não veio neste arquivo" and no <audio>
+        b3 = browser.run(
+            f"""(() => {{
+                const row = document.querySelector('[data-msg-id="{mid_missing}"]');
+                return {{
+                    head: row.querySelector('.msg-voice-head')?.textContent || '',
+                    hasAudio: Boolean(row.querySelector('audio')),
+                }};
+            }})()"""
+        )
+        assert b3 == {
+            "head": "Mensagem de voz · 0:18 · o áudio não veio neste arquivo",
+            "hasAudio": False,
+        }
+
+        # 2. Search finds `voice_transcripts.text` and highlights `<mark>` safely inside the voice bubble
+        show(
+            browser,
+            f"#/messages?q=biblioteca&thread=chat:{tid}",
+            f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-tr-text mark')",
+        )
+        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-tr-text mark').textContent") == "biblioteca"
+
+        # 3. Dossier "Conversas recentes" shows "mensagem de voz · 0:18"
+        show(browser, f"#/p/{person_uid}", "document.querySelector('.ctx-recent-card .ctx-msgs')")
+        assert "mensagem de voz · 0:18" in browser.run("document.querySelector('.ctx-recent-card .ctx-msgs').textContent")
+
+        # 4. Sources screen shows voice count, "com o áudio", hours, and missing-files hint
+        show(browser, "#/sources", f"document.querySelector('.src-voice-item[data-voice-source=\"{src_key}\"]')")
+        src_voice_pt = browser.run(
+            f"""(() => {{
+                const item = document.querySelector('.src-voice-item[data-voice-source="{src_key}"]');
+                return {{
+                    stats: item.querySelector('.src-voice-stats')?.textContent || '',
+                    hint: item.querySelector('.src-voice-hint')?.textContent || '',
+                }};
+            }})()"""
+        )
+        assert "3 mensagens de voz · 2 com o áudio · 0,1 horas" == src_voice_pt["stats"]
+        assert len(src_voice_pt["hint"]) > 20
+
+        # 5. Switch to English and check Sources + Messages translations
+        click(browser, '.lang-switch [data-lang="en"]')
+        browser.wait("document.documentElement.lang === 'en'")
+        browser.wait(
+            f"document.querySelector('.src-voice-item[data-voice-source=\"{src_key}\"] .src-voice-stats')?.textContent.includes('voice messages')"
+        )
+        assert (
+            browser.run(f"document.querySelector('.src-voice-item[data-voice-source=\"{src_key}\"] .src-voice-stats').textContent")
+            == "3 voice messages · 2 with audio · 0.1 hours"
+        )
+
+        show(
+            browser,
+            f"#/messages?thread=chat:{tid}",
+            f"document.querySelector('[data-msg-id=\"{mid_missing}\"] .msg-voice-head')?.textContent.includes('Voice message')",
+        )
+        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-head').textContent") == "Voice message · 0:42"
+        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_wav}\"] .msg-voice-tr-note').textContent") == "transcribed on this computer"
+        assert browser.run(f"document.querySelector('[data-msg-id=\"{mid_amr}\"] a.msg-voice-open').textContent.trim()") == "Download audio"
+        assert (
+            browser.run(f"document.querySelector('[data-msg-id=\"{mid_missing}\"] .msg-voice-head').textContent")
+            == "Voice message · 0:18 · audio not included in this file"
+        )
+
+        # 6. Narrow viewport (390 px): zero horizontal overflow and voice bubbles/players fit inside 390 px
+        browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        browser.wait("window.innerWidth === 390")
+        show(
+            browser,
+            f"#/messages?thread=chat:{tid}",
+            f"document.querySelector('[data-msg-id=\"{mid_wav}\"] audio.msg-voice-player')",
+        )
+        mobile_fit = browser.run(
+            """(() => {
+                const docOk = document.documentElement.scrollWidth <= window.innerWidth;
+                const bubblesOk = [...document.querySelectorAll('.msg-bubble.is-voice, audio.msg-voice-player')].every((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= 0 && r.right <= window.innerWidth;
+                });
+                return { docOk, bubblesOk };
+            })()"""
+        )
+        assert mobile_fit == {"docOk": True, "bubblesOk": True}
+
+        show(browser, "#/sources", f"document.querySelector('.src-voice-item[data-voice-source=\"{src_key}\"]')")
+        assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        con_clean = db.connect()
+        try:
+            if inserted_mids:
+                marks = ",".join("?" * len(inserted_mids))
+                con_clean.execute(f"DELETE FROM chat_media WHERE message_id IN ({marks})", inserted_mids)
+                con_clean.execute(f"DELETE FROM chat_messages WHERE id IN ({marks})", inserted_mids)
+            con_clean.execute("DELETE FROM voice_transcripts WHERE sha256 = ?", (sha_wav,))
+            con_clean.commit()
+        finally:
+            con_clean.close()
+        if browser.run("document.documentElement.lang") != "pt-BR":
+            click(browser, '.lang-switch [data-lang="pt"]')
+            browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+
+
+
+
+def test_whatsapp_on_this_mac_is_looked_at_after_the_click_and_audio_comes_only_when_chosen(tmp_path, monkeypatch):
+    """The "Deste Mac" box of the WhatsApp card: opening the card touches nothing of WhatsApp (macOS
+    would ask for its permission out of the blue); the click counts first and says how many voice
+    messages there are and how big, and audio is copied only when the person then chooses it."""
+    import sqlite3
+    import time
+
+    from contacts import (
+        db,
+        intake,
+        paths,
+        sources,
+        sources_facebook as fb,
+        sources_icq as icq,
+        sources_twitter as tw,
+    )
+    from contacts.web import server
+
+    data_dir = tmp_path / "data"
+    sources_dir = tmp_path / "sources"
+    takeout_dir = data_dir / "takeout"
+    db_file = data_dir / "contacts.db"
+    cfg_file = data_dir / "config.json"
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(paths, "DATA", data_dir)
+    monkeypatch.setattr(paths, "SOURCES", sources_dir)
+    monkeypatch.setattr(paths, "TAKEOUT", takeout_dir)
+    monkeypatch.setattr(paths, "MBOX", takeout_dir / "all-mail.mbox")
+    monkeypatch.setattr(paths, "DB", db_file)
+    monkeypatch.setattr(paths, "CONFIG", cfg_file)
+    monkeypatch.setenv("CONTACTS_CONFIG", str(cfg_file))
+    monkeypatch.setenv("CONTACTS_DB", str(db_file))
+    monkeypatch.setenv("CONTACTS_MEMORIA_DB", str(data_dir / "contacts.memoria.db"))
+    monkeypatch.setattr(db, "DATA", data_dir)
+    monkeypatch.setattr(db, "SOURCES", sources_dir)
+    monkeypatch.setattr(db, "DB", db_file)
+    for mod in (sources, fb, icq, tw):
+        monkeypatch.setattr(mod, "SOURCES", sources_dir)
+    data_dir.mkdir(parents=True)
+    sources_dir.mkdir(parents=True)
+    db.invalidate_init_cache()
+    db.connect().close()
+
+    # What WhatsApp for Mac keeps: one chat with a text and a voice message, and its audio file.
+    mac = tmp_path / "whatsapp_do_mac"
+    chat_dir = mac / "Message" / "Media" / "5511987654321@s.whatsapp.net"
+    chat_dir.mkdir(parents=True)
+    (chat_dir / "nota1.opus").write_bytes(b"OggS" + b"\x01" * 2044)
+    cs = sqlite3.connect(mac / "ChatStorage.sqlite")
+    cs.executescript(
+        """
+        CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+        CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT);
+        CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+        CREATE TABLE ZWAMESSAGE (
+            Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL,
+            ZISFROMME INTEGER, ZMESSAGETYPE INTEGER, ZTEXT TEXT, ZGROUPMEMBER INTEGER,
+            ZMEDIAITEM INTEGER, ZSTANZAID TEXT
+        );
+        CREATE TABLE ZWAMEDIAITEM (
+            Z_PK INTEGER PRIMARY KEY, ZMESSAGE INTEGER, ZMETADATA BLOB,
+            ZMOVIEDURATION REAL, ZMEDIALOCALPATH TEXT
+        );
+        INSERT INTO ZWACHATSESSION VALUES (1, '5511987654321@s.whatsapp.net', 'Ana Exemplo');
+        INSERT INTO ZWAMEDIAITEM VALUES (1, 2, NULL, 42.0, 'Media/5511987654321@s.whatsapp.net/nota1.opus');
+        INSERT INTO ZWAMESSAGE VALUES
+            (1, 1, 700000100, 0, 0, 'Oi!', NULL, NULL, 'st-1'),
+            (2, 1, 700000200, 0, 3, NULL, NULL, 1, 'st-2');
+        """
+    )
+    cs.commit()
+    cs.close()
+
+    monkeypatch.setattr(intake, "whatsapp_local_available", lambda: True)
+    monkeypatch.setattr(intake, "whatsapp_desktop_dir", lambda: mac)
+    looks: list[int] = []
+    copies: list[bool] = []
+    real_inspect, real_copy = intake.inspect_whatsapp_desktop, intake.copy_whatsapp_desktop
+    counted = {"override": None}
+
+    def spy_inspect():
+        looks.append(1)
+        return counted["override"] or real_inspect()
+
+    def spy_copy(on_progress=None, *, include_voice=True):
+        copies.append(include_voice)
+        return real_copy(on_progress=on_progress, include_voice=include_voice)
+
+    monkeypatch.setattr(intake, "inspect_whatsapp_desktop", spy_inspect)
+    monkeypatch.setattr(intake, "copy_whatsapp_desktop", spy_copy)
+
+    srv = server.make_server(0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    wb = cdp.Browser(1280, 900)
+    copied_note = (
+        "(document.querySelector('#intake-wa-local-job')?.textContent || '')"
+        ".includes('Conversas copiadas do WhatsApp deste Mac')"
+    )
+    try:
+        wb.go(f"{base}/?t={srv.key}#/welcome?step=2")
+        wb.wait("document.querySelector('[data-toggle-card=\"whatsapp\"]')")
+        click(wb, '[data-toggle-card="whatsapp"]')
+        wb.wait("document.querySelector('#intake-wa-local-btn')")
+        time.sleep(0.6)   # time enough for a request the open card would have made
+        assert looks == [] and copies == []
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+
+        # The click looks, says the numbers and waits for the choice: nothing is copied yet.
+        click(wb, "#intake-wa-local-btn")
+        wb.wait("document.querySelector('#intake-wa-voice-ask')")
+        assert looks == [1] and copies == []
+        asked = wb.run("document.querySelector('#intake-wa-voice-ask').textContent")
+        assert "Este Mac guarda 1 mensagem de voz (2 KB). Trazer o áudio também?" in asked
+        assert "fotos e vídeos ficam de fora" in asked
+
+        click(wb, '[data-wa-local-start="chats"]')
+        wb.wait(copied_note)
+        assert copies == [False]
+        assert not (sources_dir / "whatsapp" / "Message").exists()
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+
+        # Again, this time with the audio.
+        click(wb, "#intake-wa-local-btn")
+        wb.wait("document.querySelector('#intake-wa-voice-ask')")
+        click(wb, '[data-wa-local-start="voice"]')
+        wb.wait(copied_note + " && document.querySelector('#intake-wa-local-job').textContent.includes('1 áudio de voz')")
+        assert copies == [False, True]
+        assert [p.name for p in (sources_dir / "whatsapp" / "Message").rglob("*") if p.is_file()] == ["nota1.opus"]
+
+        # A Mac with no voice message kept: nothing to choose, the chats come at once, without audio.
+        counted["override"] = {"voice_files": 0, "voice_bytes": 0}
+        click(wb, "#intake-wa-local-btn")
+        deadline = time.time() + 20
+        while len(copies) < 3 and time.time() < deadline:
+            time.sleep(0.1)
+        assert copies == [False, True, False]
+        assert wb.run("document.querySelector('#intake-wa-voice-ask') === null") is True
+    finally:
+        wb.close()
+        srv.shutdown()
+        srv.server_close()
+        db.invalidate_init_cache()

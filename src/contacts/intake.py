@@ -35,6 +35,7 @@ from . import (
     signal_backup,
     sources_instagram,
     sources_twitter,
+    voice,
     whatsapp_export,
 )
 from .i18n import N_, t
@@ -243,7 +244,7 @@ CATALOG: tuple[dict, ...] = (
         "steps": (
             N_("No celular, abra o WhatsApp e entre na conversa que você quer trazer."),
             N_("No iPhone, toque no nome da pessoa ou do grupo, no alto da tela, e role até o fim. No Android, toque em ⋮ e depois em \"Mais\"."),
-            N_("Toque em \"Exportar conversa\" e escolha \"Sem mídia\"."),
+            N_("Toque em \"Exportar conversa\" e escolha \"Sem mídia\" (ou \"Incluir mídia\", se quiser trazer também as mensagens de voz)."),
             N_("Envie o arquivo para este computador: por AirDrop, por e-mail para você mesmo, ou salvando no Google Drive ou no iCloud."),
             N_("Arraste o arquivo para cá como veio (.zip ou .txt). Pode arrastar vários de uma vez."),
         ),
@@ -1132,9 +1133,124 @@ def _copy_whatsapp_profile_photos(src_dir: Path, target_dir: Path) -> int:
     return copied
 
 
-def copy_whatsapp_desktop(on_progress=None) -> dict:
-    """Copy `ChatStorage.sqlite`, `ContactsV2.sqlite`, and `Media/Profile` from WhatsApp for Mac
-    into `sources/whatsapp/` using SQLite's backup API. Returns aggregate counts only."""
+def _whatsapp_voice_candidates(chat_db: Path, container_dir: Path) -> list[tuple[Path, str, os.stat_result]]:
+    """List distinct valid voice audio files (`ZMESSAGETYPE = 3`) inside `<container_dir>/Message/`.
+
+    Never includes photos, videos, documents, files > `voice.MAX_FILE_BYTES`, or paths outside `Message/`.
+    """
+    src_con = db.read_only(chat_db)
+    try:
+        tbls = {r[0] for r in src_con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if not {"ZWAMESSAGE", "ZWAMEDIAITEM"} <= tbls:
+            return []
+        msg_cols = {r[1] for r in src_con.execute("PRAGMA table_info(ZWAMESSAGE)")}
+        med_cols = {r[1] for r in src_con.execute("PRAGMA table_info(ZWAMEDIAITEM)")}
+        if "ZMEDIAITEM" not in msg_cols or "ZMEDIALOCALPATH" not in med_cols:
+            return []
+        raw_paths = [
+            r[0]
+            for r in src_con.execute(
+                "SELECT DISTINCT mi.ZMEDIALOCALPATH"
+                " FROM ZWAMESSAGE m JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM"
+                " WHERE m.ZMESSAGETYPE = 3 AND mi.ZMEDIALOCALPATH IS NOT NULL AND mi.ZMEDIALOCALPATH != ''"
+            )
+        ]
+    finally:
+        src_con.close()
+
+    seen: set[Path] = set()
+    found: list[tuple[Path, str, os.stat_result]] = []
+    for raw_p in raw_paths:
+        resolved = voice.resolve_wa_voice_file(container_dir, raw_p)
+        if resolved is None:
+            continue
+        src_file, rel_inside = resolved
+        if src_file in seen:
+            continue
+        try:
+            st = src_file.stat()
+        except OSError:
+            continue
+        if not (0 < st.st_size <= voice.MAX_FILE_BYTES):
+            continue
+        seen.add(src_file)
+        found.append((src_file, rel_inside, st))
+    return found
+
+
+def inspect_whatsapp_desktop() -> dict:
+    """Count voice message files and total bytes in WhatsApp for Mac without copying anything.
+
+    Never called from `state()`: callers invoke this only on explicit user interaction so
+    macOS TCC prompts never fire uninvited on page load.
+    """
+    src_dir = Path(whatsapp_desktop_dir())
+    chat_src = src_dir / "ChatStorage.sqlite"
+    try:
+        with open(chat_src, "rb") as probe:
+            probe.read(16)
+        found = _whatsapp_voice_candidates(chat_src, src_dir)
+    except PermissionError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise IntakeError("whatsapp_not_installed", code="whatsapp_not_installed") from None
+    except sqlite3.OperationalError:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
+    except OSError as exc:
+        raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from exc
+    return {
+        "voice_files": len(found),
+        "voice_bytes": sum(int(st.st_size) for _, _, st in found),
+    }
+
+
+def _copy_whatsapp_voice_files(
+    candidates: list[tuple[Path, str, os.stat_result]],
+    target_msg_dir: Path,
+    *,
+    on_progress=None,
+) -> tuple[int, int]:
+    """Copy validated `ZMESSAGETYPE = 3` audio files into `sources/whatsapp/Message/`."""
+    if not candidates:
+        return 0, 0
+    total_needed = sum(int(st.st_size) for _, _, st in candidates)
+    check_disk_space(total_needed, kind_hint="whatsapp")
+    target_msg_dir.mkdir(parents=True, exist_ok=True)
+    target_root = target_msg_dir.resolve()
+    copied_files = 0
+    copied_bytes = 0
+    total_n = len(candidates)
+    for idx, (src_file, rel_inside, st) in enumerate(candidates, start=1):
+        try:
+            dst = (target_msg_dir / rel_inside).resolve()
+            if target_root not in dst.parents:
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.exists() or dst.stat().st_size != st.st_size or int(dst.stat().st_mtime) != int(st.st_mtime):
+                shutil.copy2(src_file, dst)
+                with contextlib.suppress(OSError):
+                    os.chmod(dst, 0o600)
+            copied_files += 1
+            copied_bytes += int(st.st_size)
+        except OSError:
+            continue
+        if on_progress and (idx == 1 or idx == total_n or idx % 200 == 0):
+            on_progress(
+                2,
+                3,
+                t(
+                    "Copiando mensagens de voz ({done} de {total})…",
+                    done=i18n.fmt_num(idx),
+                    total=i18n.fmt_num(total_n),
+                ),
+            )
+    return copied_files, copied_bytes
+
+
+def copy_whatsapp_desktop(on_progress=None, *, include_voice: bool = True) -> dict:
+    """Copy `ChatStorage.sqlite`, `ContactsV2.sqlite`, `Media/Profile`, and (when `include_voice`
+    is True) voice message audio files (`ZMESSAGETYPE = 3` only, never photos or videos) from
+    WhatsApp for Mac into `sources/whatsapp/`. Returns aggregate counts only."""
     src_dir = Path(whatsapp_desktop_dir())
     chat_src = src_dir / "ChatStorage.sqlite"
     try:
@@ -1149,8 +1265,9 @@ def copy_whatsapp_desktop(on_progress=None) -> dict:
 
     dst_dir = _sources_dir() / "whatsapp"
     dst_dir.mkdir(parents=True, exist_ok=True)
+    steps_total = 3 if include_voice else 2
     if on_progress:
-        on_progress(0, 2, t("Copiando conversas do WhatsApp deste Mac…"))
+        on_progress(0, steps_total, t("Copiando conversas do WhatsApp deste Mac…"))
 
     for stale in (
         "ChatStorage.sqlite-wal", "ChatStorage.sqlite-shm",
@@ -1169,7 +1286,7 @@ def copy_whatsapp_desktop(on_progress=None) -> dict:
         raise IntakeError("whatsapp_no_permission", code="whatsapp_no_permission") from None
 
     if on_progress:
-        on_progress(1, 2, t("Copiando contatos e fotos de perfil…"))
+        on_progress(1, steps_total, t("Copiando contatos e fotos de perfil…"))
 
     contacts_src = src_dir / "ContactsV2.sqlite"
     has_contacts = False
@@ -1185,6 +1302,14 @@ def copy_whatsapp_desktop(on_progress=None) -> dict:
 
     n_photos = _copy_whatsapp_profile_photos(src_dir, dst_dir / "Profile")
 
+    n_voice = 0
+    voice_bytes = 0
+    if include_voice:
+        candidates = _whatsapp_voice_candidates(dst_dir / "ChatStorage.sqlite", src_dir)
+        n_voice, voice_bytes = _copy_whatsapp_voice_files(
+            candidates, dst_dir / "Message", on_progress=on_progress
+        )
+
     copied_con = db.read_only(dst_dir / "ChatStorage.sqlite")
     try:
         threads = int(copied_con.execute("SELECT COUNT(*) FROM ZWACHATSESSION").fetchone()[0] or 0)
@@ -1193,8 +1318,12 @@ def copy_whatsapp_desktop(on_progress=None) -> dict:
         copied_con.close()
 
     if on_progress:
-        on_progress(2, 2, t("Pronto."))
-    return {"threads": threads, "messages": messages, "photos": n_photos}
+        on_progress(steps_total, steps_total, t("Pronto."))
+    out = {"threads": threads, "messages": messages, "photos": n_photos}
+    if n_voice:
+        out["voice"] = n_voice
+        out["voice_bytes"] = voice_bytes
+    return out
 
 
 def save_whatsapp_me(raw_name: str) -> str:
