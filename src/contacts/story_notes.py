@@ -485,6 +485,11 @@ def read_person_notes(
     max_notes_chars: int = MAX_NOTES_CHARS,
     chat=None,
     prepared: PreparedPerson | None = None,
+    condense: bool = True,
+    max_new_blocks: int | None = None,
+    deadline: float | None = None,
+    should_stop=None,
+    on_block=None,
 ) -> tuple[str, PreparedPerson, set[str]]:
     """Read any uncached blocks of `person_id` with `model`, store them in `story_notes`,
     condense by decade if assembled notes exceed `max_notes_chars`, and return
@@ -501,10 +506,20 @@ def read_person_notes(
     used_hashes: set[str] = set(hashes)
 
     block_notes: list[tuple[Block, str]] = []
+    new_blocks = 0
+    stopped = False
     for blk, h in zip(prep.blocks, hashes):
         if h in known:
             block_notes.append((blk, known[h]))
             continue
+        if (
+            (should_stop is not None and should_stop())
+            or (max_new_blocks is not None and new_blocks >= max_new_blocks)
+            or (deadline is not None and time.monotonic() >= deadline)
+        ):
+            stopped = True
+            break
+        t0 = time.monotonic()
         messages = [
             {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
             {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.text)},
@@ -518,9 +533,12 @@ def read_person_notes(
         con.commit()
         known[h] = note_text
         block_notes.append((blk, note_text))
+        new_blocks += 1
+        if on_block is not None:
+            on_block(time.monotonic() - t0)
 
     formatted = _format_sections([(blk.period, txt) for blk, txt in block_notes], lang=eff_lang)
-    if len(formatted) <= max_notes_chars or len(block_notes) <= 1:
+    if not condense or stopped or len(formatted) <= max_notes_chars or len(block_notes) <= 1:
         return formatted, prep, used_hashes
 
     # Condense older/multi-block decades until the notes fit for the writer.

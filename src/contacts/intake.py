@@ -2067,6 +2067,8 @@ def used_ollama_models() -> dict[str, list[str]]:
             ("tag", tags.MODEL),
             ("story", reader),
             ("story", writer),
+            ("fichas", reader),
+            ("fichas", writer),
             ("relacoes-modelo", relations.MODEL),
         ]
         models_map = {}

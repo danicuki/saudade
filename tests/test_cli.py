@@ -26,6 +26,7 @@ from contacts import (
     relations,
     resolve,
     roles_estimate,
+    sheets,
     tags,
     voice,
 )
@@ -102,6 +103,10 @@ EQUIVALENT_INVOCATIONS = [
     (
         ["story", "--atrasadas", "--estado", "--leitor", "m-leitor"],
         ["story", "--outdated", "--status", "--reader", "m-leitor"],
+    ),
+    (
+        ["fichas", "--limite", "12", "--minutos", "15", "--estado", "--leitor", "m-leitor", "--modelo", "m-ano", "--lang", "en"],
+        ["sheets", "--limit", "12", "--minutes", "15", "--status", "--reader", "m-leitor", "--model", "m-ano", "--lang", "en"],
     ),
     (
         ["voz", "--transcrever", "--limite", "10", "--modelo", "small", "--refazer-falhas"],
@@ -184,6 +189,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
     monkeypatch.setattr(resolve, "run", lambda args: seen.append(("resolve", args.cmd, getattr(args, "raio_x", None))))
     monkeypatch.setattr(roles_estimate, "run", lambda args: seen.append(("roles_estimate", args.cmd, args.incertos)))
     monkeypatch.setattr(backup, "run", lambda args: seen.append(("backup", args.cmd, args.manter)))
+    monkeypatch.setattr(sheets, "run", lambda args: seen.append(("sheets", args.cmd, args.limite, args.minutos, args.estado)))
     monkeypatch.setattr(voice, "run", lambda args: seen.append(("voice", args.cmd, args.transcrever, args.limite, args.modelo)))
     monkeypatch.setattr(orgs, "find_orgs", lambda limit=800: seen.append(("orgs", limit)))
     monkeypatch.setattr(tags, "tag_people", lambda limit=300, incertos=0: seen.append(("tag", limit, incertos)))
@@ -207,6 +213,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
     cli.main(["estimate-roles", "--uncertain"])
     cli.main(["roles-estimate", "--uncertain"])
     cli.main(["backup", "--keep", "4"])
+    cli.main(["sheets", "--limit", "8", "--minutes", "20", "--status"])
     cli.main(["voice", "--transcribe", "--limit", "5", "--model", "small"])
     cli.main(["orgs", "--all"])
     cli.main(["tag", "--uncertain", "12"])
@@ -231,6 +238,7 @@ def test_english_aliases_dispatch_to_the_same_handlers_and_arguments(monkeypatch
         ("roles_estimate", "papeis-estimar", True),
         ("roles_estimate", "papeis-estimar", True),
         ("backup", "backup", 4),
+        ("sheets", "fichas", 8, 20, True),
         ("voice", "voz", True, 5, "small"),
         ("orgs", None),
         ("tag", 300, 12),
