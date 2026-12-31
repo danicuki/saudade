@@ -316,5 +316,14 @@
   "na cidade “{city}”": "in the city “{city}”",
   "com lugar só provável": "with a likely place only",
   "com lugar confirmado": "with a confirmed place",
-  "Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's place yet: update people (Sources → Update) and ask again."
+  "Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's place yet: update people (Sources → Update) and ask again.",
+  "(d) Perguntas marcadas na tela: nenhuma.": "(d) Marked questions from the screen: none.",
+  "(d) Perguntas marcadas na tela: {total} ({ok} certas, {wrong} erradas; rode com --com-modelo para refazer).": "(d) Marked questions from the screen: {total} ({ok} right, {wrong} wrong; run with --with-model to rerun).",
+  "(d) Perguntas marcadas na tela: {total} refeitas ({ok} certas, {wrong} erradas).": "(d) Marked questions from the screen: {total} rerun ({ok} right, {wrong} wrong).",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; das erradas, {changed}/{wrong} mudaram de resposta.": "among right ones, {same}/{ok} cite at least one of the same passages; among wrong ones, {changed}/{wrong} changed their answer.",
+  "veredito inválido": "invalid verdict",
+  "texto inválido": "invalid text",
+  "resposta não encontrada": "answer not found",
+  "identificador inválido": "invalid identifier",
+  "informe a resposta a marcar": "provide the answer to mark"
 }

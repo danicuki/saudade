@@ -3409,6 +3409,292 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
     return dict(tally)
 
 
+# --- owner verdicts on Ask answers (stored in contacts.db, never memoria.db) ----------------------
+
+ASK_VERDICTS = ("ok", "errado")
+MAX_EXPECTED = 500
+ASK_VERDICT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ask_verdict (
+    id TEXT PRIMARY KEY,
+    question TEXT NOT NULL,
+    person_uid TEXT,
+    groups INTEGER NOT NULL,
+    route TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    citations TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    expected TEXT,
+    created_at INTEGER NOT NULL
+);
+"""
+_VERDICT_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def ensure_verdict_schema(con: sqlite3.Connection) -> None:
+    db.ddl(con, ASK_VERDICT_SCHEMA)
+
+
+def _clean_question(question: str) -> str:
+    return " ".join(str(question or "").split())[:MAX_QUESTION]
+
+
+def clean_expected(raw: str | None) -> str | None:
+    """Single-line optional correction text ('O que seria o certo?'), stripped of control chars."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("expected must be a string")
+    buf = [(" " if ch.isspace() else ch) for ch in raw if ch.isspace() or unicodedata.category(ch) != "Cc"]
+    cleaned = " ".join("".join(buf).split())[:MAX_EXPECTED].strip()
+    return cleaned or None
+
+
+def verdict_id(question: str, uid: str | None = None, groups: bool = True) -> str:
+    """Stable 16-hex identifier of a question + scope in ask_verdict."""
+    return _digest("ask_verdict", _clean_question(question), uid or "", 1 if groups else 0)
+
+
+def is_verdict_id(value) -> bool:
+    return isinstance(value, str) and bool(_VERDICT_ID_RE.fullmatch(value))
+
+
+def get_verdict(con: sqlite3.Connection, vid: str) -> dict | None:
+    if not is_verdict_id(vid) or not _has(con, "ask_verdict"):
+        return None
+    row = con.execute(
+        "SELECT id, question, person_uid, groups, route, answer, citations, verdict, expected, created_at"
+        " FROM ask_verdict WHERE id = ?",
+        (vid,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": row[0],
+        "question": row[1],
+        "uid": row[2],
+        "groups": bool(row[3]),
+        "route": row[4],
+        "answer": row[5],
+        "citations": json.loads(row[6] or "[]"),
+        "verdict": row[7],
+        "expected": row[8],
+        "created_at": int(row[9]),
+    }
+
+
+def save_verdict(
+    con: sqlite3.Connection,
+    *,
+    question: str,
+    uid: str | None,
+    groups: bool,
+    route: str,
+    answer: str,
+    citations: list[str],
+    verdict: str | None,
+    expected: str | None = None,
+    now: int | None = None,
+) -> dict:
+    """Record, update, or remove (`verdict=None`) the owner's verdict on an Ask answer in contacts.db."""
+    if verdict is not None and verdict not in ASK_VERDICTS:
+        raise ValueError(f"invalid verdict: {verdict}")
+    clean_q = _clean_question(question)
+    if len(clean_q) < 3:
+        raise ValueError("empty question")
+    norm_uid = (uid or "").strip() or None
+    if norm_uid and _has(con, "people"):
+        from .people import live_uid
+
+        norm_uid = live_uid(con, norm_uid) or norm_uid
+    vid = verdict_id(clean_q, norm_uid, bool(groups))
+    ensure_verdict_schema(con)
+    if verdict is None:
+        con.execute("DELETE FROM ask_verdict WHERE id = ?", (vid,))
+        con.commit()
+        return {"status": "removed", "id": vid, "verdict": None, "expected": None}
+    exp = clean_expected(expected) if verdict == "errado" else None
+    cite_keys = [str(k) for k in (citations or ()) if isinstance(k, str) and k]
+    route_code = "estrutural" if route == "estrutural" else "busca"
+    stamp = int(time.time() if now is None else now)
+    con.execute(
+        "INSERT OR REPLACE INTO ask_verdict("
+        "id, question, person_uid, groups, route, answer, citations, verdict, expected, created_at"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            vid,
+            clean_q,
+            norm_uid,
+            1 if groups else 0,
+            route_code,
+            str(answer or ""),
+            json.dumps(cite_keys, ensure_ascii=False),
+            verdict,
+            exp,
+            stamp,
+        ),
+    )
+    con.commit()
+    return {"status": "saved", "id": vid, "verdict": verdict, "expected": exp}
+
+
+def clear_verdict(con: sqlite3.Connection, vid: str) -> dict:
+    """Remove one marked question by id from contacts.db."""
+    if not is_verdict_id(vid):
+        raise ValueError("invalid verdict id")
+    if _has(con, "ask_verdict"):
+        con.execute("DELETE FROM ask_verdict WHERE id = ?", (vid,))
+        con.commit()
+    return {"status": "removed", "id": vid, "verdict": None, "expected": None}
+
+
+def verdict_counts(con: sqlite3.Connection) -> dict[str, int]:
+    counts = {"total": 0, "ok": 0, "errado": 0}
+    if not _has(con, "ask_verdict"):
+        return counts
+    for v, n in con.execute("SELECT verdict, COUNT(*) FROM ask_verdict GROUP BY verdict"):
+        if v in ("ok", "errado"):
+            counts[v] = int(n)
+    counts["total"] = counts["ok"] + counts["errado"]
+    return counts
+
+
+def list_verdicts(con: sqlite3.Connection, limit: int = 200) -> list[dict]:
+    """List owner-marked questions from contacts.db (newest first) for the Ask screen."""
+    if not _has(con, "ask_verdict"):
+        return []
+    rows = con.execute(
+        "SELECT id, question, person_uid, groups, route, citations, verdict, expected, created_at"
+        " FROM ask_verdict ORDER BY created_at DESC, id LIMIT ?",
+        (max(1, min(1000, int(limit))),),
+    ).fetchall()
+    has_people = _has(con, "people")
+    live_fn = None
+    if has_people:
+        from .people import live_uid as live_fn
+    out = []
+    for vid, question, p_uid, grps, route_code, cites_raw, v_code, exp, ts in rows:
+        live_u = p_uid
+        p_name = None
+        if p_uid and has_people and live_fn is not None:
+            resolved = live_fn(con, p_uid) or p_uid
+            prow = con.execute("SELECT uid, name FROM people WHERE uid = ?", (resolved,)).fetchone()
+            if prow:
+                live_u, p_name = prow[0], prow[1] or ""
+        try:
+            cites = json.loads(cites_raw or "[]")
+        except ValueError:
+            cites = []
+        out.append({
+            "id": vid,
+            "question": question,
+            "uid": live_u,
+            "person_name": p_name,
+            "groups": bool(grps),
+            "route": route_code,
+            "verdict": v_code,
+            "expected": exp,
+            "citations_count": len(cites) if isinstance(cites, list) else 0,
+            "created_at": int(ts),
+        })
+    return out
+
+
+def evaluate_verdicts(
+    memoria: Memoria,
+    with_model: bool,
+    model: str = ANSWER_MODEL,
+    chat=None,
+    out=print,
+) -> dict:
+    """Re-run owner-marked questions (ask_verdict in contacts.db) when `with_model` is True,
+    printing aggregate numbers only — never a question, answer, correction, or person name."""
+    if not _has(memoria.con, "ask_verdict"):
+        rows = []
+    else:
+        rows = memoria.con.execute(
+            "SELECT id, question, person_uid, groups, route, answer, citations, verdict"
+            " FROM ask_verdict ORDER BY created_at, id"
+        ).fetchall()
+    n_total = len(rows)
+    n_ok = sum(1 for r in rows if r[7] == "ok")
+    n_wrong = sum(1 for r in rows if r[7] == "errado")
+    if not n_total:
+        out(t("(d) Perguntas marcadas na tela: nenhuma."))
+        return {
+            "total": 0,
+            "ran": 0,
+            "ok": 0,
+            "ok_with_citations": 0,
+            "ok_same_citation": 0,
+            "errado": 0,
+            "errado_changed": 0,
+        }
+    if not with_model:
+        out(t(
+            "(d) Perguntas marcadas na tela: {total} ({ok} certas, {wrong} erradas; "
+            "rode com --com-modelo para refazer).",
+            total=fmt_num(n_total),
+            ok=fmt_num(n_ok),
+            wrong=fmt_num(n_wrong),
+        ))
+        return {
+            "total": n_total,
+            "ran": 0,
+            "ok": n_ok,
+            "ok_with_citations": 0,
+            "ok_same_citation": 0,
+            "errado": n_wrong,
+            "errado_changed": 0,
+        }
+
+    ok_with_cite = 0
+    ok_same_cite = 0
+    wrong_changed = 0
+    for _vid, question, p_uid, grps, _old_route, old_answer, old_cites_raw, v_code in rows:
+        q_lang = language(f"{question} {old_answer}")
+        with _in_lang(q_lang):
+            result = ask(question, uid=p_uid or None, groups=bool(grps), model=model, memoria=memoria, chat=chat)
+        try:
+            old_keys = set(json.loads(old_cites_raw or "[]"))
+        except ValueError:
+            old_keys = set()
+        new_keys = {c["key"] for c in (result.get("citations") or ()) if isinstance(c, dict) and c.get("key")}
+        if v_code == "ok":
+            if old_keys:
+                ok_with_cite += 1
+            if old_keys and (old_keys & new_keys):
+                ok_same_cite += 1
+        elif v_code == "errado":
+            new_norm = " ".join(str(result.get("answer") or "").split())
+            old_norm = " ".join(str(old_answer or "").split())
+            if new_norm != old_norm:
+                wrong_changed += 1
+
+    out(t(
+        "(d) Perguntas marcadas na tela: {total} refeitas ({ok} certas, {wrong} erradas).",
+        total=fmt_num(n_total),
+        ok=fmt_num(n_ok),
+        wrong=fmt_num(n_wrong),
+    ))
+    out("    " + t(
+        "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; "
+        "das erradas, {changed}/{wrong} mudaram de resposta.",
+        same=fmt_num(ok_same_cite),
+        ok=fmt_num(n_ok),
+        changed=fmt_num(wrong_changed),
+        wrong=fmt_num(n_wrong),
+    ))
+    return {
+        "total": n_total,
+        "ran": n_total,
+        "ok": n_ok,
+        "ok_with_citations": ok_with_cite,
+        "ok_same_citation": ok_same_cite,
+        "errado": n_wrong,
+        "errado_changed": wrong_changed,
+    }
+
+
 def evaluate(n_people: int = 200, with_model: bool = False, generate: int = 0, model: str = ANSWER_MODEL,
              memoria: Memoria | None = None, out=print) -> dict:
     from . import ollama
@@ -3426,6 +3712,7 @@ def evaluate(n_people: int = 200, with_model: bool = False, generate: int = 0, m
             else:
                 out(t("(b) Sem índice de trechos: rode `contacts memoria indexar` para medir a busca."))
             results["owner"] = evaluate_owner(memoria, with_model, model, out=out)
+            results["verdicts"] = evaluate_verdicts(memoria, with_model, model, out=out)
         return results
     finally:
         if own:

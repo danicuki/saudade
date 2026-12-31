@@ -1124,3 +1124,283 @@ def test_connect_migrates_legacy_body_hash_and_converts_valid_vectors_idempotent
         assert memoria.build_vectors(mem2, space, embedder=boom, quiet=True)["done"] == 0
     finally:
         mem2.close()
+
+
+def test_ask_verdict_lives_in_contacts_db_survives_backup_restore_and_legacy_json(archive, tmp_path):
+    from contacts import backup, people
+
+    m, _ = archive
+    con, mem = m.con, m.mem
+    assert "ask_verdict" in backup.OWNER_TABLES
+
+    # Record one right answer with citations and one wrong answer with an optional single-line correction.
+    r_ok = memoria.save_verdict(
+        con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="pana000001",
+        groups=True,
+        route="busca",
+        answer="Ela chamou para o retiro em julho [1].",
+        citations=["c:whatsapp:retiro:1"],
+        verdict="ok",
+        expected="ignorado quando certa",
+        now=1700000100,
+    )
+    assert r_ok["status"] == "saved" and r_ok["verdict"] == "ok" and r_ok["expected"] is None
+
+    r_bad = memoria.save_verdict(
+        con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="Em 2015, você e Beto Lima trocaram 2 mensagens.",
+        citations=[],
+        verdict="errado",
+        expected="  Foram 4 mensagens\nno total.  ",
+        now=1700000200,
+    )
+    assert r_bad["status"] == "saved" and r_bad["verdict"] == "errado"
+    assert r_bad["expected"] == "Foram 4 mensagens no total."
+
+    # Stored strictly in contacts.db, NEVER in memoria.db.
+    assert not mem.execute("SELECT 1 FROM sqlite_master WHERE name = 'ask_verdict'").fetchone()
+    listed = memoria.list_verdicts(con)
+    assert [x["id"] for x in listed] == [r_bad["id"], r_ok["id"]]
+    assert listed[1]["person_name"] == "Ana Souza" and listed[1]["citations_count"] == 1
+    assert memoria.verdict_counts(con) == {"total": 2, "ok": 1, "errado": 1}
+
+    # Absorbed person_uid follows uid_alias cleanly.
+    db.ddl(con, people.UID_SCHEMA)
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    con.execute("UPDATE ask_verdict SET person_uid = 'poldana001' WHERE id = ?", (r_ok["id"],))
+    con.commit()
+    assert memoria.list_verdicts(con)[1]["uid"] == "pana000001"
+
+    # Full backup + portable decisions export/restore round-trip into a fresh DB with shifted identity IDs.
+    con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 1)", (ANA, ANA_PHONE))
+    con.commit()
+    b_res = backup.backup(keep=1, path=tmp_path / "contacts.db", today=date(2026, 11, 20))
+    assert b_res["copy"].is_file() and b_res["decisions"].is_file()
+    exported = json.loads(b_res["decisions"].read_text(encoding="utf-8"))
+    assert len(exported["tables"]["ask_verdict"]["rows"]) == 2
+
+    dst_path = tmp_path / "restored.db"
+    dst_con = sqlite3.connect(dst_path)
+    try:
+        # Shift identity IDs before restoring so identity-mapped tables and ask_verdict restore together.
+        db.ddl(dst_con, db.CURATED_SCHEMA)
+        for idx in range(1, 12):
+            db.identity_id(dst_con, "email", f"filler{idx}@ shift.example")
+        restored = backup.restore(dst_con, b_res["decisions"])
+        assert restored["rows"] >= 3
+        assert memoria.verdict_counts(dst_con) == {"total": 2, "ok": 1, "errado": 1}
+        got_bad = memoria.get_verdict(dst_con, r_bad["id"])
+        assert got_bad["expected"] == "Foram 4 mensagens no total." and got_bad["groups"] is False
+        assert dst_con.execute("SELECT COUNT(*) FROM link_decisions").fetchone()[0] == 1
+
+        # Older backup JSON without `ask_verdict` still restores cleanly without wiping existing verdicts.
+        legacy_payload = {
+            "version": 1,
+            "created_at": 1700000000,
+            "tables": {k: v for k, v in exported["tables"].items() if k != "ask_verdict"},
+        }
+        assert "ask_verdict" not in legacy_payload["tables"]
+        backup.restore(dst_con, legacy_payload)
+        assert memoria.verdict_counts(dst_con) == {"total": 2, "ok": 1, "errado": 1}
+    finally:
+        dst_con.close()
+
+    # Clicking again (verdict=None) removes the row.
+    removed = memoria.save_verdict(
+        con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="",
+        citations=[],
+        verdict=None,
+    )
+    assert removed["status"] == "removed" and memoria.verdict_counts(con) == {"total": 1, "ok": 1, "errado": 0}
+
+
+def test_verdict_routes_use_server_answer_and_return_codes(tmp_path_factory):
+    import demo
+    from contacts import paths
+    import test_web
+
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("verdict-api") / "demo.db", n_people=45, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        name, uid = con.execute(
+            "SELECT p.name, p.uid FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()
+        con.close()
+
+        srv, base = test_web.start_server()
+        try:
+            # Cannot fabricate a verdict without a real server job.
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"verdict": "ok", "answer": "inventada"})
+            assert code == 400 and err["code"] == "missing_job"
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"job": "000000000000", "verdict": "ok"})
+            assert code == 400 and err["code"] == "unknown_job"
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"id": "a" * 16, "verdict": "ok"})
+            assert code == 400 and err["code"] == "unknown_answer"
+
+            # Ask a real question on the server.
+            question = f"Quando conheci {name}?"
+            code, _, started = test_web.call(base, "/api/memory/ask", {"question": question, "uid": uid, "groups": False})
+            assert code == 200
+            job = test_web.wait(base, started["job"])
+            assert job["status"] == "done"
+            server_answer = job["result"]["answer"]
+            vid = job["result"]["verdict_id"]
+
+            # Client tries to smuggle fake answer/question text; server ignores it and saves its own answer.
+            code, _, saved = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {
+                    "job": started["job"],
+                    "verdict": "ok",
+                    "answer": "RESPOSTA FORJADA PELO NAVEGADOR",
+                    "question": "PERGUNTA FORJADA",
+                    "citations": ["e:forjada:1"],
+                },
+            )
+            assert code == 200 and saved["status"] == "saved" and saved["id"] == vid and saved["verdict"] == "ok"
+            assert saved["counts"] == {"total": 1, "ok": 1, "errado": 0}
+
+            con = db.connect()
+            try:
+                stored = memoria.get_verdict(con, vid)
+            finally:
+                con.close()
+            assert stored["answer"] == server_answer and "FORJADA" not in stored["answer"]
+            assert stored["question"] == question and stored["groups"] is False
+
+            # Switch to 'errado' with correction, list verdicts, then clear.
+            code, _, upd = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {"job": started["job"], "verdict": "errado", "expected": "Foi em março de 2010."},
+            )
+            assert code == 200 and upd["verdict"] == "errado" and upd["expected"] == "Foi em março de 2010."
+            listed = test_web.get(base, "/api/memory/verdicts")
+            assert listed["counts"] == {"total": 1, "ok": 0, "errado": 1}
+            assert listed["verdicts"][0]["id"] == vid and listed["verdicts"][0]["verdict"] == "errado"
+
+            code, _, clr = test_web.call(base, "/api/memory/verdict", {"id": vid, "verdict": None})
+            assert code == 200 and clr["status"] == "removed" and clr["counts"]["total"] == 0
+            assert test_web.get(base, "/api/memory/verdicts")["verdicts"] == []
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_only(archive, tmp_path, monkeypatch):
+    from contacts import i18n
+
+    m, _ = archive
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    retiro_key = next(
+        k for (k,) in m.mem.execute("SELECT key FROM passages WHERE body LIKE '%retiro de meditação%'")
+    )
+    livro_key = next(
+        k for (k,) in m.mem.execute("SELECT key FROM passages WHERE body LIKE '%Pedra Azul%'")
+    )
+
+    # 2 marked 'ok': one will still cite retiro_key, the other will cite nothing.
+    memoria.save_verdict(
+        m.con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="pana000001",
+        groups=True,
+        route="busca",
+        answer="Ela convidou para o retiro de meditação em julho [1].",
+        citations=[retiro_key],
+        verdict="ok",
+    )
+    memoria.save_verdict(
+        m.con,
+        question="Qual livro o Beto Lima me indicou?",
+        uid="pbeto00001",
+        groups=True,
+        route="busca",
+        answer="Ele indicou Pedra Azul [1].",
+        citations=[livro_key],
+        verdict="ok",
+    )
+    # 2 marked 'errado': one will change answer, the other will repeat the exact old wrong answer.
+    memoria.save_verdict(
+        m.con,
+        question="Para onde a Ana Souza mudou?",
+        uid="pana000001",
+        groups=False,
+        route="busca",
+        answer="Resposta antiga errada sobre Fundação Horizonte.",
+        citations=[],
+        verdict="errado",
+        expected="Cooperativa Aurora SegredoUnico",
+    )
+    memoria.save_verdict(
+        m.con,
+        question="O que o Beto Lima falou de astronomia?",
+        uid="pbeto00001",
+        groups=False,
+        route="busca",
+        answer="Ainda a mesma resposta errada.",
+        citations=[],
+        verdict="errado",
+        expected="Convite do congresso SegredoDois",
+    )
+
+    # 1) Without --com-modelo: model is never called on marked questions; only counts are printed.
+    lines_off = []
+    res_off = memoria.evaluate_verdicts(m, with_model=False, chat=boom, out=lines_off.append)
+    assert res_off["total"] == 4 and res_off["ran"] == 0 and res_off["ok"] == 2 and res_off["errado"] == 2
+
+    # 2) With --com-modelo: re-runs all 4 marked questions and prints strictly aggregate numbers.
+    def eval_stub(model, messages, schema):
+        if schema is memoria.PLAN_SCHEMA:
+            return {"ferramenta": "busca"}
+        prompt = messages[-1]["content"]
+        if "PERGUNTA: O que a Ana Souza disse sobre o retiro?" in prompt:
+            handle = next(h for h, b in re.findall(r"\[(P\d+)\] [^\n]*\n([^\n]*)", prompt) if "retiro" in b)
+            return {"acao": "responder", "consulta": "", "resposta": f"Retiro em julho [{handle}].", "citacoes": [handle]}
+        if "PERGUNTA: Qual livro o Beto Lima me indicou?" in prompt:
+            return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+        if "PERGUNTA: Para onde a Ana Souza mudou?" in prompt:
+            handle = re.findall(r"\[(P\d+)\]", prompt)[0]
+            return {"acao": "responder", "consulta": "", "resposta": f"Agora está na Cooperativa Aurora [{handle}].", "citacoes": [handle]}
+        if "PERGUNTA: O que o Beto Lima falou de astronomia?" in prompt:
+            handle = re.findall(r"\[(P\d+)\]", prompt)[0]
+            return {"acao": "responder", "consulta": "", "resposta": "Ainda a mesma resposta errada.", "citacoes": [handle]}
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+    for lang in ("pt", "en"):
+        lines_on = []
+        with i18n.using(lang):
+            res_on = memoria.evaluate_verdicts(m, with_model=True, chat=eval_stub, out=lines_on.append)
+        assert res_on == {
+            "total": 4,
+            "ran": 4,
+            "ok": 2,
+            "ok_with_citations": 2,
+            "ok_same_citation": 1,
+            "errado": 2,
+            "errado_changed": 1,
+        }
+        printed = "\n".join(lines_on + lines_off)
+        assert "1/2" in "\n".join(lines_on)
+        for secret in (
+            "Ana", "Souza", "Beto", "Lima", "pana", "pbeto", "retiro", "Pedra Azul",
+            "Aurora", "Horizonte", "astronomia", "SegredoUnico", "SegredoDois",
+        ):
+            assert secret not in printed, (lang, secret)

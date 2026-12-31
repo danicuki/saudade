@@ -141,6 +141,19 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
     seconds INTEGER,
     created_ts INTEGER
 );
+-- The owner's verdict ("ok" or "errado") on answers given by Ask, with optional correction.
+CREATE TABLE IF NOT EXISTS ask_verdict (
+    id TEXT PRIMARY KEY,          -- stable 16-hex hash of (question, person_uid, groups)
+    question TEXT NOT NULL,
+    person_uid TEXT,
+    groups INTEGER NOT NULL,
+    route TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    citations TEXT NOT NULL,      -- JSON array of cited passage keys
+    verdict TEXT NOT NULL,        -- ok | errado
+    expected TEXT,
+    created_at INTEGER NOT NULL
+);
 """
 
 # Filled by `contacts import`; each importer replaces only its own origin.

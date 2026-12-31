@@ -65,6 +65,7 @@ OWNER_TABLES = {
     "owner_list_members": ("anchor",),
     "owner_list_addresses": (),
     "voice_transcripts": (),
+    "ask_verdict": (),
 }
 ROOM = 1.2  # free space wanted for the copy, as a multiple of the database and its WAL
 
@@ -105,6 +106,145 @@ def export(con) -> dict:
             rows.append(row)
         out["tables"][table] = {"columns": names, "identity_columns": [names[i] for i in at], "rows": rows}
     return out
+
+
+def _ensure_owner_tables(con: sqlite3.Connection, wanted: set[str]) -> None:
+    """Ensure schema exists on `con` for any `OWNER_TABLES` entries present in `wanted`."""
+    present = _tables(con)
+    missing = wanted - present
+    if not missing:
+        return
+    for schema in db._CORE_SCHEMAS:
+        db.ddl(con, schema)
+    present = _tables(con)
+    missing = wanted - present
+    if not missing:
+        return
+    if "email_owner" in missing:
+        db.ddl(con, "CREATE TABLE IF NOT EXISTS email_owner (email TEXT PRIMARY KEY, verdict TEXT NOT NULL, created_at INTEGER NOT NULL);")
+    if "profile_overrides" in missing:
+        from . import classify
+
+        classify.ensure_schema(con)
+    if missing & {"campaigns", "campaign_versions", "campaign_people", "campaign_identities", "campaign_people_absorbed", "contact_log", "do_not_contact"}:
+        from . import campaigns
+
+        db.ddl(con, campaigns.SCHEMA)
+    if "campaign_groups" in missing:
+        from . import campaign_groups
+
+        db.ddl(con, campaign_groups.SCHEMA)
+    if missing & {"owner_feedback", "system_feedback"}:
+        from . import feedback
+
+        feedback.ensure_schema(con)
+    if missing & {"uid_alias", "uid_former"}:
+        from . import people
+
+        db.ddl(con, people.UID_SCHEMA)
+    if "outbound_log" in missing:
+        from . import enrich
+
+        enrich.ensure_schema(con)
+    if missing & {"circle_overrides", "circle_member_overrides"}:
+        from . import circles
+
+        db.ddl(con, circles.OVERRIDES_SCHEMA)
+        db.ddl(con, circles.MEMBER_OVERRIDES_SCHEMA)
+    if "owner_relations" in missing:
+        from . import relations
+
+        db.ddl(con, relations.SCHEMA)
+    if "owner_kind" in missing:
+        from . import kinds
+
+        kinds.ensure(con)
+    if "owner_gender" in missing:
+        from . import gender
+
+        gender.ensure_schema(con)
+    if "owner_place" in missing:
+        from . import places
+
+        places.ensure_schema(con)
+    if "owner_name" in missing:
+        from . import names_owner
+
+        names_owner.ensure_schema(con)
+    if missing & {"owner_lists", "owner_list_members", "owner_list_addresses"}:
+        from . import lists
+
+        db.ddl(con, lists.SCHEMA)
+
+
+def restore(con: sqlite3.Connection, source: dict | Path | str) -> dict:
+    """Restore exported `OWNER_TABLES` from a decisions JSON dict or file path into `con`.
+
+    Resolves `[kind, value]` pairs back to integer identity IDs in `con`, skips tables absent
+    from older exports without failing, and commits in one transaction.
+    """
+    payload = json.loads(Path(source).read_text(encoding="utf-8")) if isinstance(source, (Path, str)) else source
+    if not isinstance(payload, dict) or not isinstance(payload.get("tables"), dict):
+        raise ValueError("invalid decisions backup payload")
+    tables_data: dict = payload["tables"]
+    wanted = {tbl for tbl in OWNER_TABLES if tbl in tables_data}
+    if not con.in_transaction:
+        con.execute("BEGIN")
+    try:
+        if any(OWNER_TABLES[t] for t in wanted):
+            db.ddl(con, db.CURATED_SCHEMA)
+        _ensure_owner_tables(con, wanted)
+        present = _tables(con)
+        restored_tables = 0
+        restored_rows = 0
+        for table, default_id_cols in OWNER_TABLES.items():
+            if table not in tables_data or table not in present:
+                continue
+            t_info = tables_data[table]
+            if not isinstance(t_info, dict):
+                continue
+            raw_cols = t_info.get("columns") or []
+            raw_rows = t_info.get("rows") or []
+            table_cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+            keep_idx = [i for i, c in enumerate(raw_cols) if isinstance(c, str) and c in table_cols]
+            if not keep_idx:
+                continue
+            cols = [raw_cols[i] for i in keep_idx]
+            id_cols = set(t_info.get("identity_columns") or default_id_cols)
+            placeholders = ",".join("?" * len(cols))
+            sql = f"INSERT OR REPLACE INTO {table}({', '.join(cols)}) VALUES ({placeholders})"
+            for raw_row in raw_rows:
+                if not isinstance(raw_row, (list, tuple)) or len(raw_row) <= keep_idx[-1]:
+                    continue
+                vals = []
+                skipped_row = False
+                for idx in keep_idx:
+                    col = raw_cols[idx]
+                    val = raw_row[idx]
+                    if col in id_cols:
+                        if isinstance(val, (list, tuple)) and len(val) == 2 and val[0] and val[1]:
+                            vals.append(db.identity_id(con, str(val[0]), str(val[1])))
+                        elif val is None:
+                            vals.append(None)
+                        else:
+                            skipped_row = True
+                            break
+                    else:
+                        vals.append(val)
+                if not skipped_row:
+                    con.execute(sql, vals)
+                    restored_rows += 1
+            restored_tables += 1
+        if "voice_transcripts" in wanted and "voice_transcripts" in present:
+            from . import voice
+
+            voice.ensure_folded(con)
+        con.commit()
+    except BaseException:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    return {"tables": restored_tables, "rows": restored_rows}
 
 
 def _rotate(where: Path, pattern: str, keep: int) -> int:
