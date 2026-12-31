@@ -306,7 +306,7 @@ SETTINGS: tuple[Setting, ...] = (
     # --- voice
     Setting("voice_model", "choice", "auto", "voz", N_("Modelo local de transcrição de voz"),
             N_("Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. "
-               "\"Automática\" escolhe o melhor modelo já presente no disco."),
+               "\"Melhor instalado\" escolhe o melhor modelo já presente no disco."),
             choices=VOICE_MODELS),
     Setting("voice_auto", "bool", False, "voz", N_("Transcrever mensagens de voz novas a cada atualização"),
             N_("Quando ligado, o fim da atualização transcreve os áudios novos neste computador antes de atualizar "
@@ -518,11 +518,15 @@ def describe() -> list[dict]:
         for s in SETTINGS:
             value, problem = _value(data, s)
             apply_key = APPLY_LABEL.get(s.apply) if s.apply else None
+            choices = [
+                {"value": c, "label": t(N_("Melhor instalado") if (s.key == "voice_model" and c == "auto") else LABEL.get(c, c))}
+                for c in s.choices
+            ]
             out.append({"key": s.key, "kind": s.kind, "group": s.group, "label": t(s.label), "help": t(s.help),
                         "apply": s.apply, "apply_label": t(apply_key) if apply_key else None,
                         "default": s.default, "value": value, "problem": problem,
                         "is_default": value == s.default, "example": t(s.example) if s.example else "",
-                        "choices": [{"value": c, "label": t(LABEL.get(c, c))} for c in s.choices],
+                        "choices": choices,
                         "low": s.low, "high": s.high})
         return out
 

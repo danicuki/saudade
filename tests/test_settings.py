@@ -580,7 +580,10 @@ def test_voice_preferences_default_off_and_only_offer_installed_models(monkeypat
     va = next(s for s in page["settings"] if s["key"] == "voice_auto")
     assert va["value"] is False and va["is_default"] is True
     assert [c["value"] for c in vm["choices"]] == ["auto", "small", "tiny"]
-    assert "small" in vm["choices"][0]["label"]
+    assert "Melhor instalado (small)" == vm["choices"][0]["label"]
+    assert '"Melhor instalado"' in vm["help"] and "Automática" not in vm["help"]
+    raw_vm = next(s for s in settings.describe() if s["key"] == "voice_model")
+    assert raw_vm["choices"][0] == {"value": "auto", "label": "Melhor instalado"}
 
     # If the owner previously chose "base" and later deleted it from disk, Preferences keeps showing it as missing
     settings.save({"voice_model": "base"})
@@ -593,6 +596,9 @@ def test_voice_preferences_default_off_and_only_offer_installed_models(monkeypat
         page_en = settings_api.get_settings(None, {}, {})
         vm_en = next(s for s in page_en["settings"] if s["key"] == "voice_model")
         assert "Best installed (small)" == vm_en["choices"][0]["label"]
+        assert '"Best installed"' in vm_en["help"] and "Automatic" not in vm_en["help"]
+        raw_vm_en = next(s for s in settings.describe() if s["key"] == "voice_model")
+        assert raw_vm_en["choices"][0] == {"value": "auto", "label": "Best installed"}
         assert "not found on this computer" in vm_en["choices"][-1]["label"]
 
 

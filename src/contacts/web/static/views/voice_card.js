@@ -163,7 +163,11 @@ function noSpaceSentence(modelName, missingBytes) {
 
 export const VOICE_POLL_MS = 1500;
 
-export function mountVoiceCard(container, signal, { mode = "card", onDone = null, pollMs = VOICE_POLL_MS } = {}) {
+export function mountVoiceCard(
+  container,
+  signal,
+  { mode = "card", onStart = null, onDone = null, pollMs = VOICE_POLL_MS } = {},
+) {
   const basePollMs = Math.max(100, Number(pollMs) || VOICE_POLL_MS);
   let st = null;
   let loadErr = "";
@@ -171,8 +175,13 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
   let errStreak = 0;
   let dialogOpen = false;
   let selectedModel = "";
+  let lastStartedJobId = "";
   let lastNotifiedJobId = "";
   let downloadErr = null;
+  let rootEl = null;
+  let bodyEl = null;
+  let dialogEl = null;
+  let lastDialogKey = "";
 
   function clearPoll() {
     if (pollTimer) {
@@ -222,11 +231,17 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       draw();
 
       if (isJobActive(st)) {
+        const curJob = st?.job;
+        if (curJob && curJob.id && curJob.id !== lastStartedJobId) {
+          lastStartedJobId = curJob.id;
+          if (onStart) onStart(st);
+        }
         schedulePoll(basePollMs);
       } else {
         clearPoll();
         const curJob = st?.job;
-        if (prevActive && curJob && curJob.id && curJob.id !== lastNotifiedJobId) {
+        const wasTracked = prevActive || Boolean(curJob?.id && curJob.id === lastStartedJobId);
+        if (wasTracked && curJob && curJob.id && curJob.id !== lastNotifiedJobId) {
           lastNotifiedJobId = curJob.id;
           if (curJob.kind === "voice_download" && curJob.status === "done") {
             downloadErr = null;
@@ -334,6 +349,29 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     return Boolean(name && (st?.download?.models || []).some((m) => m.name === name));
   }
 
+  function dialogRenderKey() {
+    return JSON.stringify([selectedModel, downloadErr, st?.download || null]);
+  }
+
+  function ensureShell() {
+    if (rootEl && container.contains(rootEl)) return;
+    if (mode === "strip") {
+      mount(container, html`<div class="voice-strip" data-voice-card>
+        <div data-voice-card-body style="display:contents"></div>
+        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
+      </div>`);
+    } else {
+      mount(container, html`<section class="card voice-card" id="src-voice-card" data-voice-card>
+        <div data-voice-card-body style="display:contents"></div>
+        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
+      </section>`);
+    }
+    rootEl = $("[data-voice-card]", container);
+    bodyEl = $("[data-voice-card-body]", container);
+    dialogEl = $("[data-voice-models-dialog]", container);
+    lastDialogKey = "";
+  }
+
   function openModelsDialog(preferModel = "") {
     if (!st?.download?.available) return;
     if (preferModel && isCatalogModel(preferModel)) {
@@ -341,12 +379,15 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     } else {
       selectedModel = pickDefaultModel(st);
     }
-    const dialog = $("[data-voice-models-dialog]", container);
-    if (!dialog) return;
+    ensureShell();
+    if (!dialogEl) return;
     dialogOpen = true;
-    mount(dialog, renderDialogContent());
-    dialog.returnValue = "";
-    dialog.showModal();
+    mount(dialogEl, renderDialogContent());
+    lastDialogKey = dialogRenderKey();
+    dialogEl.returnValue = "";
+    if (!dialogEl.open) {
+      dialogEl.showModal();
+    }
   }
 
   function stateView() {
@@ -662,51 +703,49 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
 
   function draw() {
     if (!container) return;
-    const dialogWasOpen = Boolean($("[data-voice-models-dialog]", container)?.open);
     const v = stateView();
-    if (!v) {
+    if (!v || (mode === "strip" && v.state === "no_audio" && (!st || st.messages === 0))) {
+      if (dialogEl?.open) return;
+      rootEl = null;
+      bodyEl = null;
+      dialogEl = null;
+      lastDialogKey = "";
       mount(container, "");
       return;
     }
 
+    ensureShell();
+    rootEl.dataset.voiceState = v.state;
+    rootEl.classList.toggle("is-bad", Boolean(v.bad));
+
     if (mode === "strip") {
-      if (v.state === "no_audio" && (!st || st.messages === 0)) {
-        mount(container, "");
-        return;
-      }
-      mount(container, html`<div class="voice-strip ${v.bad ? "is-bad" : ""}" data-voice-card data-voice-state="${v.state}">
-        <div class="voice-strip-main">
-          <span class="voice-strip-title">${icon("mic")}<strong class="num">${v.headline}</strong></span>
-          ${v.meta?.length ? html`<span class="muted small num">${v.meta.join(" · ")}</span>` : ""}
-          ${v.note ? html`<span class="tag-note voice-note">${v.note}</span>` : ""}
-        </div>
-        ${v.progress}
-        ${v.actions}
-        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
-      </div>`);
+      mount(bodyEl, html`<div class="voice-strip-main">
+        <span class="voice-strip-title">${icon("mic")}<strong class="num">${v.headline}</strong></span>
+        ${v.meta?.length ? html`<span class="muted small num">${v.meta.join(" · ")}</span>` : ""}
+        ${v.note ? html`<span class="tag-note voice-note">${v.note}</span>` : ""}
+      </div>
+      ${v.progress}
+      ${v.actions}`);
     } else {
-      mount(container, html`<section class="card voice-card ${v.bad ? "is-bad" : ""}" id="src-voice-card" data-voice-card data-voice-state="${v.state}">
-        <div class="voice-card-top">
-          <div class="voice-card-info">
-            <div class="voice-card-head">
-              <h2>${icon("mic")}<span>${t("Transcrição de voz")}</span></h2>
-              ${st && st.messages > 0 ? html`<span class="voice-headline num">${v.headline}</span>` : ""}
-            </div>
-            ${v.meta?.length ? html`<p class="small muted num voice-meta-line">${v.meta.join(" · ")}</p>` : ""}
-            ${v.note ? html`<p class="tag-note voice-note">${v.note}</p>` : ""}
+      mount(bodyEl, html`<div class="voice-card-top">
+        <div class="voice-card-info">
+          <div class="voice-card-head">
+            <h2>${icon("mic")}<span>${t("Transcrição de voz")}</span></h2>
+            ${st && st.messages > 0 ? html`<span class="voice-headline num">${v.headline}</span>` : ""}
           </div>
-          ${v.actions ? html`<div class="voice-card-actions">${v.actions}</div>` : ""}
+          ${v.meta?.length ? html`<p class="small muted num voice-meta-line">${v.meta.join(" · ")}</p>` : ""}
+          ${v.note ? html`<p class="tag-note voice-note">${v.note}</p>` : ""}
         </div>
-        ${v.progress}
-        <dialog class="modal-box voice-models-dialog" data-voice-models-dialog aria-labelledby="voice-dl-title"></dialog>
-      </section>`);
+        ${v.actions ? html`<div class="voice-card-actions">${v.actions}</div>` : ""}
+      </div>
+      ${v.progress}`);
     }
 
-    if (dialogWasOpen && dialogOpen && st?.download?.available) {
-      const dialog = $("[data-voice-models-dialog]", container);
-      if (dialog && !dialog.open) {
-        mount(dialog, renderDialogContent());
-        dialog.showModal();
+    if (dialogOpen && dialogEl?.open && st?.download?.available) {
+      const nextKey = dialogRenderKey();
+      if (nextKey !== lastDialogKey) {
+        mount(dialogEl, renderDialogContent());
+        lastDialogKey = nextKey;
       }
     }
   }
@@ -714,7 +753,16 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
   async function startTranscribe(retryFailed = false) {
     downloadErr = null;
     try {
-      await api.post("/api/voice/transcribe", { retry_failed: retryFailed });
+      const started = await api.post("/api/voice/transcribe", { retry_failed: retryFailed });
+      if (started?.job && started.job !== lastStartedJobId) {
+        lastStartedJobId = started.job;
+        if (onStart) {
+          onStart({
+            ...(st || {}),
+            job: { id: started.job, kind: "voice_transcribe", model: started.model || "", status: "running" },
+          });
+        }
+      }
       await refresh({ quiet: true });
     } catch (err) {
       toast(err.message, "bad");
@@ -733,11 +781,19 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
 
   async function startDownload(modelName) {
     try {
-      await api.post("/api/voice/models/download", { model: modelName, accept: true });
+      const started = await api.post("/api/voice/models/download", { model: modelName, accept: true });
       downloadErr = null;
       dialogOpen = false;
-      const dialog = $("[data-voice-models-dialog]", container);
-      if (dialog?.open) dialog.close();
+      if (dialogEl?.open) dialogEl.close();
+      if (started?.job && started.job !== lastStartedJobId) {
+        lastStartedJobId = started.job;
+        if (onStart) {
+          onStart({
+            ...(st || {}),
+            job: { id: started.job, kind: "voice_download", model: modelName, status: "running" },
+          });
+        }
+      }
       await refresh({ quiet: true });
     } catch (err) {
       if (err.code === "no_space") {
@@ -749,15 +805,10 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
         const msg = noSpaceSentence(modelName, downloadErr.missingBytes);
         toast(msg, "bad");
         draw();
-        const dialog = $("[data-voice-models-dialog]", container);
-        if (dialog?.open) {
-          mount(dialog, renderDialogContent());
-        }
         return;
       }
       dialogOpen = false;
-      const dialog = $("[data-voice-models-dialog]", container);
-      if (dialog?.open) dialog.close();
+      if (dialogEl?.open) dialogEl.close();
       toast(err.message, "bad");
       await refresh({ quiet: true });
     }
@@ -789,9 +840,9 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
       if (downloadErr && downloadErr.model !== selectedModel) {
         downloadErr = null;
       }
-      const dialog = $("[data-voice-models-dialog]", container);
-      if (dialog?.open) {
-        mount(dialog, renderDialogContent());
+      if (dialogEl?.open) {
+        mount(dialogEl, renderDialogContent());
+        lastDialogKey = dialogRenderKey();
       }
     }
   });
@@ -831,8 +882,7 @@ export function mountVoiceCard(container, signal, { mode = "card", onDone = null
     if (e.target.closest("[data-voice-dl-cancel]")) {
       e.preventDefault();
       dialogOpen = false;
-      const dialog = $("[data-voice-models-dialog]", container);
-      if (dialog?.open) dialog.close();
+      if (dialogEl?.open) dialogEl.close();
       return;
     }
     if (e.target.closest("[data-voice-dl-confirm]")) {

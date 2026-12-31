@@ -688,3 +688,120 @@ def test_voice_download_no_space_displays_missing_bytes_and_allows_smaller_model
     errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
     assert errors == []
 
+
+def test_download_dialog_keeps_state_across_redraws_and_sources_tracks_voice_job_start(
+    voice_app, monkeypatch
+):
+    from contacts.web import updates_api, voice_api
+
+    browser, _root, _hf_home, _srv = voice_app
+    _add_voice_messages(2, 0)
+
+    installed_set: list[str] = []
+    hold_transcribe = threading.Event()
+    entered_transcribe = threading.Event()
+
+    class SwitchableEngine:
+        name = "faster-whisper"
+
+        def status(self, req=None):
+            if installed_set:
+                return {"engine": "faster-whisper", "model": installed_set[0], "ok": True, "why": "ok"}
+            return {"engine": "faster-whisper", "model": req, "ok": False, "why": "no_model"}
+
+        def installed_models(self):
+            return list(installed_set)
+
+        def open(self, model=None):
+            class _Opened:
+                def transcribe(self, _p):
+                    entered_transcribe.set()
+                    hold_transcribe.wait(timeout=10)
+                    return {"text": "conserto quinze", "language": "pt", "seconds": 10}
+
+                def close(self):
+                    pass
+
+            return _Opened()
+
+    monkeypatch.setattr(voice_api, "_ENGINE", SwitchableEngine())
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key, **kw: None)
+
+    # --- 1. `#/sources`: open download dialog, pick non-default `tiny`, trigger real `sources.js` redraws ---
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-open-models]')")
+    _click(browser, "#src-voice-card [data-voice-open-models]")
+    browser.wait("document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+    browser.run("""(() => {
+      window.__srcDlg = document.querySelector('#src-voice-card [data-voice-models-dialog]');
+      const r = document.querySelector('#src-voice-card input[name="voice-whisper-model"][value="tiny"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    })()""")
+    browser.wait("document.querySelector('#voice-dl-confirm').textContent.includes('tiny')")
+
+    # Trigger a fast step run on `#/sources` -> `sources.js` calls `draw()` when starting AND when finishing,
+    # AND then dismiss the finished notice (`[data-notice-off]`) which calls `draw()` yet again!
+    _click(browser, 'button[data-run="circulos"]')
+    browser.wait("document.querySelector('#src-job [data-notice-off]')", timeout=15)
+    _click(browser, "#src-job [data-notice-off]")
+    browser.wait("!document.querySelector('#src-job [data-notice-off]')")
+
+    assert browser.run("document.querySelector('#src-voice-card [data-voice-models-dialog]') === window.__srcDlg")
+    assert browser.run("document.querySelector('#src-voice-card [data-voice-models-dialog]').open") is True
+    assert browser.run(
+        "document.querySelector('#src-voice-card input[name=\"voice-whisper-model\"][value=\"tiny\"]').checked"
+    ) is True
+    _click(browser, "#src-voice-card [data-voice-dl-cancel]")
+    browser.wait("!document.querySelector('#src-voice-card [data-voice-models-dialog]').open")
+
+    # --- 2. `#/messages?voice=audio`: open download dialog, pick `base`, trigger `messages.js` filter redraws ---
+    _show(browser, "#/messages?voice=audio", "document.querySelector('[data-voice-card] [data-voice-open-models]')")
+    _click(browser, "[data-voice-card] [data-voice-open-models]")
+    browser.wait("document.querySelector('[data-voice-card] [data-voice-models-dialog]').open")
+    browser.run("""(() => {
+      window.__msgDlg = document.querySelector('[data-voice-card] [data-voice-models-dialog]');
+      const r = document.querySelector('[data-voice-card] input[name="voice-whisper-model"][value="base"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+    })()""")
+    browser.wait("document.querySelector('#voice-dl-confirm').textContent.includes('base')")
+
+    _click(browser, '[data-dir="recebidas"]')
+    browser.wait("document.querySelector('[data-dir=\"recebidas\"]').classList.contains('on')")
+    _click(browser, '[data-grupos="excluir"]')
+    browser.wait("document.querySelector('[data-grupos=\"excluir\"]').classList.contains('on')")
+
+    assert browser.run("document.querySelector('[data-voice-card] [data-voice-models-dialog]') === window.__msgDlg")
+    assert browser.run("document.querySelector('[data-voice-card] [data-voice-models-dialog]').open") is True
+    assert browser.run(
+        "document.querySelector('[data-voice-card] input[name=\"voice-whisper-model\"][value=\"base\"]').checked"
+    ) is True
+    _click(browser, "[data-voice-card] [data-voice-dl-cancel]")
+    browser.wait("!document.querySelector('[data-voice-card] [data-voice-models-dialog]').open")
+
+    # --- 3. `#/sources` is notified immediately when a voice job starts (`onStart`) and when it ends (`onDone`) ---
+    installed_set.append("small")
+    _show(browser, "#/sources", "document.querySelector('#src-voice-card [data-voice-start]')")
+    assert browser.run("document.querySelector('#src-page').dataset.voiceJob || ''") == ""
+    assert "transcrição de voz em andamento" not in _text(browser, "#src-page .page-head .sub")
+
+    _click(browser, "#src-voice-card [data-voice-start]")
+    assert entered_transcribe.wait(timeout=10)
+    browser.wait("document.querySelector('#src-page').dataset.voiceJob === 'voice_transcribe'", timeout=10)
+    assert "transcrição de voz em andamento" in _text(browser, "#src-page .page-head .sub")
+
+    hold_transcribe.set()
+    browser.wait("!document.querySelector('#src-page').dataset.voiceJob", timeout=15)
+    assert "transcrição de voz em andamento" not in _text(browser, "#src-page .page-head .sub")
+
+    # --- 4. `#/preferences`: `voice_model` help text and option both use `"Melhor instalado"` ---
+    _show(browser, "#/preferences", "document.querySelector('[data-key=\"voice_model\"]')")
+    vm_row_txt = _text(browser, '[data-key="voice_model"]')
+    assert "Melhor instalado" in vm_row_txt
+    assert "Automática" not in vm_row_txt
+
+    errors = [e for e in browser.run("window.__errors") if "ResizeObserver" not in e]
+    assert errors == []
+
+

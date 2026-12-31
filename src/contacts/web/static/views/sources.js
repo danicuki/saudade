@@ -98,14 +98,31 @@ export async function render(el) {
   let d = await api.get("/api/sources");
   if (!el.isConnected) return () => ac.abort();
   let activeJob = d.running_job || null;
+  let voiceJob = null;
   let notice = null;
   let following = null;
 
-  const voiceCard = document.createElement("div");
+  // Persistent page shell: `voiceCard` (`#src-voice-host`) and `#src-gpu-dialog` stay permanently
+  // attached so redrawing Sources never detaches an open modal `<dialog>` or resets voice card state.
+  mount(el, html`<div class="page" id="src-page">
+    <div id="src-main-slot" style="display:contents"></div>
+    <div id="src-voice-host" style="display:contents"></div>
+    <div id="src-tail-slot" style="display:contents"></div>
+    <dialog id="src-gpu-dialog" class="modal-box" aria-labelledby="src-gpu-title"></dialog>
+  </div>`);
+  const pageEl = $("#src-page", el);
+  const mainSlot = $("#src-main-slot", el);
+  const voiceCard = $("#src-voice-host", el);
+  const tailSlot = $("#src-tail-slot", el);
   let voiceCtl = null;
 
   const draw = () => {
     const busy = Boolean(activeJob && activeJob.status === "running");
+    const voiceActive = Boolean(voiceJob && (voiceJob.status === "running" || voiceJob.status === "stopping"));
+    if (pageEl) {
+      if (voiceActive) pageEl.dataset.voiceJob = voiceJob.kind || "voice_transcribe";
+      else delete pageEl.dataset.voiceJob;
+    }
     const steps = d.steps || [];
     const fast = steps.filter((s) => s.group === "rapido");
     const gpu = steps.filter((s) => s.group === "gpu");
@@ -119,13 +136,20 @@ export async function render(el) {
              <div class="dates"><span>${date(s.first)}</span><span>${date(s.last)}</span></div>`
       : html`<span class="muted small">${t("sem datas")}</span>`);
 
-    const sub = [
+    const subParts = [
       d.sources.length ? tn(d.sources.length, "{n} fonte importada", "{n} fontes importadas") : t("nenhuma fonte importada"),
       staleCount ? tn(staleCount, "{n} etapa desatualizada", "{n} etapas desatualizadas") : t("etapas em dia"),
-    ].join(" · ");
+    ];
+    if (voiceActive) {
+      subParts.push(
+        voiceJob.kind === "voice_download"
+          ? t("baixando modelo de voz")
+          : t("transcrição de voz em andamento"),
+      );
+    }
+    const sub = subParts.join(" · ");
 
-    mount(el, html`<div class="page">
-      <div class="page-head">
+    mount(mainSlot, html`<div class="page-head">
         <div>
           <h1>${t("Fontes")}</h1>
           <p class="sub">${sub}</p>
@@ -203,25 +227,25 @@ export async function render(el) {
           })}
         </div>` : ""}
       </section>`;
-      })() : ""}
+      })() : ""}`);
 
-      <div id="src-voice-slot"></div>
-
-      ${d.identities.length ? html`<section class="card">
+    mount(tailSlot, d.identities.length ? html`<section class="card">
         <div class="card-head"><h2>${t("Formas de contato")}</h2><span class="hint">${t("identidades distintas, por tipo")}</span></div>
         <div class="src-idents">${d.identities.map((i) => html`<span class="src-ident">
           <b class="num">${num(i.n)}</b><span>${KIND_LABEL[i.kind] || i.kind}</span>
         </span>`)}</div>
-      </section>` : ""}
-
-      <dialog id="src-gpu-dialog" class="modal-box" aria-labelledby="src-gpu-title"></dialog>
-    </div>`);
-    $("#src-voice-slot", el)?.replaceWith(voiceCard);
+      </section>` : "");
   };
 
   voiceCtl = mountVoiceCard(voiceCard, ac.signal, {
     mode: "card",
+    onStart: (vst) => {
+      if (ac.signal.aborted) return;
+      voiceJob = vst?.job || { kind: "voice_transcribe", status: "running" };
+      draw();
+    },
     onDone: async () => {
+      voiceJob = null;
       try {
         d = await api.get("/api/sources", null, { signal: ac.signal });
         if (ac.signal.aborted) return;

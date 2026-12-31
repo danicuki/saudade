@@ -2,7 +2,8 @@
   "Mensagens de voz": "Voice messages",
   "Qual modelo local transcreve os áudios e se os áudios novos são transcritos ao atualizar.": "Which local model transcribes voice messages, and whether new voice messages are transcribed on every update.",
   "Modelo local de transcrição de voz": "Local voice transcription model",
-  "Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. \"Automática\" escolhe o melhor modelo já presente no disco.": "Which Whisper model installed on this computer to use when transcribing voice messages. \"Automatic\" picks the best model already present on disk.",
+  "Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. \"Melhor instalado\" escolhe o melhor modelo já presente no disco.": "Which Whisper model installed on this computer to use when transcribing voice messages. \"Best installed\" picks the best model already present on disk.",
+  "Melhor instalado": "Best installed",
   "Transcrever mensagens de voz novas a cada atualização": "Transcribe new voice messages on every update",
   "Quando ligado, o fim da atualização transcreve os áudios novos neste computador antes de atualizar o índice do Perguntar. Se faltar motor ou modelo, ou se a transcrição falhar, a atualização segue sem erro.": "When on, the end of an update transcribes new audio files on this computer before refreshing the Ask index. If the engine or model is missing, or if transcription fails, the update continues without error.",
   "Melhor instalado ({model})": "Best installed ({model})",
@@ -123,6 +124,8 @@
   "Tentar de novo as que falharam": "Retry failed audio files",
   "Ler em Mensagens": "Read in Messages",
   "Transcrição de voz": "Voice transcription",
+  "transcrição de voz em andamento": "voice transcription in progress",
+  "baixando modelo de voz": "downloading voice model",
   "Transcrever mensagens de voz em Fontes": "Transcribe voice messages in Sources",
   "Transcrever…": "Transcribe…"
 }
