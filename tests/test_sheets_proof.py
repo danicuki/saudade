@@ -9,7 +9,7 @@ import re
 import pytest
 from test_sheets import _add_contact, _build_base, _ts
 
-from contacts import db, interactions, memoria, sheet_proof, sheets, story, story_notes
+from contacts import db, interactions, memoria, shape, sheet_proof, sheets, story, story_notes
 
 TODAY = "2026-12-30"
 
@@ -67,7 +67,8 @@ def test_only_a_question_with_no_subject_of_its_own_gets_the_whole_story(base):
                 "Quando a Ana Prado mudou o endereço?", "Quantos anos a Ana Prado fez em 2019?",
                 "O que a Ana Prado disse ontem?", "Onde foi a exposição de 2019?",
                 "O que a Ana Prado disse sobre a mudança?", "Como foi a mudança da Ana Prado?", "Em que ano a Ana Prado mudou?",
-                "O que a Ana Prado está fazendo?", "What is Ana Prado up to?", "O que a Ana Prado fez?", "What did Ana Prado do?"]
+                "O que a Ana Prado disse sobre a mudança em 2019?", "Como foi a mudança da Ana Prado em 2019?",
+                "Fale da mudança da Ana Prado em 2019", "O que a Ana Prado está fazendo?", "What is Ana Prado up to?", "O que a Ana Prado fez?", "What did Ana Prado do?"]
     for question in wide + one_fact:
         assert sheets.is_wide_or_relationship(question, _plan(m, question)) is (question in wide), question
 
@@ -97,6 +98,28 @@ def test_a_specific_question_reads_on_until_a_clear_answer_with_or_without_notes
     assert r["found"] and "relógio" in r["citations"][0]["text"]
     assert len(asked) == 3                              # the first two batches had no clear answer
     assert not any(text in asked[0][0]["content"] for text in memoria.SYSTEM_WIDE.values())
+
+
+def test_the_notes_never_cost_a_specific_question_a_message_the_search_had_found(base):
+    con, mem = base
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example",
+                 [(f"2019-{1 + n % 12:02d}-{1 + n % 28:02d}", 0, f"Um presente para a feira número {n}, presente bonito, cor {n * 7}.") for n in range(40)])
+    interactions.build(con, quiet=True)
+    _read(con, 2)
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts(TODAY))
+
+    def chat(_m, msgs, schema):
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []} if schema is memoria.STEP_SCHEMA else {}
+
+    def read():
+        r = memoria.ask("Que presente a Ana Prado me deu em 2019?", memoria=m, chat=chat, check=lambda *_a: 0.1)
+        return {c["key"] for c in r["consulted"]}
+
+    with_notes = read()
+    assert mem.execute("DELETE FROM sheet_notes").rowcount
+    alone = read()
+    assert len(alone) == memoria.TOP_K * memoria.READS and alone <= with_notes
 
 
 def test_a_note_never_brings_a_message_from_outside_the_period_asked(base):
@@ -156,6 +179,8 @@ def test_the_part_and_the_hour_that_say_it_are_the_proof(base):
     ("CONTATO comprou o apartamento da praia", "Não vou viajar em maio porque comprei o apartamento da praia", "pt", False),
     ("CONTATO passou no concurso", "Não acredito que passei no concurso", "pt", False),
     ("CONTATO não vendeu a casa da praia", "Vendi a casa da praia ontem. A casa nova não tem quintal.", "pt", True),
+    ("CONTATO perdeu o emprego", "Não perdi o emprego, ufa. Quase perdi o ônibus.", "pt", True),
+    ("CONTATO perdeu o emprego", "Perdi o emprego. Só não perdi o ônibus.", "pt", False),
 ])
 def test_a_not_counts_only_when_it_is_about_the_same_thing(note, said, lang, denied):
     note_lang = lang if note.split()[1] in ("bought", "wants", "does", "could", "got", "compró", "ha") else "pt"
@@ -363,6 +388,26 @@ def test_a_note_stored_while_the_years_are_written_reaches_ask_at_the_next_sync(
 
     assert sheets.write_year_sheets(con, mem, lang="pt", today=TODAY, chat=writer)["written"] == 1
     assert sheets.sync_memoria(con, mem, today=TODAY)["backed"] == 2
+
+
+@pytest.mark.parametrize("question, start", [
+    ("o que a Ana disse nas últimas duas semanas de 2015?", "2015-01-01"),
+    ("the last 2 weeks of December 2015", "2015-12-01"),
+    ("nas últimas duas semanas da viagem", None),
+    ("como foram as últimas duas semanas?", "2026-12-16"),
+    ("nos últimos 12 meses de trabalho", "2026-01-04"),
+])
+def test_the_last_weeks_of_something_are_not_counted_from_today(question, start):
+    period = memoria.parse_period(question, _ts(TODAY))
+    assert (period and memoria._day(period["start"])) == start
+
+
+@pytest.mark.parametrize("line", [
+    "2021-04 – mudou de cidade", "- **2019-04-02**: mudou de cidade", "2019-04-02 14:30: mudou de cidade", "2019-04-02/05: mudou de cidade",
+    "2019-04 a 06: mudou de cidade", "2019-04 – 2019-06: mudou de cidade", "[2019 a 2020] - mudou de cidade", "2019-04-02 mudou de cidade",
+])
+def test_the_privacy_check_looks_for_a_note_without_its_date(line):
+    assert shape._NOTE_DATE_PREFIX.sub("", line) == "mudou de cidade"
 
 
 def test_dates_a_reader_writes_in_other_ways():

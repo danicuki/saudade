@@ -54,6 +54,7 @@ _ABOUT_RE = re.compile(r"\bquem\s+(?:e|era|foi)\b|\bfal[ea]\s+(?:sobre|d[aeo]|um
                        r"|\bwho\s+(?:is|was)\b|\btell\s+me\b|\bsummar\w+|\boverview\b|\bquien\s+(?:es|era|fue)\b|\bchi\s+(?:e|era)\b")
 # These frame a question about a period ("what was I doing in 2015") and are the subject of any other ("a mudança da Ana").
 _PERIOD_FRAMING = frozenset("mudanca mudancas fazendo vivendo acontecendo passando doing going up haciendo facendo".split())
+_MOVE_WORDS = frozenset("mudanca mudancas".split())
 _MULTI_CITE_GROUP_RE = re.compile(r"\[(\s*[PN]\d{1,4}(?:\s*[,;/]\s*[PN]\d{1,4})+\s*)\]")
 _BRACKET_HANDLE_RE = re.compile(r"\[\s*([PN]\d{1,4})\s*\]")
 # "[N1 -> P1]", "[N1 e N2]", "[N1-N3]", "(N1, N2)": codes and what joins them, nothing else.
@@ -761,8 +762,11 @@ def subject_words(plan: dict, question: str = "") -> list[str]:
     from . import memoria
 
     framing = lexicon.words("question.framing", lexicon.LANGS)
-    if not plan.get("period") and not _WIDE_EVOLUTION_RE.search(memoria.flat(question)):
-        framing = framing - _PERIOD_FRAMING
+    if not _WIDE_EVOLUTION_RE.search(memoria.flat(question)):
+        if not plan.get("period"):
+            framing = framing - _PERIOD_FRAMING
+        elif plan.get("match"):             # "a mudança da Ana em 2019" is about her move, not her year
+            framing = framing - _MOVE_WORDS
     return [w for w in plan.get("terms") or () if w not in framing]
 
 

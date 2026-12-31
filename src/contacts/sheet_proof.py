@@ -164,7 +164,9 @@ def _denied(note_text: str, note_lang: str, cited: list[str], lang: str) -> bool
         clauses += [(_content_words(x), _has_negation(_NOT_A_NOT_RE.sub(" ", _APOSTROPHES.sub("'", x)), spoken)) for x in _CLAUSE_RE.split(text) if x and x.strip()]
     if len(clauses) == 1:                   # nothing to choose from: the two must agree, in any language
         return clauses[0][1] != said_not
-    if about := [no for words, no in clauses if verb in words]:
+    if with_verb := [(len(mine & words), no) for words, no in clauses if verb in words]:
+        closest = max(n for n, _no in with_verb)        # "I did not lose the job. I almost lost the bus."
+        about = [no for n, no in with_verb if n == closest]
         return not any(about) if said_not else all(about)
     most = max((len(mine & words) for words, _no in clauses), default=0)
     if said_not:                            # "The offer? I did not take it": the "not" may sit next door
