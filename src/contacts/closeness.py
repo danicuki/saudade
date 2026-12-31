@@ -1,12 +1,16 @@
 """How present each person is in the owner's life, today and at the peak.
 
 Computed from the data alone, with no model. The unit is a "day of contact":
-a day on which the two exchanged anything, on any channel. Each day weighs by
-how much was written, with diminishing returns (square root of the words, each
-message capped), so a long email counts for more than an "ok" but a hundred
-chat lines do not count a hundred times, and the email years are not dwarfed
-by the chat years. Days fade with age, halving every two years: what counts
-is the relationship today, and the past is kept apart as "peak".
+a day on which either side wrote or called, on any channel (including spoken
+words from transcribed voice messages). Each day weighs by how much was said,
+with diminishing returns (square root of the words) and a cap per message
+(100 words by default), so a long message weighs no more than a medium one
+and a single huge email cannot skew the score. Two-way conversation counts in
+full (both sides on the same day, or the other side replying within a few
+days); unanswered one-way days weigh less, and today's balance is measured on
+recent contact rather than lifetime totals. Days fade with age, halving every
+12 months by default (and faster after a long silence): what counts is the
+relationship today, while the busiest two-year period is kept apart as "peak".
 """
 
 from __future__ import annotations

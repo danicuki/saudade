@@ -470,7 +470,7 @@ async function renderOne(el, key, ctx) {
           </div>
           ${emailsBar}
           ${shown.length ? html`<div class="table-wrap"><table class="data">
-            <thead><tr><th class="col-check"><input type="checkbox" id="circle-check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas")}"></th><th>${t("Pessoa")}</th><th>${t("Hoje")}</th><th>${t("Auge")}</th><th>${t("Último contato")}</th></tr></thead>
+            <thead><tr><th class="col-check"><input type="checkbox" id="circle-check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas")}"></th><th>${t("Pessoa")}</th><th title="${t("conversa dos dois lados vale inteiro; dia sem resposta vale menos; mensagem longa não vale mais que uma média")}">${t("Hoje")}</th><th title="${t("os 2 anos de conversa mais presente, com a mesma regra de resposta e limite por mensagem")}">${t("Auge")}</th><th>${t("Último contato")}</th></tr></thead>
             <tbody>${shown.map((m) => memberRow(m, selected.has(m.uid)))}</tbody></table></div>
             ${active.length > mainShown.length ? html`<div class="pager"><span>${t("{shown} de {total}", { shown: num(mainShown.length), total: num(active.length) })}</span>
               <button class="btn sm" type="button" id="circle-all">${t("mostrar todas")}</button></div>` : ""}

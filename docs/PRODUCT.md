@@ -32,7 +32,9 @@ send every message.
    Telegram, LinkedIn, Facebook, Instagram, or Twitter, and shows why it merged them. When unsure, it
    asks you.
 2. **Builds a profile for each person**: who they are (where they work, where they live, what
-   language they write in, what they share), what their relationship with you is (roles with
+   language they write in, what they share), what their relationship with you is (closeness today
+   and at peak — weighing two-way conversation in full, unanswered days for less, and capping
+   long messages so a single huge message weighs no more than a medium one — roles with
    weight and time period, a written story of the relationship, peak years, shared groups and
    mutual contacts, conversation topics), and how to reach them today (which channel still
    works).
@@ -62,7 +64,7 @@ developer, and is the only one that receives data from the relay.
 | **Lists** | User-curated groups (`#/lists`), built from conversation/circle suggestions, manual picks, or a pasted/uploaded list of email addresses (such as existing newsletter subscribers, so **People** can show everyone not subscribed yet). Imported addresses that match nobody are listed on the list's page with the name that came with them and the people they may belong to; one click links an address to its person (who then joins the list), a search finds anyone the guess missed, and addresses of strangers can be set aside. |
 | **Companies** | Companies, shops, banks, institutions, and services, kept apart with their own counts: message history, which of your people work there, "It's a person", and "Do not contact". |
 | **Profile** | Everything known about one person, with the source of each fact; edit roles, write notes, add or remove manual email addresses, or mark "Do not contact". Where the person lives and their gender sit at the top, each with its own button to say it or correct it yourself; the side panel of **People** shows the same, so you can go down the list and fill them in. |
-| **Map** | Closeness circles: who is close today and who was close once and cooled off, by role and topic. |
+| **Map** | Closeness circles: who is close today and who was close once and cooled off, by role and topic (two-way conversations count in full, unanswered days weigh less, and long messages count no more than medium ones). |
 | **Rewind** | Your life told in people, year by year: every year as a bar on one strip, today's date in earlier years with a line of what was said, the people who usually write around this date, and who marked each era. One year shows its numbers, its ten most present people and how each moved, who arrived, who came back after a long silence, who was missed, and the year day by day. A row of a past day opens the conversation at that moment. People only; whoever you keep out of contact counts in the numbers but is not named, unless you say so in **Preferences**. |
 | **Review** | Side-by-side pairs that might be the same person for you to decide (or, for the most likely ones, a list to confirm in bulk); uncertain roles to confirm. |
 | **Outreach** | One campaign per article, video, or book: who gets it, why, a draft for each message, and buttons to open in email or WhatsApp (pre-filled), copy, and mark as sent. |

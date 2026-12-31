@@ -163,7 +163,7 @@
   "Não concluiu: {error}": "Did not finish: {error}",
   "Pronto.": "Done.",
 
-  "A mesma conta do “hoje”, no fim de cada ano: todo o contato até ali, cada dia valendo metade a cada 2 anos. O último ponto é o “hoje”. O auge conta só os 2 anos com mais contato, por isso a linha pode passar dele.": "The same measure as “today”, at the end of each year: all contact up to then, each day worth half as much every 2 years. The last point is “today”. The peak counts only the 2 years with the most contact, so the line can rise above it.",
+  "A mesma conta do “hoje”, no fim de cada ano: conversa dos dois lados vale inteiro, dia sem resposta vale menos e mensagem longa não vale mais que uma média. O último ponto é o “hoje”. O auge olha só os 2 anos com mais contato, por isso a linha pode passar dele.": "The same measure as “today”, at the end of each year: two-way conversation counts in full, an unanswered day counts for less, and a long message weighs no more than a medium one. The last point is “today”. The peak looks only at the 2 years with the most contact, so the line can rise above it.",
   "Proximidade hoje": "Closeness today",
   "Proximidade no fim do ano": "Closeness at year end",
   "Proximidade no fim de cada ano": "Closeness at the end of each year",
