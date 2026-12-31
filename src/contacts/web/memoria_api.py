@@ -51,31 +51,34 @@ def _module():
     return actions.need("memoria", "ask", "status")
 
 
-def _probe_vector_model(vector_model: str) -> tuple[bool, bool | None, int | None]:
-    """Check whether active Ollama responds and already has `vector_model` installed."""
-    target_tag = pipeline._tag(vector_model)
+def _probe_vector_models(models: list[str]) -> tuple[bool, dict[str, tuple[bool, int | None]]]:
+    """Check in one Ollama tags request whether Ollama responds and which of `models` are installed."""
+    targets = {m: pipeline._tag(m) for m in models if m}
     try:
         listed = intake._fetch_ollama_tags(pipeline.OLLAMA_TAGS, timeout=1.5)
     except BaseException as exc:
         if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
             raise
-        return False, None, None
-    installed = False
-    size_bytes: int | None = None
+        return False, {}
+    by_tag: dict[str, int | None] = {}
     for entry in listed:
         if not isinstance(entry, dict):
             continue
-        tags = {pipeline._tag(str(entry[k])) for k in ("name", "model") if entry.get(k)}
-        if target_tag in tags:
-            installed = True
-            raw_sz = entry.get("size")
-            if isinstance(raw_sz, (int, float)) and not isinstance(raw_sz, bool) and raw_sz > 0:
-                size_bytes = int(raw_sz)
-            break
-    return True, installed, size_bytes
+        raw_sz = entry.get("size")
+        sz = int(raw_sz) if isinstance(raw_sz, (int, float)) and not isinstance(raw_sz, bool) and raw_sz > 0 else None
+        for k in ("name", "model"):
+            if entry.get(k):
+                by_tag.setdefault(pipeline._tag(str(entry[k])), sz)
+    found: dict[str, tuple[bool, int | None]] = {}
+    for m, tag in targets.items():
+        if tag in by_tag:
+            found[m] = (True, by_tag[tag])
+        else:
+            found[m] = (False, None)
+    return True, found
 
 
-def _active_memory_job(con, vector_model: str) -> dict | None:
+def _active_memory_job(con, vector_models: tuple[str, ...]) -> dict | None:
     running = JOBS.running()
     if running is None:
         return None
@@ -83,7 +86,8 @@ def _active_memory_job(con, vector_model: str) -> dict | None:
     kind = meta.get("kind")
     if kind == "memoria_index":
         return _public_job(con, running)
-    if kind == "ai_pull" and pipeline._tag(str(meta.get("model") or "")) == pipeline._tag(vector_model):
+    wanted_tags = {pipeline._tag(m) for m in vector_models if m}
+    if kind == "ai_pull" and pipeline._tag(str(meta.get("model") or "")) in wanted_tags:
         return _public_job(con, running)
     return None
 
@@ -101,38 +105,53 @@ def get_status(con, query, body):
     out["demo"] = demo_mode.active()
     out["ollama_host"] = ollama.address()
     v_model = out.get("vector_model") or getattr(memoria, "VECTOR_MODEL", "")
-    active_job = _active_memory_job(con, v_model)
+    def_model = out.get("default_vector_model") or getattr(memoria, "VECTOR_MODEL", "")
+    active_job = _active_memory_job(con, (v_model, def_model))
     out["job"] = active_job
     if out["demo"]:
         out["ollama_running"] = False
         out["vector_model_installed"] = None
         out["vector_model_size"] = None
+        out["default_vector_model_installed"] = None
+        out["default_vector_model_size"] = None
     elif active_job is not None:
         out["ollama_running"] = True
-        out["vector_model_installed"] = active_job.get("meta", {}).get("kind") == "memoria_index" or None
+        is_idx = active_job.get("meta", {}).get("kind") == "memoria_index"
+        out["vector_model_installed"] = True if is_idx else None
         out["vector_model_size"] = None
+        out["default_vector_model_installed"] = True if is_idx else None
+        out["default_vector_model_size"] = None
     else:
-        running_ok, model_ok, model_sz = _probe_vector_model(v_model) if v_model else (False, None, None)
+        models_to_check = [m for m in dict.fromkeys((v_model, def_model)) if m]
+        running_ok, found = _probe_vector_models(models_to_check) if models_to_check else (False, {})
         out["ollama_running"] = running_ok
-        out["vector_model_installed"] = model_ok
-        out["vector_model_size"] = model_sz
+        out["vector_model_installed"] = found[v_model][0] if running_ok and v_model in found else None
+        out["vector_model_size"] = found[v_model][1] if running_ok and v_model in found else None
+        out["default_vector_model_installed"] = found[def_model][0] if running_ok and def_model in found else None
+        out["default_vector_model_size"] = found[def_model][1] if running_ok and def_model in found else None
     return out
 
 
 @route("POST", "/api/memory/index")
 def post_index(con, query, body):
     """Build or refresh the search index from the screen, as `contacts memory index` does in a
-    terminal. The words index needs no model. With `"vectors": true` it then adds the search by
-    meaning, which asks the local embedding model for every passage that has no vector yet."""
-    memoria = actions.need("memoria", "index", "build_vectors", "status")
+    terminal. The words index needs no model. With `"vectors": true` it then adds or updates the
+    active search-by-meaning setting (or switches to the current default when `"upgrade": true`)."""
+    memoria = actions.need("memoria", "index", "build_vectors", "status", "make_space")
     vectors = body.get("vectors", False)
     if not isinstance(vectors, bool):
         raise actions.BadRequest(t("vetores: sim ou não"), code="invalid_vectors")
+    upgrade = body.get("upgrade", False)
+    if not isinstance(upgrade, bool):
+        raise actions.BadRequest(t("troca de modelo: sim ou não"), code="invalid_upgrade")
 
     stop_event = threading.Event()
     job_meta: dict = {
         "kind": "memoria_index",
         "vectors": vectors,
+        "upgrade": upgrade,
+        "vector_space": None,
+        "vector_model": None,
         "phase": "index",
         "passages_total": None,
         "vectors_ready": 0,
@@ -145,12 +164,16 @@ def post_index(con, query, body):
     def work(job_con, progress):
         out = memoria.index(con=job_con, quiet=True, progress=progress)
         if vectors and out["passages"] and not stop_event.is_set():
-            st = memoria.status()
+            requested_space = memoria.make_space() if upgrade else None
+            st = memoria.status(space=requested_space)
+            target_space = st.get("vector_space") or memoria.make_space()
             total_p = int(st.get("passages") or out["passages"])
             base_ready = int(st.get("vectors_ready") or 0)
             base_missing = int(st.get("vectors_missing") or max(0, total_p - base_ready))
             v_model = st.get("vector_model") or memoria.VECTOR_MODEL
             job_meta.update({
+                "vector_space": target_space,
+                "vector_model": v_model,
                 "phase": "vectors",
                 "passages_total": total_p,
                 "vectors_ready": base_ready,
@@ -184,6 +207,7 @@ def post_index(con, query, body):
 
             try:
                 vres = memoria.build_vectors(
+                    space=target_space,
                     quiet=True,
                     should_stop=stop_event.is_set,
                     on_batch=_on_batch,
@@ -238,8 +262,9 @@ def post_ask(con, query, body):
 
     def work(job_con, progress):
         cur_idx = running_fn() if callable(running_fn) else None
-        building_vectors = index_running or bool(
+        building_vectors = bool(
             cur_idx
+            and cur_idx.get("status") == "running"
             and (cur_idx.get("meta") or {}).get("kind") == "memoria_index"
             and (cur_idx.get("meta") or {}).get("vectors")
         )

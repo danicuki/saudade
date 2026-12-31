@@ -874,23 +874,30 @@ def _size_mb(mem) -> float:
     return sum(Path(f"{where}{s}").stat().st_size for s in ("", "-wal") if Path(f"{where}{s}").exists()) / 1e6
 
 
-def status(mem=None) -> dict:
+def status(mem=None, space: str | None = None) -> dict:
     """Counts only: is there an index, how big, vectors per setting, ready/missing, measured speed."""
     own = mem is None
+    default_space = make_space()
+    default_model = parse_space(default_space)[0]
     if own and not path().exists():
-        default_space = make_space()
+        chosen = space or default_space
         return {
             "available": True,
             "indexed": False,
             "passages": 0,
             "by_kind": {},
             "vectors": {},
-            "vector_space": default_space,
-            "vector_model": parse_space(default_space)[0],
+            "vector_space": chosen,
+            "vector_model": parse_space(chosen)[0],
+            "default_vector_space": default_space,
+            "default_vector_model": default_model,
             "vectors_ready": 0,
             "vectors_missing": 0,
+            "default_vectors_ready": 0,
+            "default_vectors_missing": 0,
             "vectors_rate": None,
             "eta_seconds": None,
+            "default_eta_seconds": None,
             "size_mb": 0,
             "indexed_at": None,
         }
@@ -899,14 +906,14 @@ def status(mem=None) -> dict:
         by_kind = dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind"))
         vectors = dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))
         at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
-        space = active_space(mem)
-        vector_model = parse_space(space)[0]
+        chosen_space = space or active_space(mem)
+        vector_model = parse_space(chosen_space)[0]
         total_passages = sum(by_kind.values())
         ready = int(
             mem.execute(
                 "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
                 " AND v.space = ? AND v.text_hash = p.body_hash",
-                (space,),
+                (chosen_space,),
             ).fetchone()[0]
         )
         missing = max(0, total_passages - ready)
@@ -917,24 +924,46 @@ def status(mem=None) -> dict:
                 parsed_rate = float(rate_row[0])
                 if parsed_rate > 0:
                     rate = round(parsed_rate, 2)
-        if missing == 0 and total_passages > 0:
-            eta_seconds: int | None = 0
-        elif missing > 0 and rate:
-            eta_seconds = max(1, round(missing / rate))
+
+        def _eta_for(miss: int) -> int | None:
+            if miss == 0 and total_passages > 0:
+                return 0
+            if miss > 0 and rate:
+                return max(1, round(miss / rate))
+            return None
+
+        eta_seconds = _eta_for(missing)
+        if chosen_space == default_space:
+            default_ready = ready
+            default_missing = missing
+            default_eta = eta_seconds
         else:
-            eta_seconds = None
+            default_ready = int(
+                mem.execute(
+                    "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
+                    " AND v.space = ? AND v.text_hash = p.body_hash",
+                    (default_space,),
+                ).fetchone()[0]
+            )
+            default_missing = max(0, total_passages - default_ready)
+            default_eta = _eta_for(default_missing)
         return {
             "available": True,
             "indexed": bool(by_kind),
             "passages": total_passages,
             "by_kind": by_kind,
             "vectors": vectors,
-            "vector_space": space,
+            "vector_space": chosen_space,
             "vector_model": vector_model,
+            "default_vector_space": default_space,
+            "default_vector_model": default_model,
             "vectors_ready": ready,
             "vectors_missing": missing,
+            "default_vectors_ready": default_ready,
+            "default_vectors_missing": default_missing,
             "vectors_rate": rate,
             "eta_seconds": eta_seconds,
+            "default_eta_seconds": default_eta,
             "size_mb": round(_size_mb(mem)),
             "indexed_at": _day(int(at[0])) if at else None,
         }
@@ -960,10 +989,24 @@ def parse_space(space: str) -> tuple[str, str, str, int]:
     return (*(part.replace("%7C", "|").replace("%25", "%") for part in (model, doc_prefix, query_prefix)), int(dim))
 
 
+def _space_has_valid_vectors(mem, space: str) -> bool:
+    return bool(
+        mem.execute(
+            "SELECT 1 FROM vectors v JOIN passages p ON p.id = v.passage_id"
+            " AND p.body_hash = v.text_hash WHERE v.space = ? LIMIT 1",
+            (space,),
+        ).fetchone()
+    )
+
+
 def active_space(mem) -> str:
-    """The setting searches use: the last one vectors were built with, else the default."""
+    """The setting searches use: the stored one while it still has valid vectors, else the default."""
+    default = make_space()
     row = mem.execute("SELECT value FROM meta WHERE key = 'vector_space'").fetchone()
-    return row[0] if row else make_space()
+    if row and row[0]:
+        if row[0] == default or _space_has_valid_vectors(mem, row[0]):
+            return row[0]
+    return default
 
 
 def ollama_embed(texts: list[str], model: str, dim: int) -> np.ndarray:
@@ -990,7 +1033,9 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     _convert_legacy_vectors(mem)
     if not was_in_tx and mem.in_transaction:
         mem.commit()
-    space = space or make_space()
+    prev_space = active_space(mem)
+    prev_had_vectors = _space_has_valid_vectors(mem, prev_space)
+    space = space or prev_space
     model, doc_prefix, _, dim = parse_space(space)
     _local_model(model)
     embedder = embedder or ollama_embed
@@ -1000,8 +1045,6 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     total = len(todo)
     if limit:
         todo = todo[:limit]
-    mem.execute("INSERT OR REPLACE INTO meta VALUES ('vector_space', ?)", (space,))
-    mem.commit()
     started = time.monotonic()
     if not quiet:
         print(t("Vetores ({model}): {total} trechos sem vetor neste modelo; {todo} agora.",
@@ -1064,6 +1107,10 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
                 raise
             if stopped:
                 break
+    finished_all = not stopped and done >= total
+    if finished_all or (not prev_had_vectors and done > 0):
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('vector_space', ?)", (space,))
+        mem.commit()
     if own:
         mem.close()
     return {

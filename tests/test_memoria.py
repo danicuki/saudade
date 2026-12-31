@@ -1947,3 +1947,203 @@ def test_meaning_search_status_stop_resume_model_pull_and_concurrent_ask(tmp_pat
             srv.server_close()
     finally:
         db.DB, paths.DB = keep
+
+
+def test_vector_space_alignment_upgrade_atomicity_and_word_reindex_keeps_meaning(tmp_path_factory, monkeypatch):
+    """Item 4 & Item 8:
+    - Without vectors (even if meta.vector_space names a legacy model), active_space and build use the default.
+    - With vectors in a legacy model, status and POST /api/memory/index {vectors: true} both use that active setting.
+    - Switching to the current default ({vectors: true, upgrade: true}) keeps meta.vector_space on the legacy model
+      until all passages finish, so meaning search continues on the legacy model while paused/incomplete.
+    - Word-only reindex ({vectors: false}) never disables meaning search for concurrent Ask queries.
+    """
+    import demo
+    import test_web
+    from contacts import intake, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    release_upgrade_batch2 = threading.Event()
+    release_word_index = threading.Event()
+    try:
+        demo.generate(tmp_path_factory.mktemp("space-align") / "demo.db", n_people=36, quiet=True)
+        memoria.index(quiet=True)
+        old_model = "nomic-embed-text:latest"
+        old_space = memoria.make_space(old_model)
+        default_space = memoria.make_space()
+        assert old_space != default_space
+
+        # 1) No vectors yet, even with a stale meta.vector_space -> active_space and status use the current default.
+        mem = memoria.connect()
+        try:
+            mem.execute("INSERT OR REPLACE INTO meta VALUES ('vector_space', ?)", (old_space,))
+            mem.commit()
+            assert memoria.active_space(mem) == default_space
+            st_empty = memoria.status(mem)
+            assert st_empty["vector_space"] == default_space
+            assert st_empty["vector_model"] == memoria.VECTOR_MODEL
+            target_pid, target_body = mem.execute(
+                "SELECT id, body FROM passages ORDER BY ts_end ASC, id ASC LIMIT 1"
+            ).fetchone()
+            target_snippet = " ".join(target_body.split())[:40]
+            total_p = st_empty["passages"]
+        finally:
+            mem.close()
+
+        embed_models_seen: list[tuple[str, int]] = []
+        upgrade_batch2_entered = threading.Event()
+        gemma_batch_calls = 0
+
+        def semantic_embed(texts, model, dim):
+            nonlocal gemma_batch_calls
+            embed_models_seen.append((model, len(texts)))
+            if model == memoria.VECTOR_MODEL and len(texts) > 1:
+                gemma_batch_calls += 1
+                if gemma_batch_calls == 1:
+                    time.sleep(0.02)
+                elif gemma_batch_calls == 2 and not release_upgrade_batch2.is_set():
+                    upgrade_batch2_entered.set()
+                    release_upgrade_batch2.wait(timeout=30)
+            vecs = stub_embed(texts, model, dim)
+            # Give target passage and the keyword-absent query "xilofonequantico" an exact match per model axis:
+            axis = 0 if model == old_model else 1
+            for idx, txt in enumerate(texts):
+                if target_snippet in txt or "xilofonequantico" in txt.lower():
+                    vecs[idx] = 0.0
+                    vecs[idx, axis] = 1.0
+            return vecs
+
+        def answer_chat(model, messages, schema, *_a, **_kw):
+            if schema is memoria.PLAN_SCHEMA:
+                return {"ferramenta": "busca"}
+            handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+            if handles:
+                return {"acao": "responder", "consulta": "", "resposta": f"Achado por significado [{handles[0]}].", "citacoes": [handles[0]]}
+            return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+        monkeypatch.setattr(memoria, "ollama_embed", semantic_embed)
+        monkeypatch.setattr(memoria, "_plan_chat", answer_chat)
+        monkeypatch.setattr(memoria, "ollama_json", answer_chat)
+        monkeypatch.setattr(
+            intake,
+            "_fetch_ollama_tags",
+            lambda *_a, **_kw: [{"name": old_model, "size": 274_000_000}, {"name": memoria.VECTOR_MODEL, "size": 620_000_000}],
+        )
+
+        # 2) Build old_space leaving 2 passages missing -> status and {vectors: true} both operate on old_space!
+        mem = memoria.connect()
+        try:
+            memoria.build_vectors(mem, old_space, limit=total_p - 2, embedder=semantic_embed, quiet=True)
+            # build_vectors with no prior vectors made old_space the active space:
+            assert memoria.active_space(mem) == old_space
+        finally:
+            mem.close()
+
+        srv, base = test_web.start_server()
+        try:
+            st_old = test_web.get(base, "/api/memory/status")
+            assert st_old["vector_space"] == old_space
+            assert st_old["vector_model"] == old_model
+            assert st_old["default_vector_space"] == default_space
+            assert st_old["default_vector_model"] == memoria.VECTOR_MODEL
+            assert st_old["vectors_ready"] == total_p - 2 and st_old["vectors_missing"] == 2
+
+            embed_models_seen.clear()
+            c_act, _, act_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert c_act == 200
+            act_job = test_web.wait(base, act_started["job"])
+            assert act_job["status"] == "done" and act_job["result"]["vectors"] == 2
+            assert embed_models_seen == [(old_model, 2)]
+
+            st_old_full = test_web.get(base, "/api/memory/status")
+            assert st_old_full["vector_space"] == old_space
+            assert st_old_full["vectors_ready"] == total_p and st_old_full["vectors_missing"] == 0
+
+            # 3) Word-only reindex ({vectors: false}) does NOT turn off meaning search for concurrent Ask!
+            orig_index = memoria.index
+            word_index_entered = threading.Event()
+
+            def gated_word_index(*args, **kwargs):
+                res = orig_index(*args, **kwargs)
+                if not release_word_index.is_set():
+                    word_index_entered.set()
+                    release_word_index.wait(timeout=30)
+                return res
+
+            monkeypatch.setattr(memoria, "index", gated_word_index)
+            c_widx, _, widx_started = test_web.call(base, "/api/memory/index", {"vectors": False})
+            assert c_widx == 200
+            assert word_index_entered.wait(timeout=30)
+            assert test_web.get(base, f"/api/jobs/{widx_started['job']}")["status"] == "running"
+
+            embed_models_seen.clear()
+            c_ask_meaning, _, ask_m = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            assert c_ask_meaning == 200
+            j_ask_m = test_web.wait(base, ask_m["job"])
+            assert j_ask_m["status"] == "done" and j_ask_m["result"]["found"] is True
+            assert any(m == old_model and n == 1 for m, n in embed_models_seen)
+
+            release_word_index.set()
+            assert test_web.wait(base, widx_started["job"])["status"] == "done"
+            monkeypatch.setattr(memoria, "index", orig_index)
+
+            # 4) Switch to current default ({vectors: true, upgrade: true}), stop mid-way:
+            #    meta.vector_space stays on old_space so meaning search still works on old_space!
+            monkeypatch.setattr(memoria, "EMBED_BATCH", 128)
+            monkeypatch.setattr(memoria, "EMBED_WORKERS", 1)
+            c_upg, _, upg_started = test_web.call(base, "/api/memory/index", {"vectors": True, "upgrade": True})
+            assert c_upg == 200
+            assert upgrade_batch2_entered.wait(timeout=30)
+            test_web.call(base, "/api/jobs/stop", {"job": upg_started["job"]})
+            release_upgrade_batch2.set()
+            upg_mid_job = test_web.wait(base, upg_started["job"])
+            assert upg_mid_job["status"] == "done" and upg_mid_job["result"]["stopped"] is True
+
+            st_mid = test_web.get(base, "/api/memory/status")
+            assert st_mid["vector_space"] == old_space and st_mid["vector_model"] == old_model
+            assert st_mid["vectors_ready"] == total_p
+            assert 0 < st_mid["default_vectors_ready"] < total_p
+            assert st_mid["default_vectors_missing"] == total_p - st_mid["default_vectors_ready"]
+
+            # Meaning search while switch is paused still uses old_space and finds target passage!
+            embed_models_seen.clear()
+            _, _, ask_paused = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            j_paused = test_web.wait(base, ask_paused["job"])
+            assert j_paused["status"] == "done" and j_paused["result"]["found"] is True
+            assert any(m == old_model and n == 1 for m, n in embed_models_seen)
+
+            # Finish the switch -> meta.vector_space finally switches to default_space!
+            embed_models_seen.clear()
+            c_upg2, _, upg2_started = test_web.call(base, "/api/memory/index", {"vectors": True, "upgrade": True})
+            assert c_upg2 == 200
+            upg2_job = test_web.wait(base, upg2_started["job"])
+            assert upg2_job["status"] == "done" and upg2_job["result"]["stopped"] is False
+            assert sum(n for m, n in embed_models_seen if m == memoria.VECTOR_MODEL) == st_mid["default_vectors_missing"]
+
+            st_new = test_web.get(base, "/api/memory/status")
+            assert st_new["vector_space"] == default_space and st_new["vector_model"] == memoria.VECTOR_MODEL
+            assert st_new["vectors_ready"] == total_p and st_new["vectors_missing"] == 0
+
+            # Meaning search now embeds queries with the new default model!
+            embed_models_seen.clear()
+            _, _, ask_new = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            j_new = test_web.wait(base, ask_new["job"])
+            assert j_new["status"] == "done" and j_new["result"]["found"] is True
+            assert any(m == memoria.VECTOR_MODEL and n == 1 for m, n in embed_models_seen)
+        finally:
+            release_upgrade_batch2.set()
+            release_word_index.set()
+            for _ in range(100):
+                if server.JOBS.any_running() is None:
+                    break
+                time.sleep(0.05)
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep

@@ -56,10 +56,67 @@ function fmtRemaining(seconds) {
   return t("faltam ~{h} h {m} min", { h: num(h), m: num(m) });
 }
 
+function upgradeOfferBox(s, { confirmUpgrade = false } = {}) {
+  const total = s?.passages || 0;
+  const ready = s?.vectors_ready ?? 0;
+  if (!(total > 0 && ready > 0 && s.default_vector_space && s.vector_space && s.vector_space !== s.default_vector_space)) {
+    return "";
+  }
+  const currentModel = s.vector_model || "nomic-embed-text:latest";
+  const defaultModel = s.default_vector_model || "embeddinggemma:300m";
+  const defaultReady = s.default_vectors_ready || 0;
+  const missingDefault = Boolean(s.ollama_running && s.default_vector_model_installed === false && !s.demo);
+  if (defaultReady > 0 && defaultReady < total) {
+    const eta = fmtRemaining(s.default_eta_seconds);
+    return html`<div class="ask-meaning-offer">
+      <span>${t("Troca para {model} incompleta: {done} de {total} trechos ({eta}). A busca continua usando {current} até o novo ficar pronto.", {
+        model: defaultModel,
+        done: num(defaultReady),
+        total: num(total),
+        eta,
+        current: currentModel,
+      })}</span>
+      <div class="ask-meaning-actions">
+        ${missingDefault
+          ? html`<span class="tag-note">${t("O modelo {model} ainda não está no Ollama.", { model: defaultModel })}</span>
+            <button class="btn sm" type="button" data-pull-vector-model="${defaultModel}">${icon("download")}${s.default_vector_model_size > 0
+              ? t("Baixar {model} (~{size})", { model: defaultModel, size: fmtBytes(s.default_vector_model_size) })
+              : t("Baixar {model}", { model: defaultModel })}</button>`
+          : html`<button class="btn sm" type="button" data-upgrade-vectors-resume>${t("Continuar troca para {model}", { model: defaultModel })}</button>`}
+      </div>
+    </div>`;
+  }
+  const passagesLabel = tn(total, "{n} trecho", "{n} trechos");
+  const estimate = fmtEstimate(s.default_eta_seconds);
+  return html`<div class="ask-meaning-offer">
+    <span>${t("A busca por significado usa o modelo {current}; o padrão atual é {model}.", {
+      current: currentModel,
+      model: defaultModel,
+    })}</span>
+    <span class="tag-note">${t("Trocar vai refazer todos os {passages} ({estimate}), e a busca continua usando {current} até o novo ficar pronto.", {
+      passages: passagesLabel,
+      estimate,
+      current: currentModel,
+    })}</span>
+    <div class="ask-meaning-actions">
+      ${missingDefault
+        ? html`<span class="tag-note">${t("O modelo {model} ainda não está no Ollama.", { model: defaultModel })}</span>
+          <button class="btn sm" type="button" data-pull-vector-model="${defaultModel}">${icon("download")}${s.default_vector_model_size > 0
+            ? t("Baixar {model} (~{size})", { model: defaultModel, size: fmtBytes(s.default_vector_model_size) })
+            : t("Baixar {model}", { model: defaultModel })}</button>`
+        : confirmUpgrade
+          ? html`<span class="tag-note">${t("Usa o modelo local ({model}) no Ollama deste computador.", { model: defaultModel })}</span>
+            <button class="btn sm" type="button" data-upgrade-vectors-go>${t("Começar")}</button>
+            <button class="btn sm ghost" type="button" data-upgrade-vectors-no>${t("Agora não")}</button>`
+          : html`<button class="btn sm" type="button" data-upgrade-vectors>${t("Trocar para {model}", { model: defaultModel })}</button>`}
+    </div>
+  </div>`;
+}
+
 // The state of the search index, and the buttons that build it here: no terminal. `work` is the
 // progress line of a words-only index build; `indexJob` is a running meaning-search vector build;
 // `pullJob` is a running vector-model download via /api/intake/ai-pull.
-function statusNote(s, { work = null, confirmVectors = false, indexJob = null, pullJob = null, stopping = false } = {}) {
+function statusNote(s, { work = null, confirmVectors = false, confirmUpgrade = false, indexJob = null, pullJob = null, stopping = false } = {}) {
   if (!s) return "";
   if (pullJob && pullJob.status === "running") {
     const modelName = pullJob.meta?.model || s.vector_model || "";
@@ -112,7 +169,8 @@ function statusNote(s, { work = null, confirmVectors = false, indexJob = null, p
     const search = tn(ready, "busca por palavras e por significado ({n} vetor)", "busca por palavras e por significado ({n} vetores)");
     return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}
       <button class="btn sm ghost" type="button" data-index>${t("Atualizar o índice")}</button>
-      <button class="btn sm ghost" type="button" data-index-vectors-resume>${t("Atualizar a busca por significado")}</button></p>`;
+      <button class="btn sm ghost" type="button" data-index-vectors-resume>${t("Atualizar a busca por significado")}</button></p>
+      ${upgradeOfferBox(s, { confirmUpgrade })}`;
   }
 
   if (ready > 0 && ready < total) {
@@ -134,7 +192,8 @@ function statusNote(s, { work = null, confirmVectors = false, indexJob = null, p
                 : t("Baixar {model}", { model: modelName })}</button>`
             : html`<button class="btn sm" type="button" data-index-vectors-resume>${t("Continuar")}</button>`}
         </div>
-      </div>`;
+      </div>
+      ${upgradeOfferBox(s, { confirmUpgrade })}`;
   }
 
   const passagesLabel = tn(total, "{n} trecho", "{n} trechos");
@@ -478,13 +537,14 @@ export async function render(el, _args, ctx) {
     }
   }
 
-  async function buildIndex(vectors) {
+  async function buildIndex(vectors, upgrade = false) {
     if (indexing) return;
     if (!vectors && running) return;
     indexing = true;
-    drawStatus(vectors ? { indexJob: { status: "running", meta: { vectors: true, phase: "index" } } } : { work: t("Montando o índice de busca…") });
+    drawStatus(vectors ? { indexJob: { status: "running", meta: { vectors: true, upgrade, phase: "index" } } } : { work: t("Montando o índice de busca…") });
     try {
-      const { job: id } = await api.post("/api/memory/index", { vectors });
+      const payload = upgrade ? { vectors: true, upgrade: true } : { vectors };
+      const { job: id } = await api.post("/api/memory/index", payload);
       await followIndexJob(id, vectors);
     } catch (err) {
       indexing = false;
@@ -618,8 +678,12 @@ export async function render(el, _args, ctx) {
     if (e.target.closest("[data-index]")) return void buildIndex(false);
     if (e.target.closest("[data-index-vectors]")) return void drawStatus({ confirmVectors: true });
     if (e.target.closest("[data-index-vectors-no]")) return void drawStatus();
-    if (e.target.closest("[data-index-vectors-go]")) return void buildIndex(true);
-    if (e.target.closest("[data-index-vectors-resume]")) return void buildIndex(true);
+    if (e.target.closest("[data-index-vectors-go]")) return void buildIndex(true, false);
+    if (e.target.closest("[data-index-vectors-resume]")) return void buildIndex(true, false);
+    if (e.target.closest("[data-upgrade-vectors]")) return void drawStatus({ confirmUpgrade: true });
+    if (e.target.closest("[data-upgrade-vectors-no]")) return void drawStatus();
+    if (e.target.closest("[data-upgrade-vectors-go]")) return void buildIndex(true, true);
+    if (e.target.closest("[data-upgrade-vectors-resume]")) return void buildIndex(true, true);
     if (e.target.closest("[data-stop-vectors]")) return void stopVectors();
     const pullBtn = e.target.closest("[data-pull-vector-model]");
     if (pullBtn) return void pullVectorModel(pullBtn.dataset.pullVectorModel);

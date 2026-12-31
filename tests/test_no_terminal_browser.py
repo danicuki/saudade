@@ -391,7 +391,7 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
         assert "Esta resposta está:" not in en_view and "Perguntas marcadas" not in en_view and "Tirar" not in en_view
     finally:
         click(browser, '.lang-switch [data-lang="pt"]')
-        browser.wait("document.documentElement.lang === 'pt-BR'")
+        browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#view h1')?.textContent === 'Perguntar'")
         browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
 
     # 7) "Tirar" removes a marked question in place (and unmarks the displayed answer if it is the same one)
@@ -406,4 +406,81 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
     assert q2 not in text(browser, "#ask-marked")
     assert "2 certas · 0 erradas" in text(browser, "#ask-marked summary")
     assert not browser.run("document.querySelector('[data-ask-verdict=\"errado\"]')?.classList.contains('on')")
+    assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_ask_legacy_vector_model_offers_switch_and_keeps_active_setting(app, monkeypatch):
+    import numpy as np
+    from contacts import intake, memoria
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    if not memoria.status()["indexed"]:
+        memoria.index(quiet=True)
+
+    old_model = "nomic-embed-text:latest"
+    old_space = memoria.make_space(old_model)
+    default_space = memoria.make_space()
+    used_models: list[str] = []
+
+    def fake_embed(texts, model, dim):
+        used_models.append(model)
+        out = np.ones((len(texts), dim), dtype=np.float32)
+        return out / np.linalg.norm(out, axis=1, keepdims=True)
+
+    monkeypatch.setattr(memoria, "ollama_embed", fake_embed)
+    monkeypatch.setattr(
+        intake,
+        "_fetch_ollama_tags",
+        lambda *_a, **_kw: [{"name": old_model, "size": 274_000_000}, {"name": memoria.VECTOR_MODEL, "size": 620_000_000}],
+    )
+
+    mem = memoria.connect()
+    try:
+        mem.execute("DELETE FROM vectors")
+        total_p = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+        memoria.build_vectors(mem, old_space, limit=total_p - 1, embedder=fake_embed, quiet=True)
+    finally:
+        mem.close()
+
+    # 1) Active legacy model with 1 missing passage: "Continuar" completes the legacy model (not the new default!)
+    used_models.clear()
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/ask", "document.querySelector('#ask-status [data-index-vectors-resume]')")
+    status_before = text(browser, "#ask-status")
+    assert f"Trocar para {memoria.VECTOR_MODEL}" in status_before
+    click(browser, "#ask-status [data-index-vectors-resume]")
+    browser.wait("document.querySelector('#ask-status [data-upgrade-vectors]') && !document.querySelector('#ask-status').textContent.includes('Busca por significado incompleta')", timeout=30)
+    assert set(used_models) == {old_model}
+
+    # 2) Legacy model is now complete: screen offers switching, explaining full rebuild, time estimate, and keeping current search active
+    offer_pt = text(browser, "#ask-status")
+    assert old_model in offer_pt and memoria.VECTOR_MODEL in offer_pt
+    assert "refazer todos" in offer_pt and "continua" in offer_pt
+
+    # Check English translation & 390 px width of the model-switch offer
+    click(browser, '.lang-switch [data-lang="en"]')
+    browser.wait("document.documentElement.lang === 'en' && document.querySelector('#ask-status [data-upgrade-vectors]')")
+    try:
+        offer_en = text(browser, "#ask-status")
+        assert f"Switch to {memoria.VECTOR_MODEL}" in offer_en
+        assert "rebuild all" in offer_en and "keeps using" in offer_en
+    finally:
+        click(browser, '.lang-switch [data-lang="pt"]')
+        browser.wait("document.documentElement.lang === 'pt-BR' && document.querySelector('#view h1')?.textContent === 'Perguntar'")
+
+    browser.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+    browser.wait("window.innerWidth === 390")
+    assert not browser.run("document.documentElement.scrollWidth > window.innerWidth")
+    browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+    browser.wait("window.innerWidth === 1280")
+
+    # 3) Confirm switch -> rebuilds all passages in default_space and removes the legacy-model upgrade notice
+    used_models.clear()
+    click(browser, "#ask-status [data-upgrade-vectors]")
+    browser.wait("document.querySelector('#ask-status [data-upgrade-vectors-go]')")
+    click(browser, "#ask-status [data-upgrade-vectors-go]")
+    browser.wait("document.querySelector('#ask-status [data-index]') && !document.querySelector('#ask-status [data-upgrade-vectors]')", timeout=60)
+    assert set(used_models) == {memoria.VECTOR_MODEL}
+    assert browser.run("fetch('/api/memory/status').then(r => r.json()).then(s => s.vector_space === s.default_vector_space)")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
