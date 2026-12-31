@@ -712,7 +712,7 @@ def test_disguised_demo_never_carries_planted_sheet_or_year_sheet_text(tmp_path)
         con.execute(
             "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
             " VALUES ('bh-secret-901', 'demo', 'pt', '2021-01-01', '2021-12-31', ?, 1710000000)",
-            (f"- 2021-05: {planted_note}",),
+            (f"- 2021-05: {planted_note} (#1, #2)",),
         )
         con.execute(
             "INSERT OR REPLACE INTO year_sheets(year, lang, model, input_hash, text, sentences, created_at)"
@@ -764,7 +764,10 @@ def test_disguised_demo_never_carries_planted_sheet_or_year_sheet_text(tmp_path)
                     assert b"MK_PERSON_SHEET_901" not in raw
                     assert b"MK_YEAR_SHEET_902" not in raw
 
-            # Verify leak scanner catches `year_sheets` text if planted in the output folder!
+            # The leak scanner catches a note's text, without the numbers of its lines, and a year's.
+            (out_root / "data" / "leaked_note.txt").write_text(planted_note, encoding="utf-8")
+            assert shape.leaks(ro, out_root, config_path=src_root / "data" / "config.json") >= 1
+            (out_root / "data" / "leaked_note.txt").unlink()
             (out_root / "data" / "leaked_year.txt").write_text(planted_year, encoding="utf-8")
             assert shape.leaks(ro, out_root, config_path=src_root / "data" / "config.json") >= 1
         finally:

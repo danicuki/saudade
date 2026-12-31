@@ -157,17 +157,16 @@ clear structural limits:
    reusing `story_notes` (same reader model, language, prompts, and content-addressed `block_hash`
    as relationship stories so no block is ever read twice) under a bounded per-update time budget
    (`sheets_budget_minutes`, default 20 min). During `memoria.index()`, each note line is grounded
-   in code — without a model — to supporting `passages` from that source block and month/period via
-   IDF-weighted content words and optional search vectors (`sheet_notes`, `sheet_notes_fts` in
-   `data/memoria.db`); lines below the proof floor stay marked `backed = 0` ("unbacked") and are
-   never cited as facts on their own.
+   in code — without a model — to the `passages` that hold the lines the reader numbered
+   (`sheet_notes`, `sheet_notes_fts` in `data/memoria.db`); a note whose number, date or "not" does
+   not agree with its messages stays marked `backed = 0` ("unbacked") and is never shown.
 2. **Layer 2 — Year sheets (`sheets.py`, built).** Content-hashed annual summaries (`year_sheets`
    in `contacts.db`, `sheet_years` in `data/memoria.db`) written from the backed notes of the most
    present people and short dated samples of the most active group chats in each year (split into
    chronological parts when needed; closed years skip with zero model calls unless inputs changed).
    Every sentence cites `[N1, N2...]` items resolving to real `passages`, and uncited sentences are
-   cut in code. Wide-period questions (a year, a decade, "over time", "how did … change") and
-   relationship questions in `memoria._open` receive chronological period notes and year sheets
+   cut in code. Questions with no subject of their own (a year, a decade, "over time", "how did our
+   friendship change") in `memoria._open` receive chronological period notes and year sheets
    before raw passages, while every answer resolves `[Nk]` citations in code back to the underlying
    message passages.
 3. **Layer 4 — Multi-search research mode and subject lists with proof (next).** A deeper research

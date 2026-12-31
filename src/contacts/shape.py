@@ -1567,7 +1567,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
                 _add_sentence(sent)
-            for line in ntxt.splitlines():
+            for line in story_notes.without_refs(ntxt).splitlines():
                 stripped = _NOTE_DATE_PREFIX.sub("", line)
                 if stripped != line:
                     for sent in _iter_long_sentences(stripped):
@@ -2598,7 +2598,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
                 if it := _emit("sub", sent):
                     yield it
-            for line in ntxt.splitlines():
+            for line in story_notes.without_refs(ntxt).splitlines():
                 stripped = _NOTE_DATE_PREFIX.sub("", line)
                 if stripped != line:
                     for sent in _iter_long_sentences(stripped):

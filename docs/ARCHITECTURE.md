@@ -475,7 +475,7 @@ MoE reader can process the whole archive once while a denser writer crafts the p
    story's writer gets the notes without the numbers (`without_refs`). Assembled notes exceeding 32,000 characters are condensed by decade
    (also cached in `story_notes`). Orphaned notes are pruned only after a complete,
    failure-free pass, keeping active block hashes for both story people and sheet-eligible
-   contacts (`sheets.active_hashes`).
+   contacts (`story_notes.active_hashes`).
 2. **All relationship sources & proportional prose (`story.py`)**: alongside the block notes,
    the writer prompt includes (each with its own cap and omitted when empty): user career and
    user-stated roles/kinship/notes (`profile_overrides` and `owner_relations`), address-book
@@ -514,20 +514,23 @@ questions while citing the real messages behind every claim:
    interruptible and resumable (`--limit N`, `--minutes M`, or `--status` reporting counts and a
    time estimate from measured `meta.sheet_block_seconds`). Every block read for a story serves Ask,
    and every block read for Ask serves a future story with zero duplicate model calls.
-2. **Code-only grounding to message passages**: during `memoria.index()` (and lazily when `memoria`
-   opens), each dated note line in `story_notes` is matched deterministically — with no LLM call —
-   against that person's `passages` in `data/memoria.db` within the note's month (or the source
-   block's date span when only a year is given), restricted to passages whose text actually came
-   from that ~24k-char block. Candidate passages are scored by IDF-weighted content-word and stem
-   overlap plus vector cosine similarity when search vectors exist. Notes below the measured proof
-   floor are stored with `backed = 0` (`passage_keys = []`, excluded from `sheet_notes_fts`) and are
-   never cited as facts on their own.
+2. **Code-only grounding to message passages**: at the end of `memoria.index()` (never while Ask
+   answers), `sync_memoria` takes the line numbers the reader wrote at the end of each note
+   (`(#12, #15)`), and links each line, by channel and time, to the person's `passages` that hold it.
+   Among the parts of a long e-mail, or the hours of one day of chat, the passage closest to the
+   note's words comes first, and a second one stays only in a tie. A note keeps no proof
+   (`backed = 0`, left out of `sheet_notes_fts` and never shown) when a number points nowhere, a line
+   falls outside the note's dates, or the note and the clause that speaks of the same thing disagree
+   on a "not" (`_denied`). When a new message changes a person's last block, the notes of the old
+   block stay until the new one is read; a note whose messages now belong to someone else goes.
 3. **Content-hashed year sheets**: for each active year, `sheets.write_year_sheets` asks
    `story_writer_model` for a short factual summary (`year_sheets` in `contacts.db`, projected to
    `sheet_years` in `data/memoria.db`) built from the backed notes of the year's most present people
    and short dated samples of its busiest group chats (explicitly marked `"em grupo"` / `"in group"`,
    splitting large years into chronological parts). Closed years cache by input hash and rerun only
-   if an underlying note or group sample changed. Every sentence must carry valid `[N1, N2...]`
+   if an underlying note, its messages or a group sample changed; the open year, and a year that still
+   has people to read, are written at most once a week (the latter only with notes from five people).
+   A reply with no valid source leaves the summary that was there. Every sentence must carry valid `[N1, N2...]`
    note references (resolved to existing `passage_keys`) and pass date and guarded-claim checks; any
    sentence without valid passage proof is cut in code.
 
@@ -539,11 +542,14 @@ via fixed tools (`find_person`, `person_timeline`, `count_messages`, `last_conve
 `person_language` and their contact card. Open-ended questions run hybrid search (FTS5 +
 vectors fused with RRF, with dates and people parsed in code) and pass retrieved snippets to
 the local model, which can only cite passage keys returned by tools (`search_messages`,
-`read_passage`) or answer that nothing was found. For wide-period questions (a year, a decade,
-"over time", "how did … change") or questions about the user's relationship with a person,
-`_open` places matching `sheet_years` and backed `sheet_notes` in chronological order
+`read_passage`) or answer that nothing was found. A question with no subject of its own
+(`sheets.is_wide_or_relationship`: "how was 2009", "how did my friendship with … change"; not "what
+did … give me in 2009", "our last conversation" or "when did …") is told as a story, under its own
+rules (`SYSTEM_WIDE`): `_open` places matching `sheet_years` and backed `sheet_notes` in chronological order
 (`NOTAS DO PERÍODO`) ahead of `TRECHOS` and blends their supporting passages into the pool;
-other open questions keep `TRECHOS` first with at most four `NOTAS RELACIONADAS`. Any `[Nk]`
+every other open question reads what the search found, with at most four `NOTAS RELACIONADAS` whose
+messages come beside those results, never in their place. Only messages inside the question's period,
+channel and person count. Any `[Nk]`
 handle the model cites resolves in code to its underlying `passages` keys (never citing the note
 itself, and rejecting invalid codes); when an archive has no notes yet, prompts and behavior are
 unchanged. If the local model is unavailable, search

@@ -217,7 +217,8 @@ TABLES = {
         relacao relacionamento amizade historia convivencia trajetoria fases fase panorama resumo resuma resumir
         longo tempo anos ano vida aconteceu aconteceram acontecimentos geral tudo importante importantes
         destaque destaques marcante marcantes principal principais fiz fez fizemos fazer feito passei vivi
-        nosso nossa nossos nossas foi foram era eram melhor melhores pior piores convivi convivemos conte conta contar fale""",
+        nosso nossa nossos nossas foi foram era eram melhor melhores pior piores convivi convivemos conte conta contar fale
+        rolou rolaram marcou marcaram andava andei fazendo vivendo acontecendo passando basicamente resumidamente sobretudo maioria""",
     "note.negation": ["nao", "nunca", "jamais", "nenhum", "nenhuma", "nenhuns", "nenhumas", "ninguem", "nada", "nem", "tampouco"],
     "channel.words": {"e mail": "email", "e mails": "email", "zap": "whatsapp", "wpp": "whatsapp"},
     # --- a local model's yes or no ("*": a longer token starting so counts too)

@@ -195,7 +195,8 @@ TABLES = {
         di da in su tra fra con per mio mia miei mie nostro nostra nostri nostre sono stato stata stati erano era
         ho abbiamo cambiato cambiata cambiamento evoluto evoluzione rapporto relazione amicizia storia riassunto
         panorama vita tempo anni anno successo accaduto fatto fatti importante importanti principale principali
-        momento momenti tutto migliore migliori peggiore raccontami""",
+        momento momenti tutto migliore migliori peggiore raccontami
+        facendo stavo com soprattutto segnato""",
     "note.negation": [
         "non",
         Note("no", not_in=("pt",), why="'in the' (em + o) in Portuguese"),

@@ -197,7 +197,8 @@ TABLES = {
         mi mis nuestro nuestra nuestros nuestras fue fueron era eran he hemos ha han
         cambio cambiaron evolucion evoluciono relacion amistad historia resumen panorama trayectoria etapas
         vida tiempo anos ano paso pasaron ocurrio sucedio hice hicimos hecho importante importantes
-        destacado destacados principal principales momento momentos todo general mejor mejores peor cuenta cuentame""",
+        destacado destacados principal principales momento momentos todo general mejor mejores peor cuenta cuentame
+        haciendo estaba estuve marco andaba sobre todo""",
     "note.negation": [
         Note("no", not_in=("pt",), why="'in the' (em + o) in Portuguese"),
         "nunca", "jamas", "ningun", "ninguno", "ninguna", "nadie", "nada", "ni", "tampoco",

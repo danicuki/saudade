@@ -770,7 +770,7 @@ UPDATE_META = (
 PROGRESS_EVERY = 2000        # passages between two progress notes of `index`
 
 
-def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
+def index(con=None, mem=None, quiet: bool = False, progress=None, today: str | None = None) -> dict:
     """Bring memoria.db in line with contacts.db: new passages in, changed ones redone (by
     hash), gone ones out. Reads contacts.db in one snapshot; writes memoria.db in one
     transaction (a reader sees the old index or the new one). Returns the counts.
@@ -840,7 +840,7 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
         mem.commit()
         from . import sheets
 
-        sheets.sync_memoria(con, mem)
+        sheets.sync_memoria(con, mem, today=today)
     except BaseException:
         if mem.in_transaction:
             mem.rollback()
@@ -1487,8 +1487,9 @@ def parse_period(question: str, now: int) -> dict | None:
     # A year alone only after a preposition or at the end of a clause: "2000 reais" is no year.
     if m := re.search(rf"\b(?:em|no|de|do|durante|ano|in|during|of|year|en|nel|nell)\s+{_Y}\b"
                       rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))"
-                      rf"|\b(?:como (?:foi|fue|era)|(?:how|what) was|com ?'?e stato)\s+{_Y}\b", q):
-        year = int(m.group(1) or m.group(2) or m.group(3))
+                      rf"|\b(?:como (?:foi|fue|era)|(?:how|what) was|com ?'?e stato)\s+{_Y}\b"
+                      rf"|\b(?:(?:o )?meu|my|(?:il )?mio|mi)\s+{_Y}(?=\s+(?:mostly|mainly|like|about|was|foi|fue)\b|\s*(?:[?.!,;:)]|$))", q):
+        year = int(next(g for g in m.groups() if g))
         return out(_ts(year), _ts(year + 1), m)
     if m := re.search(
             r"\b(?:no |nos |do |o |el |en el |nell'?|l'?)?ultimo (ano|mes|semestre|trimestre|anno|mese)\b"
@@ -2560,14 +2561,14 @@ SYSTEM_NOTES = {
 # A year or a whole relationship: no message says it alone, so the rules for one fact would refuse it.
 SYSTEM_WIDE = {
     "pt": (
-        "Esta pergunta é sobre um período ou uma relação inteira, e nenhum trecho sozinho a responde. Em vez das "
-        "regras (2) e (4): conte o que as notas e os trechos mostram, por ordem de tempo, em 3 a 8 frases, com datas "
+        "Esta pergunta é sobre um período ou uma relação inteira, e nenhum trecho sozinho a responde. A regra (1) "
+        "continua a valer: nada além do que está escrito, sem adivinhar. Em vez das regras (2) e (4): conte o que as notas e os trechos mostram, por ordem de tempo, em 3 a 8 frases, com datas "
         "e nomes, terminando cada frase com os códigos em que se apoia (ex.: [N2], [P5]) e pondo os mesmos códigos em "
         "'citacoes'. Se eles só cobrem uma parte, diga qual. Só use 'nao_encontrei' se nada for desse período ou "
         "dessa pessoa."),
     "en": (
-        "This question is about a whole period or relationship, and no passage answers it alone. Instead of rules (2) "
-        "and (4): tell what the notes and passages show, in order of time, in 3 to 8 sentences, with dates and names, "
+        "This question is about a whole period or relationship, and no passage answers it alone. Rule (1) still "
+        "holds: nothing beyond what is written, no guessing. Instead of rules (2) and (4): tell what the notes and passages show, in order of time, in 3 to 8 sentences, with dates and names, "
         "ending each sentence with the codes it rests on (e.g. [N2], [P5]) and listing the same codes in 'citacoes'. "
         "If they cover only a part, say which. Use 'nao_encontrei' only if nothing is from that period or person."),
 }
@@ -2721,8 +2722,11 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             steps.append("last_conversations")
         notes_first, notes_shown, sheet_pids = sheets.open_context(memoria, question, plan, lang)
         first = WIDE_K if notes_first else TOP_K
-        if sheet_pids:
+        if notes_first:
             ids = sheets.blend_wide_passages(sheet_pids, ids, k=first)
+        elif sheet_pids:                    # beside the best passages the search found, never in their place
+            ids = list(dict.fromkeys([*ids[:first], *sheet_pids, *ids[first:]]))
+            first = len(set(ids[:first]) | set(sheet_pids))
         if not ids:
             return _result(question, lang, **base, found=False, steps=steps,
                            answer=" ".join(x for x in (t(_TEXT_KEYS["not_found"]), _searched(plan, lang)) if x))
@@ -2732,7 +2736,7 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
         def show(found_ids):
             have = {s["id"] for s in shown.values()}
             for p in _passages(memoria, [i for i in found_ids if i not in have]):
-                if len(shown) >= MAX_PASSAGES:
+                if len(shown) >= first + MAX_PASSAGES - TOP_K:      # the same room for its own searches
                     break
                 shown[markers.passage(len(shown) + 1)] = p
                 read[p["id"]] = p
