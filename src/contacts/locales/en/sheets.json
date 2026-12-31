@@ -14,10 +14,10 @@
   "tudo em dia": "all up to date",
   "~{mins} min pelo ritmo medido ({rate}s/bloco)": "~{mins} min at the measured pace ({rate}s/block)",
   "~{mins} min pela estimativa inicial ({rate}s/bloco)": "~{mins} min by initial estimate ({rate}s/block)",
-  "Fichas ({min_msgs}+ mensagens num ano): {people} pessoas ({ready} em dia, {pending} pendentes) · {cached}/{total} blocos lidos, {missing} faltando ({estimate}) · leitor {model}.": "Sheets ({min_msgs}+ messages in a year): {people} people ({ready} up to date, {pending} pending) · {cached}/{total} blocks read, {missing} missing ({estimate}) · reader {model}.",
+  "Fichas ({min_msgs}+ mensagens num ano): {people} pessoas ({ready} em dia, {pending} pendentes) · {cached}/{total} blocos lidos, {missing} faltando ({estimate}) · {years} anos resumidos · leitor {model}.": "Sheets ({min_msgs}+ messages in a year): {people} people ({ready} up to date, {pending} pending) · {cached}/{total} blocks read, {missing} missing ({estimate}) · {years} years summarized · reader {model}.",
   "Fichas: {n} pessoa elegível ({min_msgs}+ mensagens num ano), leitor {model}.|Fichas: {n} pessoas elegíveis ({min_msgs}+ mensagens num ano), leitor {model}.": {
     "one": "Sheets: {n} eligible person ({min_msgs}+ messages in a year), reader {model}.",
     "other": "Sheets: {n} eligible people ({min_msgs}+ messages in a year), reader {model}."
   },
-  "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, {missing} restantes, {failed} falhas ({mins} min).": "Sheets done: {done} blocks read now, {cached} already cached, {missing} remaining, {failed} failed ({mins} min)."
+  "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, {missing} restantes, {years} fichas do ano escritas, {failed} falhas ({mins} min).": "Sheets done: {done} blocks read now, {cached} already cached, {missing} remaining, {years} year sheets written, {failed} failed ({mins} min)."
 }

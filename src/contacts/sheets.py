@@ -16,12 +16,20 @@ block's date span when only a year is given), restricted to passages whose text 
 appears inside the source block, weighted by inverse document frequency (rarer content words
 weigh more) and optional vector cosine similarity when search vectors exist. Notes below the
 measured proof floor are marked `backed = 0` ("sem prova") and are never cited as facts.
+
+For each active year, `write_year_sheets` writes a short factual summary ("O ano") from the
+backed notes of the people most present in that year and the most active group chats, splitting
+into chronological parts when the year's notes exceed `YEAR_PART_CHARS` and caching by input
+hash so closed years are never recomputed unless their inputs changed. Every sentence must cite
+valid `[N1, N2...]` items (which resolve to `passage_keys`); sentences lacking a valid citation
+or failing date/claim safety checks are removed in code.
 """
 
 from __future__ import annotations
 
 import calendar
 import contextlib
+import hashlib
 import json
 import math
 import re
@@ -33,18 +41,40 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
-from . import db, i18n, interactions, kinds, ollama, settings, story, story_notes
+from . import classify, db, i18n, interactions, kinds, markers, ollama, settings, story, story_notes, topics
 from .i18n import N_, t, tn
 from .identity import norm_name
 
 SECONDS_PER_BLOCK = 18.0   # initial estimate per ~24k-char block before measurement on this computer
-GROUNDING_VERSION = "1"
+GROUNDING_VERSION = "2"
+YEAR_VERSION = 1
 MAX_NOTE_PASSAGES = 3
 BLOCK_TOKEN_OVERLAP_MIN = 0.60
 MIN_IDF_COVERAGE = 0.25
 SINGLE_WORD_COVERAGE_MIN = 0.45
 VEC_WITH_LEX_MIN = 0.45
 VEC_ONLY_MIN = 0.62
+
+YEAR_MAX_PEOPLE = 30
+YEAR_MAX_NOTES_PER_PERSON = 18
+YEAR_MAX_GROUPS = 8
+YEAR_MIN_GROUP_MESSAGES = 2
+YEAR_SNIPPETS_PER_GROUP = 3
+YEAR_PART_CHARS = 18_000
+YEAR_PREDICT = 650
+
+YEAR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS year_sheets (
+    year INTEGER NOT NULL,
+    lang TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_hash TEXT NOT NULL,
+    text TEXT NOT NULL,
+    sentences TEXT NOT NULL,      -- JSON [{"text": "...", "passage_keys": ["e:...", ...]}]
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (year, lang)
+);
+"""
 
 MEMORIA_SCHEMA = """
 CREATE TABLE IF NOT EXISTS sheet_notes (
@@ -64,7 +94,78 @@ CREATE INDEX IF NOT EXISTS idx_sheet_notes_day ON sheet_notes(sort_day, backed);
 CREATE VIRTUAL TABLE IF NOT EXISTS sheet_notes_fts USING fts5(
     text, content='sheet_notes', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS sheet_years (
+    id INTEGER PRIMARY KEY,
+    year INTEGER NOT NULL,
+    lang TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    passage_keys TEXT NOT NULL,   -- JSON list of verified existing passages.key
+    UNIQUE (year, lang, ord)
+);
+CREATE INDEX IF NOT EXISTS idx_sheet_years_year ON sheet_years(year, lang);
 """
+
+# ------------------------------------------------------------------ Year sheet prompts (pt, en, it, es)
+
+YEAR_SYSTEM_PT = (
+    "Você escreve um resumo curto e factual de um ano da vida do dono de um arquivo privado de mensagens, "
+    "usando só as notas numeradas fornecidas. Não invente nem deduza vínculos. "
+    "Responda só com o resumo, em português do Brasil, citando em cada frase as notas usadas ([N1], [N2]...)."
+)
+_YEAR_SYSTEM_EN = (
+    "You write a short, factual summary of one year in the life of the owner of a private message archive, "
+    "using only the numbered notes provided. Do not invent or infer ties. "
+    "Reply only with the summary, in {lang_name}, citing in every sentence the notes used ([N1], [N2]...)."
+)
+YEAR_SYSTEM_BY_LANG: dict[str, str] = {
+    "pt": YEAR_SYSTEM_PT,
+    "en": _YEAR_SYSTEM_EN.format(lang_name="English"),
+    "it": _YEAR_SYSTEM_EN.format(lang_name="Italian"),
+    "es": _YEAR_SYSTEM_EN.format(lang_name="Spanish"),
+}
+
+YEAR_PROMPT_PT = f"""Escreva um resumo curto e factual do ano de {{year}} (3 a 6 frases em um único parágrafo, sem título e sem lista) a partir das notas numeradas abaixo:
+- Destaque os principais acontecimentos, projetos, trabalho, estudos, viagens, mudanças, eventos e conversas marcantes do ano, em ordem aproximada de tempo, tratando o dono do arquivo ({markers.ME}) por "você" e citando as outras pessoas pelo nome.
+- OBRIGATÓRIO: termine CADA frase com os códigos entre colchetes das notas que a sustentam, como [N1] ou [N2, N5]. Frases sem código válido serão descartadas.
+- REGRAS: afirme SÓ o que está escrito nas notas. Não deduza parentesco, namoro/casamento nem sociedade por palavras de carinho, sobrenome igual ou menções a terceiros. O que estiver marcado como "em grupo" aconteceu num grupo de conversa, nunca em conversa a dois. Não escreva sobre o que falta nem copie e-mails, telefones ou endereços.
+
+NOTAS DE {{year}} ({markers.ME} = você, dono do arquivo):
+{{notes}}"""
+
+_YEAR_PROMPT_EN = f"""Write a short, factual summary of the year {{year}} (3 to 6 sentences in a single paragraph, with no heading and no list) from the numbered notes below:
+- Highlight the main events, projects, work, studies, trips, moves, gatherings, and notable conversations of the year in rough chronological order, addressing the archive owner ({markers.ME}) as "you" and naming other people.
+- MANDATORY: end EVERY sentence with the bracketed codes of the notes that support it, such as [N1] or [N2, N5]. Sentences without a valid code will be discarded.
+- RULES: state ONLY what is explicitly written in the notes. Do not infer kinship, dating/marriage, or business partnership from affectionate words, shared surnames, or mentions of third parties. Anything marked "in group" took place in a group chat, never one-on-one. Do not write about what is missing and do not copy email addresses, phone numbers, or street addresses.
+
+NOTES FROM {{year}} ({markers.ME} = you, archive owner):
+{{notes}}"""
+
+YEAR_PROMPT_BY_LANG: dict[str, str] = {
+    "pt": YEAR_PROMPT_PT,
+    "en": _YEAR_PROMPT_EN,
+    "it": _YEAR_PROMPT_EN + "\n\nWrite in Italian.",
+    "es": _YEAR_PROMPT_EN + "\n\nWrite in Spanish.",
+}
+
+YEAR_PART_PROMPT_PT = f"""Resuma esta parte das notas do ano de {{year}} em 2 a 4 frases curtas e factuais (sem título e sem lista), tratando o dono do arquivo ({markers.ME}) por "você", citando as pessoas pelo nome e terminando CADA frase com os códigos das notas que a sustentam ([N1], [N2, N4]...). Afirme só o que está escrito, não deduza vínculos e mantenha explícito o que ocorreu em grupo:
+
+PARTE DAS NOTAS DE {{year}} ({markers.ME} = você, dono do arquivo):
+{{notes}}"""
+
+_YEAR_PART_PROMPT_EN = f"""Summarize this part of the notes from {{year}} in 2 to 4 concise, factual sentences (with no heading and no list), addressing the archive owner ({markers.ME}) as "you", naming other people, and ending EVERY sentence with the codes of the notes that support it ([N1], [N2, N4]...). State only what is written, do not infer ties, and keep explicit anything that took place in a group:
+
+PART OF THE NOTES FROM {{year}} ({markers.ME} = you, archive owner):
+{{notes}}"""
+
+YEAR_PART_PROMPT_BY_LANG: dict[str, str] = {
+    "pt": YEAR_PART_PROMPT_PT,
+    "en": _YEAR_PART_PROMPT_EN,
+    "it": _YEAR_PART_PROMPT_EN + "\n\nWrite in Italian.",
+    "es": _YEAR_PART_PROMPT_EN + "\n\nWrite in Spanish.",
+}
+
+# ------------------------------------------------------------------ regexes & helpers
 
 _NOTE_LINE_RE = re.compile(
     r"^\s*(?:[-*•]\s*)?"
@@ -78,6 +179,15 @@ _RANGE_SPLIT_RE = re.compile(r"\s*(?:\.\.|–|—|\ba\b|\bto\b)\s*|(?<=\d)-(?=(?
 _BLOCK_STAMP_RE = re.compile(r"\[((?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\s+([^\]]+)\]")
 _SPEAKER_PREFIX_RE = re.compile(r"^[^:\n]{1,40}:\s*", re.M)
 _SECTION_HEAD_RE = re.compile(r"^\[[^\]]+\]$")
+_NOTE_CODE_RE = re.compile(r"\b(N\d{1,4})\b")
+_POST_PUNCT_CITE_RE = re.compile(
+    r"([.!?])\s*(\[(?:N\d{1,4}(?:[\s,;]+N\d{1,4})*)\](?:\s*\[(?:N\d{1,4}(?:[\s,;]+N\d{1,4})*)\])*)"
+)
+_CITE_BRACKET_RE = re.compile(
+    r"\[\s*N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*\s*\]|\(\s*N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*\s*\)"
+)
+_BARE_NOTE_CODE_RE = re.compile(r"\bN\d{1,4}\b")
+_CONTACT_TOKEN_RE = re.compile(rf"\b{re.escape(markers.CONTACT)}\b")
 
 _NOTE_META_WORDS = frozenset({
     "eu", "contato", "dono", "arquivo", "archive", "owner", "contact",
@@ -118,6 +228,20 @@ class _BlockFilter:
     last_day: str
     days: frozenset[str]
     tokens: frozenset[str]
+
+
+@dataclass(frozen=True)
+class YearInputItem:
+    sort_day: str
+    kind_order: int      # 0 = person note, 1 = group excerpt
+    actor_key: str
+    line: str
+    passage_keys: tuple[str, ...]
+    person_id: int | None = None
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    db.ddl(con, YEAR_SCHEMA)
 
 
 def _has(con, table: str) -> bool:
@@ -299,7 +423,6 @@ def _date_bounds(spec: str, blk: story_notes.Block) -> tuple[str, str, str, str 
         return "day", exact, exact, exact
     if mo is not None:
         return "month", f"{yr:04d}-{mo:02d}-01", _month_end(yr, mo), None
-    # Year only: restrict to the source block's period (intersected with that year when inside it).
     y_start, y_end = f"{yr:04d}-01-01", f"{yr:04d}-12-31"
     b_start = blk.first_day[:10] if blk.first_day else y_start
     b_end = blk.last_day[:10] if blk.last_day else y_end
@@ -330,7 +453,6 @@ def parse_note_lines(notes_text: str, blk: story_notes.Block) -> list[ParsedNote
                 continue
             mode, sort_day, end_day, exact_day = parsed
             when_norm = exact_day if mode == "day" else (sort_day[:7] if mode == "month" else parts[0][:4])
-            # Candidate passages for a day or month are searched across that entire month (±1 day UTC slack).
             if mode == "day":
                 ym_start = f"{exact_day[:7]}-01"
                 ym_end = _month_end(int(exact_day[:4]), int(exact_day[5:7]))
@@ -391,9 +513,7 @@ def _prepare_block_filter(blk: story_notes.Block) -> _BlockFilter:
     from . import memoria
 
     stamps = _BLOCK_STAMP_RE.findall(blk.text or "")
-    days: set[str] = set()
-    for d, _ch in stamps:
-        days.add(d)
+    days = {d for d, _ch in stamps}
     flat_blk = memoria.flat(blk.text or "")
     tokens = frozenset(re.findall(r"[a-z0-9]{3,}", flat_blk))
     return _BlockFilter(
@@ -412,7 +532,6 @@ def _passage_in_block(p_info: dict, bf: _BlockFilter) -> bool:
     if bf.last_day and s_day > _shift_iso_day(bf.last_day, 1):
         return False
     if bf.days:
-        # Check whether any day in [s_day - 1 .. e_day + 1] (UTC midnight slack for chat sessions) is in `bf.days`.
         if s_day not in bf.days and e_day not in bf.days:
             if _shift_iso_day(s_day, -1) not in bf.days and _shift_iso_day(e_day, 1) not in bf.days:
                 return False
@@ -520,8 +639,7 @@ def _ground_note(
                 lex_ok = True
 
         vec_ok = (vec_sim >= VEC_ONLY_MIN) or (n_matched >= 1 and vec_sim >= VEC_WITH_LEX_MIN)
-        qualifies = lex_ok or vec_ok
-        if qualifies:
+        if lex_ok or vec_ok:
             scored.append((raw_score, True, p["key"], p["ts"]))
 
     if not scored:
@@ -539,11 +657,54 @@ def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection, spac
     if _has(con, "story_notes"):
         cnt, mx = con.execute("SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM story_notes").fetchone()
         notes_part = f"{cnt}:{mx}"
+    years_part = "0:0"
+    if _has(con, "year_sheets"):
+        ycnt, ymx = con.execute("SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM year_sheets").fetchone()
+        years_part = f"{ycnt}:{ymx}"
     idx_at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
     vec_v = mem.execute("SELECT value FROM meta WHERE key = 'vectors_version'").fetchone()
     has_v = int(bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone()))
     p_cnt = con.execute("SELECT COUNT(*) FROM people").fetchone()[0] if _has(con, "people") else 0
-    return f"{GROUNDING_VERSION}|{notes_part}|{p_cnt}|{idx_at[0] if idx_at else ''}|{space}:{has_v}:{vec_v[0] if vec_v else '0'}"
+    return (
+        f"{GROUNDING_VERSION}|{notes_part}|{years_part}|{p_cnt}|"
+        f"{idx_at[0] if idx_at else ''}|{space}:{has_v}:{vec_v[0] if vec_v else '0'}"
+    )
+
+
+def _project_year_sheets_to_memoria(con: sqlite3.Connection, mem: sqlite3.Connection) -> int:
+    """Copy verified `year_sheets` sentences from `contacts.db` into `memoria.db`'s `sheet_years`,
+    keeping only passage keys that exist in `memoria.db`."""
+    mem.execute("DELETE FROM sheet_years")
+    if not _has(con, "year_sheets"):
+        return 0
+    y_rows = con.execute("SELECT year, lang, sentences FROM year_sheets ORDER BY year ASC, lang ASC").fetchall()
+    if not y_rows:
+        return 0
+    live_keys = {k for (k,) in mem.execute("SELECT key FROM passages")}
+    if not live_keys:
+        return 0
+    inserts: list[tuple] = []
+    for yr, lg, sents_json in y_rows:
+        try:
+            sents = json.loads(sents_json or "[]")
+        except ValueError:
+            continue
+        ord_n = 0
+        for item in sents:
+            if not isinstance(item, dict):
+                continue
+            txt = str(item.get("text") or "").strip()
+            pks = [str(k) for k in (item.get("passage_keys") or ()) if str(k) in live_keys]
+            pks = list(dict.fromkeys(pks))
+            if txt and pks:
+                ord_n += 1
+                inserts.append((int(yr), str(lg), ord_n, txt, json.dumps(pks)))
+    if inserts:
+        mem.executemany(
+            "INSERT OR REPLACE INTO sheet_years(year, lang, ord, text, passage_keys) VALUES (?, ?, ?, ?, ?)",
+            inserts,
+        )
+    return len(inserts)
 
 
 def sync_memoria(
@@ -554,9 +715,8 @@ def sync_memoria(
     space: str | None = None,
     today: str | None = None,
 ) -> dict[str, int]:
-    """Rebuild `sheet_notes` (and `sheet_notes_fts`) in `memoria.db` from `story_notes` +
-    `passages` (+ `vectors` when present). Model-free by default; uses `embedder` for note
-    vectors only if `memoria.db` already holds vectors in `space` and `embedder` succeeds."""
+    """Rebuild `sheet_notes`, `sheet_notes_fts`, and `sheet_years` in `memoria.db` from
+    `story_notes`, `year_sheets`, and `passages` (+ `vectors` when present). Model-free by default."""
     from . import memoria
 
     ensure_memoria_schema(mem)
@@ -574,19 +734,26 @@ def sync_memoria(
                 seen_ml.add((mdl, lg))
                 model_langs.append((mdl, lg))
 
-    if not stored_notes or not _has(con, "people"):
-        has_existing = mem.execute("SELECT 1 FROM sheet_notes LIMIT 1").fetchone()
+    has_year_table = _has(con, "year_sheets") and bool(
+        con.execute("SELECT 1 FROM year_sheets LIMIT 1").fetchone()
+    )
+
+    if (not stored_notes or not _has(con, "people")) and not has_year_table:
+        has_existing = (
+            mem.execute("SELECT 1 FROM sheet_notes LIMIT 1").fetchone()
+            or mem.execute("SELECT 1 FROM sheet_years LIMIT 1").fetchone()
+        )
         if has_existing:
             mem.execute("BEGIN IMMEDIATE")
             mem.execute("DELETE FROM sheet_notes")
-            mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('rebuild')")
+            mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('delete-all')")
+            mem.execute("DELETE FROM sheet_years")
             mem.commit()
         stamp = _compute_sheets_stamp(con, mem, eff_space)
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
         mem.commit()
-        return {"notes": 0, "backed": 0, "unbacked": 0}
+        return {"notes": 0, "backed": 0, "unbacked": 0, "year_sentences": 0}
 
-    # Prefer the configured reader model and active output language first when checking block digests.
     with contextlib.suppress(SystemExit):
         pref_model = story.reader_model()
         pref_lang, _ = story.output_language()
@@ -594,165 +761,155 @@ def sync_memoria(
             model_langs.remove((pref_model, pref_lang))
             model_langs.insert(0, (pref_model, pref_lang))
 
-    # Build passage corpus & IDF tables from non-group passages in `memoria.db`.
     p_rows = mem.execute(
         "SELECT id, key, kind, ts, ts_end, title, body FROM passages WHERE kind != 'group'"
     ).fetchall()
-    if not p_rows:
-        mem.execute("BEGIN IMMEDIATE")
-        mem.execute("DELETE FROM sheet_notes")
-        mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('rebuild')")
-        mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (_compute_sheets_stamp(con, mem, eff_space),))
-        mem.commit()
-        return {"notes": 0, "backed": 0, "unbacked": 0}
-
-    doc_freq: Counter[str] = Counter()
-    stem_freq: Counter[str] = Counter()
-    passages_by_id: dict[int, dict] = {}
-    for pid, key, kind, ts, ts_end, title, body in p_rows:
-        raw_msg = _strip_passage_speakers(kind, title, body)
-        flat_msg = memoria.flat(raw_msg)
-        all_words = re.findall(r"[a-z0-9]{3,}", flat_msg)
-        block_words = [w for w in all_words if w not in ("audio", "transcrito")]
-        tok_set = set(all_words)
-        st_set = {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in tok_set}
-        for w in tok_set:
-            doc_freq[w] += 1
-        for st in st_set:
-            stem_freq[st] += 1
-        s_day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
-        e_day = datetime.fromtimestamp(ts_end, timezone.utc).strftime("%Y-%m-%d")
-        passages_by_id[pid] = {
-            "id": pid,
-            "key": key,
-            "ts": ts,
-            "start_day": s_day,
-            "end_day": e_day,
-            "block_words": block_words,
-            "tokens": tok_set,
-            "stems": st_set,
-        }
-    n_docs = len(passages_by_id)
-
-    pp_by_uid: dict[str, list[int]] = {}
-    for u, passage_id in mem.execute("SELECT uid, passage_id FROM passage_people ORDER BY ts ASC, passage_id ASC"):
-        if passage_id in passages_by_id:
-            pp_by_uid.setdefault(u, []).append(passage_id)
-
-    alias_by_live: dict[str, list[str]] = {}
-    if _has(con, "uid_alias"):
-        for old_u, live_u in con.execute("SELECT old_uid, uid FROM uid_alias"):
-            alias_by_live.setdefault(live_u, []).append(old_u)
-
-    # Load passage vectors for `eff_space` if any exist.
-    vecs_by_pid: dict[int, np.ndarray] = {}
-    has_vecs = bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (eff_space,)).fetchone())
-    if has_vecs:
-        dim = memoria.parse_space(eff_space)[3]
-        for passage_id, blob in mem.execute(
-            "SELECT v.passage_id, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
-            " AND p.text_hash = v.text_hash WHERE v.space = ? AND p.kind != 'group'",
-            (eff_space,),
-        ):
-            arr = np.frombuffer(blob, dtype=np.float16)
-            if len(arr) == dim:
-                vecs_by_pid[int(passage_id)] = arr.astype(np.float32)
-
-    # Candidate people who have one-to-one interactions (or all people in minimal synthetic DBs).
-    person_where = _person_only_sql(con)
-    if _has(con, "interactions"):
-        people_rows = con.execute(
-            f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where}"
-            " AND EXISTS (SELECT 1 FROM interactions i WHERE i.person_id = p.id AND i.kind != 'call')"
-            " ORDER BY p.id"
-        ).fetchall()
-    else:
-        people_rows = con.execute(
-            f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where} ORDER BY p.id"
-        ).fetchall()
-
-    today_iso = today or date.today().isoformat()
-    pending_notes: list[tuple[str, set[str], str, ParsedNote, list[dict]]] = []
-
-    for person_id, uid, name in people_rows:
-        if not uid:
-            continue
-        uids = [uid, *alias_by_live.get(uid, ())]
-        p_ids = list(dict.fromkeys(pid for u in uids for pid in pp_by_uid.get(u, ())))
-        person_passages = [passages_by_id[pid] for pid in p_ids]
-        prep = story_notes.prepare_person(con, int(person_id), today=today_iso)
-        if not prep.blocks:
-            continue
-        # Match blocks against stored `story_notes` (picking the preferred `(model, lang)` per block).
-        matched_blocks: list[tuple[story_notes.Block, str, str]] = []
-        for blk in prep.blocks:
-            for mdl, lg in model_langs:
-                bh = blk.digest(mdl, lg)
-                if bh in stored_notes:
-                    matched_blocks.append((blk, bh, stored_notes[bh]))
-                    break
-        if not matched_blocks:
-            continue
-
-        person_tokens = set(norm_name(name or "").split())
-        for blk, bh, notes_txt in matched_blocks:
-            parsed_lines = parse_note_lines(notes_txt, blk)
-            if not parsed_lines:
-                continue
-            bf = _prepare_block_filter(blk)
-            block_passages = [p for p in person_passages if _passage_in_block(p, bf)]
-            for pnote in parsed_lines:
-                pending_notes.append((uid, person_tokens, bh, pnote, block_passages))
-
-    # Optionally batch-embed note texts when `memoria.db` has vectors and an embedder is reachable.
-    note_vecs: list[np.ndarray] | None = None
-    if vecs_by_pid and pending_notes:
-        emb_fn = embedder or memoria.ollama_embed
-        v_model, _doc_p, query_p, v_dim = memoria.parse_space(eff_space)
-        try:
-            vecs_out: list[np.ndarray] = []
-            batch_size = 64
-            for start in range(0, len(pending_notes), batch_size):
-                chunk_texts = [query_p + item[3].text for item in pending_notes[start : start + batch_size]]
-                arr = emb_fn(chunk_texts, v_model, v_dim)
-                vecs_out.extend(arr)
-            if len(vecs_out) == len(pending_notes):
-                note_vecs = vecs_out
-        except (Exception, SystemExit):
-            note_vecs = None
 
     rows_to_insert: list[tuple] = []
     backed_count = unbacked_count = 0
-    for idx, (uid, person_tokens, bh, pnote, block_passages) in enumerate(pending_notes):
-        n_vec = note_vecs[idx] if note_vecs is not None else None
-        p_keys, score, is_backed = _ground_note(
-            pnote,
-            block_passages,
-            person_tokens,
-            n_docs=n_docs,
-            doc_freq=doc_freq,
-            stem_freq=stem_freq,
-            note_vec=n_vec,
-            vecs_by_pid=vecs_by_pid if note_vecs is not None else None,
-        )
-        if is_backed and p_keys:
-            backed_count += 1
-            backed_int = 1
+
+    if p_rows and stored_notes and _has(con, "people"):
+        doc_freq: Counter[str] = Counter()
+        stem_freq: Counter[str] = Counter()
+        passages_by_id: dict[int, dict] = {}
+        for pid, key, kind, ts, ts_end, title, body in p_rows:
+            raw_msg = _strip_passage_speakers(kind, title, body)
+            flat_msg = memoria.flat(raw_msg)
+            all_words = re.findall(r"[a-z0-9]{3,}", flat_msg)
+            block_words = [w for w in all_words if w not in ("audio", "transcrito")]
+            tok_set = set(all_words)
+            st_set = {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in tok_set}
+            for w in tok_set:
+                doc_freq[w] += 1
+            for st in st_set:
+                stem_freq[st] += 1
+            s_day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+            e_day = datetime.fromtimestamp(ts_end, timezone.utc).strftime("%Y-%m-%d")
+            passages_by_id[pid] = {
+                "id": pid,
+                "key": key,
+                "ts": ts,
+                "start_day": s_day,
+                "end_day": e_day,
+                "block_words": block_words,
+                "tokens": tok_set,
+                "stems": st_set,
+            }
+        n_docs = len(passages_by_id)
+
+        pp_by_uid: dict[str, list[int]] = {}
+        for u, passage_id in mem.execute("SELECT uid, passage_id FROM passage_people ORDER BY ts ASC, passage_id ASC"):
+            if passage_id in passages_by_id:
+                pp_by_uid.setdefault(u, []).append(passage_id)
+
+        alias_by_live: dict[str, list[str]] = {}
+        if _has(con, "uid_alias"):
+            for old_u, live_u in con.execute("SELECT old_uid, uid FROM uid_alias"):
+                alias_by_live.setdefault(live_u, []).append(old_u)
+
+        vecs_by_pid: dict[int, np.ndarray] = {}
+        has_vecs = bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (eff_space,)).fetchone())
+        if has_vecs:
+            dim = memoria.parse_space(eff_space)[3]
+            for passage_id, blob in mem.execute(
+                "SELECT v.passage_id, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
+                " AND p.text_hash = v.text_hash WHERE v.space = ? AND p.kind != 'group'",
+                (eff_space,),
+            ):
+                arr = np.frombuffer(blob, dtype=np.float16)
+                if len(arr) == dim:
+                    vecs_by_pid[int(passage_id)] = arr.astype(np.float32)
+
+        person_where = _person_only_sql(con)
+        if _has(con, "interactions"):
+            people_rows = con.execute(
+                f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where}"
+                " AND EXISTS (SELECT 1 FROM interactions i WHERE i.person_id = p.id AND i.kind != 'call')"
+                " ORDER BY p.id"
+            ).fetchall()
         else:
-            unbacked_count += 1
-            backed_int = 0
-            p_keys = []
-        rows_to_insert.append((
-            uid,
-            pnote.when_date,
-            pnote.sort_day,
-            pnote.end_day,
-            pnote.text,
-            bh,
-            json.dumps(p_keys),
-            score,
-            backed_int,
-        ))
+            people_rows = con.execute(
+                f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where} ORDER BY p.id"
+            ).fetchall()
+
+        today_iso = today or date.today().isoformat()
+        pending_notes: list[tuple[str, set[str], str, ParsedNote, list[dict]]] = []
+
+        for person_id, uid, name in people_rows:
+            if not uid:
+                continue
+            uids = [uid, *alias_by_live.get(uid, ())]
+            p_ids = list(dict.fromkeys(pid for u in uids for pid in pp_by_uid.get(u, ())))
+            person_passages = [passages_by_id[pid] for pid in p_ids]
+            prep = story_notes.prepare_person(con, int(person_id), today=today_iso)
+            if not prep.blocks:
+                continue
+            matched_blocks: list[tuple[story_notes.Block, str, str]] = []
+            for blk in prep.blocks:
+                for mdl, lg in model_langs:
+                    bh = blk.digest(mdl, lg)
+                    if bh in stored_notes:
+                        matched_blocks.append((blk, bh, stored_notes[bh]))
+                        break
+            if not matched_blocks:
+                continue
+
+            person_tokens = set(norm_name(name or "").split())
+            for blk, bh, notes_txt in matched_blocks:
+                parsed_lines = parse_note_lines(notes_txt, blk)
+                if not parsed_lines:
+                    continue
+                bf = _prepare_block_filter(blk)
+                block_passages = [p for p in person_passages if _passage_in_block(p, bf)]
+                for pnote in parsed_lines:
+                    pending_notes.append((uid, person_tokens, bh, pnote, block_passages))
+
+        note_vecs: list[np.ndarray] | None = None
+        if vecs_by_pid and pending_notes:
+            emb_fn = embedder or memoria.ollama_embed
+            v_model, _doc_p, query_p, v_dim = memoria.parse_space(eff_space)
+            try:
+                vecs_out: list[np.ndarray] = []
+                batch_size = 64
+                for start in range(0, len(pending_notes), batch_size):
+                    chunk_texts = [query_p + item[3].text for item in pending_notes[start : start + batch_size]]
+                    arr = emb_fn(chunk_texts, v_model, v_dim)
+                    vecs_out.extend(arr)
+                if len(vecs_out) == len(pending_notes):
+                    note_vecs = vecs_out
+            except (Exception, SystemExit):
+                note_vecs = None
+
+        for idx, (uid, person_tokens, bh, pnote, block_passages) in enumerate(pending_notes):
+            n_vec = note_vecs[idx] if note_vecs is not None else None
+            p_keys, score, is_backed = _ground_note(
+                pnote,
+                block_passages,
+                person_tokens,
+                n_docs=n_docs,
+                doc_freq=doc_freq,
+                stem_freq=stem_freq,
+                note_vec=n_vec,
+                vecs_by_pid=vecs_by_pid if note_vecs is not None else None,
+            )
+            if is_backed and p_keys:
+                backed_count += 1
+                backed_int = 1
+            else:
+                unbacked_count += 1
+                backed_int = 0
+                p_keys = []
+            rows_to_insert.append((
+                uid,
+                pnote.when_date,
+                pnote.sort_day,
+                pnote.end_day,
+                pnote.text,
+                bh,
+                json.dumps(p_keys),
+                score,
+                backed_int,
+            ))
 
     stamp = _compute_sheets_stamp(con, mem, eff_space)
     mem.execute("BEGIN IMMEDIATE")
@@ -764,9 +921,9 @@ def sync_memoria(
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows_to_insert,
             )
-        # Index ONLY backed notes (`backed = 1`) in FTS so unbacked notes never surface in keyword search.
         mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('delete-all')")
         mem.execute("INSERT INTO sheet_notes_fts(rowid, text) SELECT id, text FROM sheet_notes WHERE backed = 1")
+        n_year_sents = _project_year_sheets_to_memoria(con, mem)
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
         mem.commit()
     except BaseException:
@@ -778,11 +935,12 @@ def sync_memoria(
         "notes": len(rows_to_insert),
         "backed": backed_count,
         "unbacked": unbacked_count,
+        "year_sentences": n_year_sents,
     }
 
 
 def ensure_memoria(memoria_obj) -> None:
-    """Ensure `memoria_obj.mem`'s `sheet_notes` reflect current `story_notes` and `vectors`."""
+    """Ensure `memoria_obj.mem`'s `sheet_notes` and `sheet_years` reflect current DB state."""
     ensure_memoria_schema(memoria_obj.mem)
     want = _compute_sheets_stamp(memoria_obj.con, memoria_obj.mem, memoria_obj.space)
     row = memoria_obj.mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
@@ -793,6 +951,444 @@ def ensure_memoria(memoria_obj) -> None:
             embedder=memoria_obj.embedder,
             space=memoria_obj.space,
         )
+
+
+# ------------------------------------------------------------------ Step 3: Year sheets ("O ano")
+
+
+def year_input_hash(model: str, lang: str, year: int, items: list[YearInputItem]) -> str:
+    canonical = json.dumps([[it.sort_day, it.kind_order, it.actor_key, it.line] for it in items], ensure_ascii=False)
+    payload = f"{YEAR_VERSION}|{model}|{lang}|{year}|{canonical}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:24]
+
+
+def _name_contact_in_note(note_text: str, person_name: str) -> str:
+    clean_name = (person_name or "").strip() or markers.CONTACT
+    return _CONTACT_TOKEN_RE.sub(clean_name, note_text)
+
+
+def extract_verified_year_sentences(
+    raw_text: str,
+    code_to_keys: dict[str, list[str]],
+    *,
+    lang: str = "pt",
+    allowed_dates_text: str = "",
+    supported_roles: set[str] | None = None,
+) -> list[dict]:
+    """Parse model year-summary prose, keeping ONLY sentences that cite at least one valid `Nk`
+    present in `code_to_keys` (with non-empty `passage_keys`) and pass empty-doubt, date, and
+    guarded-claim checks. Strips `[Nk]` markers from the clean prose."""
+    if not raw_text or not raw_text.strip() or not code_to_keys:
+        return []
+    eff_lang, _ = story.output_language(lang)
+    empty_doubt = story.EMPTY_DOUBT_BY_LANG[eff_lang]
+    keep_fact = story.KEEP_FACT_BY_LANG.get(eff_lang, story.KEEP_FACT)
+    supp = supported_roles if supported_roles is not None else set()
+
+    cleaned = re.sub(r"^\s*#+.*$", "", raw_text, flags=re.M).replace("**", "")
+    # Normalize `(N1, N2)` -> `[N1, N2]` and pull post-punctuation `[N1]` before the period so
+    # sentence splitting never detaches a trailing citation from its sentence.
+    cleaned = re.sub(
+        r"\(\s*(N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\s*\)",
+        r"[\1]",
+        cleaned,
+    )
+    cleaned = _POST_PUNCT_CITE_RE.sub(r" \2\1", cleaned)
+
+    candidates: list[str] = []
+    for line in cleaned.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line.strip())
+        if not line:
+            continue
+        for piece in re.split(r"(?<=[.!?])\s+", line):
+            piece = " ".join(piece.split()).strip()
+            if piece:
+                candidates.append(piece)
+
+    kept: list[dict] = []
+    for cand in candidates:
+        found_codes = list(dict.fromkeys(_NOTE_CODE_RE.findall(cand)))
+        valid_codes = [c for c in found_codes if c in code_to_keys and code_to_keys[c]]
+        if not valid_codes:
+            continue
+
+        prose = _CITE_BRACKET_RE.sub("", cand)
+        prose = _BARE_NOTE_CODE_RE.sub("", prose)
+        prose = re.sub(r"\s+([.,;:!?])", r"\1", re.sub(r"\s{2,}", " ", prose)).strip(" ,;:-–—")
+        if not prose:
+            continue
+        if prose[-1] not in ".!?":
+            prose += "."
+        if len(prose.split()) < 2:
+            continue
+        if empty_doubt.search(prose) and not keep_fact.search(prose):
+            continue
+        if allowed_dates_text and story.unbacked_dates(prose, allowed_dates_text):
+            continue
+        if story.unsupported(prose, supp, lang=eff_lang):
+            continue
+
+        p_keys = list(dict.fromkeys(pk for c in valid_codes for pk in code_to_keys[c] if pk))
+        if not p_keys:
+            continue
+        kept.append({"text": prose, "passage_keys": p_keys})
+    return kept
+
+
+def _collect_year_inputs(
+    con: sqlite3.Connection,
+    mem: sqlite3.Connection,
+    *,
+    lang: str = "pt",
+) -> dict[int, list[YearInputItem]]:
+    """Build `{year: [YearInputItem, ...]}` across all years that have backed person notes in
+    `sheet_notes` or active group conversations in `passages`."""
+    ensure_memoria_schema(mem)
+    eff_lang, _ = story.output_language(lang)
+    person_where = _person_only_sql(con)
+
+    people_by_uid: dict[str, tuple[int, str]] = {}
+    pid_to_uid: dict[int, str] = {}
+    if _has(con, "people"):
+        for pid, uid, name in con.execute(f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where}"):
+            if uid:
+                people_by_uid[str(uid)] = (int(pid), (name or "").strip() or str(uid))
+                pid_to_uid[int(pid)] = str(uid)
+
+    # Presence ranking per year: `{year: {uid: rank_tuple}}`.
+    presence_by_year: dict[int, dict[str, tuple[int, int]]] = {}
+    if _has(con, "interaction_years"):
+        for pid, yr, days, n_in, n_out in con.execute(
+            "SELECT person_id, year, days, n_in, n_out FROM interaction_years WHERE (n_in + n_out) > 0"
+        ):
+            u = pid_to_uid.get(int(pid))
+            if u:
+                presence_by_year.setdefault(int(yr), {})[u] = (int(days), int(n_in + n_out))
+    elif _has(con, "interactions"):
+        for pid, yr_s, days, msgs in con.execute(
+            "SELECT person_id, substr(day, 1, 4), COUNT(DISTINCT day), COUNT(*)"
+            " FROM interactions WHERE kind != 'call' AND day IS NOT NULL GROUP BY 1, 2"
+        ):
+            if yr_s and str(yr_s).isdigit():
+                u = pid_to_uid.get(int(pid))
+                if u:
+                    presence_by_year.setdefault(int(yr_s), {})[u] = (int(days), int(msgs))
+
+    # Gather backed notes per `(year, uid)`.
+    notes_by_year_uid: dict[int, dict[str, list[tuple[str, str, str, list[str]]]]] = {}
+    for uid, when_date, sort_day, end_day, txt, pk_json in mem.execute(
+        "SELECT uid, when_date, sort_day, end_day, text, passage_keys FROM sheet_notes"
+        " WHERE backed = 1 ORDER BY sort_day ASC, id ASC"
+    ):
+        if uid not in people_by_uid:
+            continue
+        pks = [str(k) for k in json.loads(pk_json or "[]") if k]
+        if not pks:
+            continue
+        y1 = int(sort_day[:4]) if sort_day[:4].isdigit() else 0
+        y2 = int(end_day[:4]) if end_day[:4].isdigit() else y1
+        if y1 < 1970:
+            continue
+        for yr in range(y1, max(y1, min(y2, y1 + 5)) + 1):
+            notes_by_year_uid.setdefault(yr, {}).setdefault(str(uid), []).append(
+                (str(when_date), str(sort_day), str(txt), pks)
+            )
+
+    # Gather active group passages per year from `memoria.db`.
+    group_rows = mem.execute(
+        "SELECT key, channel, ts, title, n_messages, body, src FROM passages"
+        " WHERE kind = 'group' ORDER BY ts ASC, part ASC"
+    ).fetchall()
+    groups_by_year: dict[int, dict[str, list[tuple[int, str, str, str, int, str]]]] = {}
+    for key, ch, ts, title, n_msgs, body, src in group_rows:
+        day_s = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+        yr = int(day_s[:4])
+        if yr < 1970:
+            continue
+        g_id = str(src or f"{ch}:{title or ''}")
+        groups_by_year.setdefault(yr, {}).setdefault(g_id, []).append(
+            (int(ts), day_s, str(ch), str(title or ""), int(n_msgs or 1), f"{key}\x00{body}")
+        )
+
+    all_years = sorted(set(notes_by_year_uid) | set(groups_by_year))
+    out: dict[int, list[YearInputItem]] = {}
+
+    for yr in all_years:
+        year_items: list[YearInputItem] = []
+
+        # 1. Top people in year `yr` who have backed notes.
+        by_uid = notes_by_year_uid.get(yr, {})
+        pres = presence_by_year.get(yr, {})
+        ranked_uids = sorted(
+            by_uid,
+            key=lambda u: (-pres.get(u, (0, len(by_uid[u])))[0], -pres.get(u, (0, len(by_uid[u])))[1], u),
+        )[:YEAR_MAX_PEOPLE]
+
+        for u in ranked_uids:
+            pid, pname = people_by_uid[u]
+            u_notes = by_uid[u]
+            if len(u_notes) > YEAR_MAX_NOTES_PER_PERSON:
+                # Even chronological spread across the year for heavy correspondents.
+                step = len(u_notes) / YEAR_MAX_NOTES_PER_PERSON
+                u_notes = [u_notes[int(i * step)] for i in range(YEAR_MAX_NOTES_PER_PERSON)]
+            for when_d, s_day, n_txt, pks in u_notes:
+                named_txt = _name_contact_in_note(n_txt, pname)
+                clamped_day = max(f"{yr:04d}-01-01", min(f"{yr:04d}-12-31", s_day))
+                line = f"{when_d} · {pname}: {named_txt}"
+                year_items.append(YearInputItem(
+                    sort_day=clamped_day,
+                    kind_order=0,
+                    actor_key=u,
+                    line=line,
+                    passage_keys=tuple(pks),
+                    person_id=pid,
+                ))
+
+        # 2. Most active group chats in year `yr`.
+        g_map = groups_by_year.get(yr, {})
+        if g_map:
+            ranked_groups = []
+            for g_id, entries in g_map.items():
+                total_g_msgs = sum(e[4] for e in entries)
+                if total_g_msgs >= YEAR_MIN_GROUP_MESSAGES:
+                    ranked_groups.append((total_g_msgs, g_id, entries))
+            ranked_groups.sort(key=lambda r: (-r[0], r[1]))
+            for total_g_msgs, g_id, entries in ranked_groups[:YEAR_MAX_GROUPS]:
+                if len(entries) <= YEAR_SNIPPETS_PER_GROUP:
+                    picked = entries
+                else:
+                    idxs = sorted({
+                        round(i * (len(entries) - 1) / (YEAR_SNIPPETS_PER_GROUP - 1))
+                        for i in range(YEAR_SNIPPETS_PER_GROUP)
+                    })
+                    picked = [entries[i] for i in idxs]
+                for _ts_val, day_s, ch, g_title, _nm, key_and_body in picked:
+                    p_key, _, raw_body = key_and_body.partition("\x00")
+                    snippet = " / ".join(" ".join(ln.split()) for ln in raw_body.splitlines() if ln.strip())
+                    if len(snippet) > 260:
+                        snippet = snippet[:259] + "…"
+                    title_lbl = g_title or ("sem nome" if eff_lang == "pt" else "unnamed")
+                    if eff_lang == "pt":
+                        line = f"{day_s} · em grupo '{title_lbl}' ({ch}, {total_g_msgs} mensagens no ano): {snippet}"
+                    else:
+                        line = f"{day_s} · in group '{title_lbl}' ({ch}, {total_g_msgs} messages in year): {snippet}"
+                    year_items.append(YearInputItem(
+                        sort_day=day_s,
+                        kind_order=1,
+                        actor_key=g_id,
+                        line=line,
+                        passage_keys=(p_key,),
+                        person_id=None,
+                    ))
+
+        if year_items:
+            year_items.sort(key=lambda it: (it.sort_day, it.kind_order, it.actor_key, it.line))
+            out[yr] = year_items
+    return out
+
+
+def _split_year_parts(
+    items: list[YearInputItem],
+    *,
+    part_chars: int = YEAR_PART_CHARS,
+) -> list[list[YearInputItem]]:
+    parts: list[list[YearInputItem]] = []
+    cur: list[YearInputItem] = []
+    size = 0
+    for it in items:
+        line_len = len(it.line) + 8
+        if cur and size + line_len > part_chars:
+            parts.append(cur)
+            cur = []
+            size = 0
+        cur.append(it)
+        size += line_len
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def _summarize_numbered_entries(
+    w_model: str,
+    eff_lang: str,
+    year: int,
+    entries: list[tuple[str, tuple[str, ...] | list[str]]],
+    *,
+    prompt_template: str,
+    supported_roles: set[str],
+    ask_chat,
+) -> list[dict]:
+    numbered_lines = [f"[N{idx}] {line}" for idx, (line, _pks) in enumerate(entries, 1)]
+    code_to_keys = {f"N{idx}": list(pks) for idx, (_line, pks) in enumerate(entries, 1)}
+    notes_block = "\n".join(numbered_lines)
+    messages = [
+        {"role": "system", "content": YEAR_SYSTEM_BY_LANG[eff_lang]},
+        {"role": "user", "content": prompt_template.format(year=year, notes=notes_block)},
+    ]
+    raw = ask_chat(w_model, messages, num_predict=YEAR_PREDICT, num_ctx=story_notes.NOTE_CTX, temperature=0.1)
+    allowed_dates_text = f"{year}\n{notes_block}"
+    return extract_verified_year_sentences(
+        raw,
+        code_to_keys,
+        lang=eff_lang,
+        allowed_dates_text=allowed_dates_text,
+        supported_roles=supported_roles,
+    )
+
+
+def write_year_sheets(
+    con: sqlite3.Connection,
+    mem: sqlite3.Connection | None = None,
+    *,
+    model: str | None = None,
+    lang: str | None = None,
+    years: list[int] | None = None,
+    part_chars: int = YEAR_PART_CHARS,
+    deadline: float | None = None,
+    should_stop=None,
+    chat=None,
+    today: str | None = None,
+) -> dict[str, int]:
+    """Write or refresh `year_sheets` for years whose inputs changed, most recent year first.
+    Closed years with unchanged inputs skip with zero model calls."""
+    from . import memoria
+
+    ensure_schema(con)
+    w_model = story.writer_model(model)
+    eff_lang, _ = story.output_language(lang)
+    ask_chat = chat or topics.chat
+    today_iso = today or date.today().isoformat()
+
+    own_mem = mem is None
+    if mem is None:
+        mem = memoria.connect()
+    try:
+        if not mem.execute("SELECT 1 FROM passages LIMIT 1").fetchone():
+            memoria.index(con=con, mem=mem, quiet=True)
+        else:
+            sync_memoria(con, mem, today=today_iso)
+
+        inputs_by_year = _collect_year_inputs(con, mem, lang=eff_lang)
+        if years is not None:
+            wanted = set(int(y) for y in years)
+            inputs_by_year = {y: its for y, its in inputs_by_year.items() if y in wanted}
+
+        existing = {
+            int(yr): (str(mdl), str(ih))
+            for yr, mdl, ih in con.execute(
+                "SELECT year, model, input_hash FROM year_sheets WHERE lang = ?", (eff_lang,)
+            )
+        }
+
+        # Union of supported guarded roles per person (`story.roles`) cached on demand.
+        roles_cache: dict[int, set[str]] = {}
+
+        def _supported_for_items(its: list[YearInputItem]) -> set[str]:
+            supp: set[str] = set()
+            for it in its:
+                if it.person_id is not None:
+                    if it.person_id not in roles_cache:
+                        roles_cache[it.person_id] = story.roles(con, it.person_id, lang=eff_lang)[2]
+                    supp |= roles_cache[it.person_id]
+            return supp
+
+        written = current = failed = empty_cut = 0
+        stopped = False
+
+        with ollama.logged_step("fichas", con, lazy=True):
+            for yr in sorted(inputs_by_year, reverse=True):
+                if (
+                    (should_stop is not None and should_stop())
+                    or (deadline is not None and time.monotonic() >= deadline)
+                ):
+                    stopped = True
+                    break
+
+                items = inputs_by_year[yr]
+                in_hash = year_input_hash(w_model, eff_lang, yr, items)
+                if existing.get(yr) == (w_model, in_hash):
+                    current += 1
+                    continue
+
+                supp = _supported_for_items(items)
+                parts = _split_year_parts(items, part_chars=part_chars)
+                ollama.mark_step_used()
+                try:
+                    if len(parts) == 1:
+                        entries = [(it.line, it.passage_keys) for it in parts[0]]
+                        sents = _summarize_numbered_entries(
+                            w_model,
+                            eff_lang,
+                            yr,
+                            entries,
+                            prompt_template=YEAR_PROMPT_BY_LANG[eff_lang],
+                            supported_roles=supp,
+                            ask_chat=ask_chat,
+                        )
+                    else:
+                        part_sents: list[dict] = []
+                        for part in parts:
+                            if (
+                                (should_stop is not None and should_stop())
+                                or (deadline is not None and time.monotonic() >= deadline)
+                            ):
+                                stopped = True
+                                break
+                            p_entries = [(it.line, it.passage_keys) for it in part]
+                            part_sents.extend(_summarize_numbered_entries(
+                                w_model,
+                                eff_lang,
+                                yr,
+                                p_entries,
+                                prompt_template=YEAR_PART_PROMPT_BY_LANG[eff_lang],
+                                supported_roles=supp,
+                                ask_chat=ask_chat,
+                            ))
+                        if stopped:
+                            break
+                        if part_sents:
+                            merge_entries = [( f"{yr}: {s['text']}", s["passage_keys"]) for s in part_sents]
+                            sents = _summarize_numbered_entries(
+                                w_model,
+                                eff_lang,
+                                yr,
+                                merge_entries,
+                                prompt_template=YEAR_PROMPT_BY_LANG[eff_lang],
+                                supported_roles=supp,
+                                ask_chat=ask_chat,
+                            )
+                        else:
+                            sents = []
+                except SystemExit:
+                    raise
+                except Exception:
+                    failed += 1
+                    continue
+
+                clean_text = " ".join(s["text"] for s in sents)
+                if not sents:
+                    empty_cut += 1
+                con.execute(
+                    "INSERT OR REPLACE INTO year_sheets(year, lang, model, input_hash, text, sentences, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (yr, eff_lang, w_model, in_hash, clean_text, json.dumps(sents, ensure_ascii=False), int(time.time())),
+                )
+                con.commit()
+                written += 1
+
+        if written > 0:
+            sync_memoria(con, mem, today=today_iso)
+
+        return {
+            "written": written,
+            "current": current,
+            "failed": failed,
+            "empty_cut": empty_cut,
+            "stopped": int(stopped),
+        }
+    finally:
+        if own_mem:
+            mem.close()
 
 
 # ------------------------------------------------------------------ status & runner
@@ -806,7 +1402,7 @@ def sheets_status(
     lang: str | None = None,
     today: str | None = None,
 ) -> dict[str, object]:
-    """Count eligible people, total/cached/missing blocks, and estimated GPU time without calling any model."""
+    """Count eligible people, total/cached/missing blocks, summarized years, and estimated GPU time."""
     r_model = story.reader_model(reader)
     out_lang, _ = story.output_language(lang)
     today_iso = today or date.today().isoformat()
@@ -847,6 +1443,12 @@ def sheets_status(
         else:
             people_pending += 1
 
+    years_written = 0
+    if _has(con, "year_sheets"):
+        years_written = int(con.execute(
+            "SELECT COUNT(*) FROM year_sheets WHERE lang = ? AND text != ''", (out_lang,)
+        ).fetchone()[0])
+
     missing_blocks = total_blocks - cached_blocks
     rate, measured = seconds_per_block(con)
     est_seconds = missing_blocks * rate
@@ -858,6 +1460,7 @@ def sheets_status(
         "blocks": total_blocks,
         "cached_blocks": cached_blocks,
         "missing_blocks": missing_blocks,
+        "years_written": years_written,
         "seconds_per_block": rate,
         "rate_measured": measured,
         "estimated_seconds": est_seconds,
@@ -894,7 +1497,7 @@ def print_status(
 
     print(t(
         "Fichas ({min_msgs}+ mensagens num ano): {people} pessoas ({ready} em dia, {pending} pendentes) · "
-        "{cached}/{total} blocos lidos, {missing} faltando ({estimate}) · leitor {model}.",
+        "{cached}/{total} blocos lidos, {missing} faltando ({estimate}) · {years} anos resumidos · leitor {model}.",
         min_msgs=i18n.fmt_num(int(st["min_messages"])),
         people=i18n.fmt_num(int(st["people"])),
         ready=i18n.fmt_num(int(st["people_ready"])),
@@ -903,6 +1506,7 @@ def print_status(
         total=i18n.fmt_num(int(st["blocks"])),
         missing=i18n.fmt_num(int(st["missing_blocks"])),
         estimate=est_text,
+        years=i18n.fmt_num(int(st["years_written"])),
         model=st["reader_model"],
     ))
     return st
@@ -919,16 +1523,21 @@ def read_sheets(
     lang: str | None = None,
     today: str | None = None,
     chat=None,
+    year_chat=None,
+    write_years: bool = True,
+    mem: sqlite3.Connection | None = None,
     should_stop=None,
     quiet: bool = False,
 ) -> dict[str, object]:
-    """Read missing correspondence blocks for eligible people (closest first), committing each
-    block as it finishes so interrupted runs resume without repeating a single block."""
+    """Read missing correspondence blocks for eligible people (closest first) and write/refresh
+    year sheets within the same limit/time budget."""
     own = con is None
     con = con or db.connect()
     try:
         story_notes.ensure_schema(con)
+        ensure_schema(con)
         r_model = story.reader_model(model if (reader is None and model is not None) else reader)
+        w_model = story.writer_model(model)
         out_lang, fallback_from = story.output_language(lang)
         if fallback_from and not quiet:
             print(i18n.render(story.fallback_notice(fallback_from, out_lang)), flush=True)
@@ -1019,57 +1628,76 @@ def read_sheets(
                     stopped_early = True
                     break
 
-        # Prune orphaned notes ONLY after a complete unfiltered pass with zero failures,
-        # preserving BOTH sheet people's notes and story people's notes.
-        if not stopped_early and limit is None and failed == 0:
-            keep_hashes, sheet_langs = active_hashes(
-                con,
-                model=r_model,
-                out_lang=out_lang,
-                known_stories=known_stories,
-                lang_forced=(lang is not None),
-                min_messages=min_msgs,
-                today=today_iso,
-            )
-            story_people = _story_people_for_prune(con)
-            if story_people:
-                story_langs_by_pid = {
-                    spid: _person_lang(suid, out_lang, known_stories, lang_forced=(lang is not None))
-                    for spid, suid in story_people
-                }
-                keep_hashes |= story_notes.active_hashes_for(
-                    con, [spid for spid, _ in story_people],
-                    model=r_model, langs_by_pid=story_langs_by_pid, today=today_iso,
+            # Prune orphaned notes ONLY after a complete unfiltered pass with zero failures,
+            # preserving BOTH sheet people's notes and story people's notes.
+            if not stopped_early and limit is None and failed == 0:
+                keep_hashes, sheet_langs = active_hashes(
+                    con,
+                    model=r_model,
+                    out_lang=out_lang,
+                    known_stories=known_stories,
+                    lang_forced=(lang is not None),
+                    min_messages=min_msgs,
+                    today=today_iso,
                 )
-                active_langs |= set(story_langs_by_pid.values())
-            active_langs |= sheet_langs
-            if active_langs:
-                story_notes.prune_orphans(con, keep_hashes, langs=active_langs)
+                story_people = _story_people_for_prune(con)
+                if story_people:
+                    story_langs_by_pid = {
+                        spid: _person_lang(suid, out_lang, known_stories, lang_forced=(lang is not None))
+                        for spid, suid in story_people
+                    }
+                    keep_hashes |= story_notes.active_hashes_for(
+                        con, [spid for spid, _ in story_people],
+                        model=r_model, langs_by_pid=story_langs_by_pid, today=today_iso,
+                    )
+                    active_langs |= set(story_langs_by_pid.values())
+                active_langs |= sheet_langs
+                if active_langs:
+                    story_notes.prune_orphans(con, keep_hashes, langs=active_langs)
 
-        if _has(con, "meta") and (blocks_done > 0 or not stopped_early):
+            years_written = 0
+            if write_years and not stopped_early:
+                y_res = write_year_sheets(
+                    con,
+                    mem=mem,
+                    model=w_model,
+                    lang=out_lang,
+                    deadline=deadline,
+                    should_stop=should_stop,
+                    chat=year_chat or chat,
+                    today=today_iso,
+                )
+                years_written = int(y_res["written"])
+                failed += int(y_res["failed"])
+                if y_res["stopped"]:
+                    stopped_early = True
+            elif blocks_done > 0:
+                from . import memoria
+
+                if mem is not None:
+                    sync_memoria(con, mem, today=today_iso)
+                elif memoria.path().exists():
+                    with contextlib.suppress(sqlite3.Error):
+                        m_con = memoria.connect()
+                        try:
+                            sync_memoria(con, m_con, today=today_iso)
+                        finally:
+                            m_con.close()
+
+        if _has(con, "meta") and (blocks_done > 0 or years_written > 0 or not stopped_early):
             db.set_meta(con, "sheets_built_at", int(time.time()))
             con.commit()
-
-        if blocks_done > 0:
-            from . import memoria
-
-            if memoria.path().exists():
-                with contextlib.suppress(sqlite3.Error):
-                    mem = memoria.connect()
-                    try:
-                        sync_memoria(con, mem, today=today_iso)
-                    finally:
-                        mem.close()
 
         st_after = sheets_status(con, min_messages=min_msgs, reader=r_model, lang=lang, today=today_iso)
         took = time.monotonic() - started
         if not quiet:
             print(t(
                 "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, "
-                "{missing} restantes, {failed} falhas ({mins} min).",
+                "{missing} restantes, {years} fichas do ano escritas, {failed} falhas ({mins} min).",
                 done=i18n.fmt_num(blocks_done),
                 cached=i18n.fmt_num(int(st_after["cached_blocks"]) - blocks_done),
                 missing=i18n.fmt_num(int(st_after["missing_blocks"])),
+                years=i18n.fmt_num(years_written),
                 failed=i18n.fmt_num(failed),
                 mins=i18n.fmt_num(took / 60.0, 1),
             ), flush=True)
@@ -1077,6 +1705,7 @@ def read_sheets(
             "blocks_read": blocks_done,
             "cached_blocks": int(st_after["cached_blocks"]),
             "missing_blocks": int(st_after["missing_blocks"]),
+            "years_written": years_written,
             "failed": failed,
             "stopped_early": stopped_early,
             "seconds": round(took, 2),

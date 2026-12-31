@@ -146,6 +146,8 @@ def test_sheets_reads_eligible_people_closest_first_skips_companies_and_shares_c
 
     def fake_reader(model, messages, **_kw):
         user_text = messages[-1]["content"]
+        if "NOTAS DE " in user_text:
+            return "No ano houve conversas registradas [N1]."
         if "astronomia" in user_text:
             read_order.append("alice")
             return "- 2021-06: EU e CONTATO conversaram sobre astronomia."
@@ -592,3 +594,265 @@ def test_vector_similarity_grounds_paraphrased_note_when_search_vectors_exist(tm
 
     m.close()
     con.close()
+
+
+# ------------------------------------------------------------------ Step 3 & Privacy tests: Year sheets & shape non-leak
+
+
+def test_year_sheets_combine_people_notes_and_groups_cut_uncited_sentences_and_cache_closed_years(
+    tmp_path, monkeypatch
+):
+    from contacts import memoria
+
+    db_path = tmp_path / "years.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Person 2 active in 2019 (closed year).
+    _add_contact(
+        con, 2, "pines0002", "Inês Bastos", "ines@inventario.example",
+        [
+            ("2019-03-10", 0, "Começamos o curso de botânica no jardim municipal hoje."),
+            ("2019-09-14", 1, "As mudas do curso de botânica floresceram no quintal."),
+        ],
+        today_score=25.0,
+    )
+    # Active group chat in 2019 ("Clube da Trilha", 3 messages in 2019).
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (20, 'whatsapp', '+5511988880002')")
+    con.execute("INSERT INTO person_identities VALUES (2, 20)")
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (10, 'whatsapp', 'g19@g.us', 'Clube da Trilha', 1)")
+    con.execute("INSERT INTO chat_members VALUES (10, 20)")
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (10, ?, ?, ?, 'text', ?)",
+        [
+            (_ts("2019-06-02", 9), 20, 0, "Subimos a serra com mochila leve no sábado."),
+            (_ts("2019-06-02", 10), None, 1, "A vista do pico da serra estava limpa."),
+            (_ts("2019-06-03", 11), 20, 0, "Na próxima trilha levamos cantil extra."),
+        ],
+    )
+    con.commit()
+    interactions.build(con, quiet=True)
+
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "\n".join([
+            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal.",
+            "- 2019-09: EU contou que as mudas de botânica floresceram.",
+        ]),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    year_prompts: list[str] = []
+
+    def fake_year_writer(_model, messages, **_kw):
+        prompt = messages[-1]["content"]
+        year_prompts.append(prompt)
+        if "NOTAS DE 2019" in prompt:
+            # Verify prompt carries named person notes AND active group chat marked "em grupo".
+            assert "Inês Bastos" in prompt and "em grupo 'Clube da Trilha'" in prompt
+            return (
+                "Em março de 2019, você e Inês Bastos acompanharam o curso de botânica [N1]. "
+                "Esta frase inventada não tem citação nenhuma e precisa ser cortada. "
+                "Esta outra cita uma nota inexistente [N99]. "
+                "Vocês eram casados em 2019 [N1]. "
+                "Em 1997 aconteceu outra viagem [N1]. "
+                "Em junho, no grupo Clube da Trilha, comentaram a subida da serra [N2]. "
+                "Em setembro, as mudas de botânica floresceram [N3]."
+            )
+        return "Em novembro de 2026, vocês combinaram a visita ao museu naval [N1]."
+
+    res1 = sheets.write_year_sheets(con, mem=mem, chat=fake_year_writer, today="2026-12-30")
+    assert res1["written"] == 1 and res1["current"] == 0 and len(year_prompts) == 1
+
+    text_2019, sents_json = con.execute("SELECT text, sentences FROM year_sheets WHERE year = 2019 AND lang = 'pt'").fetchone()
+    sents_2019 = json.loads(sents_json)
+    # Only the 3 validly cited, date-backed, claim-safe sentences remain; `[N1]` markers stripped from prose!
+    assert len(sents_2019) == 3
+    assert "curso de botânica" in text_2019
+    assert "Clube da Trilha" in text_2019
+    assert "mudas de botânica" in text_2019
+    assert "frase inventada" not in text_2019
+    assert "inexistente" not in text_2019
+    assert "casados" not in text_2019
+    assert "1997" not in text_2019
+    assert "[N" not in text_2019
+
+    # Every kept sentence resolves to real `passages.key` rows in `memoria.db` (one-to-one and group)!
+    all_pkeys = {k for (k,) in mem.execute("SELECT key FROM passages")}
+    for s in sents_2019:
+        assert s["passage_keys"] and set(s["passage_keys"]) <= all_pkeys
+    assert any(pk.startswith("g:") for s in sents_2019 for pk in s["passage_keys"])
+    assert mem.execute("SELECT COUNT(*) FROM sheet_years WHERE year = 2019").fetchone()[0] == 3
+
+    # Now add a brand-new message and note in 2026: closed year 2019 MUST NOT be recomputed!
+    next_mid = con.execute("SELECT MAX(id) + 1 FROM messages").fetchone()[0]
+    con.execute(
+        "INSERT INTO messages(id, gm_msgid, gm_thrid, ts, subject, body, body_new)"
+        " VALUES (?, 'gm2026', 'th2026', ?, 'Museu', 'Vamos visitar o museu naval amanhã.', 'Vamos visitar o museu naval amanhã.')",
+        (next_mid, _ts("2026-11-05")),
+    )
+    con.execute("INSERT INTO message_flags VALUES (?, 0, 0, 0, 0, 0, 0, 0, 1)", (next_mid,))
+    con.execute("INSERT INTO message_addresses VALUES (?, 2, 'from', NULL)", (next_mid,))
+    con.execute("INSERT INTO message_addresses VALUES (?, 1, 'to', NULL)", (next_mid,))
+    con.commit()
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2026-11: CONTATO convidou para visitar o museu naval.",
+    )
+    memoria.index(con, mem, quiet=True)
+
+    year_prompts.clear()
+    res2 = sheets.write_year_sheets(con, mem=mem, chat=fake_year_writer, today="2026-12-30")
+    assert res2["written"] == 1 and res2["current"] == 1
+    assert len(year_prompts) == 1 and "NOTAS DE 2026" in year_prompts[0] and "NOTAS DE 2019" not in year_prompts[0]
+
+    mem.close()
+    con.close()
+
+
+def test_multipart_year_sheets_and_multilang_prompts(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    assert "Write in Italian." in sheets.YEAR_PROMPT_BY_LANG["it"]
+    assert "Write in Spanish." in sheets.YEAR_PROMPT_BY_LANG["es"]
+    assert "do not infer" in sheets.YEAR_PROMPT_BY_LANG["en"].lower()
+
+    db_path = tmp_path / "multipart.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    mails = [
+        (f"2018-{m:02d}-10", m % 2, f"Relatório técnico detalhado sobre hidrologia costeira etapa {m} na bacia sul.")
+        for m in range(1, 9)
+    ]
+    _add_contact(con, 2, "potavio02", "Otávio Braga", "otavio@inventario.example", mails)
+    interactions.build(con, quiet=True)
+
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="en", today="2026-12-30",
+        chat=lambda *_a, **_kw: "\n".join(
+            f"- 2018-{m:02d}: CONTACT discussed coastal hidrologia stage {m} in bacia sul."
+            for m in range(1, 9)
+        ),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    part_calls = 0
+    final_calls = 0
+
+    def fake_en_writer(_model, messages, **_kw):
+        nonlocal part_calls, final_calls
+        prompt = messages[-1]["content"]
+        if "PART OF THE NOTES FROM 2018" in prompt:
+            part_calls += 1
+            return f"In 2018 you reviewed coastal hydrology part {part_calls} with Otávio Braga [N1]."
+        final_calls += 1
+        return "Throughout 2018, you and Otávio Braga reviewed the coastal hydrology stages [N1, N2]."
+
+    # Tiny `part_chars=240` forces multiple chronological part calls followed by 1 synthesis call.
+    res = sheets.write_year_sheets(
+        con, mem=mem, lang="en", part_chars=240, chat=fake_en_writer, today="2026-12-30"
+    )
+    assert res["written"] == 1 and part_calls >= 2 and final_calls == 1
+
+    row = con.execute("SELECT text, sentences FROM year_sheets WHERE year = 2018 AND lang = 'en'").fetchone()
+    sents = json.loads(row[1])
+    assert len(sents) == 1 and "coastal hydrology" in row[0] and "[N" not in row[0]
+    assert len(sents[0]["passage_keys"]) >= 2
+
+    mem.close()
+    con.close()
+
+
+def test_disguised_demo_never_carries_planted_sheet_or_year_sheet_text(tmp_path):
+    from contacts import circles, demo, demo_shape, memoria, paths, shape
+
+    orig_root, orig_real, orig_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+    snap_attrs = {k: getattr(paths, k) for k in (
+        "ROOT", "REAL_ROOT", "DEMO_MODE", "DEMO_DIR", "DATA", "SOURCES", "TAKEOUT", "MBOX", "DB", "DEMO_DB", "CONFIG",
+    )}
+    snap_db = (db.DATA, db.DB, db.SOURCES)
+    try:
+        src_root = tmp_path / "real_home"
+        src_root.mkdir(parents=True)
+        paths.activate_root(src_root, demo=False)
+        src_db = src_root / "data" / "contacts.db"
+        demo.generate(src_db, n_people=65, quiet=True)
+
+        con = db.connect()
+        circles.build(con, name_with_model=False)
+        story_notes.ensure_schema(con)
+        sheets.ensure_schema(con)
+
+        # Plant distinctive secret texts in `story_notes`, `year_sheets`, and `memoria.db` (`sheet_notes`/`sheet_years`).
+        planted_note = "Segredo exclusivo de ficha individual MK_PERSON_SHEET_901 com mais de vinte e cinco letras."
+        planted_year = "Resumo secreto anual completo MK_YEAR_SHEET_902 guardado apenas na base real privada."
+        con.execute(
+            "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+            " VALUES ('bh-secret-901', 'demo', 'pt', '2021-01-01', '2021-12-31', ?, 1710000000)",
+            (f"- 2021-05: {planted_note}",),
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO year_sheets(year, lang, model, input_hash, text, sentences, created_at)"
+            " VALUES (2021, 'pt', 'demo', 'ih-902', ?, ?, 1710000000)",
+            (planted_year, json.dumps([{"text": planted_year, "passage_keys": ["e:1:1"]}])),
+        )
+        con.commit()
+        mem = memoria.connect()
+        sheets.ensure_memoria_schema(mem)
+        mem.execute(
+            "INSERT INTO sheet_notes(uid, when_date, sort_day, end_day, text, block_hash, passage_keys, score, backed)"
+            " VALUES ('p1', '2021-05', '2021-05-01', '2021-05-31', ?, 'bh-secret-901', '[\"e:1:1\"]', 5.0, 1)",
+            (planted_note,),
+        )
+        mem.execute(
+            "INSERT INTO sheet_years(year, lang, ord, text, passage_keys) VALUES (2021, 'pt', 1, ?, '[\"e:1:1\"]')",
+            (planted_year,),
+        )
+        mem.commit()
+        mem.close()
+        con.close()
+
+        ro = db.read_only(src_db)
+        try:
+            extracted = shape.check(shape.extract(ro, max_people=40, config_path=src_root / "data" / "config.json"))
+            avoid = shape.build_avoid(ro, config_path=src_root / "data" / "config.json")
+        finally:
+            ro.close()
+
+        # Salted collision filter recognizes both planted sheet sentences without keeping plaintext.
+        assert avoid(planted_note) is True
+        assert avoid(planted_year) is True
+
+        raw_shape_json = json.dumps(extracted, ensure_ascii=False)
+        assert "MK_PERSON_SHEET_901" not in raw_shape_json
+        assert "MK_YEAR_SHEET_902" not in raw_shape_json
+
+        out_root = tmp_path / "disguised_home"
+        (out_root / "data").mkdir(parents=True)
+        paths.activate_root(out_root, demo=True, real_root=src_root)
+        demo_shape.generate_from_shape(out_root / "data" / "contacts.db", extracted, seed=17, avoid=avoid, quiet=True)
+
+        ro = db.read_only(src_db)
+        try:
+            assert shape.leaks(ro, out_root, config_path=src_root / "data" / "config.json") == 0
+            for fpath in out_root.rglob("*"):
+                if fpath.is_file():
+                    raw = fpath.read_bytes()
+                    assert b"MK_PERSON_SHEET_901" not in raw
+                    assert b"MK_YEAR_SHEET_902" not in raw
+
+            # Verify leak scanner catches `year_sheets` text if planted in the output folder!
+            (out_root / "data" / "leaked_year.txt").write_text(planted_year, encoding="utf-8")
+            assert shape.leaks(ro, out_root, config_path=src_root / "data" / "config.json") >= 1
+        finally:
+            ro.close()
+    finally:
+        paths.activate_root(orig_root, demo=orig_demo, real_root=orig_real)
+        for k, v in snap_attrs.items():
+            setattr(paths, k, v)
+        db.DATA, db.DB, db.SOURCES = snap_db
+        settings._PATH_CACHE.clear()

@@ -122,6 +122,7 @@ _ROLE_REMAP = {
 _ISO_YEAR_RE = re.compile(r"^\d{4}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _RE_PREFIX = re.compile(r"^(?:(?:re|fwd|fw|enc|res|tr|aw|sv|r)\s*:\s*)+", re.IGNORECASE)
+_NOTE_DATE_PREFIX = re.compile(r"^\s*(?:[-*•]\s*)?(?:19|20)\d\d[^\n:]{0,18}:\s*")
 _SENTENCE_SPLIT = re.compile(r"[\r\n.!?;]+")
 _DIGITS_ONLY = re.compile(r"\D+")
 _WS_RE = re.compile(r"\s+")
@@ -1566,6 +1567,15 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(ntxt):
                 _add_sentence(sent)
+            for line in ntxt.splitlines():
+                stripped = _NOTE_DATE_PREFIX.sub("", line)
+                if stripped != line:
+                    for sent in _iter_long_sentences(stripped):
+                        _add_sentence(sent)
+    if "year_sheets" in have:
+        for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
+            for sent in _iter_long_sentences(ytxt):
+                _add_sentence(sent)
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
         if {"field", "value"} <= pe_cols:
@@ -2575,6 +2585,18 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(ntxt):
+                if it := _emit("sub", sent):
+                    yield it
+            for line in ntxt.splitlines():
+                stripped = _NOTE_DATE_PREFIX.sub("", line)
+                if stripped != line:
+                    for sent in _iter_long_sentences(stripped):
+                        if it := _emit("sub", sent):
+                            yield it
+
+    if "year_sheets" in have:
+        for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
+            for sent in _iter_long_sentences(ytxt):
                 if it := _emit("sub", sent):
                     yield it
 
