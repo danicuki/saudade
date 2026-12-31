@@ -128,12 +128,19 @@ def unit_people_sql(con) -> str:
 
 # Share of each one-to-one chat day written by the owner ("EU:" lines).
 OWNER_CHAT_SQL = """
-SELECT m.thread_id, date(m.ts, 'unixepoch'),
-       SUM(CASE WHEN m.from_me = 1 THEN LENGTH(m.text) ELSE 0 END), SUM(LENGTH(m.text))
-FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
-WHERE t.is_group = 0 AND m.text IS NOT NULL AND m.ts IS NOT NULL
+SELECT thread_id, day, SUM(CASE WHEN from_me = 1 THEN LENGTH(said) ELSE 0 END), SUM(LENGTH(said))
+FROM (SELECT m.thread_id, date(m.ts, 'unixepoch') AS day, m.from_me, {said} AS said
+      FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+      WHERE t.is_group = 0 AND m.ts IS NOT NULL)
+WHERE said IS NOT NULL
 GROUP BY 1, 2
 """
+
+
+def owner_chat_sql(con) -> str:
+    """(thread, day, characters the owner wrote or said, characters of both)."""
+    return OWNER_CHAT_SQL.replace("{said}", interactions.said_sql(con, mark=False))
+
 
 LABEL_SYSTEM = "Você dá nomes curtos e concretos a assuntos. Responda só com o nome, em português."
 LABEL_PROMPT = (
@@ -321,8 +328,8 @@ def unit_text(con, kind: str, key: str, message_id: int | None, thread_id: int |
         return embed._clip(f"{row[0] or ''}\n{row[1] or ''}") if row else ""
     start = int(datetime.fromisoformat(key.rsplit(":", 1)[1]).replace(tzinfo=timezone.utc).timestamp())
     lines = [f"{markers.who(from_me)}: {text}" for from_me, text in con.execute(
-        "SELECT from_me, text FROM chat_messages WHERE thread_id = ? AND ts >= ? AND ts < ?"
-        " AND text IS NOT NULL ORDER BY ts",
+        f"SELECT m.from_me, {interactions.said_sql(con, mark=False)} AS said FROM chat_messages m"
+        " WHERE m.thread_id = ? AND m.ts >= ? AND m.ts < ? AND said IS NOT NULL ORDER BY m.ts",
         (thread_id, start, start + 86400),
     )]
     return embed._clip("\n".join(lines))
@@ -379,7 +386,7 @@ def _recency(ts: np.ndarray, now: int) -> np.ndarray:
 
 def _owner_share(con, units: dict) -> np.ndarray:
     """How much of each unit the owner wrote: email from him 1, to him 0, a chat day his share of the text."""
-    days = {f"chat:{tid}:{d}": mine / total for tid, d, mine, total in con.execute(OWNER_CHAT_SQL) if total}
+    days = {f"chat:{tid}:{d}": mine / total for tid, d, mine, total in con.execute(owner_chat_sql(con)) if total}
     return np.asarray([
         float(fm or 0) if kind == "email" else days.get(key, 0.0)
         for kind, key, fm in zip(units["kind"], units["key"], units["from_me"])

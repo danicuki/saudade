@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import db, i18n, markers, ollama
+from . import db, i18n, interactions, markers, ollama
 
 OLLAMA = "http://127.0.0.1:11434/api/embed"
 MODEL = "nomic-embed-text:latest"
@@ -80,15 +80,17 @@ def email_units(con):
 
 
 def chat_units(con):
-    """One unit per day of each one-to-one conversation, both sides together."""
+    """One unit per day of each one-to-one conversation, both sides together, with what was
+    said in transcribed voice messages."""
     lines: list[str] = []
     key = None
     first_ts = None
+    said = interactions.said_sql(con, mark=False)
     rows = con.execute(
-        """
-        SELECT t.id, date(m.ts, 'unixepoch'), m.ts, m.from_me, m.text
+        f"""
+        SELECT t.id, date(m.ts, 'unixepoch'), m.ts, m.from_me, {said} AS said
         FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
-        WHERE t.is_group = 0 AND m.text IS NOT NULL AND m.ts IS NOT NULL
+        WHERE t.is_group = 0 AND said IS NOT NULL AND m.ts IS NOT NULL
         ORDER BY t.id, m.ts
         """
     )
