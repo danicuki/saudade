@@ -1308,9 +1308,11 @@ def fts_search(memoria: Memoria, terms: list[str], filt: dict, k: int = SEARCH_D
     if not match:
         return []
     where, args = _filters(filt, memoria)
-    sql = ("SELECT p.id FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
+    # CROSS JOIN keeps the words first and the filters after. Left to choose, SQLite walked every
+    # passage of a channel in a period and asked the words index about each one (14 s, not 0.1 s).
+    sql = ("SELECT p.id FROM passages_fts CROSS JOIN passages p ON p.id = passages_fts.rowid"
            f" WHERE passages_fts MATCH ? {''.join(' AND ' + w for w in where)}"
-           " ORDER BY bm25(passages_fts, 2.0, 1.0) LIMIT ?")
+           " ORDER BY bm25(passages_fts, 2.0, 1.0), p.ts_end DESC LIMIT ?")
     try:
         return [r[0] for r in memoria.mem.execute(sql, (match, *args, k))]
     except sqlite3.OperationalError:   # a query FTS5 cannot parse: no keyword hits rather than an error

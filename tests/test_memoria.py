@@ -211,6 +211,21 @@ def test_keyword_search_ignores_accents_and_filters(archive):
     assert not memoria.fts_search(m, ["barraca"], {"groups": False})
     assert memoria.fts_search(m, ["barraca"], {"groups": "only"})
     assert memoria.fts_search(m, ['"; DROP TABLE passages; --'], {}) == []        # quoted: harmless
+    assert memoria.fts_search(m, ["reuniao"], {"channel": "email", "start": T(2012, 1, 1), "end": T(2013, 1, 1)})
+
+
+@pytest.mark.parametrize("filt", [{"channel": "email", "start": 1, "end": NOW}, {"start": 1}, {"uid": "pana000001"},
+                                  {"channel": "whatsapp", "groups": False}])
+def test_the_words_are_searched_first_and_the_filters_after(archive, filt):
+    """The other order asks the words index about every passage of a channel, one by one."""
+    m, _ = archive
+    seen = []
+    m.mem.set_trace_callback(seen.append)
+    memoria.fts_search(m, ["reuniao", "projeto"], filt)
+    m.mem.set_trace_callback(None)
+    (sql,) = [s for s in seen if "passages_fts MATCH" in s]
+    plan = [row[3] for row in m.mem.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert plan[0].startswith("SCAN passages_fts") and "INTEGER PRIMARY KEY" in plan[1], plan
 
 
 def test_dates_are_read_from_the_question():
