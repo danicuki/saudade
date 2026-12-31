@@ -134,9 +134,6 @@ The pilot of `docs/PERSONAL-MEMORY.md` is built (passages, word search, optional
 meaning, fixed tools, a short answering loop) and its index now follows every update. What it
 still lacks to be trusted on a real archive:
 
-- **Default embedding model trained on English.** Compare multilingual embedding models on the
-  owner's own questions (the index keeps several settings side by side for this) and choose a
-  default.
 - **A second reading before the model answers.** The search hands the model its first eight
   passages as ranked by word and vector fusion. Reorder a wider set first (the local model's
   yes/no score in `evaluate.noul`, or a small reranking model) and measure the gain.

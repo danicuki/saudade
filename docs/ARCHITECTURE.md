@@ -507,17 +507,24 @@ vectors fused with RRF, with dates and people parsed in code) and pass retrieved
 the local model, which can only cite passage keys returned by tools (`search_messages`,
 `read_passage`) or answer that nothing was found. If the local model is unavailable, search
 reports what it looked for without summarizing; without vector embeddings, it falls back to
-keyword search. On **Ask** (`#/ask`, `web/memoria_api.py`, `views/ask.js`), when meaning search
-has no vectors yet (or is incomplete), the screen explains in plain words what meaning search
-adds, how many passages exist, and the measured time remaining (`vectors_rate` in `memoria.db`),
-lets the user download a missing embedding model through `POST /api/intake/ai-pull`, supports
-cooperative stop and incremental resume (`X of Y passages`) while keeping word queries responsive,
-and places discrete right/wrong buttons (`Certa` / `Errada`, plus an optional one-line expected
-answer and a collapsed **Marked questions** list) under every answer, recording the server-held
-answer in `ask_verdict` (`contacts.db`). `contacts memory evaluate` benchmarks the pilot (and,
-with `--with-model` / `--com-modelo`, re-runs marked questions from `ask_verdict` to count how
-many right ones still cite at least one of the same passages and how many wrong ones changed
-their answer) and prints aggregate counts only.
+keyword search. On **Ask** (`#/ask`, `web/memoria_api.py`, `views/ask.js`), the screen draws
+immediately from cached SQLite status counts (`(vectors_version, indexed_at)`) before probing
+Ollama; when meaning search has no vectors yet (or is incomplete in the active setting), it
+explains in plain words what meaning search adds, how many passages exist, and the measured time
+remaining (`vectors_rate` in `memoria.db`), lets the user download a missing embedding model
+through `POST /api/intake/ai-pull`, supports cooperative stop and incremental resume
+(`X of Y passages`) while keeping word queries responsive (and keeping meaning search active
+during words-only reindexes), offers to switch from an older active vector model to the current
+default while keeping `meta.vector_space` and meaning search on the active setting until the new
+one finishes, and places discrete right/wrong buttons (`Certa` / `Errada`, plus an optional
+one-line expected answer preserved across new wrong answers and a collapsed **Marked questions**
+list with `Ask again` and `Remove`, deduplicated by `live_uid` across merged people) under every
+answer, recording the server-held answer in `ask_verdict` (`contacts.db`).
+`contacts memory evaluate` benchmarks the pilot (and, with `--with-model` / `--com-modelo`,
+re-runs marked questions from `ask_verdict` to count how many right ones with citations still
+cite at least one of the same passages — reporting citationless right ones apart — and how many
+wrong ones changed their answer, counting model failures separately) and prints aggregate counts
+only.
 
 People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
 sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person

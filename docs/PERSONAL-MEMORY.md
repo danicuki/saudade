@@ -262,10 +262,12 @@ targeting.
 The search index updates incrementally on `contacts update` (or `contacts memory index`) via
 content hashes (`text_hash` for FTS5 headers + bodies, and `body_hash` — stripped of chat speaker
 prefixes — for vector validity, so renaming or merging a person updates keyword search without
-invalidating passage vectors). On the **Ask** screen, the user can turn on meaning search (with
-measured speed/ETA, cooperative stop/resume, and missing-model download via the local-AI route)
-and mark any answer right or wrong (`ask_verdict` in `contacts.db`, included in `OWNER_TABLES`
-backups and excluded from disguised demos; re-evaluated in aggregate by
+invalidating email or single-part chat vectors). On the **Ask** screen, the user can turn on
+meaning search (with measured speed/ETA, cooperative stop/resume, missing-model download via the
+local-AI route, and an option to switch from an older active embedding model to the current
+default while keeping search on the active model until the rebuild finishes) and mark any answer
+right or wrong (`ask_verdict` in `contacts.db`, deduplicated by `live_uid`, included in
+`OWNER_TABLES` backups and excluded from disguised demos; re-evaluated in aggregate by
 `contacts memory evaluate --with-model`). Daily new volume is small — typically up to a few hundred chat
 messages and a few dozen interactions per day — while Takeout email stays static until the next
 Takeout import. A fine-tuned model, by contrast, is a frozen snapshot: retraining risks
