@@ -117,13 +117,22 @@ NOUL_SYSTEM = (
 )
 
 
-def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: str | None = None) -> float:
+# Many questions about one long text: the server keeps what it read up to its last batch and reads that
+# batch again for every question. With small ones, a question after the first costs a fifth of the time
+# (measured on 11,600 tokens: 3.9 s with the default 1024, 0.8 s with 128; the first one 15% slower).
+SAME_TEXT_BATCH = 128
+
+
+def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: str | None = None,
+         batch: int | None = None) -> float:
     """Probability that the answer is yes, read from the model's token
     probabilities instead of from generated text (no text is generated beyond
     one token, except when a model always reasons and needs `think: "low"`).
     The state comes first so consecutive questions reuse its cache.
     `system` replaces NOUL_SYSTEM, which frames the text as one contact's
-    correspondence with the owner (topics judges snippets of many people)."""
+    correspondence with the owner (topics judges snippets of many people).
+    `batch`: SAME_TEXT_BATCH in a loop of many questions about each text; changing it makes
+    Ollama load the model again, so it is one value for a whole step."""
     import json
     import math
     import urllib.request
@@ -134,7 +143,8 @@ def noul(model: str, state: str, question: str, num_ctx: int = 12288, system: st
     think, predict = ollama.think_options(model, 1)
     body = json.dumps({
         "model": model, "stream": False, "think": think, "logprobs": True, "top_logprobs": 20,
-        "options": {"temperature": 0, "num_predict": predict, "num_ctx": num_ctx},
+        "options": {"temperature": 0, "num_predict": predict, "num_ctx": num_ctx,
+                    **({"num_batch": batch} if batch else {})},
         "messages": [{"role": "system", "content": NOUL_SYSTEM if system is None else system},
                      {"role": "user", "content": f"CORRESPONDÊNCIA:\n{state}\n\nPERGUNTA: {question}\nRESPOSTA:"}],
     }).encode()
@@ -312,7 +322,8 @@ def still_true(model: str, state: str, tag: str, last_day: str | None, today: st
     if tag == "familia":
         return 1.0
     header = f"FATO: hoje é {today}." + (f" O último contato entre EU e o CONTATO foi em {last_day}." if last_day else "")
-    return noul(model, header + "\n\n" + state, STILL[tag] + " Responda sim se ainda é atual, não se já acabou.", 24576)
+    return noul(model, header + "\n\n" + state, STILL[tag] + " Responda sim se ainda é atual, não se já acabou.", 24576,
+                batch=SAME_TEXT_BATCH)
 
 
 def evaluate_time(cases: dict[str, dict[str, bool]], model: str = "gemma4:26b-a4b-it-q8_0") -> None:
