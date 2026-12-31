@@ -21,7 +21,7 @@ class Model:
         self.asked: list[tuple] = []
         self.fail = False
 
-    def noul(self, model, state, question, ctx):
+    def noul(self, model, state, question, ctx, batch=None):
         person = int(state.split("PESSOA ")[1].split()[0])
         self.asked.append(("p", person, TAG_OF[question]))
         return self.answers.get(person, {}).get(TAG_OF[question], 0.05)
