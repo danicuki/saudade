@@ -91,7 +91,7 @@ import unicodedata
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -1431,6 +1431,12 @@ _FEW = {word: n for words in ("dois tres quatro cinco seis sete oito nove dez", 
                               "dos tres cuatro cinco seis siete ocho nueve diez") for n, word in enumerate(words.split(), 2)}
 
 
+def _counted_from_elsewhere(m: re.Match, q: str) -> bool:
+    """"The last two weeks of 2015", "as últimas duas semanas da viagem": not counted from today."""
+    of = re.match(rf"\s+(?:de|do|da|of|del|della|di)\s+(?:(?:o ano de|the year|the)\s+)?({_Y}|(?:{_MONTH_RE})\b)?", q[m.end():])
+    return bool(of and (of.group(1) or m.group(1) in _FEW))
+
+
 def parse_period(question: str, now: int) -> dict | None:
     """A period named in the question, read by code -> {start, end (exclusive), span} in UTC
     epoch seconds; None when it names none. `span` is the matched text (accent-free)."""
@@ -1463,10 +1469,11 @@ def parse_period(question: str, now: int) -> dict | None:
     if m := re.search(rf"\b(?:ate|until|till|up to|through|hasta|fino al|fino a)\s+"
                       rf"(?:(?:o ano de|the year)\s+)?{_Y}\b", q):
         return out(interactions.MIN_TS, _ts(int(m.group(1)) + 1), m)
-    if m := re.search(
+    if (m := re.search(
             r"\b(?:nos|nas|in the|over the|during the|for the|en los|en las|negli|nelle)?\s*"
             rf"(?:ultim[oa]s|ultim[ie]|last|past)\s+(\d{{1,3}}|{'|'.join(_FEW)})\s+"
-            r"(dias?|semanas?|mes(?:es)?|anos?|days?|weeks?|months?|years?|giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\b", q):
+            r"(dias?|semanas?|mes(?:es)?|anos?|days?|weeks?|months?|years?|giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\b", q)) \
+            and not _counted_from_elsewhere(m, q):
         n, unit = _FEW.get(m.group(1)) or int(m.group(1)), m.group(2)
         kind = "m" if unit.startswith(("mes", "month")) else unit[0]
         days = n * {"d": 1, "g": 1, "s": 7, "w": 7, "m": 30, "a": 365, "y": 365}[kind]
@@ -2760,7 +2767,8 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 progress(min(turns + 1, MAX_STEPS), MAX_STEPS + 1)
 
         step_done()
-        rest = ids[first:TOP_K * READS]
+        # The notes' passages come beside the search's own, which are all still read.
+        rest = ids[first:TOP_K * READS + (0 if notes_first else first - TOP_K)]
         for batch in [ids[:first], *(rest[n:n + TOP_K] for n in range(0, len(rest), TOP_K))]:
             shown.clear()
             show(batch)

@@ -141,6 +141,12 @@ Memory and Ask:
   research mode that runs many searches for one broad question and shows its path (taking minutes
   when asked for), and lists of people by subject built on passages and backed notes where every
   suggestion carries the passage that justifies it.
+- **Leftovers of the notes in Ask (`sheet_proof.py`, `sheets.py`).** A "not" in a line with several
+  short clauses ("Oi, não vou, desculpa") can still prove the opposite, and "Meu visto foi negado"
+  loses the note "did not get the visa"; "como conheci e como evoluiu", "os melhores momentos com"
+  and "what happened between me and" are still read as questions about one fact; a person being read
+  block by block may show a few facts twice until the reading ends; and codes written as
+  "(em 2019, N1)" are left as they are.
 - **Dated facts the owner can correct (layer 3, after layer 4).** Facts with `valid_from` and
   `valid_to` (who worked where and when, moves, trips), linked to their supporting passages so
   newer facts supersede older ones and the owner can correct them.
