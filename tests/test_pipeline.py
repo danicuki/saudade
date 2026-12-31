@@ -133,6 +133,36 @@ def test_a_failed_import_does_not_stop_the_chain(calls, capsys):
     assert "continuando com o que já estava importado" in capsys.readouterr().out
 
 
+def test_a_step_that_found_the_base_in_use_starts_over(monkeypatch, capsys):
+    monkeypatch.setattr(pipeline, "LOCKED_WAITS", (0.0, 0.0))
+    seen = []
+
+    def main(argv):                               # another program wrote during the first try
+        seen.append(list(argv))
+        if len(seen) == 1:
+            raise sqlite3.OperationalError("database is locked")
+
+    assert pipeline._call(main, ["import"]) is None
+    assert seen == [["import"], ["import"]]
+    assert "tentando esta etapa de novo" in capsys.readouterr().out
+
+    def always(argv):                             # still in use after every wait: say so, once
+        seen.append(list(argv))
+        raise sqlite3.OperationalError("database is locked")
+
+    del seen[:]
+    assert "OperationalError" in pipeline._call(always, ["import"])
+    assert len(seen) == 3
+
+    def broken(argv):                             # any other failure is not tried again
+        seen.append(list(argv))
+        raise sqlite3.OperationalError("no such table: nada")
+
+    del seen[:]
+    assert "OperationalError" in pipeline._call(broken, ["import"])
+    assert len(seen) == 1
+
+
 def test_a_failed_step_stops_with_the_command_that_resumes_it(calls, monkeypatch):
     seen, fail = calls
     fail["tag"] = RuntimeError("boom")
