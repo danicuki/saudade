@@ -777,13 +777,13 @@ def test_vector_cache_invalidates_on_same_length_inplace_reembed(archive):
     memoria.build_vectors(m.mem, space, embedder=stub_embed, quiet=True)
     ids1, mat1 = memoria._matrix(m.mem, space)
     pid = int(ids1[0])
-    old_hash = m.mem.execute("SELECT text_hash FROM passages WHERE id = ?", (pid,)).fetchone()[0]
+    old_hash = m.mem.execute("SELECT body_hash FROM passages WHERE id = ?", (pid,)).fetchone()[0]
     assert len(old_hash) == 16
-    # Replace with a DIFFERENT 16-char hash and a distinct unit vector (same COUNT, MAX(id), LENGTH(text_hash)).
+    # Replace with a DIFFERENT 16-char hash and a distinct unit vector (same COUNT, MAX(id), LENGTH(body_hash)).
     new_hash = ("0" if old_hash[0] != "0" else "f") + old_hash[1:]
     new_vec = np.zeros(16, dtype=np.float16)
     new_vec[0] = 1.0
-    m.mem.execute("UPDATE passages SET text_hash = ? WHERE id = ?", (new_hash, pid))
+    m.mem.execute("UPDATE passages SET body_hash = ? WHERE id = ?", (new_hash, pid))
     m.mem.execute("UPDATE vectors SET text_hash = ?, vector = ? WHERE space = ? AND passage_id = ?",
                   (new_hash, new_vec.tobytes(), space, pid))
     m.mem.commit()
@@ -966,3 +966,161 @@ def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(
             bare_mem.close()
     finally:
         bare.close()
+
+
+def test_vectors_survive_header_and_speaker_renames_while_fts_follows(archive):
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_passages = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    built = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert built["done"] == total_passages
+
+    # Email body_hash keeps colons in prose; chat and group strip only the leading speaker prefix per line.
+    assert memoria.body_hash("Nota: reunião às 10:00", "email") != memoria.body_hash("reunião às 10:00", "email")
+    assert (
+        memoria.body_hash("Ana: Lembrete: reunião às 10:00\nEU: Combinado", "chat")
+        == memoria.body_hash("Mariana: Lembrete: reunião às 10:00\nEU: Combinado", "chat")
+    )
+    assert (
+        memoria.body_hash("Carla Dias: Alguém leva a barraca?\nEU: Eu levo", "group")
+        == memoria.body_hash("Dra. Carla Valente: Alguém leva a barraca?\nEU: Eu levo", "group")
+    )
+
+    # Rename Ana Souza -> Mariana Brastomil (email headers + 1-to-1 chat speaker prefix)
+    # and Carla Dias -> Dra. Carla Valente (group chat speaker prefix).
+    con.execute("UPDATE people SET name = 'Mariana Brastomil' WHERE uid = 'pana000001'")
+    con.execute("UPDATE people SET name = 'Dra. Carla Valente' WHERE uid = 'pcarla0001'")
+    con.commit()
+
+    reindexed = memoria.index(con, mem, quiet=True)
+    assert reindexed["changed"] > 0 and reindexed["new"] == 0 and reindexed["gone"] == 0
+
+    # FTS keyword index immediately reflects the new names in headers and chat lines.
+    assert memoria.fts_search(m, ["brastomil"], {})
+    assert memoria.fts_search(m, ["valente"], {})
+    assert not memoria.fts_search(m, ["souza"], {})
+
+    # Zero vectors were discarded or marked stale!
+    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages
+    ids_after, _ = memoria._matrix(mem, space)
+    assert len(ids_after) == total_passages
+    assert memoria.build_vectors(mem, space, embedder=boom, quiet=True)["done"] == 0
+
+    # Direct header update in SQL also updates FTS without touching vectors.
+    first_pid = int(ids_after[0])
+    mem.execute("UPDATE passages SET header = header || ' · etiquetaextra' WHERE id = ?", (first_pid,))
+    mem.commit()
+    assert memoria.fts_search(m, ["etiquetaextra"], {})
+    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages
+
+    # Editing an actual message body changes body_hash, drops only that passage's vector, and recomputes 1 vector.
+    con.execute(
+        "UPDATE chat_messages SET text = 'Vamos sim, adorei a pousada do vale' WHERE text = 'Vamos sim, adorei a ideia'"
+    )
+    con.commit()
+    edited = memoria.index(con, mem, quiet=True)
+    assert edited["changed"] == 1
+    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages - 1
+    rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert rebuilt["done"] == 1
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+
+def test_connect_migrates_legacy_body_hash_and_converts_valid_vectors_idempotently(tmp_path):
+    legacy_path = tmp_path / "legacy.memoria.db"
+    raw = sqlite3.connect(legacy_path)
+    try:
+        raw.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE passages (
+                id INTEGER PRIMARY KEY,
+                key TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                ts_end INTEGER NOT NULL,
+                part INTEGER NOT NULL,
+                n_parts INTEGER NOT NULL,
+                title TEXT,
+                people TEXT NOT NULL,
+                n_messages INTEGER NOT NULL,
+                n_mine INTEGER NOT NULL,
+                header TEXT NOT NULL,
+                body TEXT NOT NULL,
+                text_hash TEXT NOT NULL,
+                meta_hash TEXT NOT NULL,
+                src TEXT
+            );
+            CREATE VIRTUAL TABLE passages_fts USING fts5(
+                header, body, content='passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+            CREATE TABLE vectors (
+                space TEXT NOT NULL,
+                passage_id INTEGER NOT NULL,
+                text_hash TEXT NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY (space, passage_id)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER passages_ai AFTER INSERT ON passages BEGIN
+                INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+            END;
+            CREATE TRIGGER passages_au AFTER UPDATE OF header, body ON passages BEGIN
+                INSERT INTO passages_fts(passages_fts, rowid, header, body) VALUES ('delete', old.id, old.header, old.body);
+                INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+                DELETE FROM vectors WHERE passage_id = old.id;
+            END;
+            """
+        )
+        space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 16)
+        vec_blob = np.ones(16, dtype=np.float16).tobytes()
+        samples = [
+            (1, "e:1:1", "email", "email", "2020-01-01 · e-mail · de: Ana", "Texto do e-mail sobre o projeto."),
+            (2, "c:wa:1:1", "chat", "whatsapp", "2021-02-02 · conversa com Ana", "Ana: Oi, tudo certo?\nEU: Tudo ótimo!"),
+            (3, "g:wa:2:1", "group", "whatsapp", "2022-03-03 · grupo Turma", "Carla Dias: Quem leva o bolo?"),
+        ]
+        for pid, key, kind, ch, hdr, body in samples:
+            th = memoria._digest(hdr, body)
+            raw.execute(
+                "INSERT INTO passages VALUES (?, ?, ?, ?, 100, 100, 1, 1, NULL, '[]', 1, 0, ?, ?, ?, 'm', 's')",
+                (pid, key, kind, ch, hdr, body, th),
+            )
+            # Passages 1 and 2 have valid legacy vectors (v.text_hash == p.text_hash); passage 3 has a stale hash.
+            v_hash = th if pid in (1, 2) else "0000000000000000"
+            raw.execute("INSERT INTO vectors VALUES (?, ?, ?, ?)", (space, pid, v_hash, vec_blob))
+        raw.commit()
+    finally:
+        raw.close()
+
+    mem = memoria.connect(legacy_path)
+    try:
+        cols = {r[1] for r in mem.execute("PRAGMA table_info(passages)")}
+        assert "body_hash" in cols
+        rows = mem.execute("SELECT id, kind, body, body_hash FROM passages ORDER BY id").fetchall()
+        for _pid, kind, body, b_hash in rows:
+            assert b_hash == memoria.body_hash(body, kind) and len(b_hash) == 16
+
+        # Valid legacy vectors (1 and 2) were converted to body_hash; stale vector (3) stayed stale.
+        v_hashes = dict(mem.execute("SELECT passage_id, text_hash FROM vectors WHERE space = ?", (space,)))
+        assert v_hashes[1] == rows[0][3]
+        assert v_hashes[2] == rows[1][3]
+        assert v_hashes[3] == "0000000000000000"
+
+        # Header update on migrated DB updates FTS without deleting the converted vector!
+        mem.execute("UPDATE passages SET header = '2020-01-01 · e-mail · de: Mariana Nova' WHERE id = 1")
+        mem.commit()
+        assert mem.execute("SELECT COUNT(*) FROM vectors WHERE passage_id = 1").fetchone()[0] == 1
+        assert mem.execute("SELECT rowid FROM passages_fts WHERE passages_fts MATCH 'mariana'").fetchall() == [(1,)]
+
+        # build_vectors only recomputes passage 3 (the stale one).
+        rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+        assert rebuilt["missing"] == 1 and rebuilt["done"] == 1
+    finally:
+        mem.close()
+
+    # Second connect() is idempotent and leaves everything intact.
+    mem2 = memoria.connect(legacy_path)
+    try:
+        assert memoria.build_vectors(mem2, space, embedder=boom, quiet=True)["done"] == 0
+    finally:
+        mem2.close()

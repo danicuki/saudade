@@ -174,7 +174,8 @@ CREATE TABLE IF NOT EXISTS passages (
     n_mine INTEGER NOT NULL,      -- of them, written by the owner
     header TEXT NOT NULL,         -- written from the database, no model
     body TEXT NOT NULL,
-    text_hash TEXT NOT NULL,      -- of header and body: what the indexes were built from
+    text_hash TEXT NOT NULL,      -- of header and body: what the keyword index was built from
+    body_hash TEXT NOT NULL DEFAULT '', -- of body alone (without chat speaker prefixes): what vectors depend on
     meta_hash TEXT NOT NULL,      -- of the rest
     src TEXT                      -- where it is in contacts.db now ('m:<messages.id>' or 't:<chat_threads.id>'; renumbered by imports)
 );
@@ -209,6 +210,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS passages_au AFTER UPDATE OF header, body ON passages BEGIN
     INSERT INTO passages_fts(passages_fts, rowid, header, body) VALUES ('delete', old.id, old.header, old.body);
     INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+END;
+CREATE TRIGGER IF NOT EXISTS passages_au_body AFTER UPDATE OF body ON passages
+WHEN new.body != old.body AND (new.body_hash != old.body_hash OR (new.body_hash = old.body_hash AND new.text_hash = old.text_hash))
+BEGIN
     DELETE FROM vectors WHERE passage_id = old.id;
 END;
 -- Every change to the vectors bumps one counter, so a search knows in one read whether the
@@ -268,6 +273,74 @@ def questions_path() -> Path:
                           else f"{base.stem}.memoria-perguntas.json")
 
 
+_MIGRATE_BATCH = 10_000
+_PASSAGES_UPDATE_TRIGGERS = """
+DROP TRIGGER IF EXISTS passages_au;
+DROP TRIGGER IF EXISTS passages_au_body;
+CREATE TRIGGER passages_au AFTER UPDATE OF header, body ON passages BEGIN
+    INSERT INTO passages_fts(passages_fts, rowid, header, body) VALUES ('delete', old.id, old.header, old.body);
+    INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+END;
+CREATE TRIGGER passages_au_body AFTER UPDATE OF body ON passages
+WHEN new.body != old.body AND (new.body_hash != old.body_hash OR (new.body_hash = old.body_hash AND new.text_hash = old.text_hash))
+BEGIN
+    DELETE FROM vectors WHERE passage_id = old.id;
+END;
+"""
+
+
+def _migrate_body_hash(mem: sqlite3.Connection) -> None:
+    """Upgrade an existing memoria.db in one transaction: add passages.body_hash, decouple the
+    update trigger so header/speaker-name edits keep vectors while FTS still follows headers,
+    backfill body_hash in batches, and convert valid legacy vectors to body_hash."""
+    mem.execute("BEGIN IMMEDIATE")
+    try:
+        cols = {r[1] for r in mem.execute("PRAGMA table_info(passages)")}
+        if "body_hash" not in cols:
+            mem.execute("ALTER TABLE passages ADD COLUMN body_hash TEXT NOT NULL DEFAULT ''")
+        db.ddl(mem, SCHEMA)
+        db.ddl(mem, _PASSAGES_UPDATE_TRIGGERS)
+        last_id = 0
+        while rows := mem.execute(
+            "SELECT id, kind, body FROM passages WHERE id > ? AND body_hash = '' ORDER BY id LIMIT ?",
+            (last_id, _MIGRATE_BATCH),
+        ).fetchall():
+            mem.executemany(
+                "UPDATE passages SET body_hash = ? WHERE id = ?",
+                [(body_hash(body, kind), pid) for pid, kind, body in rows],
+            )
+            last_id = rows[-1][0]
+        if mem.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vectors'").fetchone():
+            mem.execute("DROP TRIGGER IF EXISTS vectors_au")
+            updated = mem.execute(
+                "UPDATE vectors"
+                " SET text_hash = (SELECT p.body_hash FROM passages p WHERE p.id = vectors.passage_id)"
+                " WHERE EXISTS ("
+                "   SELECT 1 FROM passages p"
+                "   WHERE p.id = vectors.passage_id"
+                "     AND vectors.text_hash = p.text_hash"
+                "     AND vectors.text_hash != p.body_hash"
+                " )"
+            ).rowcount
+            if updated:
+                mem.execute(
+                    "INSERT INTO meta VALUES ('vectors_version', '1')"
+                    " ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
+                )
+            db.ddl(
+                mem,
+                "CREATE TRIGGER IF NOT EXISTS vectors_au AFTER UPDATE ON vectors BEGIN"
+                " INSERT INTO meta VALUES ('vectors_version', '1')"
+                " ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1; END;",
+            )
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('body_hash_v1', '1')")
+        mem.commit()
+    except BaseException:
+        if mem.in_transaction:
+            mem.rollback()
+        raise
+
+
 def connect(where: Path | str | None = None) -> sqlite3.Connection:
     where = where or path()
     if where != ":memory:":
@@ -276,7 +349,18 @@ def connect(where: Path | str | None = None) -> sqlite3.Connection:
     mem.execute("PRAGMA journal_mode=WAL")
     mem.execute("PRAGMA synchronous=NORMAL")
     mem.execute("PRAGMA temp_store=MEMORY")
-    mem.executescript(SCHEMA)
+    existed = bool(mem.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'passages'").fetchone())
+    if not existed:
+        mem.executescript(SCHEMA)
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('body_hash_v1', '1')")
+        mem.commit()
+    elif not (
+        mem.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
+        and mem.execute("SELECT 1 FROM meta WHERE key = 'body_hash_v1'").fetchone()
+    ):
+        _migrate_body_hash(mem)
+    else:
+        mem.executescript(SCHEMA)
     return mem
 
 
@@ -296,6 +380,23 @@ def flat(text: str) -> str:
 
 def _digest(*parts) -> str:
     return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
+
+
+def _body_without_speakers(body: str, kind: str) -> str:
+    """For chat and group passages, strip the leading '{speaker}: ' prefix on each line so
+    renaming or merging a person does not change the passage's body_hash."""
+    if kind == "email":
+        return body
+    out = []
+    for line in (body or "").split("\n"):
+        head, sep, rest = line.partition(": ")
+        out.append(rest if sep and head else line)
+    return "\n".join(out)
+
+
+def body_hash(body: str, kind: str = "email") -> str:
+    """Hash of a passage's body content independent of metadata headers and chat speaker names."""
+    return _digest(_body_without_speakers(body, kind))
 
 
 def tidy(text: str) -> str:
@@ -332,16 +433,20 @@ def chunk(text: str, size: int = CHUNK_CHARS, min_tail: int = MIN_TAIL) -> list[
 
 
 _TRANSCRIBED_TAG = "[áudio transcrito]"
+_SPEAKER_ALLOWANCE = 12
 
 
 def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
     """Chat lines into pieces of about `size` characters, a line never cut unless it alone
     is longer than that. A long transcribed voice note repeats its `{speaker}: [áudio transcrito] `
-    prefix on every sentence-split piece so no passage loses who spoke or that it was spoken."""
+    prefix on every sentence-split piece so no passage loses who spoke or that it was spoken.
+    Packing measures each line without its speaker prefix so renaming someone never shifts piece cuts."""
     parts, current, used = [], [], 0
     for item in items:
         line = item["line"]
-        if len(line) > size:
+        body_line = _body_without_speakers(line, "chat")
+        weight = len(body_line) + _SPEAKER_ALLOWANCE
+        if weight > size or len(line) > size:
             if current:
                 parts.append(current)
                 current, used = [], 0
@@ -353,17 +458,23 @@ def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
                     prefix = line[: pos + len(mark)]
             if prefix and line.startswith(prefix) and len(prefix) < size // 2:
                 speech = line[len(prefix) :]
-                budget = max(MIN_TAIL, size - len(prefix))
+                budget = max(MIN_TAIL, size - _SPEAKER_ALLOWANCE - len(_TRANSCRIBED_TAG) - 3)
                 pieces = [" ".join(p.split()) for p in chunk(speech, budget)]
                 parts.extend([[{**item, "line": f"{prefix}{p}"}] for p in pieces if p])
             else:
-                parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
+                head, sep, rest = line.partition(": ")
+                if sep and head and len(head) < size // 4:
+                    budget = max(MIN_TAIL, size - _SPEAKER_ALLOWANCE)
+                    pieces = chunk(rest, budget)
+                    parts.extend([[{**item, "line": f"{head}: {piece}"}] for piece in pieces if piece])
+                else:
+                    parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
             continue
-        if current and used + len(line) + 1 > size:
+        if current and used + weight + 1 > size:
             parts.append(current)
             current, used = [], 0
         current.append(item)
-        used += len(line) + 1
+        used += weight + 1
     if current:
         parts.append(current)
     return parts
@@ -643,12 +754,13 @@ def _session_passages(ctx: dict, session: list[tuple], who: Who):
 
 INSERT = (
     "INSERT INTO passages(key, kind, channel, ts, ts_end, part, n_parts, title, people, n_messages, n_mine, header,"
-    " body, text_hash, meta_hash, src) VALUES (:key, :kind, :channel, :ts, :ts_end, :part, :n_parts, :title,"
-    " :people_json, :n_messages, :n_mine, :header, :body, :text_hash, :meta_hash, :src)")
+    " body, text_hash, body_hash, meta_hash, src) VALUES (:key, :kind, :channel, :ts, :ts_end, :part, :n_parts, :title,"
+    " :people_json, :n_messages, :n_mine, :header, :body, :text_hash, :body_hash, :meta_hash, :src)")
 UPDATE_TEXT = (
     "UPDATE passages SET kind = :kind, channel = :channel, ts = :ts, ts_end = :ts_end, part = :part,"
     " n_parts = :n_parts, title = :title, people = :people_json, n_messages = :n_messages, n_mine = :n_mine,"
-    " header = :header, body = :body, text_hash = :text_hash, meta_hash = :meta_hash, src = :src WHERE id = :id")
+    " header = :header, body = :body, text_hash = :text_hash, body_hash = :body_hash, meta_hash = :meta_hash,"
+    " src = :src WHERE id = :id")
 UPDATE_META = (
     "UPDATE passages SET kind = :kind, channel = :channel, ts = :ts, ts_end = :ts_end, part = :part,"
     " n_parts = :n_parts, title = :title, people = :people_json, n_messages = :n_messages, n_mine = :n_mine,"
@@ -689,6 +801,7 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
                 progress(len(produced), None, t("{n} trechos lidos…", n=fmt_num(len(produced))))
             p["people_json"] = json.dumps(p["people"], ensure_ascii=False)
             p["text_hash"] = _digest(p["header"], p["body"])
+            p["body_hash"] = body_hash(p["body"], p["kind"])
             p["meta_hash"] = _digest(p["kind"], p["channel"], p["ts"], p["ts_end"], p["part"], p["n_parts"],
                                      p["title"], p["people_json"], p["n_messages"], p["n_mine"], p["src"])
             old = stored.get(key)
@@ -822,8 +935,8 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     _local_model(model)
     embedder = embedder or ollama_embed
     todo = mem.execute(
-        "SELECT p.id, p.text_hash FROM passages p LEFT JOIN vectors v ON v.passage_id = p.id AND v.space = ?"
-        " WHERE v.passage_id IS NULL OR v.text_hash != p.text_hash ORDER BY p.ts_end DESC", (space,)).fetchall()
+        "SELECT p.id, p.body_hash FROM passages p LEFT JOIN vectors v ON v.passage_id = p.id AND v.space = ?"
+        " WHERE v.passage_id IS NULL OR v.text_hash != p.body_hash ORDER BY p.ts_end DESC", (space,)).fetchall()
     total = len(todo)
     if limit:
         todo = todo[:limit]
@@ -917,7 +1030,7 @@ def _matrix(mem, space: str) -> tuple[np.ndarray, np.ndarray]:
     ids, blobs = [], []
     for pid, blob in mem.execute(
             "SELECT v.passage_id, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
-            " AND p.text_hash = v.text_hash WHERE v.space = ? ORDER BY v.passage_id", (space,)):
+            " AND p.body_hash = v.text_hash WHERE v.space = ? ORDER BY v.passage_id", (space,)):
         ids.append(pid)
         blobs.append(blob)
     ids_arr = np.asarray(ids, dtype=np.int64)
