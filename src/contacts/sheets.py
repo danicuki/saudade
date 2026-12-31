@@ -63,6 +63,40 @@ YEAR_SNIPPETS_PER_GROUP = 3
 YEAR_PART_CHARS = 18_000
 YEAR_PREDICT = 650
 
+WIDE_PERIOD_DAYS = 300
+WIDE_MAX_NOTES = 24
+POINT_MAX_NOTES = 4
+
+_WIDE_EVOLUTION_RE = re.compile(
+    r"\bao longo d[eo]s?\s+(?:tempo|anos)\b"
+    r"|\bcom o tempo\b|\bcomo\s+(?:mudou|mudaram|evoluiu|evoluiram)\b"
+    r"|\b(?:mudou|evoluiu|transformou)\s+(?:minha|nossa|o|a)\b"
+    r"|\bevolucao\b|\btrajetoria\b|\bfases\s+d[aeo]\b|\bpanorama\b"
+    r"|\bover\s+(?:time|the\s+years)\b|\bthrough\s+the\s+years\b|\bacross\s+the\s+years\b"
+    r"|\bhow\s+(?:did|has|have)\b.{0,50}\b(?:chang\w*|evolv\w*)\b"
+    r"|\bevolution\s+of\b|\bnel\s+tempo\b|\bnegli\s+anni\b|\ba\s+lo\s+largo\b"
+)
+_RELATIONSHIP_RE = re.compile(
+    r"\b(?:minha|nossa)\s+(?:relacao|amizade|historia|convivencia)\b"
+    r"|\brelacionamento\s+com\b|\brelacao\s+com\b|\bamizade\s+com\b|\bhistoria\s+com\b"
+    r"|\bquem\s+(?:e|foi)\b"
+    r"|\b(?:my|our)\s+(?:relationship|friendship|history|story)\b"
+    r"|\b(?:relationship|friendship|history)\s+with\b"
+    r"|\bwho\s+(?:is|was)\b"
+)
+_FRAMING_TERMS = frozenset({
+    "mudou", "mudaram", "mudanca", "evoluiu", "evoluiram", "evolucao", "transformou",
+    "relacao", "relacionamento", "amizade", "historia", "convivencia", "trajetoria",
+    "fases", "fase", "panorama", "resumo", "resuma", "resumir", "longo", "tempo", "anos",
+    "vida", "aconteceu", "aconteceram", "geral", "tudo",
+    "change", "changed", "evolve", "evolved", "evolution", "relationship", "friendship",
+    "history", "story", "summary", "summarize", "summarise", "happened", "mostly", "life",
+    "time", "years", "overall",
+})
+_MULTI_CITE_GROUP_RE = re.compile(r"\[(\s*[PN]\d{1,3}(?:\s*[,;/]\s*[PN]\d{1,3})+\s*)\]")
+_ANY_HANDLE_RE = re.compile(r"\[?\b([PN]\d{1,3})\b\]?")
+_DUP_NUM_CITE_RE = re.compile(r"(\[\d+\])(?:\s*\1)+")
+
 YEAR_SCHEMA = """
 CREATE TABLE IF NOT EXISTS year_sheets (
     year INTEGER NOT NULL,
@@ -1389,6 +1423,502 @@ def write_year_sheets(
     finally:
         if own_mem:
             mem.close()
+
+
+# ------------------------------------------------------------------ Step 4: Ask (`memoria._open`) integration
+
+
+def is_wide_or_relationship(question: str, plan: dict) -> bool:
+    """True when an open question spans a wide period (>= ~1 year / decade / 'ao longo do tempo' /
+    'como mudou') or asks about the relationship/history with a person."""
+    from . import memoria
+
+    period = plan.get("period")
+    if period and (int(period["end"]) - int(period["start"])) >= WIDE_PERIOD_DAYS * 86400:
+        return True
+    q_flat = " ".join(re.findall(r"[a-z0-9']+", memoria.flat(question)))
+    if _WIDE_EVOLUTION_RE.search(q_flat):
+        return True
+    if plan.get("match") and (_RELATIONSHIP_RE.search(q_flat) or not plan.get("terms")):
+        return True
+    return False
+
+
+def _filter_passage_keys_for_plan(
+    mem: sqlite3.Connection,
+    keys: list[str],
+    filt: dict,
+    cache: dict[str, tuple[int, int, str, str] | None],
+) -> list[tuple[str, int]]:
+    """Return `[(key, passage_id), ...]` for `keys` that exist in `mem` and satisfy `filt`'s
+    channel and group constraints."""
+    unknown = [k for k in keys if k not in cache]
+    if unknown:
+        for start in range(0, len(unknown), 500):
+            batch = unknown[start : start + 500]
+            found = {
+                k: (int(pid), int(ts), str(ch), str(kind))
+                for pid, k, ts, ch, kind in mem.execute(
+                    f"SELECT id, key, ts, channel, kind FROM passages WHERE key IN ({','.join('?' * len(batch))})",
+                    batch,
+                )
+            }
+            for k in batch:
+                cache[k] = found.get(k)
+    want_ch = filt.get("channel")
+    groups_mode = filt.get("groups")
+    out: list[tuple[str, int]] = []
+    for k in keys:
+        info = cache.get(k)
+        if info is None:
+            continue
+        pid, _ts, ch, kind = info
+        if want_ch and ch != want_ch:
+            continue
+        if groups_mode is False and kind == "group":
+            continue
+        if groups_mode == "only" and kind != "group":
+            continue
+        out.append((k, pid))
+    return out
+
+
+def _even_chronological_sample(items: list[dict], limit: int) -> list[dict]:
+    """Keep up to `limit` chronological items, always preserving the earliest and latest and
+    picking the highest-scored items across intermediate time slices."""
+    if len(items) <= limit or limit <= 0:
+        return list(items[: max(0, limit)])
+    if limit == 1:
+        return [items[-1]]
+    if limit == 2:
+        return [items[0], items[-1]]
+    middle = items[1:-1]
+    slots = limit - 2
+    picked = [items[0]]
+    width = len(middle) / slots
+    used_idx: set[int] = set()
+    for b in range(slots):
+        lo = int(b * width)
+        hi = max(lo + 1, int((b + 1) * width))
+        window = [(middle[idx].get("score", 0.0), idx) for idx in range(lo, min(hi, len(middle))) if idx not in used_idx]
+        if window:
+            best_idx = max(window, key=lambda r: (r[0], -r[1]))[1]
+            used_idx.add(best_idx)
+            picked.append(middle[best_idx])
+    picked.append(items[-1])
+    picked.sort(key=lambda it: (it["sort_day"], it["ord"]))
+    return picked
+
+
+def _match_terms_score(text: str, terms: list[str]) -> int:
+    from . import memoria
+
+    if not terms:
+        return 0
+    toks = set(re.findall(r"[a-z0-9]{2,}", memoria.flat(text)))
+    stems = {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in toks}
+    hits = 0
+    for term in terms:
+        st = _note_stem(term) if len(term) >= 5 and not term.isdigit() else term
+        if term in toks or (len(st) >= 4 and st in stems):
+            hits += 1
+    return hits
+
+
+def open_context(
+    memoria_obj,
+    question: str,
+    plan: dict,
+    lang: str = "pt",
+) -> tuple[bool, dict[str, dict], list[int]]:
+    """Select chronological backed notes and year-sheet sentences for `memoria._open`.
+    Returns `(notes_first, notes_shown_by_N_code, supporting_passage_ids)`.
+    Returns `(False, {}, [])` immediately when the archive has no backed sheets."""
+    from . import memoria
+
+    ensure_memoria(memoria_obj)
+    mem = memoria_obj.mem
+    has_notes = bool(mem.execute("SELECT 1 FROM sheet_notes WHERE backed = 1 LIMIT 1").fetchone())
+    has_years = bool(mem.execute("SELECT 1 FROM sheet_years LIMIT 1").fetchone())
+    if not has_notes and not has_years:
+        return False, {}, []
+
+    wide = is_wide_or_relationship(question, plan)
+    filt = plan["filt"]
+    match = plan.get("match")
+    terms = list(plan.get("terms") or ())
+    topic_terms = [w for w in terms if w not in _FRAMING_TERMS]
+
+    if not wide and not terms:
+        return False, {}, []
+
+    start_day = datetime.fromtimestamp(filt["start"], timezone.utc).strftime("%Y-%m-%d") if filt.get("start") is not None else None
+    end_day = datetime.fromtimestamp(max(0, filt["end"] - 1), timezone.utc).strftime("%Y-%m-%d") if filt.get("end") is not None else None
+    start_year = int(start_day[:4]) if start_day else None
+    end_year = int(end_day[:4]) if end_day else None
+
+    people_names: dict[str, str] = {}
+    if _has(memoria_obj.con, "people"):
+        for u, nm in memoria_obj.con.execute("SELECT uid, name FROM people WHERE uid IS NOT NULL"):
+            people_names[str(u)] = (nm or "").strip() or str(u)
+
+    pk_cache: dict[str, tuple[int, int, str, str] | None] = {}
+    selected: list[dict] = []
+    ord_counter = 0
+
+    # 1. Year sheets (`sheet_years`) enter when no single person is pinned (or in wide archive questions).
+    if has_years and match is None and filt.get("groups") != "only":
+        y_where, y_args = [], []
+        if start_year is not None:
+            y_where.append("year >= ?")
+            y_args.append(start_year)
+        if end_year is not None:
+            y_where.append("year <= ?")
+            y_args.append(end_year)
+        y_sql = (
+            "SELECT year, lang, ord, text, passage_keys FROM sheet_years"
+            + (f" WHERE {' AND '.join(y_where)}" if y_where else "")
+            + " ORDER BY year ASC, ord ASC"
+        )
+        raw_y = mem.execute(y_sql, y_args).fetchall()
+        # Prefer `lang` per year if present, else the first available language for that year.
+        langs_by_yr: dict[int, str] = {}
+        for yr, lg, _o, _tx, _pk in raw_y:
+            if yr not in langs_by_yr or lg == lang:
+                langs_by_yr[yr] = lg
+        year_candidates: list[dict] = []
+        search_t = topic_terms if wide else (topic_terms or terms)
+        for yr, lg, o_num, txt, pk_json in raw_y:
+            if langs_by_yr.get(yr) != lg:
+                continue
+            valid_pairs = _filter_passage_keys_for_plan(mem, json.loads(pk_json or "[]"), filt, pk_cache)
+            if not valid_pairs:
+                continue
+            t_hits = _match_terms_score(txt, search_t) if search_t else 1
+            if search_t and t_hits == 0:
+                continue
+            ord_counter += 1
+            lbl = f"Resumo de {yr}" if lang == "pt" else f"{yr} summary"
+            year_candidates.append({
+                "kind": "year",
+                "sort_day": f"{int(yr):04d}-00-{int(o_num):02d}",
+                "ord": ord_counter,
+                "score": float(t_hits) + 1.0,
+                "line": f"{lbl}: {txt}",
+                "passage_keys": [k for k, _ in valid_pairs],
+                "passage_ids": [pid for _, pid in valid_pairs],
+            })
+        if wide:
+            selected.extend(_even_chronological_sample(year_candidates, 10))
+        elif year_candidates:
+            year_candidates.sort(key=lambda it: (-it["score"], it["sort_day"]))
+            selected.extend(year_candidates[:2])
+
+    # 2. Person note lines (`sheet_notes` with `backed = 1`).
+    if has_notes and filt.get("groups") != "only":
+        n_where = ["sn.backed = 1"]
+        n_args: list = []
+        if match:
+            uids = memoria_obj.uids_for(match["uid"])
+            n_where.append(f"sn.uid IN ({','.join('?' * len(uids))})")
+            n_args.extend(uids)
+        if start_day is not None:
+            n_where.append("sn.end_day >= ?")
+            n_args.append(start_day)
+        if end_day is not None:
+            n_where.append("sn.sort_day <= ?")
+            n_args.append(end_day)
+
+        search_t = topic_terms if wide else (topic_terms or terms)
+        note_rows = []
+        if search_t:
+            fts_q = memoria.fts_match(search_t)
+            if fts_q:
+                sql = (
+                    "SELECT sn.id, sn.uid, sn.when_date, sn.sort_day, sn.text, sn.passage_keys, sn.score"
+                    " FROM sheet_notes_fts JOIN sheet_notes sn ON sn.id = sheet_notes_fts.rowid"
+                    f" WHERE sheet_notes_fts MATCH ? AND {' AND '.join(n_where)}"
+                    " ORDER BY bm25(sheet_notes_fts) ASC, sn.sort_day ASC LIMIT 80"
+                )
+                with contextlib.suppress(sqlite3.OperationalError):
+                    note_rows = mem.execute(sql, (fts_q, *n_args)).fetchall()
+
+        if wide and not note_rows and (not topic_terms or match):
+            # Panorama of the period or relationship: gather all backed notes in scope.
+            sql = (
+                "SELECT sn.id, sn.uid, sn.when_date, sn.sort_day, sn.text, sn.passage_keys, sn.score"
+                f" FROM sheet_notes sn WHERE {' AND '.join(n_where)}"
+                " ORDER BY sn.sort_day ASC, sn.id ASC"
+            )
+            note_rows = mem.execute(sql, n_args).fetchall()
+
+        note_candidates: list[dict] = []
+        for rank_idx, (nid, u, when_d, s_day, txt, pk_json, sc) in enumerate(note_rows):
+            valid_pairs = _filter_passage_keys_for_plan(mem, json.loads(pk_json or "[]"), filt, pk_cache)
+            if not valid_pairs:
+                continue
+            pname = people_names.get(str(u)) or (match["name"] if match else str(u))
+            named_txt = _name_contact_in_note(str(txt), pname)
+            ord_counter += 1
+            t_hits = _match_terms_score(named_txt, search_t) if search_t else 0
+            note_candidates.append({
+                "id": int(nid),
+                "kind": "note",
+                "sort_day": str(s_day),
+                "ord": ord_counter,
+                "score": float(t_hits) * 3.0 + float(sc or 0.0) - rank_idx * 0.001,
+                "line": f"{when_d} · {pname}: {named_txt}",
+                "passage_keys": [k for k, _ in valid_pairs],
+                "passage_ids": [pid for _, pid in valid_pairs],
+            })
+
+        if wide:
+            rem = max(4, WIDE_MAX_NOTES - len(selected))
+            if search_t and len(note_candidates) > rem:
+                note_candidates.sort(key=lambda it: (-it["score"], it["sort_day"]))
+                picked_notes = sorted(note_candidates[:rem], key=lambda it: (it["sort_day"], it["ord"]))
+            else:
+                note_candidates.sort(key=lambda it: (it["sort_day"], it["ord"]))
+                picked_notes = _even_chronological_sample(note_candidates, rem)
+            selected.extend(picked_notes)
+        else:
+            rem = max(0, POINT_MAX_NOTES - len(selected))
+            note_candidates.sort(key=lambda it: (-it["score"], it["sort_day"]))
+            selected.extend(note_candidates[:rem])
+
+    if not selected:
+        return False, {}, []
+
+    # Sort all selected notes strictly in chronological order (`em ordem de data`).
+    selected.sort(key=lambda it: (it["sort_day"], it["ord"]))
+    cap = WIDE_MAX_NOTES if wide else POINT_MAX_NOTES
+    selected = selected[:cap]
+
+    notes_shown: dict[str, dict] = {}
+    supporting_pids: list[int] = []
+    seen_pids: set[int] = set()
+    for idx, item in enumerate(selected, 1):
+        notes_shown[f"N{idx}"] = item
+        for pid in item["passage_ids"][:1]:
+            if pid not in seen_pids:
+                seen_pids.add(pid)
+                supporting_pids.append(pid)
+    return wide, notes_shown, supporting_pids
+
+
+def blend_wide_passages(sheet_pids: list[int], search_pids: list[int], *, k: int = 8) -> list[int]:
+    """Combine passages backing chronological notes with hybrid search passages so a wide
+    question sees passages spanning the period alongside any exact query hits."""
+    if not sheet_pids:
+        return list(search_pids)
+    if len(sheet_pids) <= max(2, k // 2):
+        sampled = list(sheet_pids)
+    else:
+        slots = max(2, k - min(len(search_pids), k // 2))
+        idxs = sorted({round(i * (len(sheet_pids) - 1) / max(1, slots - 1)) for i in range(slots)})
+        sampled = [sheet_pids[i] for i in idxs]
+    return list(dict.fromkeys([*search_pids[: max(2, k // 2)], *sampled, *search_pids, *sheet_pids]))
+
+
+def extend_notes_for_search(
+    memoria_obj,
+    q_terms: list[str],
+    filt: dict,
+    lang: str,
+    notes_shown: dict[str, dict],
+    *,
+    notes_first: bool = False,
+) -> None:
+    """Add up to 2 newly matched backed notes on a follow-up `buscar` turn, keeping existing `N` codes fixed."""
+    from . import memoria
+
+    max_total = WIDE_MAX_NOTES if notes_first else (POINT_MAX_NOTES + 2)
+    if not q_terms or len(notes_shown) >= max_total:
+        return
+    fts_q = memoria.fts_match(q_terms)
+    if not fts_q:
+        return
+    mem = memoria_obj.mem
+    have_ids = {it.get("id") for it in notes_shown.values() if it.get("id") is not None}
+    n_where = ["sn.backed = 1"]
+    n_args: list = [fts_q]
+    if filt.get("uid"):
+        uids = memoria_obj.uids_for(filt["uid"])
+        n_where.append(f"sn.uid IN ({','.join('?' * len(uids))})")
+        n_args.extend(uids)
+    if filt.get("start") is not None:
+        n_where.append("sn.end_day >= ?")
+        n_args.append(datetime.fromtimestamp(filt["start"], timezone.utc).strftime("%Y-%m-%d"))
+    if filt.get("end") is not None:
+        n_where.append("sn.sort_day <= ?")
+        n_args.append(datetime.fromtimestamp(max(0, filt["end"] - 1), timezone.utc).strftime("%Y-%m-%d"))
+
+    sql = (
+        "SELECT sn.id, sn.uid, sn.when_date, sn.sort_day, sn.text, sn.passage_keys, sn.score"
+        " FROM sheet_notes_fts JOIN sheet_notes sn ON sn.id = sheet_notes_fts.rowid"
+        f" WHERE sheet_notes_fts MATCH ? AND {' AND '.join(n_where)}"
+        " ORDER BY bm25(sheet_notes_fts) ASC, sn.sort_day ASC LIMIT 6"
+    )
+    try:
+        rows = mem.execute(sql, n_args).fetchall()
+    except sqlite3.OperationalError:
+        return
+    if not rows:
+        return
+
+    people_names = {}
+    if _has(memoria_obj.con, "people"):
+        people_names = {
+            str(u): (nm or "").strip() or str(u)
+            for u, nm in memoria_obj.con.execute("SELECT uid, name FROM people WHERE uid IS NOT NULL")
+        }
+    pk_cache: dict[str, tuple[int, int, str, str] | None] = {}
+    added = 0
+    for nid, u, when_d, s_day, txt, pk_json, sc in rows:
+        if int(nid) in have_ids:
+            continue
+        valid_pairs = _filter_passage_keys_for_plan(mem, json.loads(pk_json or "[]"), filt, pk_cache)
+        if not valid_pairs:
+            continue
+        pname = people_names.get(str(u), str(u))
+        named_txt = _name_contact_in_note(str(txt), pname)
+        code = f"N{len(notes_shown) + 1}"
+        notes_shown[code] = {
+            "id": int(nid),
+            "kind": "note",
+            "sort_day": str(s_day),
+            "ord": len(notes_shown) + 1,
+            "score": float(sc or 0.0),
+            "line": f"{when_d} · {pname}: {named_txt}",
+            "passage_keys": [k for k, _ in valid_pairs],
+            "passage_ids": [pid for _, pid in valid_pairs],
+        }
+        have_ids.add(int(nid))
+        added += 1
+        if added >= 2 or len(notes_shown) >= max_total:
+            break
+
+
+def format_notes_section(
+    notes_shown: dict[str, dict],
+    shown_passages: dict[str, dict],
+    *,
+    notes_first: bool = False,
+) -> str:
+    """Format `notes_shown` in chronological order for `memoria._prompt`, showing any matching
+    `Pk` codes alongside `[Nk]`."""
+    p_by_key = {p["key"]: ph for ph, p in shown_passages.items()}
+    ordered = sorted(notes_shown.items(), key=lambda kv: (kv[1]["sort_day"], kv[1]["ord"]))
+    lines: list[str] = []
+    for nh, item in ordered:
+        linked_p = [p_by_key[pk] for pk in item["passage_keys"] if pk in p_by_key]
+        tag = f"{nh} -> {', '.join(linked_p)}" if linked_p else nh
+        lines.append(f"- [{tag}] {item['line']}")
+    heading = (
+        "NOTAS DO PERÍODO (do mais antigo ao mais recente):"
+        if notes_first
+        else "NOTAS RELACIONADAS (do mais antigo ao mais recente):"
+    )
+    return heading + "\n" + "\n".join(lines)
+
+
+def resolve_open_citations(
+    memoria_obj,
+    reply: dict,
+    shown_passages: dict[str, dict],
+    notes_shown: dict[str, dict],
+) -> tuple[str | None, list[dict], bool]:
+    """Verify `reply['citacoes']` against `shown_passages` (`P1..`) and `notes_shown` (`N1..`),
+    resolving every cited note to the underlying real `passages` in `memoria.db` (never the note
+    itself). Returns `(formatted_answer_or_None, cited_passage_dicts, had_any_valid_citation)`."""
+    from . import memoria
+
+    raw_cites = reply.get("citacoes")
+    raw_list = raw_cites if isinstance(raw_cites, list) else []
+    handles: list[str] = []
+    for entry in raw_list:
+        for tok in re.split(r"[\s,;]+", str(entry).strip().strip("[]()")):
+            if tok and tok not in handles:
+                handles.append(tok)
+
+    shown_by_key = {p["key"]: p for p in shown_passages.values()}
+    cited_passages: list[dict] = []
+    num_by_pid: dict[int, int] = {}
+    handle_to_nums: dict[str, list[int]] = {}
+
+    def _fetch_by_key(p_key: str) -> dict | None:
+        if p_key in shown_by_key:
+            return shown_by_key[p_key]
+        row = memoria_obj.mem.execute(
+            f"SELECT {memoria.PASSAGE_COLUMNS} FROM passages p WHERE p.key = ?", (p_key,)
+        ).fetchone()
+        if not row:
+            return None
+        loaded = memoria._passage(memoria_obj, row)
+        shown_by_key[p_key] = loaded
+        return loaded
+
+    for h in handles:
+        if h in shown_passages:
+            p = shown_passages[h]
+            if p["id"] not in num_by_pid:
+                cited_passages.append(p)
+                num_by_pid[p["id"]] = len(cited_passages)
+            handle_to_nums[h] = [num_by_pid[p["id"]]]
+        elif h in notes_shown:
+            nums: list[int] = []
+            for pk in notes_shown[h]["passage_keys"]:
+                p = _fetch_by_key(pk)
+                if p is None:
+                    continue
+                if p["id"] not in num_by_pid:
+                    cited_passages.append(p)
+                    num_by_pid[p["id"]] = len(cited_passages)
+                n_val = num_by_pid[p["id"]]
+                if n_val not in nums:
+                    nums.append(n_val)
+            if nums:
+                handle_to_nums[h] = nums
+
+    if not cited_passages:
+        return None, [], False
+
+    raw_answer = str(reply.get("resposta") or "").strip()
+    if not raw_answer:
+        return None, cited_passages, True
+
+    # If a `Pk` in `shown_passages` points to the exact passage already cited via an `Nk` (or vice
+    # versa), allow inline `[Pk]` / `[Nk]` references to map to that same verified citation number.
+    for ph, p in shown_passages.items():
+        if p["id"] in num_by_pid:
+            handle_to_nums.setdefault(ph, [num_by_pid[p["id"]]])
+    for nh, item in notes_shown.items():
+        if nh not in handle_to_nums:
+            mapped = [
+                num_by_pid[shown_by_key[pk]["id"]]
+                for pk in item["passage_keys"]
+                if pk in shown_by_key and shown_by_key[pk]["id"] in num_by_pid
+            ]
+            if mapped:
+                handle_to_nums[nh] = list(dict.fromkeys(mapped))
+
+    # Expand `[N1, N2]` -> `[N1][N2]`, replace valid handles with `[1]`, strip invalid handles (`[P99]`, `[N99]`).
+    expanded = _MULTI_CITE_GROUP_RE.sub(
+        lambda m: "".join(f"[{c.strip()}]" for c in re.split(r"[,;/]", m.group(1)) if c.strip()),
+        raw_answer,
+    )
+
+    def _sub_handle(m: re.Match) -> str:
+        code = m.group(1)
+        nums = handle_to_nums.get(code)
+        if not nums:
+            return ""
+        return "".join(f"[{n}]" for n in nums)
+
+    cleaned = _ANY_HANDLE_RE.sub(_sub_handle, expanded)
+    cleaned = _DUP_NUM_CITE_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", cleaned)).strip()
+    return cleaned, cited_passages, True
 
 
 # ------------------------------------------------------------------ status & runner

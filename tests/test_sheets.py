@@ -856,3 +856,201 @@ def test_disguised_demo_never_carries_planted_sheet_or_year_sheet_text(tmp_path)
             setattr(paths, k, v)
         db.DATA, db.DB, db.SOURCES = snap_db
         settings._PATH_CACHE.clear()
+
+
+# ------------------------------------------------------------------ Step 4 tests: Ask (`memoria._open`) with sheets
+
+
+def test_ask_wide_year_and_decade_questions_receive_chronological_notes_first_and_cite_passages(
+    tmp_path, monkeypatch
+):
+    from contacts import memoria
+
+    db_path = tmp_path / "ask_wide.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "pines0002", "Inês Bastos", "ines@inventario.example",
+        [
+            ("2012-04-10", 0, "Começamos o laboratório de cerâmica artesanal no bairro."),
+            ("2019-03-10", 0, "Iniciamos o curso de botânica no jardim municipal hoje."),
+            ("2019-09-14", 1, "As mudas do curso de botânica floresceram no quintal."),
+        ],
+        today_score=30.0,
+    )
+    interactions.build(con, quiet=True)
+
+    def fake_reader(_m, messages, **_kw):
+        p = messages[-1]["content"]
+        if "2012-04-10" in p:
+            return "- 2012-04: CONTATO iniciou o laboratório de cerâmica artesanal."
+        return "\n".join([
+            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal.",
+            "- 2019-09: EU contou que as mudas de botânica floresceram.",
+            "- 2019-11: CONTATO viajou para Marte sem nenhuma prova nos trechos.",
+        ])
+
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    sheets.write_year_sheets(
+        con, mem=mem, today="2026-12-30",
+        chat=lambda _m, msgs, **_kw: (
+            "Em 2012 houve o laboratório de cerâmica artesanal com Inês Bastos [N1]."
+            if "NOTAS DE 2012" in msgs[-1]["content"]
+            else "Em 2019 você acompanhou o curso de botânica e viu as mudas florescerem [N1, N2]."
+        ),
+    )
+
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+    seen_prompts: list[str] = []
+
+    def stub_ask_model(_model, messages, _schema):
+        user_p = messages[-1]["content"]
+        seen_prompts.append(user_p)
+        return {
+            "acao": "responder",
+            "consulta": "",
+            "resposta": "Em 2019 você fez o curso de botânica com Inês [N1] e as mudas floresceram em setembro [N3, N99].",
+            "citacoes": ["N1", "N3", "N99", "e:gm1:1"],
+        }
+
+    # 1. "Como foi 2019?" (has zero content terms beyond the year!):
+    r_2019 = memoria.ask("Como foi 2019?", memoria=m, chat=stub_ask_model)
+    assert r_2019["found"] is True and r_2019["route"] == "busca"
+    assert len(seen_prompts) == 1
+    p_2019 = seen_prompts[0]
+    # Notes come BEFORE passages, in chronological order, and unbacked "Marte" note is completely excluded!
+    assert p_2019.index("NOTAS DO PERÍODO") < p_2019.index("TRECHOS")
+    assert p_2019.index("2019-03") < p_2019.index("2019-09")
+    assert "Marte" not in p_2019
+    # Citations in the result are the REAL email passages (`e:gm2:1`, `e:gm3:1`), NEVER note objects!
+    all_passage_keys = {k for (k,) in mem.execute("SELECT key FROM passages")}
+    cited_keys = [c["key"] for c in r_2019["citations"]]
+    assert len(cited_keys) == 2 and set(cited_keys) <= all_passage_keys
+    assert "[1]" in r_2019["answer"] and "[2]" in r_2019["answer"]
+    assert "N1" not in r_2019["answer"] and "N99" not in r_2019["answer"]
+
+    # 2. Decade question ("Como foi a década de 2010?"): spans 2010..2019, putting 2012 before 2019!
+    seen_prompts.clear()
+    r_dec = memoria.ask(
+        "Como foi a década de 2010?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            seen_prompts.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Cerâmica em 2012 e botânica em 2019 [N1, N3].", "citacoes": ["N1", "N3"]}
+        ),
+    )
+    assert r_dec["found"] is True
+    assert r_dec["period"]["start"] == "2010-01-01" and r_dec["period"]["end"] == "2019-12-31"
+    assert seen_prompts[0].index("Resumo de 2012") < seen_prompts[0].index("Resumo de 2019")
+    assert all(c["key"] in all_passage_keys for c in r_dec["citations"])
+
+    m.close()
+    con.close()
+
+
+def test_ask_relationship_evolution_and_point_questions_verify_codes_and_preserve_fresh_db(
+    tmp_path, monkeypatch
+):
+    from contacts import memoria
+
+    db_path = tmp_path / "ask_rel.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Give Ana 11 dated emails from 2014 to 2024 (> TOP_K=8 passages, so some notes point to passages outside `shown`!).
+    mails = [
+        (f"{2014 + i}-05-12", i % 2, f"Conversamos sobre o projeto editorial capítulo {i + 1} na editora.")
+        for i in range(11)
+    ]
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example", mails, today_score=40.0)
+    interactions.build(con, quiet=True)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    # A. Before any notes exist (fresh DB): `_prompt` has NO `NOTAS` section at all!
+    m_fresh = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+    fresh_prompts: list[str] = []
+    memoria.ask(
+        "O que a Ana Prado disse sobre o projeto editorial?",
+        memoria=m_fresh,
+        chat=lambda _m, msgs, _s: (
+            fresh_prompts.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Falou do capítulo [P1].", "citacoes": ["P1"]}
+        ),
+    )
+    assert len(fresh_prompts) == 1 and "NOTAS" not in fresh_prompts[0]
+    assert fresh_prompts[0].endswith("(códigos como P1).")
+
+    # B. Now read Ana's notes across 2014..2024 (forcing 1 block or per-year blocks) and re-sync `memoria`.
+    def fake_reader(_m, messages, **_kw):
+        p = messages[-1]["content"]
+        lines = []
+        for i in range(11):
+            yr = 2014 + i
+            if f"{yr}-05-12" in p:
+                lines.append(f"- {yr}-05: EU e CONTATO avançaram no projeto editorial capítulo {i + 1}.")
+        return "\n".join(lines)
+
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    # 1. Relationship evolution ("Como mudou minha relação com a Ana Prado?"):
+    #    - `NOTAS DO PERÍODO` comes FIRST in chronological order (2014 -> ... -> 2024).
+    #    - Even citing a note whose passage was NOT among the 8 `shown` `P` passages resolves to its real passage in `memoria.db`!
+    rel_prompts: list[str] = []
+
+    def stub_rel(_m, msgs, _s):
+        up = msgs[-1]["content"]
+        rel_prompts.append(up)
+        # Pick a note `Nk` that has no `-> P` arrow (its passage is outside the 8 shown passages) plus `N1`.
+        unshown_n = next(
+            m_match.group(1)
+            for m_match in sheets.re.finditer(r"- \[(N\d+)\]", up)
+        )
+        return {
+            "acao": "responder",
+            "consulta": "",
+            "resposta": f"Começou no capítulo 1 [N1] e seguiu pelos capítulos seguintes [{unshown_n}].",
+            "citacoes": ["N1", unshown_n],
+        }
+
+    r_rel = memoria.ask("Como mudou minha relação com a Ana Prado?", memoria=m, chat=stub_rel)
+    assert r_rel["found"] is True
+    assert rel_prompts[0].index("NOTAS DO PERÍODO") < rel_prompts[0].index("TRECHOS")
+    assert rel_prompts[0].index("2014-05") < rel_prompts[0].index("2024-05")
+    assert len(r_rel["citations"]) == 2
+    cited_keys = {c["key"] for c in r_rel["citations"]}
+    consulted_keys = {c["key"] for c in r_rel["consulted"]}
+    assert cited_keys <= consulted_keys
+    assert all(k.startswith("e:gm") for k in cited_keys)
+
+    # 2. Invalid/invented note citations alone are rejected in code (`found = False`, `citations = []`).
+    r_bad = memoria.ask(
+        "Como mudou minha relação com a Ana Prado?",
+        memoria=m,
+        chat=lambda *_a: {"acao": "responder", "consulta": "", "resposta": "Inventado [N99].", "citacoes": ["N99"]},
+    )
+    assert r_bad["found"] is False and r_bad["citations"] == []
+
+    # 3. Point question ("O que a Ana Prado disse sobre o capítulo 3?"):
+    #    `TRECHOS` stays FIRST, with at most `POINT_MAX_NOTES` (<= 4) related notes after `TRECHOS`!
+    pt_prompts: list[str] = []
+    r_pt = memoria.ask(
+        "O que a Ana Prado disse sobre o capítulo 3?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            pt_prompts.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Falou do capítulo 3 [P1].", "citacoes": ["P1"]}
+        ),
+    )
+    assert r_pt["found"] is True
+    assert pt_prompts[0].index("TRECHOS") < pt_prompts[0].index("NOTAS RELACIONADAS")
+    n_extra_notes = len(sheets.re.findall(r"^- \[N\d+", pt_prompts[0], flags=sheets.re.M))
+    assert 1 <= n_extra_notes <= sheets.POINT_MAX_NOTES
+
+    m.close()
+    con.close()

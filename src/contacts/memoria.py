@@ -1186,6 +1186,11 @@ def parse_period(question: str, now: int) -> dict | None:
     if m := re.search(r"\b(?:ha|hace)\s+(\d{1,2})\s+anos?\b|\b(\d{1,2})\s+(?:years?\s+ago|ann[oi]\s+fa)\b", q):
         year = today.year - int(m.group(1) or m.group(2))
         return out(_ts(year), _ts(year + 1), m)
+    if m := re.search(
+            r"\b(?:na\s+|da\s+|a\s+)?(?:decada\s+de|anos|anni)\s+((?:19|20)\d0)\b"
+            r"|\b(?:in\s+the\s+|during\s+the\s+|the\s+)?((?:19|20)\d0)s\b", q):
+        dec = int(m.group(1) or m.group(2))
+        return out(_ts(dec), _ts(dec + 10), m)
     # A year alone only after a preposition or at the end of a clause: "2000 reais" is no year.
     if m := re.search(rf"\b(?:em|no|de|do|durante|ano|in|during|of|year|en|nel|nell)\s+{_Y}\b"
                       rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))", q):
@@ -1778,7 +1783,8 @@ _CONTENT = re.compile(r"\b(?:o que|oq|what|como|por que|porque|why|sobre|resum\w
                       r"|summar\w*|said|told|mention\w*|recommend\w*|asked|promised|discussed|comment\w*|suggest\w*"
                       r"|wished|congratulat\w*)\b"
                       r"|\b(?:falou|falaram|falamos|conversamos)\s+(?:de|do|da|dos|das|que|sobre)\b"
-                      r"|\b(?:wrote|talked|spoke|chatted)\s+about\b")
+                      r"|\b(?:wrote|talked|spoke|chatted)\s+about\b"
+                      r"|\bhow\s+(?:was|were)\b|\bhow\s+(?:did|has|have)\b.{1,50}\b(?:chang\w*|evolv\w*)\b")
 
 
 def route(question: str, people: bool = True, reading: dict | None = None) -> str | None:
@@ -2284,7 +2290,8 @@ def search_plan(memoria: Memoria, question: str, uid: str | None = None, groups:
 
 
 def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: int, now: int,
-            searched: tuple[str, ...] | list[str] = ()) -> str:
+            searched: tuple[str, ...] | list[str] = (), *,
+            notes_shown: dict[str, dict] | None = None, notes_first: bool = False) -> str:
     filters = []
     if plan["match"]:
         filters.append(f"pessoa: {plan['match']['name']} [{plan['match']['uid']}]")
@@ -2298,13 +2305,25 @@ def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: 
     more = (f"Você ainda pode pedir {left} busca(s) com outras palavras-chave (ação 'buscar', em 'consulta')."
             if left else "Não há mais buscas: responda ou use 'nao_encontrei'.")
     extra = f"\nBUSCAS JÁ FEITAS: {', '.join(searched)}" if searched else ""
+    if not notes_shown:
+        return (f"PERGUNTA: {question}\nHOJE: {_day(now)}\n"
+                f"FILTROS JÁ APLICADOS: {'; '.join(filters) or 'nenhum'}{extra}\n\n"
+                f"TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
+                + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1).")
+    from . import sheets
+
+    notes_block = sheets.format_notes_section(notes_shown, shown, notes_first=notes_first)
+    passages_block = "TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
+    body = f"{notes_block}\n\n{passages_block}" if notes_first else f"{passages_block}\n\n{notes_block}"
     return (f"PERGUNTA: {question}\nHOJE: {_day(now)}\n"
             f"FILTROS JÁ APLICADOS: {'; '.join(filters) or 'nenhum'}{extra}\n\n"
-            f"TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
-            + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1).")
+            f"{body}"
+            + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1 ou N1).")
 
 
 def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, chat, progress) -> dict:
+    from . import sheets
+
     with _in_lang(lang):
         plan = dict(plan)
         match, filt = plan["match"], plan["filt"]
@@ -2330,6 +2349,22 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                     filt = {**filt, "uid": uid}
                     plan["match"], plan["filt"] = match, filt
                     break
+        notes_first, notes_shown, sheet_pids = sheets.open_context(memoria, question, plan, lang)
+        if not ids and not sheet_pids and match and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
+            for pid, uid, name in match["alternatives"]:
+                cand_plan = {**plan, "match": {**match, "pid": pid, "uid": uid, "name": name}, "filt": {**filt, "uid": uid}}
+                nf_alt, ns_alt, sp_alt = sheets.open_context(memoria, question, cand_plan, lang)
+                if sp_alt:
+                    match = cand_plan["match"]
+                    base["person"] = _person_note(match, lang)
+                    filt = cand_plan["filt"]
+                    plan["match"], plan["filt"] = match, filt
+                    notes_first, notes_shown, sheet_pids = nf_alt, ns_alt, sp_alt
+                    break
+        if notes_first and sheet_pids:
+            ids = sheets.blend_wide_passages(sheet_pids, ids, k=TOP_K)
+        elif sheet_pids:
+            ids = list(dict.fromkeys(ids + sheet_pids))
         if not ids:
             return _result(question, lang, **base, found=False, steps=steps,
                            answer=" ".join(x for x in (t(_TEXT_KEYS["not_found"]), _searched(plan, lang)) if x))
@@ -2347,17 +2382,24 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             progress(1, MAX_STEPS + 1)
         chat = chat or ollama_json
         system = {"role": "system", "content": SYSTEM.get(lang, SYSTEM["en"])}
-        answer, cited, asked, asked_order, tried_answer = None, [], set(), [], False
+        answer, cited, cited_passages, asked, asked_order, tried_answer = None, [], [], set(), [], False
 
-        def consulted_now():
+        def consulted_now(extra_passages: list[dict] = ()):
+            by_id = {p["id"]: p for p in shown.values()}
+            for p in extra_passages:
+                by_id.setdefault(p["id"], p)
             return [{k: v for k, v in p.items() if k in ("key", "date", "channel", "kind", "title")} for p in
-                    sorted(shown.values(), key=lambda p: p["ts"])]
+                    sorted(by_id.values(), key=lambda p: p["ts"])]
 
         for step in range(MAX_STEPS):
             left = MAX_STEPS - 1 - step
             # Replace the single user turn instead of appending: keeps every passage in context
             # once (well inside num_ctx) instead of duplicating prior passages on every step.
-            messages = [system, {"role": "user", "content": _prompt(question, lang, plan, shown, left, memoria.now, asked_order)}]
+            user_prompt = _prompt(
+                question, lang, plan, shown, left, memoria.now, asked_order,
+                notes_shown=notes_shown or None, notes_first=notes_first,
+            )
+            messages = [system, {"role": "user", "content": user_prompt}]
             try:
                 reply = chat(model, messages, STEP_SCHEMA)
             except AssertionError:
@@ -2376,27 +2418,39 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 asked.add(query)
                 asked_order.append(query)
                 steps.append("search_messages")
-                show(hybrid(memoria, query, query_terms(query, set(match["tokens"]) if match else set()), filt))
+                q_terms = query_terms(query, set(match["tokens"]) if match else set())
+                show(hybrid(memoria, query, q_terms, filt))
+                if notes_shown:
+                    sheets.extend_notes_for_search(memoria, q_terms, filt, lang, notes_shown, notes_first=notes_first)
                 continue
             if action == "responder":
                 tried_answer = True
-                said_cites = reply.get("citacoes")
-                handles = [str(h).strip().strip("[]") for h in (said_cites if isinstance(said_cites, list) else [])]
-                cited = list(dict.fromkeys(h for h in handles if h in shown))   # only what a tool returned
-                if cited and str(reply.get("resposta") or "").strip():
-                    answer = str(reply["resposta"]).strip()
+                if not notes_shown:
+                    said_cites = reply.get("citacoes")
+                    handles = [str(h).strip().strip("[]") for h in (said_cites if isinstance(said_cites, list) else [])]
+                    cited = list(dict.fromkeys(h for h in handles if h in shown))   # only what a tool returned
+                    if cited and str(reply.get("resposta") or "").strip():
+                        answer = str(reply["resposta"]).strip()
+                        cited_passages = [shown[h] for h in cited]
+                else:
+                    answer, cited_passages, any_valid = sheets.resolve_open_citations(
+                        memoria, reply, shown, notes_shown
+                    )
+                    if any_valid:
+                        cited = [p["key"] for p in cited_passages]
                 break
             break
-        consulted = consulted_now()
+        consulted = consulted_now(cited_passages)
         steps.append("read_passage")
         if not answer:
             said = t(_TEXT_KEYS["unsupported"] if cited or tried_answer else _TEXT_KEYS["not_found"])
             return _result(question, lang, **base, found=False, steps=steps, consulted=consulted,
                            answer=" ".join(x for x in (said, _searched(plan, lang)) if x))
-        number = {h: n for n, h in enumerate(cited, start=1)}
-        answer = markers.PASSAGE_CODE.sub(lambda m: f"[{number[m.group(1)]}]" if m.group(1) in number else "", answer)
-        answer = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", answer)).strip()
-        return _result(question, lang, **base, answer=answer, citations=_cite([shown[h] for h in cited]),
+        if not notes_shown:
+            number = {h: n for n, h in enumerate(cited, start=1)}
+            answer = markers.PASSAGE_CODE.sub(lambda m: f"[{number[m.group(1)]}]" if m.group(1) in number else "", answer)
+            answer = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", answer)).strip()
+        return _result(question, lang, **base, answer=answer, citations=_cite(cited_passages),
                        consulted=consulted, steps=steps)
 
 
