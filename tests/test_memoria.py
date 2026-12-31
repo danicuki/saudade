@@ -1479,8 +1479,148 @@ def test_verdict_routes_use_server_answer_and_return_codes(tmp_path_factory):
         db.DB, paths.DB = keep
 
 
+def test_verdict_preserves_expected_on_new_answer_and_deduplicates_merged_people(archive, tmp_path_factory, monkeypatch):
+    import demo
+    from contacts import paths, people
+    import test_web
+
+    # 1) Merged people (uid_alias -> live_uid): never mark or list the same question twice.
+    m, _ = archive
+    con = m.con
+    db.ddl(con, people.UID_SCHEMA)
+    # Before the merge, 'poldana001' and 'pana000001' were separate and both got marked on the same question:
+    r_old = memoria.save_verdict(
+        con,
+        question="Quando falamos pela primeira vez?",
+        uid="poldana001",
+        groups=True,
+        route="estrutural",
+        answer="Resposta antes da junção.",
+        citations=[],
+        verdict="errado",
+        expected="Em março de 2012.",
+        now=1700000100,
+    )
+    r_newer = memoria.save_verdict(
+        con,
+        question="Quando falamos pela primeira vez?",
+        uid="pana000001",
+        groups=True,
+        route="estrutural",
+        answer="Em 5 de março de 2012.",
+        citations=[],
+        verdict="ok",
+        now=1700000200,
+    )
+    assert r_old["id"] != r_newer["id"]
+    # Also a question marked ONLY on 'poldana001' before the merge, with a saved correction:
+    r_only_old = memoria.save_verdict(
+        con,
+        question="Para onde ela mudou?",
+        uid="poldana001",
+        groups=False,
+        route="busca",
+        answer="Lisboa antiga.",
+        citations=[],
+        verdict="errado",
+        expected="Cooperativa Aurora.",
+        now=1700000150,
+    )
+
+    # Now 'poldana001' is merged into 'pana000001':
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    con.commit()
+
+    # Immediately after merge, list_verdicts and verdict_counts deduplicate by live_uid (newest wins):
+    listed = memoria.list_verdicts(con)
+    assert len(listed) == 2
+    assert [x["question"] for x in listed] == ["Quando falamos pela primeira vez?", "Para onde ela mudou?"]
+    assert listed[0]["uid"] == "pana000001" and listed[0]["verdict"] == "ok"
+    assert listed[1]["uid"] == "pana000001" and listed[1]["expected"] == "Cooperativa Aurora."
+    assert memoria.verdict_counts(con) == {"total": 2, "ok": 1, "errado": 1}
+
+    # Saving a new wrong verdict on 'pana000001' for "Para onde ela mudou?" without `expected`:
+    # replaces the old 'poldana001' row (no duplicate) AND keeps the pre-merge `expected`!
+    resaved = memoria.save_verdict(
+        con,
+        question="Para onde ela mudou?",
+        uid="pana000001",
+        groups=False,
+        route="busca",
+        answer="Nova resposta ainda errada.",
+        citations=[],
+        verdict="errado",
+        now=1700000300,
+    )
+    assert resaved["expected"] == "Cooperativa Aurora."
+    assert con.execute("SELECT COUNT(*) FROM ask_verdict WHERE question = 'Para onde ela mudou?'").fetchone()[0] == 1
+    assert r_only_old["id"] != resaved["id"]
+
+    # Clearing by id removes both the canonical row and any pre-merge alias duplicate:
+    memoria.clear_verdict(con, listed[0]["id"])
+    assert [x["question"] for x in memoria.list_verdicts(con)] == ["Para onde ela mudou?"]
+    assert memoria.verdict_counts(con) == {"total": 1, "ok": 0, "errado": 1}
+
+    # 2) HTTP route: marking a NEW answer "errado" without `expected` preserves the stored correction.
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("verdict-keep-exp") / "demo.db", n_people=35, quiet=True)
+        memoria.index(quiet=True)
+        mem = memoria.connect()
+        sample_word = next(
+            tok
+            for (body,) in mem.execute("SELECT body FROM passages ORDER BY id LIMIT 30")
+            for tok in re.findall(r"[A-Za-zÀ-ÿ]{6,}", body)
+        )
+        mem.close()
+        turn = {"text": "Primeira resposta errada"}
+
+        def fake_chat(model, messages, schema, *_a, **_kw):
+            if schema is memoria.PLAN_SCHEMA:
+                return {"ferramenta": "busca"}
+            handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+            h = handles[0] if handles else "P1"
+            return {"acao": "responder", "consulta": "", "resposta": f"{turn['text']} [{h}].", "citacoes": [h]}
+
+        monkeypatch.setattr(memoria, "_plan_chat", fake_chat)
+        monkeypatch.setattr(memoria, "ollama_json", fake_chat)
+
+        srv, base = test_web.start_server()
+        try:
+            q = f"O que disseram sobre {sample_word}?"
+            _, _, s1 = test_web.call(base, "/api/memory/ask", {"question": q})
+            j1 = test_web.wait(base, s1["job"])
+            assert j1["status"] == "done"
+            code, _, v1 = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {"job": s1["job"], "verdict": "errado", "expected": "Correção guardada pelo dono."},
+            )
+            assert code == 200 and v1["expected"] == "Correção guardada pelo dono."
+
+            # Re-ask and get a different answer -> initially unmarked, then click Errada (no `expected` in body)
+            turn["text"] = "Segunda resposta diferente mas ainda errada"
+            _, _, s2 = test_web.call(base, "/api/memory/ask", {"question": q})
+            j2 = test_web.wait(base, s2["job"])
+            assert j2["status"] == "done" and j2["result"]["verdict"] is None
+            code, _, v2 = test_web.call(base, "/api/memory/verdict", {"job": s2["job"], "verdict": "errado"})
+            assert code == 200 and v2["verdict"] == "errado"
+            assert v2["expected"] == "Correção guardada pelo dono."
+
+            # Explicit empty string clears the stored correction.
+            code, _, v3 = test_web.call(
+                base, "/api/memory/verdict", {"job": s2["job"], "verdict": "errado", "expected": ""}
+            )
+            assert code == 200 and v3["expected"] is None
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
 def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_only(archive, tmp_path, monkeypatch):
-    from contacts import i18n
+    from contacts import i18n, people
 
     m, _ = archive
     monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
@@ -1491,7 +1631,23 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
         k for (k,) in m.mem.execute("SELECT key FROM passages WHERE body LIKE '%Pedra Azul%'")
     )
 
-    # 2 marked 'ok': one will still cite retiro_key, the other will cite nothing.
+    # Pre-merge duplicate on 'poldana001' merged into 'pana000001' must not be counted twice:
+    db.ddl(m.con, people.UID_SCHEMA)
+    memoria.save_verdict(
+        m.con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="poldana001",
+        groups=True,
+        route="busca",
+        answer="Versão pré-junção.",
+        citations=[],
+        verdict="errado",
+        now=1700000050,
+    )
+    m.con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    m.con.commit()
+
+    # 3 marked 'ok': 2 with citations (1 will still cite retiro_key, 1 will cite nothing) + 1 structural without citations.
     memoria.save_verdict(
         m.con,
         question="O que a Ana Souza disse sobre o retiro?",
@@ -1501,6 +1657,7 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
         answer="Ela convidou para o retiro de meditação em julho [1].",
         citations=[retiro_key],
         verdict="ok",
+        now=1700000100,
     )
     memoria.save_verdict(
         m.con,
@@ -1511,8 +1668,20 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
         answer="Ele indicou Pedra Azul [1].",
         citations=[livro_key],
         verdict="ok",
+        now=1700000110,
     )
-    # 2 marked 'errado': one will change answer, the other will repeat the exact old wrong answer.
+    memoria.save_verdict(
+        m.con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="Em 2015, você e Beto Lima trocaram 2 mensagens.",
+        citations=[],
+        verdict="ok",
+        now=1700000120,
+    )
+    # 3 marked 'errado': 1 changes answer, 1 repeats exact old wrong answer, 1 hits a model failure!
     memoria.save_verdict(
         m.con,
         question="Para onde a Ana Souza mudou?",
@@ -1523,6 +1692,7 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
         citations=[],
         verdict="errado",
         expected="Cooperativa Aurora SegredoUnico",
+        now=1700000130,
     )
     memoria.save_verdict(
         m.con,
@@ -1534,18 +1704,33 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
         citations=[],
         verdict="errado",
         expected="Convite do congresso SegredoDois",
+        now=1700000140,
+    )
+    memoria.save_verdict(
+        m.con,
+        question="O que a Carla Dias falou sobre a barraca?",
+        uid="pcarla0001",
+        groups=True,
+        route="busca",
+        answer="Resposta antiga antes da falha do modelo.",
+        citations=[],
+        verdict="errado",
+        expected="SegredoTres",
+        now=1700000150,
     )
 
     # 1) Without --com-modelo: model is never called on marked questions; only counts are printed.
     lines_off = []
     res_off = memoria.evaluate_verdicts(m, with_model=False, chat=boom, out=lines_off.append)
-    assert res_off["total"] == 4 and res_off["ran"] == 0 and res_off["ok"] == 2 and res_off["errado"] == 2
+    assert res_off["total"] == 6 and res_off["ran"] == 0 and res_off["ok"] == 3 and res_off["errado"] == 3
 
-    # 2) With --com-modelo: re-runs all 4 marked questions and prints strictly aggregate numbers.
+    # 2) With --com-modelo: right answers without citations stay out of denominator; model failures count apart!
     def eval_stub(model, messages, schema):
         if schema is memoria.PLAN_SCHEMA:
             return {"ferramenta": "busca"}
         prompt = messages[-1]["content"]
+        if "PERGUNTA: O que a Carla Dias falou sobre a barraca?" in prompt:
+            raise OSError("ollama offline")
         if "PERGUNTA: O que a Ana Souza disse sobre o retiro?" in prompt:
             handle = next(h for h, b in re.findall(r"\[(P\d+)\] [^\n]*\n([^\n]*)", prompt) if "retiro" in b)
             return {"acao": "responder", "consulta": "", "resposta": f"Retiro em julho [{handle}].", "citacoes": [handle]}
@@ -1559,24 +1744,32 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
             return {"acao": "responder", "consulta": "", "resposta": "Ainda a mesma resposta errada.", "citacoes": [handle]}
         return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
 
-    for lang in ("pt", "en"):
+    for lang, no_cite_phrase, fail_phrase in (
+        ("pt", "1 sem citação", "falhas do modelo: 1"),
+        ("en", "1 without citations", "model failures: 1"),
+    ):
         lines_on = []
         with i18n.using(lang):
             res_on = memoria.evaluate_verdicts(m, with_model=True, chat=eval_stub, out=lines_on.append)
         assert res_on == {
-            "total": 4,
-            "ran": 4,
-            "ok": 2,
+            "total": 6,
+            "ran": 6,
+            "ok": 3,
             "ok_with_citations": 2,
+            "ok_without_citations": 1,
             "ok_same_citation": 1,
-            "errado": 2,
+            "errado": 3,
             "errado_changed": 1,
+            "model_failed": 1,
         }
+        joined_on = "\n".join(lines_on)
+        assert "1/2" in joined_on and "1/3" in joined_on
+        assert no_cite_phrase in joined_on and fail_phrase in joined_on
         printed = "\n".join(lines_on + lines_off)
-        assert "1/2" in "\n".join(lines_on)
         for secret in (
-            "Ana", "Souza", "Beto", "Lima", "pana", "pbeto", "retiro", "Pedra Azul",
-            "Aurora", "Horizonte", "astronomia", "SegredoUnico", "SegredoDois",
+            "Ana", "Souza", "Beto", "Lima", "Carla", "Dias", "pana", "pbeto", "pcarla",
+            "retiro", "Pedra Azul", "Aurora", "Horizonte", "astronomia", "barraca",
+            "SegredoUnico", "SegredoDois", "SegredoTres",
         ):
             assert secret not in printed, (lang, secret)
 

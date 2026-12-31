@@ -292,6 +292,7 @@ function markedSection(items, counts, isOpen = false) {
           </div>
           <div class="ask-marked-actions">
             <button type="button" class="btn sm ghost" data-reask="${v.id}">${icon("refresh")}${t("Perguntar de novo")}</button>
+            <button type="button" class="btn sm ghost" data-unmark="${v.id}">${icon("x")}${t("Tirar")}</button>
           </div>
         </li>`)}
       </ul>
@@ -561,9 +562,31 @@ export async function render(el, _args, ctx) {
     if (lastAsked?.result === last) lastAsked.result = last;
     const slot = $("#ask-verdict-slot", el);
     if (slot) mount(slot, verdictBar(last, lastJobId));
+    const expInput = $(".ask-expected-input", el);
+    if (expInput) expInput.value = last.verdict?.expected || "";
     if (res.verdict === "errado" && expectedText === undefined) {
-      $(".ask-expected-input", el)?.focus();
+      expInput?.focus();
     }
+    await refreshMarked();
+  }
+
+  async function unmarkVerdict(id) {
+    if (!id) return;
+    const item = marked.find((m) => m.id === id) || null;
+    await api.post("/api/memory/verdict", { id, verdict: null });
+    if (last && (
+      last.verdict?.id === id
+      || last.verdict_id === id
+      || (item && lastAsked && lastAsked.question.trim() === item.question
+          && (lastAsked.uid || "") === (item.uid || "")
+          && Boolean(lastAsked.groups) === Boolean(item.groups))
+    )) {
+      last.verdict = null;
+      if (lastAsked?.result === last) lastAsked.result = last;
+      const slot = $("#ask-verdict-slot", el);
+      if (slot) mount(slot, verdictBar(last, lastJobId));
+    }
+    toast(t("Marca retirada"));
     await refreshMarked();
   }
 
@@ -606,6 +629,11 @@ export async function render(el, _args, ctx) {
       const targetCode = vBtn.dataset.askVerdict;
       const nextCode = last.verdict?.verdict === targetCode ? null : targetCode;
       sendVerdict(nextCode).catch((err) => toast(err.message, "bad"));
+      return;
+    }
+    const unmarkBtn = e.target.closest("[data-unmark]");
+    if (unmarkBtn) {
+      unmarkVerdict(unmarkBtn.dataset.unmark).catch((err) => toast(err.message, "bad"));
       return;
     }
     const reaskBtn = e.target.closest("[data-reask]");

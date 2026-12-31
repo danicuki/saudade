@@ -147,6 +147,8 @@ def test_ask_meaning_search_download_stop_resume_and_concurrent_word_query(app, 
 
     browser, _, _ = app
     browser.run("window.__errors = []")
+    if not memoria.status()["indexed"]:
+        memoria.index(quiet=True)
     release_batch2 = threading.Event()
     try:
         # 1) Plain-words offer with passage count and unmeasured honest estimate before any vectors run
@@ -264,6 +266,8 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
 
     browser, _, _ = app
     browser.run("window.__errors = []")
+    if not memoria.status()["indexed"]:
+        memoria.index(quiet=True)
 
     def plan_off(*_a, **_kw):
         raise OSError("planner off")
@@ -309,22 +313,43 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
     })()""")
     browser.wait("document.querySelector('#toast').textContent.includes('Correção guardada')")
 
-    # 3) Cited prose answer: mark Certa
+    # 3) Cited prose answer: mark Errada with correction, then ask again when model gives a NEW answer,
+    #    click Errada -> keeps stored correction and pre-fills `.ask-expected-input`, then switch to Certa!
+    reply_state = {"text": "Primeira versão sobre projetos"}
+
     def cited_chat(model, messages, schema, *_a, **_kw):
         if schema is memoria.PLAN_SCHEMA:
             return {"ferramenta": "busca"}
         handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
         h = handles[0] if handles else "P1"
-        return {"acao": "responder", "consulta": "", "resposta": f"Conversaram sobre projetos [{h}].", "citacoes": [h]}
+        return {"acao": "responder", "consulta": "", "resposta": f"{reply_state['text']} [{h}].", "citacoes": [h]}
 
     monkeypatch.setattr(memoria, "_plan_chat", cited_chat)
     monkeypatch.setattr(memoria, "ollama_json", cited_chat)
     q3 = "O que conversamos sobre projetos nas mensagens?"
     ask_q(q3, "document.querySelector('#ask-out .cite')")
+    click(browser, '[data-ask-verdict="errado"]')
+    browser.wait("document.querySelector('.ask-expected-input')")
+    browser.run("""(() => {
+        const inp = document.querySelector('.ask-expected-input');
+        inp.value = 'Correção preservada na resposta nova.';
+        document.querySelector('.ask-expected-form').requestSubmit();
+    })()""")
+    browser.wait("document.querySelector('#toast').textContent.includes('Correção guardada')")
+
+    # Model changes its answer -> re-ask q3 -> unmarked -> click Errada -> input immediately shows stored correction!
+    reply_state["text"] = "Segunda versão diferente sobre projetos"
+    ask_q(q3, "document.querySelector('#ask-out .answer')?.textContent.includes('Segunda versão')")
+    assert not browser.run("document.querySelector('[data-ask-verdict=\"errado\"]')?.classList.contains('on')")
+    click(browser, '[data-ask-verdict="errado"]')
+    browser.wait("document.querySelector('[data-ask-verdict=\"errado\"]')?.classList.contains('on') && document.querySelector('.ask-expected-input')")
+    assert browser.run("document.querySelector('.ask-expected-input')?.value") == "Correção preservada na resposta nova."
+
+    # Switch q3 to Certa so we have 2 certas and 1 errada
     click(browser, '[data-ask-verdict="ok"]')
     browser.wait("document.querySelector('[data-ask-verdict=\"ok\"]')?.classList.contains('on')")
 
-    # 4) Collapsed "Perguntas marcadas" section lists all 3 and "Perguntar de novo" re-runs one
+    # 4) Collapsed "Perguntas marcadas" section lists all 3, offers "Perguntar de novo" and "Tirar" on each row
     assert browser.run("document.querySelector('#ask-marked') && document.querySelector('#ask-marked').open === false")
     assert "2 certas · 1 errada" in text(browser, "#ask-marked summary")
     click(browser, "#ask-marked > summary")
@@ -332,6 +357,7 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
     marked_txt = text(browser, "#ask-marked")
     assert q1 in marked_txt and q2 in marked_txt and q3 in marked_txt
     assert "Certo: Faltou incluir Dra. Helena Exemplo na lista." in marked_txt
+    assert browser.run("document.querySelectorAll('#ask-marked [data-unmark]').length") == 3
 
     # Re-ask q2 (which was marked Errada with expected text) -> restores verdict & correction input
     monkeypatch.setattr(memoria, "_plan_chat", plan_off)
@@ -353,16 +379,31 @@ def test_ask_verdicts_marked_section_english_and_mobile_layout(app, monkeypatch)
     browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
     browser.wait("window.innerWidth === 1280")
 
-    # 6) English UI renders all new verdict & marked-questions controls in English
+    # 6) English UI renders all new verdict & marked-questions controls (including "Remove") in English
     click(browser, '.lang-switch [data-lang="en"]')
     browser.wait("document.documentElement.lang === 'en' && document.querySelector('#view h1')?.textContent === 'Ask'")
     try:
+        click(browser, "#ask-marked > summary")
+        browser.wait("document.querySelector('#ask-marked').open === true")
         en_view = text(browser, "#view")
         assert "This answer is:" in en_view and "Right" in en_view and "Wrong" in en_view
-        assert "Marked questions" in en_view and "2 right · 1 wrong" in en_view
-        assert "Esta resposta está:" not in en_view and "Perguntas marcadas" not in en_view
+        assert "Marked questions" in en_view and "2 right · 1 wrong" in en_view and "Remove" in en_view
+        assert "Esta resposta está:" not in en_view and "Perguntas marcadas" not in en_view and "Tirar" not in en_view
     finally:
         click(browser, '.lang-switch [data-lang="pt"]')
         browser.wait("document.documentElement.lang === 'pt-BR'")
         browser.wait("fetch('/api/meta').then(r => r.json()).then(j => j.lang === 'pt')")
+
+    # 7) "Tirar" removes a marked question in place (and unmarks the displayed answer if it is the same one)
+    click(browser, "#ask-marked > summary")
+    browser.wait("document.querySelector('#ask-marked').open === true")
+    browser.run(f"""(() => {{
+        const rows = [...document.querySelectorAll('.ask-marked-row')];
+        const row = rows.find(r => r.textContent.includes({json.dumps(q2)}));
+        row.querySelector('[data-unmark]').click();
+    }})()""")
+    browser.wait("document.querySelectorAll('.ask-marked-row').length === 2")
+    assert q2 not in text(browser, "#ask-marked")
+    assert "2 certas · 0 erradas" in text(browser, "#ask-marked summary")
+    assert not browser.run("document.querySelector('[data-ask-verdict=\"errado\"]')?.classList.contains('on')")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []

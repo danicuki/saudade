@@ -321,6 +321,13 @@
   "(d) Perguntas marcadas na tela: {total} ({ok} certas, {wrong} erradas; rode com --com-modelo para refazer).": "(d) Marked questions from the screen: {total} ({ok} right, {wrong} wrong; run with --with-model to rerun).",
   "(d) Perguntas marcadas na tela: {total} refeitas ({ok} certas, {wrong} erradas).": "(d) Marked questions from the screen: {total} rerun ({ok} right, {wrong} wrong).",
   "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; das erradas, {changed}/{wrong} mudaram de resposta.": "among right ones, {same}/{ok} cite at least one of the same passages; among wrong ones, {changed}/{wrong} changed their answer.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos ({no_cite}); das erradas, {changed}/{wrong} mudaram de resposta.": "among right ones, {same}/{ok} cite at least one of the same passages ({no_cite}); among wrong ones, {changed}/{wrong} changed their answer.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; das erradas, {changed}/{wrong} mudaram de resposta; falhas do modelo: {failed}.": "among right ones, {same}/{ok} cite at least one of the same passages; among wrong ones, {changed}/{wrong} changed their answer; model failures: {failed}.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos ({no_cite}); das erradas, {changed}/{wrong} mudaram de resposta; falhas do modelo: {failed}.": "among right ones, {same}/{ok} cite at least one of the same passages ({no_cite}); among wrong ones, {changed}/{wrong} changed their answer; model failures: {failed}.",
+  "{n} sem citação|{n} sem citações": {
+    "one": "{n} without citations",
+    "other": "{n} without citations"
+  },
   "veredito inválido": "invalid verdict",
   "texto inválido": "invalid text",
   "resposta não encontrada": "answer not found",
@@ -389,6 +396,7 @@
   "Perguntas marcadas": "Marked questions",
   "Certo: {text}": "Right answer: {text}",
   "Perguntar de novo": "Ask again",
+  "Tirar": "Remove",
   "Busca por significado pausada: {done} de {total} trechos prontos.": "Search by meaning paused: {done} of {total} passages ready.",
   "Não deu para baixar o modelo.": "Could not download the model.",
   "Correção guardada": "Correction saved",

@@ -269,10 +269,11 @@ def post_ask(con, query, body):
         job_meta["_answer"] = record
         if jid := job_meta.get("_job_id"):
             _remember_answer(jid, record)
-        res["verdict_id"] = vid
-        existing = memoria.get_verdict(job_con, vid)
+        find_fn = getattr(memoria, "find_verdict", None)
+        existing = find_fn(job_con, clean_q, uid, groups) if callable(find_fn) else memoria.get_verdict(job_con, vid)
+        res["verdict_id"] = existing["id"] if existing else vid
         if existing and existing["answer"] == record["answer"]:
-            res["verdict"] = {"id": vid, "verdict": existing["verdict"], "expected": existing["expected"]}
+            res["verdict"] = {"id": existing["id"], "verdict": existing["verdict"], "expected": existing["expected"]}
         else:
             res["verdict"] = None
         return res
@@ -309,9 +310,11 @@ def post_verdict(con, query, body):
     verdict = body.get("verdict")
     if verdict is not None and (not isinstance(verdict, str) or verdict not in memoria.ASK_VERDICTS):
         raise actions.BadRequest(t("veredito inválido"), code="invalid_verdict")
+    has_expected = "expected" in body
     expected = body.get("expected")
     if expected is not None and not isinstance(expected, str):
         raise actions.BadRequest(t("texto inválido"), code="invalid_expected")
+    expected_kw = {"expected": expected} if has_expected else {}
 
     raw_job = body.get("job")
     raw_id = body.get("id")
@@ -330,7 +333,7 @@ def post_verdict(con, query, body):
             answer=record["answer"],
             citations=record["citations"],
             verdict=verdict,
-            expected=expected,
+            **expected_kw,
         )
     elif raw_id is not None:
         if not memoria.is_verdict_id(raw_id):
@@ -350,7 +353,7 @@ def post_verdict(con, query, body):
                 answer=existing["answer"],
                 citations=existing["citations"],
                 verdict=verdict,
-                expected=expected if "expected" in body else existing["expected"],
+                **expected_kw,
             )
     else:
         raise actions.BadRequest(t("informe a resposta a marcar"), code="missing_job")
