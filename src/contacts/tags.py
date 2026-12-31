@@ -27,7 +27,7 @@ import time
 from datetime import date, datetime
 
 from . import classify, closeness, db, evidence, i18n, owner
-from .evaluate import EVIDENCE_QUESTIONS, noul, still_true
+from .evaluate import EVIDENCE_QUESTIONS, SAME_TEXT_BATCH, noul, still_true
 from .i18n import N_, t
 from .identity import norm_name
 
@@ -197,11 +197,11 @@ def tag_people(model: str = MODEL, limit: int = 300, today: str | None = None,
                 new: dict[str, float] = {}
                 if known[0] == digest:      # same evidence: only new questions, and "still true today?" if out of date
                     probs = {tag: p for tag, p, _, _ in stored}
-                    new = {tag: noul(model, state, EVIDENCE_QUESTIONS[tag], CTX) for tag in missing}
+                    new = {tag: noul(model, state, EVIDENCE_QUESTIONS[tag], CTX, batch=SAME_TEXT_BATCH) for tag in missing}
                     probs.update(new)
                     again = known[1] != key
                 else:
-                    probs = {tag: noul(model, state, text, CTX) for tag, text in EVIDENCE_QUESTIONS.items()}
+                    probs = {tag: noul(model, state, text, CTX, batch=SAME_TEXT_BATCH) for tag, text in EVIDENCE_QUESTIONS.items()}
                     again = True
                 current = {tag: still_true(model, state, tag, last_day, today) for tag, p in probs.items()
                            if p >= 0.5 and (again or tag in new)}

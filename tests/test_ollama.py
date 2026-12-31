@@ -81,6 +81,12 @@ def test_models_accepting_false_keep_requests_byte_for_byte_identical(monkeypatc
                      {"role": "user", "content": "CORRESPONDÊNCIA:\nestado\n\nPERGUNTA: pergunta?\nRESPOSTA:"}],
     }).encode()
     assert noul_body == expected_noul
+    # A small batch only when asked for: many questions about one text.
+    calls.clear()
+    evaluate.noul("flex-think:latest", "estado", "pergunta?", num_ctx=12288, batch=evaluate.SAME_TEXT_BATCH)
+    evaluate.still_true("flex-think:latest", "estado", "socio", None, "2026-12-30")
+    sent = [json.loads(b)["options"].get("num_batch") for u, b in calls if u.endswith("/api/chat")]
+    assert sent == [evaluate.SAME_TEXT_BATCH] * 2
 
     # 3. memoria.ollama_json
     calls.clear()
