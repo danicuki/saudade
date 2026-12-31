@@ -1018,6 +1018,60 @@ def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(
         bare.close()
 
 
+def test_pack_matches_main_byte_for_byte():
+    def main_pack(items: list[dict], size: int = memoria.CHUNK_CHARS) -> list[list[dict]]:
+        parts, current, used = [], [], 0
+        for item in items:
+            line = item["line"]
+            if len(line) > size:
+                if current:
+                    parts.append(current)
+                    current, used = [], 0
+                prefix = item.get("prefix")
+                if prefix is None:
+                    mark = f": {memoria._TRANSCRIBED_TAG} "
+                    pos = line.find(mark, 0, min(len(line), 160))
+                    if pos > 0:
+                        prefix = line[: pos + len(mark)]
+                if prefix and line.startswith(prefix) and len(prefix) < size // 2:
+                    speech = line[len(prefix) :]
+                    budget = max(memoria.MIN_TAIL, size - len(prefix))
+                    pieces = [" ".join(p.split()) for p in memoria.chunk(speech, budget)]
+                    parts.extend([[{**item, "line": f"{prefix}{p}"}] for p in pieces if p])
+                else:
+                    parts.extend([[{**item, "line": piece}] for piece in memoria.chunk(line, size)])
+                continue
+            if current and used + len(line) + 1 > size:
+                parts.append(current)
+                current, used = [], 0
+            current.append(item)
+            used += len(line) + 1
+        if current:
+            parts.append(current)
+        return parts
+
+    chat_items = [
+        {
+            "ts": 1000 + i,
+            "from_me": bool(i % 2),
+            "pid": None if i % 2 else 2,
+            "line": f"{'EU' if i % 2 else 'Ana'}: Linha {i} de uma conversa longa sobre a viagem e o hotel.",
+        }
+        for i in range(35)
+    ]
+    long_plain = [{"ts": 2000, "from_me": False, "pid": 2, "line": "Ana: " + ("Frase longa com detalhes do roteiro. " * 60)}]
+    v_prefix = f"Participante Exemplo: {memoria._TRANSCRIBED_TAG} "
+    long_voice = [{
+        "ts": 3000,
+        "from_me": False,
+        "pid": 2,
+        "prefix": v_prefix,
+        "line": v_prefix + ("Trecho falado sobre a trilha na serra com paradas. " * 55),
+    }]
+    for sample in (chat_items, long_plain, long_voice):
+        assert memoria._pack(sample) == main_pack(sample)
+
+
 def test_vectors_survive_header_and_speaker_renames_while_fts_follows(archive):
     m, _ = archive
     con, mem = m.con, m.mem
@@ -1051,8 +1105,19 @@ def test_vectors_survive_header_and_speaker_renames_while_fts_follows(archive):
     assert memoria.fts_search(m, ["valente"], {})
     assert not memoria.fts_search(m, ["souza"], {})
 
-    # Zero vectors were discarded or marked stale!
-    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages
+    # Every email (short or multi-part) and every single-part chat/group keeps its vector;
+    # only the renamed person's multi-part long chat session may shift its cut and recompute.
+    stale_rows = mem.execute(
+        "SELECT p.kind, p.n_parts FROM passages p LEFT JOIN vectors v"
+        " ON v.passage_id = p.id AND v.space = ? AND v.text_hash = p.body_hash"
+        " WHERE v.passage_id IS NULL",
+        (space,),
+    ).fetchall()
+    assert all(kind == "chat" and n_parts > 1 for kind, n_parts in stale_rows)
+    assert len(stale_rows) <= 2
+    if stale_rows:
+        rebuilt_long = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+        assert rebuilt_long["done"] == len(stale_rows)
     ids_after, _ = memoria._matrix(mem, space)
     assert len(ids_after) == total_passages
     assert memoria.build_vectors(mem, space, embedder=boom, quiet=True)["done"] == 0
@@ -1074,6 +1139,66 @@ def test_vectors_survive_header_and_speaker_renames_while_fts_follows(archive):
     assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages - 1
     rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
     assert rebuilt["done"] == 1
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+
+def test_legacy_code_writing_vectors_or_passages_after_migration_recovers(archive):
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_passages = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    assert memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)["done"] == total_passages
+    assert mem.execute("SELECT value FROM meta WHERE key = 'body_hash_v1'").fetchone() == ("1",)
+
+    # 1) Simulate old build_vectors writing vectors.text_hash = passages.text_hash AFTER migration.
+    mem.execute("UPDATE vectors SET text_hash = (SELECT text_hash FROM passages WHERE id = vectors.passage_id)")
+    mem.commit()
+    # Start of build_vectors reconverts legacy valid vectors instead of re-embedding them.
+    assert memoria.build_vectors(mem, space, embedder=boom, quiet=True)["done"] == 0
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+    # 2) Simulate old index + old build_vectors running AFTER migration:
+    #    - one changed message whose body + text_hash were updated by old index while body_hash stayed old (stale!),
+    #      leaving its old vector falsely matching the stale body_hash;
+    #    - one passage inserted by old index with body_hash = '' and embedded by old build_vectors (v.text_hash = p.text_hash).
+    target_id, target_hdr, old_bh = mem.execute(
+        "SELECT id, header, body_hash FROM passages WHERE body LIKE '%adorei a ideia%'"
+    ).fetchone()
+    con.execute(
+        "UPDATE chat_messages SET text = 'Vamos sim, reservei o chalé da serra' WHERE text = 'Vamos sim, adorei a ideia'"
+    )
+    con.commit()
+    new_body = "Ana: Oi! Vamos ao retiro de meditação em julho?\nEU: Vamos sim, reservei o chalé da serra"
+    new_th = memoria._digest(target_hdr, new_body)
+    # Old index updated body and text_hash without touching body_hash (trigger saw body_hash unchanged and text_hash changed):
+    mem.execute(
+        "UPDATE passages SET body = ?, text_hash = ? WHERE id = ?",
+        (new_body, new_th, target_id),
+    )
+    assert mem.execute("SELECT body_hash FROM passages WHERE id = ?", (target_id,)).fetchone()[0] == old_bh
+    assert mem.execute("SELECT text_hash FROM vectors WHERE space = ? AND passage_id = ?", (space, target_id)).fetchone()[0] == old_bh
+
+    # Another passage had body_hash = '' (as if inserted by old index) and vector with p.text_hash (from old build_vectors):
+    other_id, other_th = mem.execute(
+        "SELECT id, text_hash FROM passages WHERE id != ? LIMIT 1",
+        (target_id,),
+    ).fetchone()
+    mem.execute("UPDATE passages SET body_hash = '' WHERE id = ?", (other_id,))
+    mem.execute("UPDATE vectors SET text_hash = ? WHERE space = ? AND passage_id = ?", (other_th, space, other_id))
+    mem.commit()
+
+    # Running new index() detects the wrong body_hash on BOTH passages and converts valid legacy vectors at the end!
+    fixed = memoria.index(con, mem, quiet=True)
+    assert fixed["changed"] == 2
+    assert mem.execute("SELECT body_hash FROM passages WHERE id = ?", (target_id,)).fetchone()[0] == memoria.body_hash(new_body, "chat")
+    other_bh = mem.execute("SELECT body_hash FROM passages WHERE id = ?", (other_id,)).fetchone()[0]
+    assert other_bh != ""
+    # other_id's vector (which matched p.text_hash) was converted to p.body_hash at the end of index():
+    assert mem.execute("SELECT text_hash FROM vectors WHERE space = ? AND passage_id = ?", (space, other_id)).fetchone()[0] == other_bh
+    # target_id's vector (made from the old body!) is now properly recognized as stale (1 missing, not 0 and not 2):
+    assert len(memoria._matrix(mem, space)[0]) == total_passages - 1
+    rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert rebuilt["missing"] == 1 and rebuilt["done"] == 1
     assert len(memoria._matrix(mem, space)[0]) == total_passages
 
 

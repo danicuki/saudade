@@ -300,6 +300,21 @@ END;
 """
 
 
+def _convert_legacy_vectors(mem: sqlite3.Connection) -> int:
+    """Convert valid vectors written with legacy passages.text_hash to passages.body_hash."""
+    return mem.execute(
+        "UPDATE vectors"
+        " SET text_hash = (SELECT p.body_hash FROM passages p WHERE p.id = vectors.passage_id)"
+        " WHERE EXISTS ("
+        "   SELECT 1 FROM passages p"
+        "   WHERE p.id = vectors.passage_id"
+        "     AND vectors.text_hash = p.text_hash"
+        "     AND p.body_hash != ''"
+        "     AND p.body_hash != p.text_hash"
+        " )"
+    ).rowcount
+
+
 def _migrate_body_hash(mem: sqlite3.Connection) -> None:
     """Upgrade an existing memoria.db in one transaction: add passages.body_hash, decouple the
     update trigger so header/speaker-name edits keep vectors while FTS still follows headers,
@@ -322,28 +337,7 @@ def _migrate_body_hash(mem: sqlite3.Connection) -> None:
             )
             last_id = rows[-1][0]
         if mem.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vectors'").fetchone():
-            mem.execute("DROP TRIGGER IF EXISTS vectors_au")
-            updated = mem.execute(
-                "UPDATE vectors"
-                " SET text_hash = (SELECT p.body_hash FROM passages p WHERE p.id = vectors.passage_id)"
-                " WHERE EXISTS ("
-                "   SELECT 1 FROM passages p"
-                "   WHERE p.id = vectors.passage_id"
-                "     AND vectors.text_hash = p.text_hash"
-                "     AND vectors.text_hash != p.body_hash"
-                " )"
-            ).rowcount
-            if updated:
-                mem.execute(
-                    "INSERT INTO meta VALUES ('vectors_version', '1')"
-                    " ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
-                )
-            db.ddl(
-                mem,
-                "CREATE TRIGGER IF NOT EXISTS vectors_au AFTER UPDATE ON vectors BEGIN"
-                " INSERT INTO meta VALUES ('vectors_version', '1')"
-                " ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1; END;",
-            )
+            _convert_legacy_vectors(mem)
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('body_hash_v1', '1')")
         mem.commit()
     except BaseException:
@@ -444,20 +438,16 @@ def chunk(text: str, size: int = CHUNK_CHARS, min_tail: int = MIN_TAIL) -> list[
 
 
 _TRANSCRIBED_TAG = "[áudio transcrito]"
-_SPEAKER_ALLOWANCE = 12
 
 
 def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
     """Chat lines into pieces of about `size` characters, a line never cut unless it alone
     is longer than that. A long transcribed voice note repeats its `{speaker}: [áudio transcrito] `
-    prefix on every sentence-split piece so no passage loses who spoke or that it was spoken.
-    Packing measures each line without its speaker prefix so renaming someone never shifts piece cuts."""
+    prefix on every sentence-split piece so no passage loses who spoke or that it was spoken."""
     parts, current, used = [], [], 0
     for item in items:
         line = item["line"]
-        body_line = _body_without_speakers(line, "chat")
-        weight = len(body_line) + _SPEAKER_ALLOWANCE
-        if weight > size or len(line) > size:
+        if len(line) > size:
             if current:
                 parts.append(current)
                 current, used = [], 0
@@ -469,23 +459,17 @@ def _pack(items: list[dict], size: int = CHUNK_CHARS) -> list[list[dict]]:
                     prefix = line[: pos + len(mark)]
             if prefix and line.startswith(prefix) and len(prefix) < size // 2:
                 speech = line[len(prefix) :]
-                budget = max(MIN_TAIL, size - _SPEAKER_ALLOWANCE - len(_TRANSCRIBED_TAG) - 3)
+                budget = max(MIN_TAIL, size - len(prefix))
                 pieces = [" ".join(p.split()) for p in chunk(speech, budget)]
                 parts.extend([[{**item, "line": f"{prefix}{p}"}] for p in pieces if p])
             else:
-                head, sep, rest = line.partition(": ")
-                if sep and head and len(head) < size // 4:
-                    budget = max(MIN_TAIL, size - _SPEAKER_ALLOWANCE)
-                    pieces = chunk(rest, budget)
-                    parts.extend([[{**item, "line": f"{head}: {piece}"}] for piece in pieces if piece])
-                else:
-                    parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
+                parts.extend([[{**item, "line": piece}] for piece in chunk(line, size)])
             continue
-        if current and used + weight + 1 > size:
+        if current and used + len(line) + 1 > size:
             parts.append(current)
             current, used = [], 0
         current.append(item)
-        used += weight + 1
+        used += len(line) + 1
     if current:
         parts.append(current)
     return parts
@@ -795,8 +779,8 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
         con.execute("BEGIN")    # one consistent snapshot while `contacts atualizar` may be writing
     try:
         who = Who(con)
-        stored = {key: (pid, th, mh) for key, pid, th, mh in
-                  mem.execute("SELECT key, id, text_hash, meta_hash FROM passages")}
+        stored = {key: (pid, th, bh, mh) for key, pid, th, bh, mh in
+                  mem.execute("SELECT key, id, text_hash, body_hash, meta_hash FROM passages")}
         produced: set[str] = set()
         counts: Counter[str] = Counter()
         mem.execute("BEGIN IMMEDIATE")
@@ -819,11 +803,11 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
             if old is None:
                 p["id"] = mem.execute(INSERT, p).lastrowid
                 counts["new"] += 1
-            elif old[1] != p["text_hash"]:
+            elif old[1] != p["text_hash"] or old[2] != p["body_hash"]:
                 p["id"] = old[0]
                 mem.execute(UPDATE_TEXT, p)
                 counts["changed"] += 1
-            elif old[2] != p["meta_hash"]:
+            elif old[3] != p["meta_hash"]:
                 p["id"] = old[0]
                 mem.execute(UPDATE_META, p)
                 counts["moved"] += 1
@@ -835,13 +819,19 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
             if not quiet and sum(counts[k] for k in ("email", "chat", "group")) % 50000 == 0:
                 print("  " + t("{n} trechos…",
                                n=fmt_num(sum(counts[k] for k in ("email", "chat", "group")))), flush=True)
-        gone = [(pid,) for key, (pid, _, _) in stored.items() if key not in produced]
+        gone = [(pid,) for key, (pid, _, _, _) in stored.items() if key not in produced]
         mem.executemany("DELETE FROM passages WHERE id = ?", gone)
         counts["gone"] = len(gone)
         total = sum(counts[k] for k in ("email", "chat", "group"))
         if counts["new"] + counts["changed"] + counts["gone"] > 0.1 * max(total, 1):
             mem.execute("INSERT INTO passages_fts(passages_fts) VALUES ('optimize')")
-        mem.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(int(time.time())),))
+        _convert_legacy_vectors(mem)
+        prev_at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
+        now_at = int(time.time())
+        if prev_at and (counts["new"] or counts["changed"] or counts["moved"] or counts["gone"]):
+            with contextlib.suppress(ValueError):
+                now_at = max(now_at, int(prev_at[0]) + 1)
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(now_at),))
         mem.commit()
     except BaseException:
         if mem.in_transaction:
@@ -996,6 +986,10 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
     `progress(done, total, detail)` hears each batch stored (a screen's job)."""
     own = mem is None
     mem = mem or connect()
+    was_in_tx = mem.in_transaction
+    _convert_legacy_vectors(mem)
+    if not was_in_tx and mem.in_transaction:
+        mem.commit()
     space = space or make_space()
     model, doc_prefix, _, dim = parse_space(space)
     _local_model(model)
