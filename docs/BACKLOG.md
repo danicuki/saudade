@@ -134,9 +134,9 @@ The pilot of `docs/PERSONAL-MEMORY.md` is built (passages, word search, optional
 meaning, fixed tools, a short answering loop) and its index now follows every update. What it
 still lacks to be trusted on a real archive:
 
-- **A second reading before the model answers.** The search hands the model its first eight
-  passages as ranked by word and vector fusion. Reorder a wider set first (the local model's
-  yes/no score in `evaluate.noul`, or a small reranking model) and measure the gain.
+- **Tell a sure answer from a likely one.** Most right answers carry the note "likely", because
+  the local model rarely says it is sure, and its yes/no check of the cited messages tells right
+  from wrong only in part. The owner's own right and wrong marks are the material to set it by.
 - **Refresh a renamed person's passage headers on Profile.** Now that vector validity depends on
   passage body (`body_hash`) rather than headers or chat speaker prefixes, an inline rename on
   **Profile** (`owner_name`, which already clears `memoria._NAMES` immediately for structural and
@@ -416,8 +416,8 @@ Remaining ideas:
   whether this belongs in the app, in a separate add-on that writes the same files, or stays a
   guided manual step (the app lists whom to look up, the person pastes what they find).
 
-- **How far Ask goes beyond finding one passage.** Today an answer reads at most fourteen
-  passages in three steps: right for "what did X tell me about Y", out of reach for "what was
+- **How far Ask goes beyond finding one passage.** Today an answer reads up to
+  twenty-four passages, eight at a time: right for "what did X tell me about Y", out of reach for "what was
   that year about", "how did this relationship change" or "who talked with me about this
   subject". `docs/PERSONAL-MEMORY.md` lists the layers that would cover them, each costing
   nights of the local model: notes written by the model from the passages (one per person and

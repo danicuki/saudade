@@ -59,9 +59,11 @@ invent; this one looks things up and cites what it found:
 - Answering: structural questions from SQL, exactly and with no model (counts of one side or
   of calls, "quantas mensagens a Ana me mandou"; the language of the exchange and the card's
   city and birthday for one person); open ones by the local model reading what the search
-  found, in a short loop. Every citation is a passage a tool returned in that run; "não
-  encontrei" is a valid answer, and says what was searched (person, period, words); the most
-  recent fact wins. With the local model off or answering nonsense, the search says so and
+  found, in a short loop. Every citation is a passage a tool returned in that run, and the
+  citations decide whether there is an answer, not the label the model gives its reply (it said
+  "not found" while citing the right message); an answer it was not sure of says so. When the
+  first passages do not answer, it reads the next ones (READS). "Não encontrei" is a valid
+  answer, and says what was searched (person, period, words); the most recent fact wins. With the local model off or answering nonsense, the search says so and
   what it looked for; with the embedding model off, the keywords alone search. A recent
   period that finds nothing says until when the imported messages go.
 - Evaluation printing aggregates only (`evaluate`).
