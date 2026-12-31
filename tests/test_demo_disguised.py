@@ -979,3 +979,76 @@ def test_remove_tree_waits_for_a_file_still_in_use(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         demo_mode.remove_tree(folder)
     assert len(calls) == 3
+
+
+def test_disguised_demo_never_copies_or_leaks_ask_verdict_texts(tmp_path, isolated_paths):
+    """Planted distinctive strings in `ask_verdict` (question, answer, expected correction)
+    are never copied to the disguised archive and never appear in the raw bytes of any file in `demo/`."""
+    import sqlite3
+
+    from contacts import memoria
+
+    real_root = tmp_path / "verdict-home"
+    (real_root / "data").mkdir(parents=True)
+    paths.activate_root(real_root, demo=False)
+    relations._READY.clear()
+
+    real_db = real_root / "data" / "contacts.db"
+    demo.generate(real_db, n_people=65, quiet=True)
+    con = db.connect()
+    try:
+        memoria.save_verdict(
+            con,
+            question="Onde escondemos o astrolábio de XilofoneBrastomil77?",
+            uid=None,
+            groups=True,
+            route="busca",
+            answer="Ficou guardado na câmara de ZumbidoAstral99 desde outubro [1].",
+            citations=["e:9991:1"],
+            verdict="errado",
+            expected="Estava no armário náutico de QuimeraVentosa88.",
+        )
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        con.close()
+
+    meta = demo_mode.build_disguised(real_root, seed=23, in_subprocess=False)
+    assert meta["kind"] == "disguised"
+    demo_dir = real_root / "demo"
+
+    # 1. Disguised database has 0 rows in ask_verdict.
+    gen_con = sqlite3.connect(f"file:{demo_dir / 'data' / 'contacts.db'}?mode=ro", uri=True)
+    try:
+        has_tbl = gen_con.execute("SELECT 1 FROM sqlite_master WHERE name = 'ask_verdict'").fetchone()
+        if has_tbl:
+            assert gen_con.execute("SELECT COUNT(*) FROM ask_verdict").fetchone()[0] == 0
+    finally:
+        gen_con.close()
+
+    # 2. Raw bytes of every file in demo/ contain none of the planted distinctive strings.
+    planted_bytes = (
+        b"xilofonebrastomil77",
+        b"zumbidoastral99",
+        b"quimeraventosa88",
+        b"astrol\xc3\xa1bio",
+        b"astrolabio",
+    )
+    demo_files = [p for p in demo_dir.rglob("*") if p.is_file()]
+    assert demo_files
+    for fpath in demo_files:
+        raw_low = fpath.read_bytes().lower()
+        for needle in planted_bytes:
+            assert needle not in raw_low, (fpath.name, needle)
+
+    # 3. shape.leaks returns 0 on the clean demo, and >0 if any ask_verdict string is planted into demo/.
+    ro_src = db.read_only(real_db)
+    try:
+        assert shape.leaks(ro_src, demo_dir) == 0
+        probe = demo_dir / "data" / "probe.txt"
+        probe.write_text("vazou QuimeraVentosa88 aqui", encoding="utf-8")
+        try:
+            assert shape.leaks(ro_src, demo_dir) > 0
+        finally:
+            probe.unlink(missing_ok=True)
+    finally:
+        ro_src.close()

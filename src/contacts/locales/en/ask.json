@@ -301,6 +301,7 @@
   "{n} trechos lidos…": "{n} passages read…",
   "{done} de {total} trechos com vetor…": "{done} of {total} passages with a vector…",
   "vetores: sim ou não": "vectors: yes or no",
+  "troca de modelo: sim ou não": "model switch: yes or no",
   "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). A busca por significado precisa do Ollama com o modelo {model}.": "The words index is ready, but the local model did not answer ({error}). Search by meaning needs Ollama with the model {model}.",
   "índice de busca com significado": "search index with meaning",
   "índice de busca": "search index",
@@ -318,5 +319,95 @@
   "na cidade “{city}”": "in the city “{city}”",
   "com lugar só provável": "with a likely place only",
   "com lugar confirmado": "with a confirmed place",
-  "Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's place yet: update people (Sources → Update) and ask again."
+  "Ainda não sei o lugar de cada pessoa: atualize as pessoas (Fontes → Atualizar) e pergunte de novo.": "I do not know each person's place yet: update people (Sources → Update) and ask again.",
+  "(d) Perguntas marcadas na tela: nenhuma.": "(d) Marked questions from the screen: none.",
+  "(d) Perguntas marcadas na tela: {total} ({ok} certas, {wrong} erradas; rode com --com-modelo para refazer).": "(d) Marked questions from the screen: {total} ({ok} right, {wrong} wrong; run with --with-model to rerun).",
+  "(d) Perguntas marcadas na tela: {total} refeitas ({ok} certas, {wrong} erradas).": "(d) Marked questions from the screen: {total} rerun ({ok} right, {wrong} wrong).",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; das erradas, {changed}/{wrong} mudaram de resposta.": "among right ones, {same}/{ok} cite at least one of the same passages; among wrong ones, {changed}/{wrong} changed their answer.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos ({no_cite}); das erradas, {changed}/{wrong} mudaram de resposta.": "among right ones, {same}/{ok} cite at least one of the same passages ({no_cite}); among wrong ones, {changed}/{wrong} changed their answer.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos; das erradas, {changed}/{wrong} mudaram de resposta; falhas do modelo: {failed}.": "among right ones, {same}/{ok} cite at least one of the same passages; among wrong ones, {changed}/{wrong} changed their answer; model failures: {failed}.",
+  "das certas, {same}/{ok} citam ao menos um dos mesmos trechos ({no_cite}); das erradas, {changed}/{wrong} mudaram de resposta; falhas do modelo: {failed}.": "among right ones, {same}/{ok} cite at least one of the same passages ({no_cite}); among wrong ones, {changed}/{wrong} changed their answer; model failures: {failed}.",
+  "{n} sem citação|{n} sem citações": {
+    "one": "{n} without citations",
+    "other": "{n} without citations"
+  },
+  "veredito inválido": "invalid verdict",
+  "texto inválido": "invalid text",
+  "resposta não encontrada": "answer not found",
+  "identificador inválido": "invalid identifier",
+  "informe a resposta a marcar": "provide the answer to mark",
+  "leva de minutos a horas, conforme o computador": "takes minutes to hours, depending on the computer",
+  "leva ~{n} segundo|leva ~{n} segundos": {
+    "one": "takes ~{n} second",
+    "other": "takes ~{n} seconds"
+  },
+  "leva ~{n} minuto|leva ~{n} minutos": {
+    "one": "takes ~{n} minute",
+    "other": "takes ~{n} minutes"
+  },
+  "leva ~{n} hora|leva ~{n} horas": {
+    "one": "takes ~{n} hour",
+    "other": "takes ~{n} hours"
+  },
+  "leva ~{h} h {m} min": "takes ~{h} h {m} min",
+  "falta ~{n} segundo|faltam ~{n} segundos": {
+    "one": "~{n} second left",
+    "other": "~{n} seconds left"
+  },
+  "falta ~{n} minuto|faltam ~{n} minutos": {
+    "one": "~{n} minute left",
+    "other": "~{n} minutes left"
+  },
+  "falta ~{n} hora|faltam ~{n} horas": {
+    "one": "~{n} hour left",
+    "other": "~{n} hours left"
+  },
+  "faltam ~{h} h {m} min": "~{h} h {m} min left",
+  "Baixando {model}…": "Downloading {model}…",
+  "{done} de {total} trechos · {eta}": "{done} of {total} passages · {eta}",
+  "Parando…": "Stopping…",
+  "Roda neste computador. Durante a construção, a busca por palavras continua funcionando.": "Runs on this computer. While it builds, word search keeps working.",
+  "busca por palavras e por significado ({done} de {total} trechos)": "word and meaning search ({done} of {total} passages)",
+  "Busca por significado incompleta: {done} de {total} trechos ({eta}). Roda neste computador e continua de onde parou.": "Search by meaning incomplete: {done} of {total} passages ({eta}). Runs on this computer and resumes where it stopped.",
+  "O modelo {model} ainda não está no Ollama.": "The model {model} is not in Ollama yet.",
+  "Baixar {model} (~{size})": "Download {model} (~{size})",
+  "Baixar {model}": "Download {model}",
+  "Continuar": "Continue",
+  "{n} trecho|{n} trechos": {
+    "one": "{n} passage",
+    "other": "{n} passages"
+  },
+  "Hoje a busca só acha as palavras da pergunta; ligar a busca por significado acha também o que foi dito com outras palavras.": "Today search only finds the words of the question; turning on search by meaning also finds what was said in other words.",
+  "Roda neste computador ({passages}; {estimate}) e você pode parar e continuar quando quiser.": "Runs on this computer ({passages}; {estimate}), and you can stop and continue anytime.",
+  "Usa o modelo local ({model}) no Ollama deste computador.": "Uses the local model ({model}) in Ollama on this computer.",
+  "Ligar a busca por significado": "Turn on search by meaning",
+  "A busca por significado usa o modelo {current}; o padrão atual é {model}.": "Search by meaning uses the model {current}; the current default is {model}.",
+  "Trocar vai refazer todos os {passages} ({estimate}), e a busca continua usando {current} até o novo ficar pronto.": "Switching will rebuild all {passages} ({estimate}), and search keeps using {current} until the new one is ready.",
+  "Trocar para {model}": "Switch to {model}",
+  "Troca para {model} incompleta: {done} de {total} trechos ({eta}). A busca continua usando {current} até o novo ficar pronto.": "Switch to {model} incomplete: {done} of {total} passages ({eta}). Search keeps using {current} until the new one is ready.",
+  "Continuar troca para {model}": "Continue switch to {model}",
+  "Esta resposta está:": "This answer is:",
+  "Certa": "Right",
+  "Errada": "Wrong",
+  "O que seria o certo? (opcional)": "What would be right? (optional)",
+  "O que seria o certo?": "What would be right?",
+  "Guardar": "Save",
+  "{n} certa|{n} certas": {
+    "one": "{n} right",
+    "other": "{n} right"
+  },
+  "{n} errada|{n} erradas": {
+    "one": "{n} wrong",
+    "other": "{n} wrong"
+  },
+  "{ok} · {wrong}": "{ok} · {wrong}",
+  "Perguntas marcadas": "Marked questions",
+  "Certo: {text}": "Right answer: {text}",
+  "Perguntar de novo": "Ask again",
+  "Tirar": "Remove",
+  "Busca por significado pausada: {done} de {total} trechos prontos.": "Search by meaning paused: {done} of {total} passages ready.",
+  "Não deu para baixar o modelo.": "Could not download the model.",
+  "Correção guardada": "Correction saved",
+  "Marcada como certa": "Marked as right",
+  "Marcada como errada": "Marked as wrong"
 }
