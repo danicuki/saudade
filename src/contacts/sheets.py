@@ -8,7 +8,6 @@ the person's `passages` of that channel and time that hold them, checking the da
 
 from __future__ import annotations
 
-import calendar
 import contextlib
 import functools
 import hashlib
@@ -22,11 +21,12 @@ from datetime import date, datetime, timezone
 
 from . import db, evidence, i18n, interactions, lexicon, markers, ollama, settings, story, story_notes, topics
 from .i18n import N_, t, tn
+from .sheet_proof import _content_words, _note_stem, _parse_block_lines, _plain, _prove_note, parse_note_lines
 
-SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION = 18.0, "5", 1
+SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION = 18.0, "6", 1
 YEAR_MAX_PEOPLE, YEAR_MAX_NOTES_PER_PERSON, YEAR_MAX_GROUPS = 30, 18, 8
 TABLES_VERSION = 2           # the shape of the notes' tables in memoria.db
-UNREAD_MARK = "~"            # before the hash of an old block kept while the one that replaced it waits to be read
+UNREAD_MARK, DAYS_MARK = "~", "@"    # in a block's slot: an old block kept until this one is read; this one's days
 YEAR_MIN_GROUP_MESSAGES, YEAR_SNIPPETS_PER_GROUP, YEAR_PART_CHARS = 2, 3, 18_000
 YEAR_PREDICT, YEAR_MIN_READY_NOTES, YEAR_BUDGET_SHARE = 650, 3, 0.25
 # While a year still has people to read, its summary waits for this many people (one person's notes are not
@@ -47,12 +47,17 @@ _RELATIONSHIP_RE = re.compile(
 )
 # The last thing said, and a when/where/how many, want one message, never the story of a whole period.
 _RECENT_RE = re.compile(r"\bultim[oa]s?\b|\brecente\w*|\blatest\b|\blast\b|\bmost recent\b|\bultim[ie]\b|\breciente\w*")
-_ONE_FACT_RE = re.compile(r"^(?:em que|in which|on which|a)?\s*(?:quando|onde|aonde|quant[oaie]s?|que (?:dia|horas|idade)|cuando|donde"
-                          r"|cuant[oa]s?|dove|when|where|how (?:many|much|old|often|long))\b")
+_ONE_FACT_RE = re.compile(r"^(?:em que|in (?:which|what)|a)\s+(?:ano|mes|dia|year|month|day)\b|^(?:a|desde|since)?\s*(?:quando|onde|aonde|quant[oaie]s?|que (?:dia|horas|idade)|cuando|donde"
+                          r"|cuant[oa]s?|dove|when|where|how (?:many|much|old|often|long)|(?:what|which) (?:year|month|day))\b")
+# About the person as a whole ("quem é a Ana?", "tell me about Ana"); "o que a Ana fez?" is not.
+_ABOUT_RE = re.compile(r"\bquem\s+(?:e|era|foi)\b|\bfal[ea]\s+(?:sobre|d[aeo]|um pouco)\b|\bcont[ae]\b|\bresum\w+|\bpanorama\b|\bhistoria\b"
+                       r"|\bwho\s+(?:is|was)\b|\btell\s+me\b|\bsummar\w+|\boverview\b|\bquien\s+(?:es|era|fue)\b|\bchi\s+(?:e|era)\b")
+# These frame a question about a period ("what was I doing in 2015") and are the subject of any other ("a mudança da Ana").
+_PERIOD_FRAMING = frozenset("mudanca mudancas fazendo vivendo acontecendo passando doing going up haciendo facendo".split())
 _MULTI_CITE_GROUP_RE = re.compile(r"\[(\s*[PN]\d{1,4}(?:\s*[,;/]\s*[PN]\d{1,4})+\s*)\]")
 _BRACKET_HANDLE_RE = re.compile(r"\[\s*([PN]\d{1,4})\s*\]")
 # "[N1 -> P1]", "[N1 e N2]", "[N1-N3]", "(N1, N2)": codes and what joins them, nothing else.
-_CODES_ONLY_RE = re.compile(r"[\[(]\s*([PN]\d{1,4}(?:\s*(?:->|→|[,;/&+]|[-–]|\b(?:e|and|y|a|to|al)\b|\s)\s*[PN]\d{1,4})*)\s*[\])]")
+_CODES_ONLY_RE = re.compile(r"[\[(]\s*([PN]\d{1,4}(?:\s*(?:->|→|[,;/&+]|[-–]|\b(?:e|and|y|a|to|al|ou|or|o)\b|\s)\s*[PN]\d{1,4})*)\s*[\])]")
 _DUP_NUM_CITE_RE = re.compile(r"(\[\d+\])(?:\s*\1)+")
 
 YEAR_SCHEMA = """
@@ -128,34 +133,11 @@ YEAR_PART_PROMPT_BY_LANG: dict[str, str] = {
     "it": _YEAR_PART_PROMPT_EN + "\n\nWrite in Italian.", "es": _YEAR_PART_PROMPT_EN + "\n\nWrite in Spanish.",
 }
 
-_NOTE_LINE_RE = re.compile(
-    r"^\s*(?:[-*•]\s*)?((?:19|20)\d\d(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?"
-    r"(?:\s*(?:\.\.|–|—|-|\b(?:a|at[eé]|e|to|until|through|and|al|hasta|y|fino a)\b)\s*(?:19|20)\d\d(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?)?)"
-    r"\s*[:\-–—]\s*(.+?)\s*$", re.I,
-)
-_SINGLE_DATE_RE = re.compile(r"^((?:19|20)\d\d)(?:-(0[1-9]|1[0-2])(?:-([0-2]\d|3[01]))?)?$")
-_RANGE_SPLIT_RE = re.compile(r"\s*(?:\.\.|–|—|\b(?:a|at[eé]|e|to|until|through|and|al|hasta|y|fino a)\b)\s*|\s+-\s+|(?<=\d)-(?=(?:19|20)\d\d)", re.I)
-_BLOCK_LINE_RE = re.compile(
-    r"^\[((?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\s+([^\]]+)\]\s*"
-    rf"(?:(?:{re.escape(markers.ME)}|{re.escape(markers.CONTACT)}):\s*)?(.*)$"
-)
-_SECTION_HEAD_RE = re.compile(r"^\[[^\]]+\]$")
 _NOTE_CODE_RE = re.compile(r"\b(N\d{1,4})\b")
 _POST_PUNCT_CITE_RE = re.compile(r"([.!?])\s*(\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\](?:\s*\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\])*)")
 _BRACKET_NOTE_CITE_RE = re.compile(r"\[\s*(N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\s*\]")
 _CONTACT_TOKEN_RE = re.compile(rf"\b{re.escape(markers.CONTACT)}\b")
-_APOSTROPHES = re.compile(r"[\u2018\u2019\u02bc\u00b4`]")
-# A day of chat joins its messages with " / "; "but" opens another clause; "The offer? No." is one.
-_CLAUSE_RE = re.compile(r"(?<=[.!;…])\s+|\n+|\s+/\s+|,\s+|:\s+|\s+[–—-]\s+|\s+(?=(?:mas|por[eé]m|but|however|pero|sino|ma|per[oò])\s)", re.I)
-_SUBJECT_RE = re.compile(rf"^{re.escape(markers.SUBJECT)}[^)]*\)\s*")
-MIN_SAID_CHARS = 12          # a shorter message ("ok", "bom dia") tells no passage from another
-_VERB_SUFFIXES = ("aram", "eram", "iram", "amos", "emos", "imos", "ando", "endo", "indo", "ou", "ei", "eu", "iu")
 _has = story._has
-
-
-@dataclass(frozen=True)
-class ParsedNote:
-    when_date: str; sort_day: str; end_day: str; text: str; refs: tuple[int, ...] = ()  # noqa: E702
 
 
 @dataclass(frozen=True)
@@ -223,179 +205,6 @@ def _person_lang(uid: str, out_lang: str, known_stories: dict, *, lang_forced: b
     return p_lang if p_lang in story_notes.READER_SYSTEM_BY_LANG else "en"
 
 
-def _month_end(year: int, month: int) -> str:
-    return f"{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}"
-
-
-def _date_bounds(spec: str, blk: story_notes.Block) -> tuple[str, str, bool] | None:
-    if not (m := _SINGLE_DATE_RE.match(spec.strip())):
-        return None
-    yr, mo, dy = int(m.group(1)), (int(m.group(2)) if m.group(2) else None), (int(m.group(3)) if m.group(3) else None)
-    if mo is not None and dy is not None:
-        exact = f"{yr:04d}-{mo:02d}-{min(dy, calendar.monthrange(yr, mo)[1]):02d}"
-        return exact, exact, True
-    if mo is not None:
-        return f"{yr:04d}-{mo:02d}-01", _month_end(yr, mo), False
-    y_start, y_end = f"{yr:04d}-01-01", f"{yr:04d}-12-31"
-    b_start, b_end = (blk.first_day[:10] if blk.first_day else y_start), (blk.last_day[:10] if blk.last_day else y_end)
-    start = max(y_start, b_start) if b_start <= y_end and b_end >= y_start else b_start
-    end = min(y_end, b_end) if b_start <= y_end and b_end >= y_start else b_end
-    return (b_start, b_end, False) if start > end else (start, end, False)
-
-
-def parse_note_lines(notes_text: str, blk: story_notes.Block) -> list[ParsedNote]:
-    out: list[ParsedNote] = []
-    for raw in (notes_text or "").splitlines():
-        clean_raw, refs = story_notes.split_refs(raw)
-        line = " ".join(clean_raw.replace("**", "").split()).strip()
-        if not line or _SECTION_HEAD_RE.match(line) or not (m := _NOTE_LINE_RE.match(line)):
-            continue
-        raw_when, body = m.group(1).strip(), m.group(2).strip()
-        if not body:
-            continue
-        parts = [p.strip() for p in _RANGE_SPLIT_RE.split(raw_when) if p.strip()]
-        if len(parts) == 1:
-            if (parsed := _date_bounds(parts[0], blk)) is None:
-                continue
-            sort_day, end_day, is_exact = parsed
-            when_norm = sort_day if is_exact else (sort_day[:7] if len(parts[0].strip()) >= 7 else parts[0][:4])
-        else:
-            p1, p2 = _date_bounds(parts[0], blk), _date_bounds(parts[-1], blk)
-            if p1 is None or p2 is None:
-                continue
-            sort_day, end_day = min(p1[0], p2[0]), max(p1[1], p2[1])
-            if blk.first_day and blk.last_day:
-                if sort_day < blk.first_day[:10] <= end_day:
-                    sort_day = blk.first_day[:10]
-                if sort_day <= blk.last_day[:10] < end_day:
-                    end_day = blk.last_day[:10]
-            w1, w2 = (parts[0][:7] if len(parts[0]) >= 7 else parts[0][:4]), (parts[-1][:7] if len(parts[-1]) >= 7 else parts[-1][:4])
-            when_norm = f"{w1}..{w2}" if w1 != w2 else w1
-        out.append(ParsedNote(when_norm, sort_day, end_day, body, tuple(refs)))
-    return out
-
-
-def _parse_block_lines(blk: story_notes.Block) -> list[tuple[str, str, str, int] | None]:
-    raw_lines = blk.text.split("\n") if blk.text else []
-    n = min(len(raw_lines), len(blk.stamps))
-    out: list[tuple[str, str, str, int] | None] = []
-    for idx in range(n):
-        m = _BLOCK_LINE_RE.match(raw_lines[idx])
-        if not m:
-            out.append(None)
-            continue
-        raw_ch = m.group(2).strip().lower()
-        ch = "email" if raw_ch in ("e-mail", "email") else raw_ch
-        out.append((m.group(1), ch, m.group(3), int(blk.stamps[idx] or 0)))
-    return out
-
-
-def _detect_line_lang(text: str, fallback: str) -> str:
-    """The language whose small words a line has most of; `fallback` unless another one clearly wins."""
-    from . import memoria
-
-    said = {*re.findall(r"[^\W\d_]+", text.lower()), *re.findall(r"[a-z0-9']+", memoria.flat(text))}
-    lists = [lexicon.by_language(key, lexicon.LANGS)
-             for key in ("detect.words", "search.stopwords", "question.framing", "kin.connector")]
-    scores = {lg: len(said & frozenset().union(*(words.get(lg, ()) for words in lists))) for lg in lexicon.LANGS}
-    fb = fallback if fallback in lexicon.LANGS else "pt"
-    best = max(lexicon.LANGS, key=lambda lg: (scores[lg], lg == fb))
-    return best if scores[best] > scores[fb] else fb
-
-
-@functools.lru_cache(maxsize=None)
-def _negations(lang: str) -> frozenset[str]:
-    both = lexicon.words("note.negation", lexicon.LANGS, strict=True) | lexicon.words("note.negation", (lang if lang in lexicon.LANGS else "pt",))
-    return frozenset(w.replace("'", "") for w in both)
-
-
-def _has_negation(text: str, lang: str) -> bool:
-    """Whether `text`, in `lang`, says "not"; "don’t" and "dont" read as "don't"."""
-    from . import memoria
-
-    return bool({w.replace("'", "") for w in re.findall(r"[a-z0-9']+", memoria.flat(_APOSTROPHES.sub("'", text)))} & _negations(lang))
-
-
-def _content_words(text: str) -> set[str]:
-    from . import memoria
-
-    return {_note_stem(w) for w in re.findall(r"[a-z0-9]{4,}", memoria.flat(text.replace(markers.CONTACT, " ")))}
-
-
-def _denied(note_text: str, note_lang: str, cited: list[str], lang: str) -> bool:
-    """Whether the note and its messages disagree on a "not". Only the clause that speaks of the same
-    thing counts (the most words in common): a long email, or a day of chat, says "not" somewhere."""
-    said_not, mine = _has_negation(note_text, note_lang), _content_words(note_text)
-    clauses = [(len(mine & _content_words(x)), _has_negation(x, spoken)) for line in cited
-               for text in (_SUBJECT_RE.sub("", line) or line,)
-               for spoken in (_detect_line_lang(text, lang),) for x in _CLAUSE_RE.split(text) if x and x.strip()]
-    if len(clauses) == 1:                   # nothing to choose from: the two must agree, in any language
-        return clauses[0][1] != said_not
-    most = max((n for n, _ in clauses), default=0)
-    if said_not:                            # "The offer? I did not take it": the "not" may sit next door
-        return bool(clauses) and not any(no for n, no in clauses if n or not most)
-    return most >= 2 and all(no for n, no in clauses if n == most)
-
-
-def _holding(entry: tuple[str, str, str, int], mine: set[str], passages: list[tuple[str, str, int, int]], body_of) -> list[str]:
-    """The passages that hold a cited line, the closest to the note first. A long email is cut in parts
-    of one date, and a chat line is a person's whole day stamped with its first message: neither the first
-    part nor the first hour has to be the one that says it. Two at most, and the second only in a tie."""
-    _day, channel, text, stamp = entry
-    midnight = stamp - stamp % 86400 + 86400
-    said = [x for piece in text.split(" / ") if len(x := _plain(piece).rstrip("…")[:80]) >= MIN_SAID_CHARS]
-    found: list[tuple[int, int, str]] = []
-    for key, ch, ts, ts_end in passages:
-        if ch != channel or not (ts <= stamp <= ts_end or (ch != "email" and stamp < ts < midnight)):
-            continue
-        body, words = body_of(key)
-        near = len(mine & words)
-        if ts <= stamp or (near and any(x in body for x in said)):
-            found.append((-near, len(found), key))
-    found.sort()
-    return [key for near, _n, key in found if near == found[0][0]][:2]
-
-
-def _plain(text: str) -> str:
-    from . import memoria
-
-    return " ".join(memoria.flat(text).split())
-
-
-def _prove_note(
-    pnote: ParsedNote, parsed_blk: list[tuple[str, str, str, int] | None], note_lang: str,
-    person_lang: str | None, person_passages: list[tuple[str, str, int, int]], body_of,
-) -> list[str]:
-    """The passages behind the lines the reader numbered (`#n`), best first; none when a number is
-    unknown, a date is outside the note's, or the note and the messages disagree on a "not"."""
-    if not pnote.refs or not parsed_blk:
-        return []
-    cited: list[tuple[str, str, str, int]] = []
-    for n in pnote.refs:
-        if n < 1 or n > len(parsed_blk) or (entry := parsed_blk[n - 1]) is None or entry[3] <= 0:
-            return []
-        if not (pnote.sort_day <= entry[0] <= pnote.end_day):
-            return []
-        cited.append(entry)
-    if _denied(pnote.text, note_lang, [e[2] for e in cited], person_lang or note_lang):
-        return []
-    mine = _content_words(pnote.text)
-    per_line = [_holding(e, mine, person_passages, body_of) for e in cited]
-    return list(dict.fromkeys(k for rank in itertools.zip_longest(*per_line) for k in rank if k))
-
-
-def _note_stem(token: str) -> str:
-    from . import memoria
-
-    s = memoria.stem(token)
-    for suf in _VERB_SUFFIXES:
-        if token.endswith(suf) and len(token) - len(suf) >= 4:
-            if len(cand := token[:-len(suf)]) < len(s):
-                s = cand
-            break
-    return s
-
-
 def _short_hash(*parts) -> str:
     return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
 
@@ -460,6 +269,18 @@ def _load_person_passages(mem: sqlite3.Connection, uids: list[str]) -> list[tupl
     return [(str(k), str(ch), int(ts), int(ts_end)) for k, ch, ts, ts_end, _part in rows]
 
 
+def _follow_joins(con: sqlite3.Connection, mem: sqlite3.Connection) -> None:
+    """The notes of someone the owner joined to another person become that person's."""
+    if not _has(con, "uid_alias"):
+        return
+    here = {str(u) for (u,) in mem.execute("SELECT DISTINCT uid FROM sheet_blocks")}
+    moved = [(str(live), str(old)) for old, live in con.execute("SELECT old_uid, uid FROM uid_alias") if str(old) in here and str(old) != str(live)]
+    if moved:
+        mem.executemany("UPDATE OR IGNORE sheet_blocks SET uid = ? WHERE uid = ?", moved)
+        mem.executemany("UPDATE sheet_notes SET uid = ? WHERE uid = ?", moved)
+        mem.commit()
+
+
 def _body_reader(mem: sqlite3.Connection):
     """key -> (the passage's plain text, its content words), read once per passage."""
     @functools.lru_cache(maxsize=None)
@@ -474,17 +295,17 @@ def _note_days(mem: sqlite3.Connection, uid: str, hashes: list[str]) -> dict[str
         "SELECT block_hash, MIN(sort_day), MAX(end_day) FROM sheet_notes WHERE uid = ? AND block_hash IN (SELECT value FROM json_each(?)) GROUP BY block_hash", (uid, json.dumps(hashes)))}
 
 
-def _notes_of_others(mem: sqlite3.Connection, waiting: list[tuple[str, str, list[str]]]) -> list[tuple[int]]:
+def _notes_to_drop(mem: sqlite3.Connection, waiting: list[tuple[str, str, list[str], list[tuple[str, str]]]]) -> list[tuple[int]]:
     """Among notes whose block waits to be read again, those with no message left with that person (the
-    owner may have split two people meanwhile)."""
+    owner may have split two people meanwhile), and those of days another block already read tells."""
     out: list[tuple[int]] = []
-    for bh, uid, uids in waiting:
-        rows = mem.execute("SELECT id, passage_keys FROM sheet_notes WHERE block_hash = ? AND uid = ? AND backed = 1", (bh, uid)).fetchall()
-        keys = sorted({k for _id, pk in rows for k in json.loads(pk)})
+    for bh, uid, uids, read_days in waiting:
+        rows = mem.execute("SELECT id, passage_keys, sort_day, end_day FROM sheet_notes WHERE block_hash = ? AND uid = ? AND backed = 1", (bh, uid)).fetchall()
+        keys = sorted({k for _id, pk, _a, _b in rows for k in json.loads(pk)})
         theirs = {k for (k,) in mem.execute(
             f"SELECT p.key FROM passages p WHERE p.key IN (SELECT value FROM json_each(?)) AND EXISTS "
             f"(SELECT 1 FROM passage_people pp WHERE pp.passage_id = p.id AND pp.uid IN ({','.join('?' * len(uids))}))", (json.dumps(keys), *uids))}
-        out += [(nid,) for nid, pk in rows if not theirs.issuperset(json.loads(pk))]
+        out += [(nid,) for nid, pk, a, b in rows if not theirs.issuperset(json.loads(pk)) or any(x <= a and b <= y for x, y in read_days)]
     return out
 
 
@@ -511,7 +332,7 @@ def sync_memoria(
     if _has(con, "story_notes"):
         seen_ml: set[tuple[str, str]] = set()
         for bh, mdl, lg, ntxt in con.execute("SELECT block_hash, model, lang, notes FROM story_notes"):
-            if ntxt:
+            if ntxt is not None:            # "" too: a block read with nothing worth a note
                 stored_notes[str(bh)] = (str(ntxt), _short_hash(GROUNDING_VERSION, ntxt), str(lg))
             if (pair := (str(mdl), str(lg))) not in seen_ml:
                 seen_ml.add(pair)
@@ -542,6 +363,7 @@ def sync_memoria(
     prev_mem_fp_r = mem.execute("SELECT value FROM meta WHERE key = 'sheets_mem_fp'").fetchone()
     mem_changed = (not prev_mem_fp_r) or (str(prev_mem_fp_r[0]) != mem_fp)
 
+    _follow_joins(con, mem)
     prev_person_state = {str(u): (str(c), str(p), str(b)) for u, c, p, b in mem.execute("SELECT uid, con_fp, passages_fp, block_slots FROM sheet_person_state")}
     prev_blocks = {(str(bh), str(u)): (str(nh), str(pf)) for bh, u, nh, pf in mem.execute("SELECT block_hash, uid, notes_hash, passages_fp FROM sheet_blocks")}
     blocks_of: dict[str, list[str]] = {}
@@ -561,7 +383,7 @@ def sync_memoria(
             raw_uid_pfp[str(raw_u)] = ph.hexdigest()[:16]
 
     active: set[tuple[str, str]] = set()
-    waiting: list[tuple[str, str, list[str]]] = []      # notes of a block that grew and was not read again yet
+    waiting: list[tuple[str, str, list[str], list[tuple[str, str]]]] = []      # notes of a block that grew and was not read again yet
     live_uids: set[str] = set()
     person_state_upserts: list[tuple[str, str, str, str]] = []
     block_inserts: dict[tuple[str, str], tuple[tuple[str, str, str, str], list[tuple]]] = {}
@@ -606,6 +428,8 @@ def sync_memoria(
                 prep_cached = story_notes.prepare_person(con, pid, today=today_iso)
                 block_slots = [[blk.digest(mdl, lg) for mdl, lg in model_langs] for blk in prep_cached.blocks]
                 now_bhs = {h for slot in block_slots for h in slot}
+                for slot, blk in zip(block_slots, prep_cached.blocks):
+                    slot.append(f"{DAYS_MARK}{blk.first_day[:10]}..{blk.last_day[:10]}")
                 if older := [bh for bh in blocks_of.get(uid, ()) if bh not in now_bhs]:
                     days = _note_days(mem, uid, older)
                     for slot, blk in zip(block_slots, prep_cached.blocks):
@@ -615,6 +439,7 @@ def sync_memoria(
 
             matched_slots: list[tuple[int, str]] = []
             seen_person_bh: set[str] = set()
+            olds: list[str] = []
             for slot_idx, slot_hashes in enumerate(block_slots):
                 if (bh := next((h for h in slot_hashes if h in stored_notes), None)) is not None and bh not in seen_person_bh:
                     seen_person_bh.add(bh)
@@ -622,10 +447,11 @@ def sync_memoria(
                     active.add((bh, uid))
                 elif bh is None:
                     # One new message makes a new block: until it is read, what was noted before still holds.
-                    for old in (h[1:] for h in slot_hashes if h.startswith(UNREAD_MARK)):
-                        if (old, uid) in prev_blocks and (old, uid) not in active:
-                            active.add((old, uid))
-                            waiting.append((old, uid, uids))
+                    olds += [h[1:] for h in slot_hashes if h.startswith(UNREAD_MARK) and (h[1:], uid) in prev_blocks]
+            read_days = [tuple(h[1:].split("..")) for slot_idx, _bh in matched_slots for h in block_slots[slot_idx] if h.startswith(DAYS_MARK)] if olds else []
+            for old in dict.fromkeys(olds):
+                active.add((old, uid))
+                waiting.append((old, uid, uids, read_days))
             if not matched_slots:
                 continue
 
@@ -657,7 +483,7 @@ def sync_memoria(
             del person_passages, body_of
 
     stale = [pair for pair in prev_blocks if pair not in active]
-    lost = _notes_of_others(mem, waiting) if waiting else []
+    lost = _notes_to_drop(mem, waiting) if waiting else []
     stale_uids = [u for u in prev_person_state if u not in live_uids]
     mem.execute("BEGIN IMMEDIATE")
     try:
@@ -904,14 +730,16 @@ def write_year_sheets(
                     failed += 1
                     continue
                 sents = [{"text": s["text"], "passage_keys": s["passage_keys"]} for s in raw_sents]
-                if not sents:               # nothing it wrote had a source: the summary there was stays
+                if not sents:               # nothing it wrote had a source: the summary there was stays, until the notes change
                     empty_cut += 1
-                    failed += 1
-                    continue
+                    if yr in existing:
+                        con.execute("UPDATE year_sheets SET model = ?, input_hash = ? WHERE year = ? AND lang = ?", (w_model, in_hash, yr, eff_lang))
+                        con.commit()
+                        continue
                 con.execute("INSERT OR REPLACE INTO year_sheets(year, lang, model, input_hash, text, sentences, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             (yr, eff_lang, w_model, in_hash, " ".join(s["text"] for s in sents), json.dumps(sents, ensure_ascii=False), int(time.time())))
                 con.commit()
-                written += 1
+                written += int(bool(sents))
 
         if written > 0:                     # without the stamp: the next sync still sees notes stored meanwhile
             mem.execute("BEGIN IMMEDIATE")
@@ -928,9 +756,13 @@ def write_year_sheets(
             mem.close()
 
 
-def subject_words(plan: dict) -> list[str]:
+def subject_words(plan: dict, question: str = "") -> list[str]:
     """What the question is about, once the words that only frame it are out ("como", "mudou", "ano")."""
+    from . import memoria
+
     framing = lexicon.words("question.framing", lexicon.LANGS)
+    if not plan.get("period") and not _WIDE_EVOLUTION_RE.search(memoria.flat(question)):
+        framing = framing - _PERIOD_FRAMING
     return [w for w in plan.get("terms") or () if w not in framing]
 
 
@@ -939,13 +771,16 @@ def is_wide_or_relationship(question: str, plan: dict) -> bool:
     of its own. "What did she give me in 2019" names a year and is still about one fact."""
     from . import memoria
 
-    q_flat = " ".join(re.findall(r"[a-z0-9']+", memoria.flat(question)))
-    if subject_words(plan) or _RECENT_RE.search(q_flat) or _ONE_FACT_RE.search(q_flat):
+    asked, period = memoria.flat(question), plan.get("period")
+    rest = asked.replace(period["span"], " ") if period and period.get("span") else asked     # "the last 12 months" is the period
+    words = lambda text: " ".join(re.findall(r"[a-z0-9']+", text))  # noqa: E731
+    if subject_words(plan, question) or _RECENT_RE.search(words(rest)) or _ONE_FACT_RE.search(words(asked)):
         return False
-    if period := plan.get("period"):
+    if period:
         days = (int(period["end"]) - int(period["start"])) / 86400
         return days >= (PERSON_PERIOD_DAYS if plan.get("match") else WIDE_PERIOD_DAYS)
-    return bool(plan.get("match") or _WIDE_EVOLUTION_RE.search(q_flat) or _RELATIONSHIP_RE.search(q_flat))
+    return bool(_WIDE_EVOLUTION_RE.search(words(asked)) or _RELATIONSHIP_RE.search(words(asked))
+                or (plan.get("match") and _ABOUT_RE.search(words(asked))))
 
 
 def _filter_passage_keys_for_plan(mem: sqlite3.Connection, keys: list[str], filt: dict, cache: dict[str, tuple | None]) -> list[tuple[str, int]]:
@@ -1057,7 +892,7 @@ def open_context(memoria_obj, question: str, plan: dict, lang: str = "pt") -> tu
 
     wide = is_wide_or_relationship(question, plan)
     filt, match, named = plan["filt"], plan.get("match"), list(plan.get("named") or ())
-    search_t = subject_words(plan)
+    search_t = subject_words(plan, question)
     if not wide and not search_t:
         return False, {}, []
 
@@ -1244,7 +1079,16 @@ def resolve_open_citations(
             return m.group(0)               # "(N95)" is what the answer says, not a source
         return "".join(f"[{c}]" for c in codes if c)
 
-    raw_answer = _CODES_ONLY_RE.sub(spell_out, raw_answer)
+    def pick_out(m: re.Match) -> str:
+        """"[nota N1]", "(N1: 2019)", "(2019-03, N2)": the codes out of a note-like aside, the date kept."""
+        codes = [c for c in (x.upper() for x in re.findall(r"\b[PNpn]\d{1,4}\b", m.group(1))) if c in known]
+        rest = re.sub(r"\b[PNpn]\d{1,4}\b", " ", m.group(1))
+        if not codes or not re.fullmatch(r"(?:[\d\s.,:;/–-]|\b(?:notas?|notes?|trechos?|passages?|ver|see|e|and|ou|or)\b)*", rest, re.I):
+            return m.group(0)
+        date_said = " ".join(re.findall(r"\d[\d./–-]*", rest)) if m.group(0)[0] == "(" else ""
+        return (f"({date_said}) " if date_said else "") + "".join(f"[{c}]" for c in codes)
+
+    raw_answer = re.sub(r"[\[(]([^\[\]()]*\b[PNpn]\d{1,4}\b[^\[\]()]*)[\])]", pick_out, _CODES_ONLY_RE.sub(spell_out, raw_answer))
     expanded = _MULTI_CITE_GROUP_RE.sub(lambda m: "".join(f"[{c.strip()}]" for c in re.split(r"[,;/]", m.group(1)) if c.strip()), raw_answer)
     sub = lambda m: "".join(f"[{n}]" for n in handle_to_nums.get(m.group(1), ()))  # noqa: E731
     cleaned = markers.PASSAGE_CODE.sub(sub, _BRACKET_HANDLE_RE.sub(sub, expanded))

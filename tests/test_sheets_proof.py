@@ -9,7 +9,7 @@ import re
 import pytest
 from test_sheets import _add_contact, _build_base, _ts
 
-from contacts import db, interactions, memoria, sheets, story, story_notes
+from contacts import db, interactions, memoria, sheet_proof, sheets, story, story_notes
 
 TODAY = "2026-12-30"
 
@@ -57,11 +57,17 @@ def test_only_a_question_with_no_subject_of_its_own_gets_the_whole_story(base):
     m = memoria.Memoria(con=con, mem=mem, now=_ts(TODAY))
     wide = ["Como foi 2019?", "O que rolou em 2019?", "O que marcou 2015?", "Como andava minha vida em 2015?",
             "O que eu estava fazendo em 2015?", "What was I doing in 2015?", "What was my 2019 mostly about?",
-            "Com'è stato il mio 2019?", "Como mudou minha relação com a Ana Prado?", "Como foi 2019 com a Ana Prado?"]
+            "Com'è stato il mio 2019?", "Como mudou minha relação com a Ana Prado?", "Como foi 2019 com a Ana Prado?",
+            "Como foi o último ano?", "Como foram os últimos 12 meses?", "How was the last year?",
+            "Como mudou minha relação com a Ana Prado nos últimos 5 anos?", "Como foram os últimos dois anos?",
+            "How has my life changed over the last ten years?", "O que aconteceu na minha vida nos últimos 10 anos?",
+            "Quem é a Ana Prado?", "Me conta a história da minha amizade com a Ana Prado", "Faça um panorama de 2018"]
     one_fact = ["Que presente a Ana Prado me deu em 2019?", "Resuma minha última conversa com a Ana Prado",
                 "O que a Ana Prado me falou por último?", "Quem foi o encanador que a Ana Prado indicou?",
                 "Quando a Ana Prado mudou o endereço?", "Quantos anos a Ana Prado fez em 2019?",
-                "O que a Ana Prado disse ontem?", "Onde foi a exposição de 2019?"]
+                "O que a Ana Prado disse ontem?", "Onde foi a exposição de 2019?",
+                "O que a Ana Prado disse sobre a mudança?", "Como foi a mudança da Ana Prado?", "Em que ano a Ana Prado mudou?",
+                "O que a Ana Prado está fazendo?", "What is Ana Prado up to?", "O que a Ana Prado fez?", "What did Ana Prado do?"]
     for question in wide + one_fact:
         assert sheets.is_wide_or_relationship(question, _plan(m, question)) is (question in wide), question
 
@@ -142,10 +148,18 @@ def test_the_part_and_the_hour_that_say_it_are_the_proof(base):
     ("CONTATO vendeu a casa da praia", "Non ho venduto la casa al mare", "it", True),
     ("CONTATO vendeu a casa da praia", "I sold the beach house", "en", False),
     ("CONTATO comprou um carro", "Não vendi a casa mas comprei um carro", "pt", False),
+    ("CONTATO comprou a casa", "Infelizmente, não comprei.", "pt", True),
+    ("CONTATO comprou a casa da serra", "Oi, tudo bem? / a casa da serra / não comprei", "pt", True),
+    ("CONTATO comprou o bolo de cenoura", "Você não vem? Comprei o bolo de cenoura", "pt", False),
+    ("CONTACT got the job at the museum", "Why didn't you call? I got the job at the museum", "en", False),
+    ("CONTATO vendeu a casa da praia", "Hi, I did not sell the beach house", "en", True),
+    ("CONTATO comprou o apartamento da praia", "Não vou viajar em maio porque comprei o apartamento da praia", "pt", False),
+    ("CONTATO passou no concurso", "Não acredito que passei no concurso", "pt", False),
+    ("CONTATO não vendeu a casa da praia", "Vendi a casa da praia ontem. A casa nova não tem quintal.", "pt", True),
 ])
 def test_a_not_counts_only_when_it_is_about_the_same_thing(note, said, lang, denied):
-    note_lang = lang if note.split()[1] in ("bought", "wants", "does", "could", "compró", "ha") else "pt"
-    assert sheets._denied(note, note_lang, [said], lang) is denied
+    note_lang = lang if note.split()[1] in ("bought", "wants", "does", "could", "got", "compró", "ha") else "pt"
+    assert sheet_proof._denied(note, note_lang, [said], lang) is denied
 
 
 def test_a_bad_night_never_costs_a_year_its_summary(base):
@@ -163,8 +177,9 @@ def test_a_bad_night_never_costs_a_year_its_summary(base):
     good = kept()
     con.execute("UPDATE year_sheets SET input_hash = 'x'")
     r = write("Foi um ano tranquilo, sem códigos.")
-    assert (r["written"], r["failed"], r["empty_cut"]) == (0, 1, 1) and kept() == good
-    assert write("Vocês falaram da cerâmica na oficina [N2].")["written"] == 1      # tried again, not "up to date"
+    assert (r["written"], r["empty_cut"]) == (0, 1) and kept() == good
+    r = write("Foi um ano tranquilo, sem códigos.")
+    assert (r["current"], r["empty_cut"]) == (1, 0)                     # the same notes are not asked again every night
 
     # The messages were imported again under other keys: the summary follows them.
     con.execute("UPDATE messages SET gm_msgid = 'novo' || gm_msgid")
@@ -310,6 +325,9 @@ def test_notes_of_an_older_shape_are_made_again_and_the_word_index_with_them(bas
     ("Mudou de casa [N1 -> P1].", "Mudou de casa [1]."), ("Mudou de casa [N1 e N2].", "Mudou de casa [1][2]."),
     ("Mudou de casa [N1-N3].", "Mudou de casa [1][2][3]."), ("Mudou de casa (N1, N2).", "Mudou de casa [1][2]."),
     ("Usou a máscara (N95) na rodovia N1 [N2].", "Usou a máscara (N95) na rodovia N1 [2]."),
+    ("Mudou de casa [N1 ou N2].", "Mudou de casa [1][2]."), ("Mudou de casa [nota N1].", "Mudou de casa [1]."),
+    ("Mudou de casa (N1: 2019).", "Mudou de casa (2019) [1]."), ("Mudou de casa (2019-03, N2).", "Mudou de casa (2019-03) [2]."),
+    ("Mudou de casa [n1].", "Mudou de casa [1]."), ("Foi pela estrada (a rodovia N1) [N2].", "Foi pela estrada (a rodovia N1) [2]."),
 ])
 def test_no_code_reaches_the_reader_raw(answer, clean):
     shown = {f"P{n}": {"id": n, "key": f"k{n}"} for n in (1, 2, 3)}
@@ -349,8 +367,79 @@ def test_a_note_stored_while_the_years_are_written_reaches_ask_at_the_next_sync(
 
 def test_dates_a_reader_writes_in_other_ways():
     blk = story_notes.Block(first_day="2019-01-01", last_day="2019-12-31", first_year=2019, last_year=2019, text="", stamps=())
-    for line in ("- 2019-04 - 2019-06: mudou de casa", "- 2019-04 até 2019-06: mudou de casa", "- 2019-04 to 2019-06: mudou de casa"):
-        note, = sheets.parse_note_lines(line, blk)
+    for line in ("- 2019-04 - 2019-06: mudou de casa", "- 2019-04 até 2019-06: mudou de casa", "- 2019-04 to 2019-06: mudou de casa",
+                 "- 2019-04, 2019-06: mudou de casa", "2019-04/2019-06: mudou de casa"):
+        note, = sheet_proof.parse_note_lines(line, blk)
         assert (note.when_date, note.sort_day, note.end_day, note.text) == ("2019-04..2019-06", "2019-04-01", "2019-06-30", "mudou de casa"), line
-    note, = sheets.parse_note_lines("- **2019-04**: mudou de casa", blk)
-    assert (note.when_date, note.text) == ("2019-04", "mudou de casa")
+    for line in ("- **2019-04**: mudou de casa", "2019-04 (e-mail): mudou de casa", "1. 2019-04: mudou de casa", "[2019-04]: mudou de casa",
+                 "- 2019-04 – mudou de casa"):
+        note, = sheet_proof.parse_note_lines(line, blk)
+        assert (note.when_date, note.text) == ("2019-04", "mudou de casa"), line
+    note, = sheet_proof.parse_note_lines("- 2019: mudou de casa", blk)
+    assert (note.when_date, note.text) == ("2019", "mudou de casa")
+
+
+def test_the_end_of_a_long_message_is_found_and_a_blind_guess_is_no_proof(base):
+    con, mem = base
+    long_one = "olha que semana comprida esta, com chuva e vento e a rua cheia de folhas secas, " * 28
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example",
+                 [("2021-04-10", 0, "It was a long week with rain and wind all over the valley. " * 60 + "I finally bought the blue sailboat.")])
+    _chat_thread(con, 2, [("2022-06-01", 9, "bom dia, tudo bem por aí? que frio hoje"),
+                          ("2022-06-01", 20, long_one + "e passei no concurso do tribunal")])
+    interactions.build(con, quiet=True)
+    _read(con, 2, lambda shown: [f"- {shown[0][1]}: CONTATO comprou o veleiro ({shown[0][0]}).",
+                                 f"- {shown[1][1]}: CONTATO passou no concurso do tribunal ({shown[1][0]})."])
+    memoria.index(con, mem, quiet=True)
+    rows = dict(mem.execute("SELECT text, passage_keys FROM sheet_notes").fetchall())
+    assert json.loads(rows["CONTATO comprou o veleiro"]) == []          # several parts, and no word says which
+    key, = json.loads(rows["CONTATO passou no concurso do tribunal"])
+    assert "concurso do tribunal" in mem.execute("SELECT body FROM passages WHERE key = ?", (key,)).fetchone()[0]
+
+
+def test_a_person_read_block_by_block_never_tells_a_fact_twice(base, monkeypatch):
+    con, mem = base
+    monkeypatch.setattr(story_notes, "BLOCK_CHARS", 1500)
+    monkeypatch.setitem(story_notes.prepare_person.__kwdefaults__, "block_chars", 1500)
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example",
+                 [(f"2019-{1 + n // 3:02d}-{1 + 9 * (n % 3):02d}", 0, f"Conversamos sobre a peça de cerâmica número {n}, " + "com esmalte e forno " * 6) for n in range(36)])
+    interactions.build(con, quiet=True)
+    _read(con, 2)
+    memoria.index(con, mem, quiet=True, today=TODAY)
+    told = lambda: [x for (x,) in mem.execute("SELECT text FROM sheet_notes WHERE backed = 1")]  # noqa: E731
+    assert len(told()) == 36
+    con.execute("INSERT INTO messages(id, gm_msgid, gm_thrid, ts, subject, body, body_new) VALUES (700, 'x', 'x', ?, 'Conversa', ?, ?)",
+                (_ts("2019-01-02"), "Um bilhete antigo, achado agora, " * 20, "Um bilhete antigo, achado agora, " * 20))
+    con.execute("INSERT INTO message_flags VALUES (700, 0, 0, 0, 0, 0, 0, 0, 1)")
+    con.execute("INSERT INTO message_addresses VALUES (700, 2, 'from', NULL)")
+    con.execute("INSERT INTO message_addresses VALUES (700, 1, 'to', NULL)")
+    con.commit()
+    interactions.build(con, quiet=True)
+    for _night in range(12):
+        _read(con, 2, max_new_blocks=1)
+        memoria.index(con, mem, quiet=True, today=TODAY)
+        assert len(told()) == len(set(told())) and len(told()) >= 33
+    assert len(told()) == 37
+
+
+def test_a_block_with_nothing_worth_a_note_counts_as_read_and_a_joined_person_keeps_the_notes(base):
+    con, mem = base
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example", [("2019-05-10", 0, "Comprei um violino usado na feira.")])
+    _add_contact(con, 3, "pbia00003", "Ana P.", "bia@inventario.example", [("2020-05-10", 0, "Vendi o violino da feira.")])
+    interactions.build(con, quiet=True)
+    _read(con, 2)
+    _read(con, 3)
+    memoria.index(con, mem, quiet=True, today=TODAY)
+    con.execute("CREATE TABLE IF NOT EXISTS uid_alias (old_uid TEXT PRIMARY KEY, uid TEXT)")
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('pbia00003', 'pana00002')")
+    con.execute("UPDATE person_identities SET person_id = 2 WHERE person_id = 3")
+    con.execute("DELETE FROM people WHERE id = 3")
+    con.commit()
+    interactions.build(con, quiet=True)
+    memoria.index(con, mem, quiet=True, today=TODAY)
+    mine = lambda: mem.execute("SELECT uid, COUNT(*) FROM sheet_notes WHERE backed = 1 GROUP BY uid").fetchall()  # noqa: E731
+    assert mine() == [("pana00002", 2)]
+    _read(con, 2, lambda _shown: [""])                  # read again, and nothing in it was worth a note
+    con.execute("UPDATE story_notes SET notes = '' WHERE created_at = (SELECT MAX(created_at) FROM story_notes) AND rowid = (SELECT MAX(rowid) FROM story_notes)")
+    con.commit()
+    memoria.index(con, mem, quiet=True, today=TODAY)
+    assert mine() == []

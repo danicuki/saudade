@@ -1425,6 +1425,12 @@ def _next_month(year: int, month: int) -> int:
     return _ts(year + month // 12, month % 12 + 1)
 
 
+# "os últimos dois anos", "the last ten years"
+_FEW = {word: n for words in ("dois tres quatro cinco seis sete oito nove dez", "duas tres quatro cinco seis sete oito nove dez",
+                              "two three four five six seven eight nine ten", "due tre quattro cinque sei sette otto nove dieci",
+                              "dos tres cuatro cinco seis siete ocho nueve diez") for n, word in enumerate(words.split(), 2)}
+
+
 def parse_period(question: str, now: int) -> dict | None:
     """A period named in the question, read by code -> {start, end (exclusive), span} in UTC
     epoch seconds; None when it names none. `span` is the matched text (accent-free)."""
@@ -1459,9 +1465,9 @@ def parse_period(question: str, now: int) -> dict | None:
         return out(interactions.MIN_TS, _ts(int(m.group(1)) + 1), m)
     if m := re.search(
             r"\b(?:nos|nas|in the|over the|during the|for the|en los|en las|negli|nelle)?\s*"
-            r"(?:ultim[oa]s|ultim[ie]|last|past)\s+(\d{1,3})\s+"
+            rf"(?:ultim[oa]s|ultim[ie]|last|past)\s+(\d{{1,3}}|{'|'.join(_FEW)})\s+"
             r"(dias?|semanas?|mes(?:es)?|anos?|days?|weeks?|months?|years?|giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\b", q):
-        n, unit = int(m.group(1)), m.group(2)
+        n, unit = _FEW.get(m.group(1)) or int(m.group(1)), m.group(2)
         kind = "m" if unit.startswith(("mes", "month")) else unit[0]
         days = n * {"d": 1, "g": 1, "s": 7, "w": 7, "m": 30, "a": 365, "y": 365}[kind]
         if kind in ("d", "g"):

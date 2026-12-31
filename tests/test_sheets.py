@@ -22,6 +22,7 @@ from contacts import (
     interactions,
     ollama,
     settings,
+    sheet_proof,
     sheets,
     story,
     story_notes,
@@ -712,7 +713,7 @@ def test_disguised_demo_never_carries_planted_sheet_or_year_sheet_text(tmp_path)
         con.execute(
             "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
             " VALUES ('bh-secret-901', 'demo', 'pt', '2021-01-01', '2021-12-31', ?, 1710000000)",
-            (f"- 2021-05: {planted_note} (#1, #2)",),
+            (f"- **2021-05**: {planted_note} (#1, #2)",),
         )
         con.execute(
             "INSERT OR REPLACE INTO year_sheets(year, lang, model, input_hash, text, sentences, created_at)"
@@ -1948,7 +1949,7 @@ def test_sheets_code_size_stays_under_1500_lines_without_dead_code():
     src_path = Path(sheets.__file__)
     n_lines = len(src_path.read_text(encoding="utf-8").splitlines())
     assert n_lines < 1500, f"sheets.py has {n_lines} lines (target < 1500)"
-    assert "mode" not in sheets.ParsedNote.__dataclass_fields__
+    assert "mode" not in sheet_proof.ParsedNote.__dataclass_fields__
     assert not hasattr(sheets, "classify")
 
 
@@ -2085,14 +2086,16 @@ def test_a_not_elsewhere_in_a_long_message_does_not_take_a_notes_proof_away():
     long = ("Não consegui ligar ontem, desculpa. Assinamos o contrato da editora no bairro. "
             "Não esqueças o guarda-chuva!")
     note = "CONTATO assinou o contrato da editora."
-    assert not sheets._denied(note, "pt", [long], "pt")
-    assert sheets._denied(note, "pt", ["Que semana longa. Não assinamos o contrato da editora."], "pt")
-    assert sheets._denied("CONTATO não assinou o contrato da editora.", "pt", ["Assinamos o contrato da editora."], "pt")
-    assert not sheets._denied("CONTATO não assinou o contrato.", "pt", ["O contrato? Não assinamos."], "pt")
-    assert not sheets._denied("CONTATO foi de férias.", "pt", ["No, we did not move house."], "en")   # nothing in common
+    assert not sheet_proof._denied(note, "pt", [long], "pt")
+    assert sheet_proof._denied(note, "pt", ["Que semana longa. Não assinamos o contrato da editora."], "pt")
+    assert sheet_proof._denied("CONTATO não assinou o contrato da editora.", "pt", ["Assinamos o contrato da editora."], "pt")
+    assert not sheet_proof._denied("CONTATO não assinou o contrato.", "pt", ["O contrato? Não assinamos."], "pt")
+    # Nothing in common to compare: a short message with a "not" proves nothing, a long one says it somewhere.
+    assert sheet_proof._denied("CONTATO foi de férias.", "pt", ["No, we did not move house."], "en")
+    assert not sheet_proof._denied("CONTATO foi de férias.", "pt", ["We are at the beach. The kids swim. It is warm. We did not move house."], "en")
     # Portuguese "no" ("in the") is no "not", with or without a word that other languages share.
-    assert not sheets._denied("CONTATO falou sobre o remo.", "pt", ["Conversamos sobre o remo no lago."], "pt")
-    assert sheets._denied("CONTATO assistiu ao seminário.", "pt", ["No pude asistir al seminario en Madrid."], "pt")
+    assert not sheet_proof._denied("CONTATO falou sobre o remo.", "pt", ["Conversamos sobre o remo no lago."], "pt")
+    assert sheet_proof._denied("CONTATO assistiu ao seminário.", "pt", ["No pude asistir al seminario en Madrid."], "pt")
 
 
 def test_a_year_still_being_read_waits_for_enough_people_and_is_not_rewritten_every_night(tmp_path, monkeypatch):
@@ -2198,7 +2201,7 @@ def test_a_new_rule_for_the_proof_checks_the_notes_again(tmp_path, monkeypatch):
                                   chat=lambda *_a, **_kw: "- 2019-04: CONTATO assinou o contrato da editora (#1).")
     mem = memoria.connect(":memory:")
     with monkeypatch.context() as mp:
-        mp.setattr(sheets, "_denied", lambda *_a: True)
+        mp.setattr(sheet_proof, "_denied", lambda *_a: True)
         memoria.index(con, mem, quiet=True)
         assert mem.execute("SELECT backed FROM sheet_notes").fetchall() == [(0,)]
     sheets.sync_memoria(con, mem, today="2026-12-30")

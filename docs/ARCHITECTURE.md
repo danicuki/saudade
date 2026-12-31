@@ -515,14 +515,16 @@ questions while citing the real messages behind every claim:
    time estimate from measured `meta.sheet_block_seconds`). Every block read for a story serves Ask,
    and every block read for Ask serves a future story with zero duplicate model calls.
 2. **Code-only grounding to message passages**: at the end of `memoria.index()` (never while Ask
-   answers), `sync_memoria` takes the line numbers the reader wrote at the end of each note
+   answers), `sync_memoria` (rules in `sheet_proof.py`) takes the line numbers the reader wrote at the end of each note
    (`(#12, #15)`), and links each line, by channel and time, to the person's `passages` that hold it.
    Among the parts of a long e-mail, or the hours of one day of chat, the passage closest to the
-   note's words comes first, and a second one stays only in a tie. A note keeps no proof
+   note's words comes first, and a second one stays only in a tie (several parts with no word in common
+   prove nothing). A note keeps no proof
    (`backed = 0`, left out of `sheet_notes_fts` and never shown) when a number points nowhere, a line
-   falls outside the note's dates, or the note and the clause that speaks of the same thing disagree
+   falls outside the note's dates, or the note and the clauses that speak of the same thing disagree
    on a "not" (`_denied`). When a new message changes a person's last block, the notes of the old
-   block stay until the new one is read; a note whose messages now belong to someone else goes.
+   block stay until the new one is read, without those of days another block already tells; a note
+   whose messages now belong to someone else goes, and a joined person's notes follow the join.
 3. **Content-hashed year sheets**: for each active year, `sheets.write_year_sheets` asks
    `story_writer_model` for a short factual summary (`year_sheets` in `contacts.db`, projected to
    `sheet_years` in `data/memoria.db`) built from the backed notes of the year's most present people
@@ -530,7 +532,7 @@ questions while citing the real messages behind every claim:
    splitting large years into chronological parts). Closed years cache by input hash and rerun only
    if an underlying note, its messages or a group sample changed; the open year, and a year that still
    has people to read, are written at most once a week (the latter only with notes from five people).
-   A reply with no valid source leaves the summary that was there. Every sentence must carry valid `[N1, N2...]`
+   A reply with no valid source leaves the summary that was there, and is asked again only when the notes change. Every sentence must carry valid `[N1, N2...]`
    note references (resolved to existing `passage_keys`) and pass date and guarded-claim checks; any
    sentence without valid passage proof is cut in code.
 
