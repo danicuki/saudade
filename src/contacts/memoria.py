@@ -112,6 +112,8 @@ EMBED_BATCH = 32
 EMBED_WORKERS = 4
 
 RRF_K = 60
+VECTOR_WEIGHT = 3.0          # the meaning ranking against the words one, in the fusion
+PERSON_WEIGHT = 0.5          # the conversations with a person guessed from a name, against the whole archive
 SEARCH_DEPTH = 50            # passages each ranking hands to the fusion
 RECENCY_BONUS = 0.004        # added for a passage from today (an RRF term is ~0.016), halving every...
 RECENCY_HALF_LIFE_DAYS = 1095
@@ -1319,13 +1321,14 @@ def fts_search(memoria: Memoria, terms: list[str], filt: dict, k: int = SEARCH_D
         return []
 
 
-def vector_search(memoria: Memoria, text: str, filt: dict, k: int = SEARCH_DEPTH) -> list[int]:
+def vector_search(memoria: Memoria, text: str, filt: dict, k: int = SEARCH_DEPTH, query=None) -> list[int]:
+    """The passages closest in meaning to `text` (`query`: its vector, when already made)."""
     if not text.strip() or not memoria.has_vectors:
         return []
     ids, matrix = _matrix(memoria.mem, memoria.space)
     if not len(ids):
         return []
-    sims = matrix @ memoria.embed_query(text)
+    sims = matrix @ (memoria.embed_query(text) if query is None else query)
     where, args = _filters(filt, memoria)
     if where:
         allowed = np.fromiter((r[0] for r in memoria.mem.execute(
@@ -1344,15 +1347,31 @@ def recent(memoria: Memoria, filt: dict, k: int = TOP_K, oldest_first: bool = Fa
 
 
 def hybrid(memoria: Memoria, text: str, terms: list[str], filt: dict, k: int = TOP_K,
-           method: str = "hibrida") -> list[int]:
-    """Reciprocal rank fusion of the keyword and the vector rankings, plus a small nudge
-    for recent passages. `method` 'palavras' or 'vetores' gives one ranking alone."""
-    lists = []
+           method: str = "hibrida", named: list[str] | None = None) -> list[int]:
+    """Reciprocal rank fusion of the keyword and the vector rankings (which weigh
+    VECTOR_WEIGHT times more), plus a small nudge for recent passages. `method` 'palavras' or
+    'vetores' gives one ranking alone.
+
+    `named` holds the words of a name read in the question (the person in `filt` was guessed
+    from them, not chosen by the owner). "What happened with Ana's move?" may be told in a
+    conversation with someone else, so the name then also counts as search words over every
+    passage, and the conversations with that person only weigh a little more."""
+    ways = [(terms, filt, 1.0)]
+    if named and filt.get("uid"):
+        everyone = {**filt, "uid": None}
+        # With words alone, a subject nobody wrote about stays "not found": the name by itself
+        # would bring every message that mentions the person.
+        about = terms if memoria.has_vectors or fts_search(memoria, terms, everyone, 1) else []
+        ways = [(terms, filt, PERSON_WEIGHT),
+                (list(dict.fromkeys([*about, *named])) if about else [], everyone, 1.0)]
+    lists: list[tuple[list[int], float]] = []
     if method in ("hibrida", "palavras"):
-        lists.append(fts_search(memoria, terms, filt))
+        lists += [(fts_search(memoria, words, where), weight) for words, where, weight in ways]
     if method in ("hibrida", "vetores"):
         try:
-            lists.append(vector_search(memoria, text, filt))
+            query = memoria.embed_query(text) if text.strip() and memoria.has_vectors else None
+            lists += [(vector_search(memoria, text, where, query=query), weight * VECTOR_WEIGHT)
+                      for _, where, weight in ways]
         except AssertionError:
             raise           # a bug, not the model being off
         except Exception:
@@ -1360,9 +1379,9 @@ def hybrid(memoria: Memoria, text: str, terms: list[str], filt: dict, k: int = T
                 raise
             # The local embedding model is off: the keywords alone still find passages.
     scores: defaultdict[int, float] = defaultdict(float)
-    for ranking in lists:
+    for ranking, weight in lists:
         for rank, pid in enumerate(ranking):
-            scores[pid] += 1 / (RRF_K + rank + 1)
+            scores[pid] += weight / (RRF_K + rank + 1)
     if not scores:
         return []
     if method == "hibrida":
@@ -2279,14 +2298,20 @@ def search_plan(memoria: Memoria, question: str, uid: str | None = None, groups:
     filt = {"uid": match["uid"] if match else None, "start": period["start"] if period else None,
             "end": period["end"] if period else None, "channel": channel, "groups": groups}
     # Keywords go to FTS5; the question as asked goes to the vectors (they read sentences).
-    return {"match": match, "period": period, "channel": channel, "terms": terms, "filt": filt, "text": question}
+    # A person the owner chose (their page, a uid) limits the search; a name only guides it.
+    named = [token for token in _in_order(question, sorted(match["tokens"]))] if match and match["how"] != "uid" else []
+    return {"match": match, "period": period, "channel": channel, "terms": terms, "filt": filt, "text": question,
+            "named": named}
 
 
 def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: int, now: int,
             searched: tuple[str, ...] | list[str] = ()) -> str:
     filters = []
     if plan["match"]:
-        filters.append(f"pessoa: {plan['match']['name']} [{plan['match']['uid']}]")
+        who = f"{plan['match']['name']} [{plan['match']['uid']}]"
+        # A name only guides the search: the passages may come from talks with other people.
+        filters.append(f"pessoa citada: {who} (há também trechos de conversas com outras pessoas)"
+                       if plan.get("named") else f"pessoa: {who}")
     if plan["period"]:
         filters.append(f"período: {say_period(plan['period'], 'pt')}")
     if plan["channel"]:
@@ -2303,6 +2328,16 @@ def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: 
             + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1).")
 
 
+def _namesake(memoria: Memoria, match: dict, terms: list[str], filt: dict) -> tuple | None:
+    """Of the people a first or last name may mean, the closest one whose messages speak of the
+    subject -> (pid, uid, name). None: keep the one taken, either because theirs do or because
+    nobody's do. Decided by words, which can be absent; the meaning ranking always finds something."""
+    if fts_search(memoria, terms, filt, 1):
+        return None
+    return next((other for other in match["alternatives"]
+                 if fts_search(memoria, terms, {**filt, "uid": other[1]}, 1)), None)
+
+
 def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, chat, progress) -> dict:
     with _in_lang(lang):
         plan = dict(plan)
@@ -2316,19 +2351,16 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             return _result(question, lang, **base, found=False, answer=t(_TEXT_KEYS["no_index"]), needs_index=True)
         steps = ["search_messages"]
         wants_recent = bool(re.search(r"\bultim[oa]s?\b|\brecente\w*|\blatest\b|\blast\b", flat(question)))
-        ids = hybrid(memoria, plan["text"], plan["terms"], filt) if plan["terms"] else []
+        if match and plan["terms"] and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
+            if other := _namesake(memoria, match, plan["terms"], filt):      # "Ana" may be another Ana
+                match = {**match, **dict(zip(("pid", "uid", "name"), other))}
+                base["person"] = _person_note(match, lang)
+                filt = {**filt, "uid": match["uid"]}
+                plan["match"], plan["filt"] = match, filt
+        ids = hybrid(memoria, plan["text"], plan["terms"], filt, named=plan["named"]) if plan["terms"] else []
         if match and (wants_recent or not plan["terms"]):
             ids = list(dict.fromkeys(recent(memoria, {**filt}, 4) + ids))
             steps.append("last_conversations")
-        if not ids and match and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
-            for pid, uid, name in match["alternatives"]:     # "Ana" may be another Ana
-                ids = hybrid(memoria, plan["text"], plan["terms"], {**filt, "uid": uid}) if plan["terms"] else []
-                if ids:
-                    match = {**match, "pid": pid, "uid": uid, "name": name}
-                    base["person"] = _person_note(match, lang)
-                    filt = {**filt, "uid": uid}
-                    plan["match"], plan["filt"] = match, filt
-                    break
         if not ids:
             return _result(question, lang, **base, found=False, steps=steps,
                            answer=" ".join(x for x in (t(_TEXT_KEYS["not_found"]), _searched(plan, lang)) if x))
@@ -2375,7 +2407,8 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 asked.add(query)
                 asked_order.append(query)
                 steps.append("search_messages")
-                show(hybrid(memoria, query, query_terms(query, set(match["tokens"]) if match else set()), filt))
+                show(hybrid(memoria, query, query_terms(query, set(match["tokens"]) if match else set()), filt,
+                            named=plan["named"]))
                 continue
             if action == "responder":
                 tried_answer = True
@@ -3141,7 +3174,7 @@ def evaluate_recall(memoria: Memoria, ks=(1, 5, 10, 20), out=print) -> dict:
         plan = search_plan(memoria, question)
         target = memoria.mem.execute("SELECT id FROM passages WHERE key = ?", (key,)).fetchone()[0]
         for method in methods:
-            ranked = hybrid(memoria, plan["text"], plan["terms"], plan["filt"], max(ks), method)
+            ranked = hybrid(memoria, plan["text"], plan["terms"], plan["filt"], max(ks), method, plan["named"])
             found[method].append(ranked.index(target) + 1 if target in ranked else None)
     result = {}
     out(t("(b) Recall da busca em {n} perguntas de conteúdo (meta: recall@10 ≥ 85%):",

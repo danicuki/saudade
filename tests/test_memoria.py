@@ -348,6 +348,25 @@ def test_citations_are_only_passages_a_tool_returned(archive):
     assert r["found"] is False and r["citations"] == [] and r["answer"].startswith("Não encontrei")
 
 
+def test_a_name_guides_the_search_and_a_chosen_person_limits_it(archive):
+    """What is told about someone is often told by someone else: a name read in the question must
+    not hide it. A person the owner chose (their page) still limits the search."""
+    m, _ = archive
+    # Only Beto's passages speak of this; Ana is the person named.
+    other = m.mem.execute("SELECT id, body FROM passages WHERE id IN (SELECT passage_id FROM passage_people WHERE uid ="
+                          " 'pbeto00001') AND id NOT IN (SELECT passage_id FROM passage_people WHERE uid = 'pana000001')"
+                          " LIMIT 1").fetchone()
+    m.mem.execute("UPDATE passages SET body = body || ' A mudança da Ana Souza para Vila Imaginária foi num caminhão verde.'"
+                  " WHERE id = ?", (other[0],))
+    question = "Em que caminhão foi a mudança da Ana Souza para Vila Imaginária?"
+    plan = memoria.search_plan(m, question)
+    assert plan["match"]["uid"] == "pana000001" and plan["named"] == ["ana", "souza"]
+    assert other[0] in memoria.hybrid(m, plan["text"], plan["terms"], plan["filt"], named=plan["named"])
+    chosen = memoria.search_plan(m, question, uid="pana000001")
+    assert chosen["named"] == []
+    assert other[0] not in memoria.hybrid(m, chosen["text"], chosen["terms"], chosen["filt"], named=chosen["named"])
+
+
 def test_not_found_without_asking_the_model(archive):
     m, _ = archive
     r = memoria.ask("O que a Ana Souza me disse sobre submarinos?", memoria=m, chat=boom)
@@ -818,8 +837,8 @@ def test_homonym_fallback_updates_person_in_prompt(archive):
 
     r = memoria.ask("O que a Ana disse sobre ser prima?", memoria=m, chat=stub)
     assert r["found"] and prompts
-    assert "pessoa: Ana Pereira [panap00002]" in prompts[0]
-    assert "Ana Souza [pana000001]" not in prompts[0]
+    assert "pessoa citada: Ana Pereira [panap00002]" in prompts[0]
+    assert "pessoa citada: Ana Souza" not in prompts[0] and "prima" in prompts[0]
 
 
 def test_call_only_contact_in_structural_router(archive):
@@ -914,7 +933,8 @@ def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(
 
     def stub_answer(model, messages, schema):
         assert "[áudio transcrito]" in messages[-1]["content"]
-        handles = re.findall(r"^\[(P\d+)\]", messages[-1]["content"], re.M)
+        # the passage that holds the speech, among others that only mention her
+        handles = re.findall(r"^\[(P\d+)\] [^\n]*\n[^\[]*\[áudio transcrito\]", messages[-1]["content"], re.M)
         return {
             "acao": "responder",
             "consulta": "",
