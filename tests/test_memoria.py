@@ -211,6 +211,21 @@ def test_keyword_search_ignores_accents_and_filters(archive):
     assert not memoria.fts_search(m, ["barraca"], {"groups": False})
     assert memoria.fts_search(m, ["barraca"], {"groups": "only"})
     assert memoria.fts_search(m, ['"; DROP TABLE passages; --'], {}) == []        # quoted: harmless
+    assert memoria.fts_search(m, ["reuniao"], {"channel": "email", "start": T(2012, 1, 1), "end": T(2013, 1, 1)})
+
+
+@pytest.mark.parametrize("filt", [{"channel": "email", "start": 1, "end": NOW}, {"start": 1}, {"uid": "pana000001"},
+                                  {"channel": "whatsapp", "groups": False}])
+def test_the_words_are_searched_first_and_the_filters_after(archive, filt):
+    """The other order asks the words index about every passage of a channel, one by one."""
+    m, _ = archive
+    seen = []
+    m.mem.set_trace_callback(seen.append)
+    memoria.fts_search(m, ["reuniao", "projeto"], filt)
+    m.mem.set_trace_callback(None)
+    (sql,) = [s for s in seen if "passages_fts MATCH" in s]
+    plan = [row[3] for row in m.mem.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert plan[0].startswith("SCAN passages_fts") and "INTEGER PRIMARY KEY" in plan[1], plan
 
 
 def test_dates_are_read_from_the_question():
@@ -331,6 +346,40 @@ def test_citations_are_only_passages_a_tool_returned(archive):
 
     r = memoria.ask("O que a Ana Souza disse sobre o retiro de meditação?", memoria=m, chat=invents)
     assert r["found"] is False and r["citations"] == [] and r["answer"].startswith("Não encontrei")
+
+
+def test_each_model_gets_the_prefixes_it_was_trained_with():
+    """The separator of a setting may be part of a prefix, and must come back whole."""
+    space = memoria.make_space("embeddinggemma:300m")
+    assert space.count("|") == 3
+    assert memoria.parse_space(space) == ("embeddinggemma:300m", "title: none | text: ", "task: search result | query: ", 768)
+    assert memoria.parse_space(memoria.make_space("nomic-embed-text:latest")) == (
+        "nomic-embed-text:latest", "search_document: ", "search_query: ", 768)
+    # as stored before the prefixes were escaped
+    assert memoria.make_space("nomic-embed-text:latest") == "nomic-embed-text:latest|search_document: |search_query: |768"
+    assert memoria.parse_space(memoria.make_space("modelo-inventado", dim=64)) == ("modelo-inventado", "", "", 64)
+    odd = ("m", "100% | %7C ", "|q|", 8)
+    assert memoria.parse_space(memoria.make_space(*odd)) == odd
+    assert memoria.parse_space(memoria.make_space("nomic-embed-text", "", "x: "))[1:3] == ("", "x: ")    # given: kept
+
+
+def test_a_name_guides_the_search_and_a_chosen_person_limits_it(archive):
+    """What is told about someone is often told by someone else: a name read in the question must
+    not hide it. A person the owner chose (their page) still limits the search."""
+    m, _ = archive
+    # Only Beto's passages speak of this; Ana is the person named.
+    other = m.mem.execute("SELECT id, body FROM passages WHERE id IN (SELECT passage_id FROM passage_people WHERE uid ="
+                          " 'pbeto00001') AND id NOT IN (SELECT passage_id FROM passage_people WHERE uid = 'pana000001')"
+                          " LIMIT 1").fetchone()
+    m.mem.execute("UPDATE passages SET body = body || ' A mudança da Ana Souza para Vila Imaginária foi num caminhão verde.'"
+                  " WHERE id = ?", (other[0],))
+    question = "Em que caminhão foi a mudança da Ana Souza para Vila Imaginária?"
+    plan = memoria.search_plan(m, question)
+    assert plan["match"]["uid"] == "pana000001" and plan["named"] == ["ana", "souza"]
+    assert other[0] in memoria.hybrid(m, plan["text"], plan["terms"], plan["filt"], named=plan["named"])
+    chosen = memoria.search_plan(m, question, uid="pana000001")
+    assert chosen["named"] == []
+    assert other[0] not in memoria.hybrid(m, chosen["text"], chosen["terms"], chosen["filt"], named=chosen["named"])
 
 
 def test_not_found_without_asking_the_model(archive):
@@ -803,8 +852,8 @@ def test_homonym_fallback_updates_person_in_prompt(archive):
 
     r = memoria.ask("O que a Ana disse sobre ser prima?", memoria=m, chat=stub)
     assert r["found"] and prompts
-    assert "pessoa: Ana Pereira [panap00002]" in prompts[0]
-    assert "Ana Souza [pana000001]" not in prompts[0]
+    assert "pessoa citada: Ana Pereira [panap00002]" in prompts[0]
+    assert "pessoa citada: Ana Souza" not in prompts[0] and "prima" in prompts[0]
 
 
 def test_call_only_contact_in_structural_router(archive):
@@ -899,7 +948,8 @@ def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(
 
     def stub_answer(model, messages, schema):
         assert "[áudio transcrito]" in messages[-1]["content"]
-        handles = re.findall(r"^\[(P\d+)\]", messages[-1]["content"], re.M)
+        # the passage that holds the speech, among others that only mention her
+        handles = re.findall(r"^\[(P\d+)\] [^\n]*\n[^\[]*\[áudio transcrito\]", messages[-1]["content"], re.M)
         return {
             "acao": "responder",
             "consulta": "",

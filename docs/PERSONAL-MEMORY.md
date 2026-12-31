@@ -103,9 +103,26 @@ clear structural limits:
 2. **Keyword search (1 d).** Diacritic-insensitive SQLite FTS5 (~0.2–0.5 GB on a large
    archive).
 3. **Semantic search (1.5 d).** Dedicated search vectors, separate from topic vectors so
-   neither overwrites the other. Compare nomic v1.5 with search prefixes,
-   `nomic-embed-text-v2-moe` (multilingual), `embeddinggemma`, `bge-m3`, and
-   `qwen3-embedding:0.6b` before locking in a default.
+   neither overwrites the other. The default is `embeddinggemma:300m` (~0.6 GB, 768 numbers per
+   passage, 100+ languages), chosen by measuring on a mostly Portuguese archive: 300 questions
+   written by the local model from sampled passages, searched among a few thousand passages (the
+   right ones, the best word matches of each question, and random ones). Share of questions with
+   the right passage among the first 10, by meaning alone:
+
+   | Model | First | First 10 | Relative speed |
+   |---|---|---|---|
+   | `embeddinggemma:300m` | 75% | 94% | 0.9 |
+   | `embeddinggemma-2` | 72% | 92% | 0.7 |
+   | `bge-m3` | 72% | 92% | 0.5 |
+   | `nomic-embed-text` (mostly English) | 47% | 71% | 1 |
+   | words only, no model | 34% | 68% | – |
+
+   `qwen3-embedding:0.6b` was at least twice as slow and was not measured to the end. A small
+   pool makes every number higher than on a whole archive; the order of the models is what counts.
+   **A name is a hint, not a filter.** In more than half of those questions, the person named was
+   not in the conversation that held the answer (someone else told it). Limiting the search to the
+   conversations with the person named hid the right passage; using the name as search words
+   doubled what the words search finds. Only a person chosen on the screen limits the search.
 4. **Hybrid retrieval (1.5 d).** Combine keyword and vector rankings with Reciprocal Rank
    Fusion (RRF), filter by person, date range, and channel, and parse dates in code.
 5. **Fixed tools (2 d).** `find_person`, `person_timeline`, `count_messages`,

@@ -17,12 +17,15 @@ invent; this one looks things up and cites what it found:
 - Keyword search: SQLite FTS5, accents and case ignored; filters by person (uid), period,
   channel and groups. Portuguese has no stemmer in FTS5, so each query word also matches
   as a prefix of its stem ("meditação" finds "meditar").
-- Meaning search: vectors of its own, never the topics' `units`; nomic-embed-text with the
-  search_document:/search_query: prefixes by default. The model, prefixes and width are a
-  setting (`space`), and vectors of several settings can live side by side for a comparison.
+- Meaning search: vectors of its own, never the topics' `units`; by default a small model that
+  reads many languages (`VECTOR_MODEL`), with the prefixes it was trained with
+  (`VECTOR_PROMPTS`). The model, prefixes and width are a setting (`space`), and vectors of
+  several settings can live side by side for a comparison.
 - Hybrid: reciprocal rank fusion of both rankings, a light nudge towards recent passages
   (the present weighs more than the past), dates read from the question by code, people
-  found by name or uid in the people tables.
+  found by name or uid in the people tables. A person chosen by uid limits the search; a
+  name read in the question only guides it, because what happened to someone is often told
+  by someone else (`hybrid`, `named`).
 - Fixed tools, no free SQL: find_person, person_timeline, count_messages, search_messages,
   read_passage, last_conversations, owed_replies; and people_query.find for lists of people
   ("os e-mails de quem me mandou mais de 3 mensagens", "as 200 pessoas mais próximas que
@@ -103,15 +106,23 @@ MAX_HEADER_PEOPLE = 6        # recipients named in an email's header
 MAX_GROUP_PEOPLE = 30        # senders listed for a group passage
 
 ANSWER_MODEL = "gemma4:26b-a4b-it-q8_0"
-VECTOR_MODEL = "nomic-embed-text:latest"
-DOC_PREFIX = "search_document: "
-QUERY_PREFIX = "search_query: "
+VECTOR_MODEL = "embeddinggemma:300m"      # reads 100+ languages; docs/PERSONAL-MEMORY.md has the comparison
 VECTOR_DIM = 768
+# What each model was trained to see before a document and before a question (its model card).
+VECTOR_PROMPTS = {
+    "embeddinggemma": ("title: none | text: ", "task: search result | query: "),
+    "embeddinggemma-2": ("title: none | text: ", "task: search result | query: "),
+    "nomic-embed-text": ("search_document: ", "search_query: "),
+    "nomic-embed-text-v2-moe": ("search_document: ", "search_query: "),
+    "qwen3-embedding": ("", "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"),
+}
 EMBED_CHARS = 2000           # header and text given to the embedding model, at most
 EMBED_BATCH = 32
 EMBED_WORKERS = 4
 
 RRF_K = 60
+VECTOR_WEIGHT = 3.0          # the meaning ranking against the words one, in the fusion
+PERSON_WEIGHT = 0.5          # the conversations with a person guessed from a name, against the whole archive
 SEARCH_DEPTH = 50            # passages each ranking hands to the fusion
 RECENCY_BONUS = 0.004        # added for a passage from today (an RRF term is ~0.016), halving every...
 RECENCY_HALF_LIFE_DAYS = 1095
@@ -784,14 +795,18 @@ def status(mem=None) -> dict:
 # --- vectors (a setting of their own, never the topics' units) -------------------------------
 
 
-def make_space(model: str = VECTOR_MODEL, doc_prefix: str = DOC_PREFIX, query_prefix: str = QUERY_PREFIX,
+def make_space(model: str = VECTOR_MODEL, doc_prefix: str | None = None, query_prefix: str | None = None,
                dim: int = VECTOR_DIM) -> str:
-    return f"{model}|{doc_prefix}|{query_prefix}|{dim}"
+    """The name of a vector setting. Prefixes left out are the ones the model was trained with."""
+    known = VECTOR_PROMPTS.get(model.split("/")[-1].split(":")[0], ("", ""))
+    parts = (model, known[0] if doc_prefix is None else doc_prefix, known[1] if query_prefix is None else query_prefix)
+    # A prefix may hold the separator itself ("title: none | text: ").
+    return "|".join([*(part.replace("%", "%25").replace("|", "%7C") for part in parts), str(dim)])
 
 
 def parse_space(space: str) -> tuple[str, str, str, int]:
     model, doc_prefix, query_prefix, dim = space.split("|")
-    return model, doc_prefix, query_prefix, int(dim)
+    return (*(part.replace("%7C", "|").replace("%25", "%") for part in (model, doc_prefix, query_prefix)), int(dim))
 
 
 def active_space(mem) -> str:
@@ -1316,22 +1331,25 @@ def fts_search(memoria: Memoria, terms: list[str], filt: dict, k: int = SEARCH_D
     if not match:
         return []
     where, args = _filters(filt, memoria)
-    sql = ("SELECT p.id FROM passages_fts JOIN passages p ON p.id = passages_fts.rowid"
+    # CROSS JOIN keeps the words first and the filters after. Left to choose, SQLite walked every
+    # passage of a channel in a period and asked the words index about each one (14 s, not 0.1 s).
+    sql = ("SELECT p.id FROM passages_fts CROSS JOIN passages p ON p.id = passages_fts.rowid"
            f" WHERE passages_fts MATCH ? {''.join(' AND ' + w for w in where)}"
-           " ORDER BY bm25(passages_fts, 2.0, 1.0) LIMIT ?")
+           " ORDER BY bm25(passages_fts, 2.0, 1.0), p.ts_end DESC LIMIT ?")
     try:
         return [r[0] for r in memoria.mem.execute(sql, (match, *args, k))]
     except sqlite3.OperationalError:   # a query FTS5 cannot parse: no keyword hits rather than an error
         return []
 
 
-def vector_search(memoria: Memoria, text: str, filt: dict, k: int = SEARCH_DEPTH) -> list[int]:
+def vector_search(memoria: Memoria, text: str, filt: dict, k: int = SEARCH_DEPTH, query=None) -> list[int]:
+    """The passages closest in meaning to `text` (`query`: its vector, when already made)."""
     if not text.strip() or not memoria.has_vectors:
         return []
     ids, matrix = _matrix(memoria.mem, memoria.space)
     if not len(ids):
         return []
-    sims = matrix @ memoria.embed_query(text)
+    sims = matrix @ (memoria.embed_query(text) if query is None else query)
     where, args = _filters(filt, memoria)
     if where:
         allowed = np.fromiter((r[0] for r in memoria.mem.execute(
@@ -1350,15 +1368,31 @@ def recent(memoria: Memoria, filt: dict, k: int = TOP_K, oldest_first: bool = Fa
 
 
 def hybrid(memoria: Memoria, text: str, terms: list[str], filt: dict, k: int = TOP_K,
-           method: str = "hibrida") -> list[int]:
-    """Reciprocal rank fusion of the keyword and the vector rankings, plus a small nudge
-    for recent passages. `method` 'palavras' or 'vetores' gives one ranking alone."""
-    lists = []
+           method: str = "hibrida", named: list[str] | None = None) -> list[int]:
+    """Reciprocal rank fusion of the keyword and the vector rankings (which weigh
+    VECTOR_WEIGHT times more), plus a small nudge for recent passages. `method` 'palavras' or
+    'vetores' gives one ranking alone.
+
+    `named` holds the words of a name read in the question (the person in `filt` was guessed
+    from them, not chosen by the owner). "What happened with Ana's move?" may be told in a
+    conversation with someone else, so the name then also counts as search words over every
+    passage, and the conversations with that person only weigh a little more."""
+    ways = [(terms, filt, 1.0)]
+    if named and filt.get("uid"):
+        everyone = {**filt, "uid": None}
+        # With words alone, a subject nobody wrote about stays "not found": the name by itself
+        # would bring every message that mentions the person.
+        about = terms if memoria.has_vectors or fts_search(memoria, terms, everyone, 1) else []
+        ways = [(terms, filt, PERSON_WEIGHT),
+                (list(dict.fromkeys([*about, *named])) if about else [], everyone, 1.0)]
+    lists: list[tuple[list[int], float]] = []
     if method in ("hibrida", "palavras"):
-        lists.append(fts_search(memoria, terms, filt))
+        lists += [(fts_search(memoria, words, where), weight) for words, where, weight in ways]
     if method in ("hibrida", "vetores"):
         try:
-            lists.append(vector_search(memoria, text, filt))
+            query = memoria.embed_query(text) if text.strip() and memoria.has_vectors else None
+            lists += [(vector_search(memoria, text, where, query=query), weight * VECTOR_WEIGHT)
+                      for _, where, weight in ways]
         except AssertionError:
             raise           # a bug, not the model being off
         except Exception:
@@ -1366,9 +1400,9 @@ def hybrid(memoria: Memoria, text: str, terms: list[str], filt: dict, k: int = T
                 raise
             # The local embedding model is off: the keywords alone still find passages.
     scores: defaultdict[int, float] = defaultdict(float)
-    for ranking in lists:
+    for ranking, weight in lists:
         for rank, pid in enumerate(ranking):
-            scores[pid] += 1 / (RRF_K + rank + 1)
+            scores[pid] += weight / (RRF_K + rank + 1)
     if not scores:
         return []
     if method == "hibrida":
@@ -2286,7 +2320,10 @@ def search_plan(memoria: Memoria, question: str, uid: str | None = None, groups:
     filt = {"uid": match["uid"] if match else None, "start": period["start"] if period else None,
             "end": period["end"] if period else None, "channel": channel, "groups": groups}
     # Keywords go to FTS5; the question as asked goes to the vectors (they read sentences).
-    return {"match": match, "period": period, "channel": channel, "terms": terms, "filt": filt, "text": question}
+    # A person the owner chose (their page, a uid) limits the search; a name only guides it.
+    named = [token for token in _in_order(question, sorted(match["tokens"]))] if match and match["how"] != "uid" else []
+    return {"match": match, "period": period, "channel": channel, "terms": terms, "filt": filt, "text": question,
+            "named": named}
 
 
 def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: int, now: int,
@@ -2294,7 +2331,10 @@ def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: 
             notes_shown: dict[str, dict] | None = None, notes_first: bool = False) -> str:
     filters = []
     if plan["match"]:
-        filters.append(f"pessoa: {plan['match']['name']} [{plan['match']['uid']}]")
+        who = f"{plan['match']['name']} [{plan['match']['uid']}]"
+        # A name only guides the search: the passages may come from talks with other people.
+        filters.append(f"pessoa citada: {who} (há também trechos de conversas com outras pessoas)"
+                       if plan.get("named") else f"pessoa: {who}")
     if plan["period"]:
         filters.append(f"período: {say_period(plan['period'], 'pt')}")
     if plan["channel"]:
@@ -2321,6 +2361,16 @@ def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: 
             + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1 ou N1).")
 
 
+def _namesake(memoria: Memoria, match: dict, terms: list[str], filt: dict) -> tuple | None:
+    """Of the people a first or last name may mean, the closest one whose messages speak of the
+    subject -> (pid, uid, name). None: keep the one taken, either because theirs do or because
+    nobody's do. Decided by words, which can be absent; the meaning ranking always finds something."""
+    if fts_search(memoria, terms, filt, 1):
+        return None
+    return next((other for other in match["alternatives"]
+                 if fts_search(memoria, terms, {**filt, "uid": other[1]}, 1)), None)
+
+
 def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, chat, progress) -> dict:
     from . import sheets
 
@@ -2336,31 +2386,17 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             return _result(question, lang, **base, found=False, answer=t(_TEXT_KEYS["no_index"]), needs_index=True)
         steps = ["search_messages"]
         wants_recent = bool(re.search(r"\bultim[oa]s?\b|\brecente\w*|\blatest\b|\blast\b", flat(question)))
-        ids = hybrid(memoria, plan["text"], plan["terms"], filt) if plan["terms"] else []
+        if match and plan["terms"] and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
+            if other := _namesake(memoria, match, plan["terms"], filt):      # "Ana" may be another Ana
+                match = {**match, **dict(zip(("pid", "uid", "name"), other))}
+                base["person"] = _person_note(match, lang)
+                filt = {**filt, "uid": match["uid"]}
+                plan["match"], plan["filt"] = match, filt
+        ids = hybrid(memoria, plan["text"], plan["terms"], filt, named=plan["named"]) if plan["terms"] else []
         if match and (wants_recent or not plan["terms"]):
             ids = list(dict.fromkeys(recent(memoria, {**filt}, 4) + ids))
             steps.append("last_conversations")
-        if not ids and match and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
-            for pid, uid, name in match["alternatives"]:     # "Ana" may be another Ana
-                ids = hybrid(memoria, plan["text"], plan["terms"], {**filt, "uid": uid}) if plan["terms"] else []
-                if ids:
-                    match = {**match, "pid": pid, "uid": uid, "name": name}
-                    base["person"] = _person_note(match, lang)
-                    filt = {**filt, "uid": uid}
-                    plan["match"], plan["filt"] = match, filt
-                    break
         notes_first, notes_shown, sheet_pids = sheets.open_context(memoria, question, plan, lang)
-        if not ids and not sheet_pids and match and match.get("alternatives") and match["how"] in ("primeiro nome", "sobrenome"):
-            for pid, uid, name in match["alternatives"]:
-                cand_plan = {**plan, "match": {**match, "pid": pid, "uid": uid, "name": name}, "filt": {**filt, "uid": uid}}
-                nf_alt, ns_alt, sp_alt = sheets.open_context(memoria, question, cand_plan, lang)
-                if sp_alt:
-                    match = cand_plan["match"]
-                    base["person"] = _person_note(match, lang)
-                    filt = cand_plan["filt"]
-                    plan["match"], plan["filt"] = match, filt
-                    notes_first, notes_shown, sheet_pids = nf_alt, ns_alt, sp_alt
-                    break
         if notes_first and sheet_pids:
             ids = sheets.blend_wide_passages(sheet_pids, ids, k=TOP_K)
         elif sheet_pids:
@@ -2419,7 +2455,7 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 asked_order.append(query)
                 steps.append("search_messages")
                 q_terms = query_terms(query, set(match["tokens"]) if match else set())
-                show(hybrid(memoria, query, q_terms, filt))
+                show(hybrid(memoria, query, q_terms, filt, named=plan["named"]))
                 if notes_shown:
                     sheets.extend_notes_for_search(memoria, q_terms, filt, lang, notes_shown, notes_first=notes_first)
                 continue
@@ -3196,7 +3232,7 @@ def evaluate_recall(memoria: Memoria, ks=(1, 5, 10, 20), out=print) -> dict:
         plan = search_plan(memoria, question)
         target = memoria.mem.execute("SELECT id FROM passages WHERE key = ?", (key,)).fetchone()[0]
         for method in methods:
-            ranked = hybrid(memoria, plan["text"], plan["terms"], plan["filt"], max(ks), method)
+            ranked = hybrid(memoria, plan["text"], plan["terms"], plan["filt"], max(ks), method, plan["named"])
             found[method].append(ranked.index(target) + 1 if target in ranked else None)
     result = {}
     out(t("(b) Recall da busca em {n} perguntas de conteúdo (meta: recall@10 ≥ 85%):",
@@ -3386,8 +3422,8 @@ def register(sub) -> list[str]:
     i.add_argument("--vetores", action="store_true", help="também os vetores de busca (usa a GPU)")
     i.add_argument("--limite", type=int, default=None, help="no máximo N vetores nesta rodada (os mais recentes)")
     i.add_argument("--modelo-vetores", default=VECTOR_MODEL)
-    i.add_argument("--prefixo-doc", default=DOC_PREFIX)
-    i.add_argument("--prefixo-busca", default=QUERY_PREFIX)
+    i.add_argument("--prefixo-doc", default=None)
+    i.add_argument("--prefixo-busca", default=None)
     i.add_argument("--dim", type=int, default=VECTOR_DIM)
     q = msub.add_parser("perguntar", help="responde uma pergunta citando os trechos (mostra conteúdo: rode você mesmo)")
     q.add_argument("pergunta")
