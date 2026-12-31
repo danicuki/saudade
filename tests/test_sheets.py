@@ -150,12 +150,12 @@ def test_sheets_reads_eligible_people_closest_first_skips_companies_and_shares_c
             return "No ano houve conversas registradas [N1]."
         if "astronomia" in user_text:
             read_order.append("alice")
-            return "- 2021-06: EU e CONTATO conversaram sobre astronomia."
+            return "- 2021-01: EU e CONTATO conversaram sobre astronomia (#1)."
         if "marcenaria" in user_text:
             read_order.append("bruno")
-            return "- 2019-05: EU e CONTATO conversaram sobre marcenaria."
+            return "- 2019-01: EU e CONTATO conversaram sobre marcenaria (#1)."
         read_order.append("other")
-        return "- 2020-01: Conversa rápida."
+        return "- 2020-01: Conversa rápida (#1)."
 
     capsys.readouterr()
     st0 = sheets.print_status()
@@ -400,7 +400,7 @@ def test_sheets_refuses_cloud_models_and_logs_remote_ollama_step(tmp_path, monke
 # ------------------------------------------------------------------ Step 2 tests: note grounding in passages
 
 
-def test_note_grounding_links_passages_weighs_rare_words_more_and_marks_unbacked_notes(tmp_path, monkeypatch):
+def test_note_grounding_links_passages_by_reader_refs_and_marks_unreferenced_notes_unbacked(tmp_path, monkeypatch):
     from contacts import backup, memoria
 
     assert "sheet_notes" not in backup.OWNER_TABLES
@@ -409,15 +409,6 @@ def test_note_grounding_links_passages_weighs_rare_words_more_and_marks_unbacked
     monkeypatch.setattr(db, "DB", db_path)
     con = _build_base(db_path)
 
-    # Make "reuniao" and "trabalho" frequent across the archive (12 filler emails with Person 3).
-    _add_contact(
-        con, 3, "pfiller03", "Lucas Comum", "lucas@inventario.example",
-        [(f"2018-02-{(i % 20) + 1:02d}", i % 2, f"Tivemos reuniao de trabalho sobre a agenda semanal {i}.") for i in range(12)],
-    )
-    # Person 2 (Marina) has two emails in April 2019 + one email in August 2020:
-    # - Email A (2019-04-05): shares common word "reuniao" + "trabalho"
-    # - Email B (2019-04-18): shares rare word "espeleologia" + "caverna"
-    # - Email C (2020-08-12): talks about "observatorio" and "telescopio"
     _add_contact(
         con, 2, "pmarina02", "Marina Dias", "marina@inventario.example",
         [
@@ -428,46 +419,34 @@ def test_note_grounding_links_passages_weighs_rare_words_more_and_marks_unbacked
     )
     interactions.build(con, quiet=True)
 
-    # Reader writes 4 notes for Marina's single block (2019..2020 merged small closed years):
-    # 1) Monthly note mixing 1 common word ("trabalho") and 1 rare word ("espeleologia"): rare word must rank Email B first!
-    # 2) Year-only note ("- 2020: ..."): must search within the block's 2020 period and match Email C ("comprou" ~ "comprei", "telescopio", "observatorio")!
-    # 3) Hallucinated note in 2019-04 with 0 real overlap ("mudou-se para Tóquio para estudar robótica submarina"): must get `backed = 0`!
-    # 4) Hallucinated note with only 1 stray common word out of 5 ("fechou o trabalho de biotecnologia espacial em Berlim"): must get `backed = 0`!
     def fake_reader(_m, _msgs, **_kw):
         return "\n".join([
-            "- 2019-04: CONTATO contou sobre o trabalho de espeleologia na caverna.",
-            "- 2020: EU comprou o telescópio para irem ao observatório.",
-            "- 2019-04: CONTATO mudou-se para Tóquio para estudar robótica submarina.",
-            "- 2019-04: CONTATO abriu trabalho de biotecnologia espacial em Berlim.",
+            "- 2019-04: CONTATO contou sobre a expedição na caverna (#2, #1).",
+            "- 2020: EU comprou o telescópio para irem ao observatório (#3).",
+            "- 2019-04: CONTATO mudou-se para Tóquio sem número de mensagem.",
+            "- 2019-04: CONTATO abriu laboratório em Berlim (#42).",
         ])
 
     story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
     mem = memoria.connect(":memory:")
     memoria.index(con, mem, quiet=True)
 
-    # Map Marina's 3 email passages by content so we know their exact stable keys.
     p_rows = mem.execute("SELECT key, body FROM passages").fetchall()
-    key_common = next(k for k, b in p_rows if "agenda semanal" not in b and "reuniao de trabalho falamos" in b)
-    key_rare = next(k for k, b in p_rows if "espeleologia" in b)
-    key_2020 = next(k for k, b in p_rows if "observatório" in b)
+    key_1 = next(k for k, b in p_rows if "reuniao de trabalho" in b)
+    key_2 = next(k for k, b in p_rows if "espeleologia" in b)
+    key_3 = next(k for k, b in p_rows if "observatório" in b)
 
     notes = mem.execute(
         "SELECT when_date, text, block_hash, passage_keys, score, backed FROM sheet_notes WHERE uid = 'pmarina02' ORDER BY id"
     ).fetchall()
     assert len(notes) == 4
+    w1, _t1, bh1, pk1_json, sc1, b1 = notes[0]
+    assert w1 == "2019-04" and b1 == 1 and bh1 and sc1 > 0
+    assert json.loads(pk1_json) == [key_1, key_2]
 
-    # Note 1: backed=1, rare-word passage `key_rare` ranks FIRST ahead of common-word `key_common`!
-    w1, t1, bh1, pk1_json, sc1, b1 = notes[0]
-    pk1 = json.loads(pk1_json)
-    assert w1 == "2019-04" and b1 == 1 and bh1
-    assert pk1[0] == key_rare and sc1 > 0
-
-    # Note 2 (year-only "- 2020: ..."): backed=1, matches 1st-person "Comprei" <-> 3rd-person "comprou" + nouns!
     w2, _t2, _bh2, pk2_json, _sc2, b2 = notes[1]
-    assert w2 == "2020" and b2 == 1 and json.loads(pk2_json) == [key_2020]
+    assert w2 == "2020" and b2 == 1 and json.loads(pk2_json) == [key_3]
 
-    # Notes 3 & 4 (hallucinated / insufficient proof): marked `backed = 0` ("sem prova"), `passage_keys == []`,
-    # and absent from `sheet_notes_fts`!
     assert notes[2][5] == 0 and json.loads(notes[2][3]) == []
     assert notes[3][5] == 0 and json.loads(notes[3][3]) == []
     fts_hits = mem.execute("SELECT rowid FROM sheet_notes_fts WHERE sheet_notes_fts MATCH '\"toquio\" OR \"berlim\"'").fetchall()
@@ -484,7 +463,6 @@ def test_block_text_restricts_grounding_away_from_passages_outside_that_block(tm
     monkeypatch.setattr(db, "DB", db_path)
     con = _build_base(db_path)
 
-    # Two emails on different days of March 2020; force small `block_chars` so March 2020 splits into 2 blocks!
     body_b1 = "Planejamos a travessia de veleiro pelo litoral norte com bussola nova. " * 20
     body_b2 = "Comecamos a oficina de xilogravura na escola de artes com madeira nobre. " * 20
     _add_contact(
@@ -506,16 +484,15 @@ def test_block_text_restricts_grounding_away_from_passages_outside_that_block(tm
     prep = story_notes.prepare_person(con, 2, today="2026-12-30")
     assert len(prep.blocks) == 2
 
-    # Suppose Block 2's reader mistakenly hallucinated a note echoing Block 1's topic ("veleiro pelo litoral norte")
-    # alongside its real note ("oficina de xilogravura"). Because Block 2's text does NOT contain `body_b1`,
-    # Block 2's notes MUST NOT be allowed to grab Block 1's passage as proof!
+    # Block 1 and Block 2 each have only 1 line (`#1`). Block 2's `#1` maps strictly to `2020-03-22` (`xilogravura`),
+    # while a note citing `#2` (or dated `2020-03-04` against Block 2's `#1`) is rejected!
     def fake_reader(_m, messages, **_kw):
         prompt = messages[-1]["content"]
         if "veleiro" in prompt:
-            return "- 2020-03: CONTATO planejou travessia de veleiro pelo litoral norte."
+            return "- 2020-03-04: CONTATO planejou travessia de veleiro pelo litoral norte (#1)."
         return "\n".join([
-            "- 2020-03: CONTATO iniciou oficina de xilogravura na escola de artes.",
-            "- 2020-03: CONTATO planejou travessia de veleiro pelo litoral norte.",
+            "- 2020-03-22: CONTATO iniciou oficina de xilogravura na escola de artes (#1).",
+            "- 2020-03-04: CONTATO planejou travessia de veleiro pelo litoral norte (#1).",
         ])
 
     story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader, prepared=prep)
@@ -529,70 +506,12 @@ def test_block_text_restricts_grounding_away_from_passages_outside_that_block(tm
         (bh_b2,),
     ).fetchall()
     assert len(b2_rows) == 2
-    # Real Block 2 note is backed by Block 2's xilogravura passage:
     assert "xilogravura" in b2_rows[0][0] and b2_rows[0][2] == 1
-    # Note mentioning Block 1's topic inside Block 2 cannot steal Block 1's passage -> marked `backed = 0`!
     assert "veleiro" in b2_rows[1][0] and b2_rows[1][2] == 0 and json.loads(b2_rows[1][1]) == []
-    # Meanwhile Block 1's own note IS backed by Block 1's passage:
     b1_rows = mem.execute("SELECT backed, passage_keys FROM sheet_notes WHERE block_hash = ?", (bh_b1,)).fetchall()
     assert len(b1_rows) == 1 and b1_rows[0][0] == 1 and len(json.loads(b1_rows[0][1])) == 1
 
     mem.close()
-    con.close()
-
-
-def test_vector_similarity_grounds_paraphrased_note_when_search_vectors_exist(tmp_path, monkeypatch):
-    import numpy as np
-    from contacts import memoria
-
-    db_path = tmp_path / "vec_ground.db"
-    monkeypatch.setattr(db, "DB", db_path)
-    con = _build_base(db_path)
-
-    _add_contact(
-        con, 2, "praul0002", "Raul Serra", "raul@inventario.example",
-        [
-            ("2021-09-10", 0, "Comprei os bilhetes aéreos e reservei a hospedagem costeira ontem."),
-            ("2021-09-25", 1, "Precisamos revisar a planilha trimestral de impostos."),
-        ],
-    )
-    interactions.build(con, quiet=True)
-
-    # Paraphrased note uses completely different words ("passagens de avião e pousada no litoral") from the email!
-    story_notes.read_person_notes(
-        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2021-09: CONTATO adquiriu passagens de avião e pousada no litoral.",
-    )
-    mem = memoria.connect(":memory:")
-    memoria.index(con, mem, quiet=True)
-
-    # Without vectors, zero lexical overlap -> marked `backed = 0` ("sem prova").
-    row_no_vec = mem.execute("SELECT backed, passage_keys FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
-    assert row_no_vec[0] == 0 and json.loads(row_no_vec[1]) == []
-
-    # Semantic stub embedder maps travel synonyms to dimension 0 and tax words to dimension 1.
-    def semantic_embed(texts, _model, dim):
-        out = np.zeros((len(texts), dim), dtype=np.float32)
-        for idx, txt in enumerate(texts):
-            low = memoria.flat(txt)
-            if any(w in low for w in ("bilhetes", "aereos", "hospedagem", "costeira", "passagens", "aviao", "pousada", "litoral")):
-                out[idx, 0] = 1.0
-            elif any(w in low for w in ("planilha", "impostos", "trimestral")):
-                out[idx, 1] = 1.0
-            else:
-                out[idx, 2] = 1.0
-        return out
-
-    space = memoria.make_space("stub-sem", "doc: ", "q: ", 8)
-    memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True)
-    m = memoria.Memoria(con=con, mem=mem, embedder=semantic_embed, space=space)
-
-    travel_key = mem.execute("SELECT key FROM passages WHERE body LIKE '%bilhetes%'").fetchone()[0]
-    row_with_vec = mem.execute("SELECT backed, passage_keys, score FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
-    assert row_with_vec[0] == 1
-    assert json.loads(row_with_vec[1]) == [travel_key]
-
-    m.close()
     con.close()
 
 
@@ -636,8 +555,8 @@ def test_year_sheets_combine_people_notes_and_groups_cut_uncited_sentences_and_c
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
         chat=lambda *_a, **_kw: "\n".join([
-            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal.",
-            "- 2019-09: EU contou que as mudas de botânica floresceram.",
+            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal (#1).",
+            "- 2019-09: EU contou que as mudas de botânica floresceram (#2).",
         ]),
     )
     mem = memoria.connect(":memory:")
@@ -699,7 +618,7 @@ def test_year_sheets_combine_people_notes_and_groups_cut_uncited_sentences_and_c
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2026-11: CONTATO convidou para visitar o museu naval.",
+        chat=lambda *_a, **_kw: "- 2026-11: CONTATO convidou para visitar o museu naval (#1).",
     )
     memoria.index(con, mem, quiet=True)
 
@@ -733,7 +652,7 @@ def test_multipart_year_sheets_and_multilang_prompts(tmp_path, monkeypatch):
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="en", today="2026-12-30",
         chat=lambda *_a, **_kw: "\n".join(
-            f"- 2018-{m:02d}: CONTACT discussed coastal hidrologia stage {m} in bacia sul."
+            f"- 2018-{m:02d}: CONTACT discussed coastal hidrologia stage {m} in bacia sul (#{m})."
             for m in range(1, 9)
         ),
     )
@@ -884,10 +803,10 @@ def test_ask_wide_year_and_decade_questions_receive_chronological_notes_first_an
     def fake_reader(_m, messages, **_kw):
         p = messages[-1]["content"]
         if "2012-04-10" in p:
-            return "- 2012-04: CONTATO iniciou o laboratório de cerâmica artesanal."
+            return "- 2012-04: CONTATO iniciou o laboratório de cerâmica artesanal (#1)."
         return "\n".join([
-            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal.",
-            "- 2019-09: EU contou que as mudas de botânica floresceram.",
+            "- 2019-03: CONTATO iniciou o curso de botânica no jardim municipal (#1).",
+            "- 2019-09: EU contou que as mudas de botânica floresceram (#2).",
             "- 2019-11: CONTATO viajou para Marte sem nenhuma prova nos trechos.",
         ])
 
@@ -988,10 +907,12 @@ def test_ask_relationship_evolution_and_point_questions_verify_codes_and_preserv
     def fake_reader(_m, messages, **_kw):
         p = messages[-1]["content"]
         lines = []
-        for i in range(11):
-            yr = 2014 + i
-            if f"{yr}-05-12" in p:
-                lines.append(f"- {yr}-05: EU e CONTATO avançaram no projeto editorial capítulo {i + 1}.")
+        for ln in p.splitlines():
+            if ln.startswith("#") and "capítulo " in ln:
+                num = ln.split()[0]
+                yr = ln.split("[")[1][:4]
+                cap = ln.split("capítulo ")[1].split()[0]
+                lines.append(f"- {yr}-05: EU e CONTATO avançaram no projeto editorial capítulo {cap} ({num}).")
         return "\n".join(lines)
 
     story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
@@ -1000,22 +921,18 @@ def test_ask_relationship_evolution_and_point_questions_verify_codes_and_preserv
 
     # 1. Relationship evolution ("Como mudou minha relação com a Ana Prado?"):
     #    - `NOTAS DO PERÍODO` comes FIRST in chronological order (2014 -> ... -> 2024).
-    #    - Even citing a note whose passage was NOT among the 8 `shown` `P` passages resolves to its real passage in `memoria.db`!
+    #    - Every shown note carries a shown proof passage (`-> Pk`) and resolves to real `passages` in `memoria.db`.
     rel_prompts: list[str] = []
 
     def stub_rel(_m, msgs, _s):
         up = msgs[-1]["content"]
         rel_prompts.append(up)
-        # Pick a note `Nk` that has no `-> P` arrow (its passage is outside the 8 shown passages) plus `N1`.
-        unshown_n = next(
-            m_match.group(1)
-            for m_match in sheets.re.finditer(r"- \[(N\d+)\]", up)
-        )
+        shown_ns = sheets.re.findall(r"- \[(N\d+) -> P\d+\]", up)
         return {
             "acao": "responder",
             "consulta": "",
-            "resposta": f"Começou no capítulo 1 [N1] e seguiu pelos capítulos seguintes [{unshown_n}].",
-            "citacoes": ["N1", unshown_n],
+            "resposta": f"Começou no capítulo 1 [{shown_ns[0]}] e seguiu até [{shown_ns[-1]}].",
+            "citacoes": [shown_ns[0], shown_ns[-1]],
         }
 
     r_rel = memoria.ask("Como mudou minha relação com a Ana Prado?", memoria=m, chat=stub_rel)
@@ -1090,7 +1007,7 @@ def test_prune_preserves_all_people_across_lang_reader_and_threshold_and_model_n
         models_called.append((kind, model))
         if kind == "year":
             return "Em 2021 houve astronomia observacional [N1]." if "NOTAS DE " in usr_p else "In 2021 there was astronomy [N1]."
-        return "- 2021-05: EU e CONTATO falaram sobre astronomia observacional." if "astronomia" in usr_p else "- 2020-05: EU e CONTATO falaram sobre marcenaria fina."
+        return "- 2021-01: EU e CONTATO falaram sobre astronomia observacional (#1)." if "astronomia" in usr_p else "- 2020-01: EU e CONTATO falaram sobre marcenaria fina (#1)."
 
     # 1. `--model` on `sheets` is strictly for year summaries and MUST NOT become the reader model!
     sheets.read_sheets(model="writer-ano:latest", chat=fake_chat, today="2026-12-30", quiet=True)
@@ -1176,10 +1093,10 @@ def test_duplicate_text_blocks_count_as_one_and_do_not_stop_round_early(tmp_path
     con.close()
 
     # Force Alice (rank #1) to produce two blocks with the exact same text (identical block_hash).
-    dup_text = "[2020-03-05 email] CONTATO: Mensagem identica repetida em dois blocos."
+    dup_text = "[2020-03-05 e-mail] CONTATO: Mensagem identica repetida em dois blocos."
     dup_blocks = [
-        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text),
-        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text),
+        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text, stamps=(_ts("2020-03-05"),)),
+        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text, stamps=(_ts("2020-03-05"),)),
     ]
     orig_prepare = story_notes.prepare_person
 
@@ -1198,9 +1115,9 @@ def test_duplicate_text_blocks_count_as_one_and_do_not_stop_round_early(tmp_path
         chat=lambda _m, msgs, **_kw: (
             "Em 2021 houve marcenaria [N1]."
             if "NOTAS DE " in msgs[-1]["content"]
-            else "- 2021-06: CONTATO falou de marcenaria."
+            else "- 2021-01: CONTATO falou de marcenaria (#1)."
             if "marcenaria" in msgs[-1]["content"]
-            else "- 2020-03: CONTATO enviou mensagem identica."
+            else "- 2020-03: CONTATO enviou mensagem identica (#1)."
         ),
         today="2026-12-30",
         quiet=True,
@@ -1238,7 +1155,7 @@ def test_time_budget_covers_cpu_work_and_runs_at_most_one_sync_per_round(tmp_pat
         chat=lambda _m, msgs, **_kw: (
             "Em 2020 houve mineralogia regional [N1]."
             if "NOTAS DE " in msgs[-1]["content"]
-            else "- 2020-05: CONTATO falou de mineralogia regional."
+            else "- 2020-01: CONTATO falou de mineralogia regional (#1)."
         ),
         today="2026-12-30",
         quiet=True,
@@ -1306,7 +1223,7 @@ def test_ask_never_syncs_or_writes_memoria_db_even_when_sheets_are_behind(tmp_pa
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2019-04: CONTATO iniciou o curso de botanica aplicada.",
+        chat=lambda *_a, **_kw: "- 2019-04: CONTATO iniciou o curso de botanica aplicada (#1).",
     )
     mem = memoria.connect(mem_path)
     memoria.index(con, mem, quiet=True)
@@ -1321,7 +1238,7 @@ def test_ask_never_syncs_or_writes_memoria_db_even_when_sheets_are_behind(tmp_pa
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2019-11: CONTATO montou bancada de marcenaria artesanal.",
+        chat=lambda *_a, **_kw: "- 2019-11: CONTATO montou bancada de marcenaria artesanal (#1).",
     )
 
     # Forbid `sync_memoria` during `ask()` and open `memoria.db` in strict SQLite READ-ONLY mode (`mode=ro`)!
@@ -1372,7 +1289,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     for pid, topic in ((2, "astronomia"), (3, "marcenaria")):
         story_notes.read_person_notes(
             con, pid, model=story.MODEL, lang="pt", today="2026-12-30",
-            chat=lambda _m, _msgs, t=topic, **_kw: f"- 2020-02: CONTATO trabalhou em {t} experimental.",
+            chat=lambda _m, _msgs, t=topic, **_kw: f"- 2020-02: CONTATO trabalhou em {t} experimental (#2).",
         )
 
     mem = memoria.connect(":memory:")
@@ -1382,7 +1299,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     # Now read Clara's block (1 new block!). Spy on `prepare_person` so we verify Alice & Bruno are NOT re-prepared!
     story_notes.read_person_notes(
         con, 4, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2020-03: CONTATO iniciou ceramica experimental.",
+        chat=lambda *_a, **_kw: "- 2020-03: CONTATO iniciou ceramica experimental (#3).",
     )
 
     prepared_pids: list[int] = []
@@ -1411,7 +1328,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     # Read Dora's notes and sync: ONLY Dora (pid=5), or 0 already-cached people (Alice/Bruno/Clara MUST NOT be prepared!).
     story_notes.read_person_notes(
         con, 5, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2021-02: CONTATO estudou cartografia nautica.",
+        chat=lambda *_a, **_kw: "- 2021-02: CONTATO estudou cartografia nautica (#2).",
     )
     prepared_pids.clear()
     sheets.sync_memoria(con, mem, today="2026-12-30")
@@ -1433,7 +1350,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     # Trigger a sync for Dora by updating Dora's note text, and mid-sync insert Eva's `story_notes` row!
     dora_bh = orig_prep(con, 5, today="2026-12-30").blocks[0].digest(story.MODEL, "pt")
     con.execute(
-        "UPDATE story_notes SET notes = '- 2021-03: CONTATO revisou cartografia nautica etapa 3.', created_at = created_at + 50"
+        "UPDATE story_notes SET notes = '- 2021-03: CONTATO revisou cartografia nautica etapa 3 (#3).', created_at = created_at + 50"
         " WHERE block_hash = ?",
         (dora_bh,),
     )
@@ -1448,7 +1365,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
             injected = True
             c.execute(
                 "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
-                " VALUES (?, ?, 'pt', '2021-06-10', '2021-06-10', '- 2021-06: CONTATO pesquisou oceanografia polar.', 1999999999)",
+                " VALUES (?, ?, 'pt', '2021-06-10', '2021-06-10', '- 2021-06: CONTATO pesquisou oceanografia polar (#1).', 1999999999)",
                 (eva_bh, story.MODEL),
             )
             c.commit()
@@ -1468,7 +1385,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     con.close()
 
 
-def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_ollama_failure_is_safe(
+def test_index_and_no_gpu_never_embed_and_build_vectors_syncs_once_at_end(
     tmp_path, monkeypatch
 ):
     import numpy as np
@@ -1488,33 +1405,21 @@ def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_oll
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2021-09: CONTATO adquiriu passagens de avião e pousada no litoral.",
+        chat=lambda *_a, **_kw: "- 2021-09: CONTATO adquiriu passagens de avião e pousada no litoral (#1).",
     )
 
-    embed_calls: list[list[str]] = []
-
-    def semantic_embed(texts, _model, dim):
-        embed_calls.append(list(texts))
-        out = np.zeros((len(texts), dim), dtype=np.float32)
-        for idx, txt in enumerate(texts):
-            low = memoria.flat(txt)
-            if any(w in low for w in ("bilhetes", "aereos", "hospedagem", "costeira", "passagens", "aviao", "pousada", "litoral")):
-                out[idx, 0] = 1.0
-            elif any(w in low for w in ("planilha", "impostos", "trimestral")):
-                out[idx, 1] = 1.0
-            else:
-                out[idx, 2] = 1.0
-        return out
-
     def boom_embed(*_a, **_kw):
-        raise AssertionError("index() and refresh(vectors=False) must NEVER call the embedding model")
+        raise AssertionError("index(), refresh(vectors=False), and sync_memoria() must NEVER call the embedding model")
 
+    monkeypatch.setattr(memoria, "ollama_embed", boom_embed)
     mem = memoria.connect(":memory:")
     space = memoria.make_space("stub-sem", "doc: ", "q: ", 8)
     memoria.index(con, mem, quiet=True)
+    memoria.refresh(con=con, mem=mem, vectors=False, embedder=boom_embed, quiet=True)
+    assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
 
     # Build passage vectors in tiny batches (`EMBED_BATCH = 1` -> 2 batches) and count `sync_memoria` calls:
-    # `build_vectors` MUST sync once at the end (not once per batch!) and ground the paraphrased note!
+    # `build_vectors` MUST sync once at the end (not once per batch!) and log remote Ollama in `outbound_log`.
     monkeypatch.setattr(memoria, "EMBED_BATCH", 1)
     sync_count = 0
     orig_sync = sheets.sync_memoria
@@ -1525,42 +1430,6 @@ def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_oll
         return orig_sync(*a, **kw)
 
     monkeypatch.setattr(sheets, "sync_memoria", spy_sync)
-    memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True, con=con)
-    assert sync_count == 1
-    row = mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
-    assert row is not None and row[0] == 1
-
-    # Now add a new email + run `memoria.index()` and `memoria.refresh(vectors=False)` (`update --no-gpu` path)
-    # with `ollama_embed` exploding: ZERO model calls, AND Raul's cached note vector keeps `backed == 1`!
-    monkeypatch.setattr(memoria, "ollama_embed", boom_embed)
-    _add_contact(
-        con, 3, "plia00003", "Lia Costa", "lia@inventario.example",
-        [("2022-03-10", 0, "Reservamos o voo comercial para o litoral norte.")],
-    )
-    interactions.build(con, quiet=True)
-    story_notes.read_person_notes(
-        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2022-03: CONTATO comprou passagens de avião para a pousada.",
-    )
-    memoria.index(con, mem, quiet=True)
-    memoria.refresh(con=con, mem=mem, vectors=False, embedder=boom_embed, quiet=True)
-    # Raul's previously vector-backed note is STILL `backed == 1` (cached by text hash, 0 model calls)!
-    assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
-
-    # Build vectors for Lia's new passage, but simulate Ollama failing during note vector embedding!
-    # Nothing may degrade from `backed = 1` ("com prova") to `backed = 0` ("sem prova"), and `sheets_stamp` must NOT advance!
-    stamp_before_fail = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
-
-    def failing_ollama(*_a, **_kw):
-        raise OSError("Ollama unreachable")
-
-    sheets.sync_memoria(con, mem, embedder=failing_ollama, space=space, today="2026-12-30", use_gpu=True)
-    assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
-    stamp_after_fail = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
-    assert stamp_after_fail == stamp_before_fail
-
-    # Once Ollama is back (`semantic_embed`), `build_vectors` embeds Lia's note vector (inside `logged_step`),
-    # grounds Lia's paraphrased note (`backed = 1`), and advances `sheets_stamp`!
     monkeypatch.setattr(
         socket, "getaddrinfo",
         lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.10.55", 11434))],
@@ -1568,12 +1437,16 @@ def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_oll
     ollama.reset_cache()
     settings.save({"ollama_host": "http://192.168.10.55:11434"})
     try:
-        memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True, con=con)
-        assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'plia00003'").fetchone()[0] == 1
-        stamp_after_ok = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
-        assert stamp_after_ok != stamp_before_fail
-        enrich.ensure_schema(con)
-        logged = con.execute("SELECT what FROM outbound_log WHERE provider = 'ollama'").fetchall()
+        memoria.build_vectors(
+            mem, space,
+            embedder=lambda texts, _m, dim: np.ones((len(texts), dim), dtype=np.float32),
+            quiet=True, con=con,
+        )
+        assert sync_count == 1
+        check_con = db.connect()
+        enrich.ensure_schema(check_con)
+        logged = check_con.execute("SELECT what FROM outbound_log WHERE provider = 'ollama'").fetchall()
+        check_con.close()
         assert logged
     finally:
         ollama.reset_cache()
@@ -1647,17 +1520,18 @@ def test_year_sheets_run_within_reserved_budget_before_all_blocks_finish_and_ref
         # Reader call: each block takes 460s out of a 20-min (1200s) budget.
         # With reserved year budget, 2 blocks (920s) fit in the block share (~900s) leaving ~280s for year summaries!
         clock[0] += 460.0
+        ref_of = lambda needle: next(ln.split()[0] for ln in prompt.splitlines() if ln.startswith("#") and needle in ln)  # noqa: E731
         if "luneta refratora" in prompt:
             return "\n".join([
-                "- 2019-02: CONTATO iniciou astronomia observacional com luneta refratora.",
-                "- 2019-06: EU montou botanica tropical na estufa nova.",
-                "- 2019-10: CONTATO concluiu ceramica esmaltada no forno eletrico.",
+                f"- 2019-02: CONTATO iniciou astronomia observacional com luneta refratora ({ref_of('luneta refratora')}).",
+                f"- 2019-06: EU montou botanica tropical na estufa nova ({ref_of('botanica tropical')}).",
+                f"- 2019-10: CONTATO concluiu ceramica esmaltada no forno eletrico ({ref_of('ceramica esmaltada')}).",
             ])
         if "xilogravura japonesa" in prompt:
-            return "- 2018-04: CONTATO estudou xilogravura japonesa na oficina."
+            return f"- 2018-04: CONTATO estudou xilogravura japonesa na oficina ({ref_of('xilogravura japonesa')})."
         if "espeleologia calcaria" in prompt:
-            return "- 2019-11: CONTATO fez expedicao de espeleologia calcaria na serra."
-        return "- 2018-09: CONTATO revisou cartografia nautica costeira antiga."
+            return f"- 2019-11: CONTATO fez expedicao de espeleologia calcaria na serra ({ref_of('espeleologia calcaria')})."
+        return f"- 2018-09: CONTATO revisou cartografia nautica costeira antiga ({ref_of('cartografia nautica')})."
 
     # Round 1 (20 min budget): stops block reading after 2 of 4 contacts, STILL writes 2019 (3 notes >= threshold),
     # and holds back 2018 (only 1 note while Contact 5 still has unread 2018 blocks)!
@@ -1714,11 +1588,11 @@ def test_year_sheet_role_guard_uses_only_people_behind_cited_notes_not_whole_yea
 
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2019-03: CONTATO organizou almoco de domingo no sitio antigo.",
+        chat=lambda *_a, **_kw: "- 2019-03: CONTATO organizou almoco de domingo no sitio antigo (#1).",
     )
     story_notes.read_person_notes(
         con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2019-07: CONTATO revisou relatorio de hidrologia urbana.",
+        chat=lambda *_a, **_kw: "- 2019-07: CONTATO revisou relatorio de hidrologia urbana (#1).",
     )
     mem = memoria.connect(":memory:")
     memoria.index(con, mem, quiet=True)
@@ -1772,7 +1646,7 @@ def test_note_codes_only_count_inside_square_brackets_preserving_n95_and_rodovia
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2020-05: CONTATO comprou mascaras N95 para viagem pela rodovia N1.",
+        chat=lambda *_a, **_kw: "- 2020-05: CONTATO comprou mascaras N95 para viagem pela rodovia N1 (#1).",
     )
     mem = memoria.connect(":memory:")
     memoria.index(con, mem, quiet=True)
@@ -1825,7 +1699,7 @@ def test_sensitive_group_passages_are_filtered_out_before_choosing_year_snippets
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2021-03: CONTATO iniciou projeto de jardinagem urbana.",
+        chat=lambda *_a, **_kw: "- 2021-03: CONTATO iniciou projeto de jardinagem urbana (#1).",
     )
     mem = memoria.connect(":memory:")
     memoria.index(con, mem, quiet=True)
@@ -1875,10 +1749,11 @@ def test_wide_questions_use_lexicon_framing_in_four_languages_and_return_panoram
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
         chat=lambda _m, msgs, **_kw: "\n".join(
-            line for dt, line in (
-                ("2018-05-10", "- 2018-05: CONTATO iniciou oficina de cerâmica artesanal."),
-                ("2019-04-12", "- 2019-04: CONTATO iniciou curso de botânica no jardim."),
-                ("2019-09-18", "- 2019-09: EU contou que mudas de botânica floresceram."),
+            f"{note} ({next(ln.split()[0] for ln in msgs[-1]['content'].splitlines() if ln.startswith('#') and dt in ln)})"
+            for dt, note in (
+                ("2018-05-10", "- 2018-05: CONTATO iniciou oficina de cerâmica artesanal"),
+                ("2019-04-12", "- 2019-04: CONTATO iniciou curso de botânica no jardim"),
+                ("2019-09-18", "- 2019-09: EU contou que mudas de botânica floresceram"),
             ) if dt in msgs[-1]["content"]
         ),
     )
@@ -1928,13 +1803,13 @@ def test_named_person_guides_notes_instead_of_filtering_in_open_and_followup_sea
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "- 2018-03: CONTATO estudou botanica tropical na estufa.",
+        chat=lambda *_a, **_kw: "- 2018-03: CONTATO estudou botanica tropical na estufa (#1).",
     )
     story_notes.read_person_notes(
         con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
         chat=lambda *_a, **_kw: (
-            "- 2021-05: CONTATO contou que Ana Prado abriu escritorio de arquitetura sustentável em Lisboa.\n"
-            "- 2021-08: CONTATO disse que Ana Prado ganhou premio de urbanismo bioclimatico em Lisboa."
+            "- 2021-05: CONTATO contou que Ana Prado abriu escritorio de arquitetura sustentável em Lisboa (#1).\n"
+            "- 2021-08: CONTATO disse que Ana Prado ganhou premio de urbanismo bioclimatico em Lisboa (#2)."
         ),
     )
     mem = memoria.connect(":memory:")
@@ -2011,9 +1886,16 @@ def test_year_with_subject_caps_note_passages_at_two_and_never_uses_panorama(tmp
     interactions.build(con, quiet=True)
     story_notes.read_person_notes(
         con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
-        chat=lambda *_a, **_kw: "\n".join(
-            [f"- 2019-0{m}-05: CONTATO mediu hidrologia costeira marco {m}." for m in range(1, 6)]
-            + [f"- 2019-0{m}-22: CONTATO cuidou de jardinagem organica canteiro {m}." for m in range(1, 5)]
+        chat=lambda _m, msgs, **_kw: "\n".join(
+            [
+                f"- 2019-0{m}-05: CONTATO mediu hidrologia costeira marco {m} "
+                f"({next(ln.split()[0] for ln in msgs[-1]['content'].splitlines() if ln.startswith('#') and f'2019-0{m}-05' in ln)})."
+                for m in range(1, 6)
+            ] + [
+                f"- 2019-0{m}-22: CONTATO cuidou de jardinagem organica canteiro {m} "
+                f"({next(ln.split()[0] for ln in msgs[-1]['content'].splitlines() if ln.startswith('#') and f'2019-0{m}-22' in ln)})."
+                for m in range(1, 5)
+            ]
         ),
     )
     mem = memoria.connect(":memory:")
@@ -2063,6 +1945,257 @@ def test_sheets_code_size_stays_under_1500_lines_without_dead_code():
     assert n_lines < 1500, f"sheets.py has {n_lines} lines (target < 1500)"
     assert "mode" not in sheets.ParsedNote.__dataclass_fields__
     assert not hasattr(sheets, "classify")
+
+
+# ------------------------------------------------------------------ 36b Part B tests (Items 14, 15, 16, 17)
+
+
+def test_reader_line_refs_prove_notes_by_channel_and_timestamp_without_word_or_vector_guessing(
+    tmp_path, monkeypatch
+):
+    from contacts import memoria
+
+    assert not hasattr(sheets, "_ground_note")
+
+    db_path = tmp_path / "part_b14.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Person 2 has an email on 2019-04-10 AND a WhatsApp chat on 2019-04-10 (same day, different channels!).
+    _add_contact(
+        con, 2, "praul0002", "Raul Serra", "raul@inventario.example",
+        [("2019-04-10", 0, "Comprei os bilhetes aéreos e reservei a hospedagem costeira ontem.")],
+        today_score=35.0,
+    )
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (20, 'phone', '+5511999990002')")
+    con.execute("INSERT INTO person_identities VALUES (2, 20)")
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (1, 'whatsapp', 'wa-raul', 'Raul Serra', 0)")
+    con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (1, 20)")
+    con.execute(
+        "INSERT INTO chat_messages(id, thread_id, ts, from_me, sender_id, kind, text)"
+        " VALUES (1, 1, ?, 0, 20, 'text', 'Trouxe as partituras de violoncelo para o ensaio de sabado.')",
+        (_ts("2019-04-10", 18),),
+    )
+    con.commit()
+    interactions.build(con, quiet=True)
+
+    # #1 is the email (09:00), #2 is the WhatsApp chat (18:00).
+    # - Note 1 paraphrases #1 with zero shared content words + `(#1)` -> MUST be backed by the email passage!
+    # - Note 2 cites `(#2)` -> MUST be backed by the WhatsApp passage (never the email on the same day)!
+    # - Note 3 copies exact rare words from #1 ("bilhetes aéreos hospedagem costeira") WITHOUT `(#n)` -> MUST be unbacked!
+    # - Note 4 cites nonexistent `(#99)` -> MUST be unbacked!
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "\n".join([
+            "- 2019-04: CONTATO organizou deslocamento e estadia na praia (#1).",
+            "- 2019-04: CONTATO levou musica erudita para praticarem juntos (#2).",
+            "- 2019-04: CONTATO comprou bilhetes aéreos e hospedagem costeira.",
+            "- 2019-04: CONTATO viajou para Viena (#99).",
+        ]),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    email_key = mem.execute("SELECT key FROM passages WHERE channel = 'email'").fetchone()[0]
+    wa_key = mem.execute("SELECT key FROM passages WHERE channel = 'whatsapp'").fetchone()[0]
+    rows = mem.execute("SELECT text, passage_keys, backed FROM sheet_notes WHERE uid = 'praul0002' ORDER BY id").fetchall()
+    assert len(rows) == 4
+    assert rows[0][2] == 1 and json.loads(rows[0][1]) == [email_key] and "#1" not in rows[0][0]
+    assert rows[1][2] == 1 and json.loads(rows[1][1]) == [wa_key]
+    assert rows[2][2] == 0 and json.loads(rows[2][1]) == []
+    assert rows[3][2] == 0 and json.loads(rows[3][1]) == []
+
+    # Unbacked notes (no valid ref) NEVER enter Ask prompts!
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+    plan = memoria.search_plan(m, "Como foi 2019?")
+    _nf, notes_shown, _pids = sheets.open_context(m, "Como foi 2019?", plan, "pt")
+    shown_lines = "\n".join(it["line"] for it in notes_shown.values())
+    assert "estadia na praia" in shown_lines and "musica erudita" in shown_lines
+    assert "bilhetes" not in shown_lines and "Viena" not in shown_lines
+
+    m.close()
+    con.close()
+
+
+def test_note_date_and_lexicon_negation_checks_mark_mismatched_notes_unbacked(tmp_path, monkeypatch):
+    from contacts import lexicon, memoria
+
+    assert "note.negation" in lexicon.KEYS
+    for lg in ("pt", "en", "it", "es"):
+        assert len(lexicon.words("note.negation", (lg,))) >= 5
+
+    db_path = tmp_path / "part_b15.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "pclara002", "Clara Mendes", "clara@inventario.example",
+        [
+            ("2019-04-12", 0, "Assinamos o contrato da editora no bairro ontem."),
+            ("2019-05-18", 0, "Não conseguimos aprovar o orçamento da reforma."),
+            ("2019-06-10", 0, "I didn't travel to Dublin for the conference."),
+            ("2019-07-15", 0, "Non sono andato a Torino quest'estate."),
+            ("2019-08-20", 0, "No pude asistir al seminario en Madrid."),
+        ],
+        today_score=30.0,
+    )
+    interactions.build(con, quiet=True)
+
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "\n".join([
+            # 1. Matching date + both affirmative (Portuguese "no bairro" is NOT a negation!) -> backed = 1
+            "- 2019-04: CONTATO assinou o contrato da editora (#1).",
+            # 2. Mismatched month (2019-05 vs line #1's 2019-04-12) -> backed = 0
+            "- 2019-05: CONTATO assinou o contrato da editora (#1).",
+            # 3. Mismatched exact day (2019-04-25 vs line #1's 2019-04-12) -> backed = 0
+            "- 2019-04-25: CONTATO assinou o contrato da editora (#1).",
+            # 4. Affirmative line #1, negated note -> backed = 0
+            "- 2019-04: CONTATO não assinou o contrato da editora (#1).",
+            # 5. Negated line #2, affirmative note -> backed = 0
+            "- 2019-05: CONTATO aprovou o orçamento da reforma (#2).",
+            # 6. Negated line #2, negated note -> backed = 1
+            "- 2019-05: CONTATO contou que não aprovaram o orçamento da reforma (#2).",
+            # 7. English negated line #3, affirmative note -> backed = 0
+            "- 2019-06: CONTATO viajou para Dublin na conferência (#3).",
+            # 8. Italian negated line #4, affirmative note -> backed = 0
+            "- 2019-07: CONTATO foi a Torino no verão (#4).",
+            # 9. Spanish negated line #5, affirmative note -> backed = 0
+            "- 2019-08: CONTATO participou do seminário em Madrid (#5).",
+        ]),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    backed_flags = [
+        b for (b,) in mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'pclara002' ORDER BY id")
+    ]
+    assert backed_flags == [1, 0, 0, 0, 0, 1, 0, 0, 0]
+
+    mem.close()
+    con.close()
+
+
+def test_only_notes_with_shown_proof_passages_enter_prompt_and_citing_n_only_cites_shown_passages(
+    tmp_path, monkeypatch
+):
+    from contacts import memoria
+
+    db_path = tmp_path / "part_b16.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # 12 dated emails across 2013..2024 (> TOP_K=8 passages shown on step 1).
+    mails = [
+        (f"{2013 + i}-05-12", i % 2, f"Conversamos sobre o festival literário edição {i + 1} na livraria.")
+        for i in range(12)
+    ]
+    _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example", mails, today_score=40.0)
+    interactions.build(con, quiet=True)
+
+    def fake_reader(_m, messages, **_kw):
+        p = messages[-1]["content"]
+        out = []
+        for ln in p.splitlines():
+            if ln.startswith("#") and "edição " in ln:
+                num = ln.split()[0]  # e.g. "#1"
+                yr = ln.split("[")[1][:4]
+                ed = ln.split("edição ")[1].split()[0]
+                out.append(f"- {yr}-05: EU e CONTATO prepararam festival literário edição {ed} ({num}).")
+        return "\n".join(out)
+
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    seen_prompts: list[str] = []
+    r = memoria.ask(
+        "Como mudou minha relação com a Ana Prado?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            seen_prompts.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Evoluiu nas edições [N1, N2].", "citacoes": ["N1", "N2"]}
+        ),
+    )
+    assert r["found"] is True
+    prompt = seen_prompts[0]
+    # Every single shown note MUST carry `-> Pk` pointing to a passage actually shown in `TRECHOS`;
+    # notes whose proof passage did not fit in `TRECHOS` MUST NOT be shown!
+    note_headers = sheets.re.findall(r"^- \[([^\]]+)\]", prompt, flags=sheets.re.M)
+    assert 2 <= len(note_headers) <= memoria.TOP_K
+    shown_p_codes = set(sheets.re.findall(r"^\[(P\d+)\]", prompt, flags=sheets.re.M))
+    for hdr in note_headers:
+        assert "->" in hdr, f"Shown note [{hdr}] lacks a shown proof passage in prompt!"
+        targets = [c.strip() for c in hdr.split("->", 1)[1].split(",")]
+        assert set(targets) <= shown_p_codes
+
+    # Furthermore, `resolve_open_citations` MUST reject any `N` citation whose passage was NOT in `shown_passages`!
+    all_p = [
+        memoria.read_passage(m, k)
+        for (k,) in mem.execute("SELECT key FROM passages ORDER BY ts ASC LIMIT 2")
+    ]
+    shown_only_p1 = {"P1": all_p[0]}
+    fake_notes = {
+        "N1": {"passage_keys": [all_p[1]["key"]], "line": "2014-05 · Ana Prado: edição 2"},
+    }
+    ans, cited, ok = sheets.resolve_open_citations(
+        m, {"acao": "responder", "resposta": "Edição 2 [N1].", "citacoes": ["N1"]}, shown_only_p1, fake_notes
+    )
+    assert ans is None and cited == [] and ok is False
+
+    m.close()
+    con.close()
+
+
+def test_system_prompt_explains_n_lines_are_less_reliable_model_notes_and_passages_win(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "part_b17.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    _add_contact(
+        con, 2, "pines0002", "Inês Bastos", "ines@inventario.example",
+        [("2019-04-12", 0, "Iniciamos o curso de botânica no jardim municipal.")],
+        today_score=30.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2019-04: CONTATO iniciou curso de botânica no jardim (#1).",
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    seen_systems: list[str] = []
+    memoria.ask(
+        "Como foi 2019?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            seen_systems.append(msgs[0]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Botânica [N1].", "citacoes": ["N1"]}
+        ),
+    )
+    sys_pt = seen_systems[0].lower()
+    assert "n1" in sys_pt or "linhas n" in sys_pt
+    assert "modelo" in sys_pt and "menos confi" in sys_pt and "vale o trecho" in sys_pt
+
+    seen_systems.clear()
+    with i18n.using("en"):
+        memoria.ask(
+            "What happened in 2019?",
+            memoria=m,
+            chat=lambda _m, msgs, _s: (
+                seen_systems.append(msgs[0]["content"])
+                or {"acao": "responder", "consulta": "", "resposta": "Botany [N1].", "citacoes": ["N1"]}
+            ),
+        )
+    sys_en = seen_systems[0].lower()
+    assert "model" in sys_en and "less reliable" in sys_en and "passage" in sys_en
+
+    m.close()
+    con.close()
 
 
 

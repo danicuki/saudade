@@ -2286,6 +2286,14 @@ SYSTEM = {
         "not guess; (3) when passages contradict each other, the most recent wins: give the dates; (4) answer in "
         "Spanish, in 1 to 4 sentences; (5) dates are UTC."),
 }
+SYSTEM_NOTES = {
+    "pt": (
+        "As linhas N (N1, N2...) são notas escritas por um modelo a partir das mensagens, menos confiáveis do que "
+        "os trechos (P1, P2...); se discordarem, vale o trecho."),
+    "en": (
+        "The N lines (N1, N2...) are notes written by a model from the messages and are less reliable than the "
+        "passages (P1, P2...); if they disagree, the passage wins."),
+}
 STEP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -2413,10 +2421,8 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             ids = list(dict.fromkeys(recent(memoria, {**filt}, 4) + ids))
             steps.append("last_conversations")
         notes_first, notes_shown, sheet_pids = sheets.open_context(memoria, question, plan, lang)
-        if notes_first and sheet_pids:
+        if sheet_pids:
             ids = sheets.blend_wide_passages(sheet_pids, ids, k=TOP_K)
-        elif sheet_pids:
-            ids = list(dict.fromkeys(ids + sheet_pids))
         if not ids:
             return _result(question, lang, **base, found=False, steps=steps,
                            answer=" ".join(x for x in (t(_TEXT_KEYS["not_found"]), _searched(plan, lang)) if x))
@@ -2430,10 +2436,12 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 shown[markers.passage(len(shown) + 1)] = p
 
         show(ids[:TOP_K])
+        if notes_shown:
+            notes_shown = sheets.fit_notes_to_shown(notes_shown, shown, renumber=True)
         if progress:
             progress(1, MAX_STEPS + 1)
         chat = chat or ollama_json
-        system = {"role": "system", "content": SYSTEM.get(lang, SYSTEM["en"])}
+        base_sys = SYSTEM.get(lang, SYSTEM["en"])
         answer, cited, cited_passages, asked, asked_order, tried_answer = None, [], [], set(), [], False
 
         def consulted_now(extra_passages: list[dict] = ()):
@@ -2451,7 +2459,8 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 question, lang, plan, shown, left, memoria.now, asked_order,
                 notes_shown=notes_shown or None, notes_first=notes_first,
             )
-            messages = [system, {"role": "user", "content": user_prompt}]
+            sys_text = f"{base_sys} {SYSTEM_NOTES.get(lang, SYSTEM_NOTES['en'])}" if notes_shown else base_sys
+            messages = [{"role": "system", "content": sys_text}, {"role": "user", "content": user_prompt}]
             try:
                 reply = chat(model, messages, STEP_SCHEMA)
             except AssertionError:
@@ -2473,9 +2482,12 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 q_terms = query_terms(query, set(match["tokens"]) if match else set())
                 show(hybrid(memoria, query, q_terms, filt, named=plan["named"]))
                 if notes_shown:
-                    sheets.extend_notes_for_search(
+                    new_pids = sheets.extend_notes_for_search(
                         memoria, q_terms, filt, lang, notes_shown, notes_first=notes_first, named=plan["named"]
                     )
+                    if new_pids:
+                        show(new_pids)
+                    notes_shown = sheets.fit_notes_to_shown(notes_shown, shown, renumber=False)
                 continue
             if action == "responder":
                 tried_answer = True

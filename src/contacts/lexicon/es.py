@@ -198,6 +198,10 @@ TABLES = {
         cambio cambiaron evolucion evoluciono relacion amistad historia resumen panorama trayectoria etapas
         vida tiempo anos ano paso pasaron ocurrio sucedio hice hicimos hecho importante importantes
         destacado destacados principal principales momento momentos todo general""",
+    "note.negation": [
+        Note("no", not_in=("pt",), why="'in the' (em + o) in Portuguese"),
+        "nunca", "jamas", "ningun", "ninguno", "ninguna", "nadie", "nada", "ni", "tampoco",
+    ],
     # --- a local model's yes or no
     "model.yes": ["sí", "si"],
     "model.no": ["no"],

@@ -2,6 +2,8 @@
 
 Shares `story_notes` (same reader model, language, prompts, and content-addressed block hashes)
 with `story.py` so blocks read for stories serve Ask and vice versa without calling the model twice.
+Each note cites the numbered lines (`(#12, #15)`) of its block; `sync_memoria` links those lines to
+the person's `passages` by channel and `ts <= stamp <= ts_end`, checking date and negation parity.
 """
 
 from __future__ import annotations
@@ -11,23 +13,16 @@ import contextlib
 import hashlib
 import itertools
 import json
-import math
 import re
 import sqlite3
 import time
-from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
-
-import numpy as np
+from datetime import date, datetime, timezone
 
 from . import db, evidence, i18n, interactions, lexicon, markers, ollama, settings, story, story_notes, topics
 from .i18n import N_, t, tn
-from .identity import norm_name
 
-SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION, MAX_NOTE_PASSAGES = 18.0, "2", 1, 3
-BLOCK_TOKEN_OVERLAP_MIN, MIN_IDF_COVERAGE, SINGLE_WORD_COVERAGE_MIN = 0.60, 0.25, 0.45
-VEC_WITH_LEX_MIN, VEC_ONLY_MIN = 0.45, 0.62
+SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION = 18.0, "3", 1
 YEAR_MAX_PEOPLE, YEAR_MAX_NOTES_PER_PERSON, YEAR_MAX_GROUPS = 30, 18, 8
 YEAR_MIN_GROUP_MESSAGES, YEAR_SNIPPETS_PER_GROUP, YEAR_PART_CHARS = 2, 3, 18_000
 YEAR_PREDICT, YEAR_MIN_READY_NOTES, YEAR_BUDGET_SHARE = 650, 3, 0.25
@@ -68,10 +63,8 @@ CREATE TRIGGER IF NOT EXISTS sheet_notes_ad AFTER DELETE ON sheet_notes WHEN old
 CREATE TRIGGER IF NOT EXISTS sheet_notes_au AFTER UPDATE ON sheet_notes BEGIN INSERT INTO sheet_notes_fts(sheet_notes_fts, rowid, text) SELECT 'delete', old.id, old.text WHERE old.backed = 1; INSERT INTO sheet_notes_fts(rowid, text) SELECT new.id, new.text WHERE new.backed = 1; END;
 CREATE TABLE IF NOT EXISTS sheet_years (id INTEGER PRIMARY KEY, year INTEGER NOT NULL, lang TEXT NOT NULL, ord INTEGER NOT NULL, text TEXT NOT NULL, passage_keys TEXT NOT NULL, UNIQUE (year, lang, ord));
 CREATE INDEX IF NOT EXISTS idx_sheet_years_year ON sheet_years(year, lang);
-CREATE TABLE IF NOT EXISTS sheet_person_state (uid TEXT PRIMARY KEY, con_fp TEXT NOT NULL, passages_fp TEXT NOT NULL, vec_fp TEXT NOT NULL, block_slots TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sheet_blocks (block_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, notes_hash TEXT NOT NULL, passages_fp TEXT NOT NULL, vec_stamp TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sheet_note_vectors (space TEXT NOT NULL, text_hash TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (space, text_hash)) WITHOUT ROWID;
-CREATE VIRTUAL TABLE IF NOT EXISTS passages_vocab USING fts5vocab(passages_fts, 'row');
+CREATE TABLE IF NOT EXISTS sheet_person_state (uid TEXT PRIMARY KEY, con_fp TEXT NOT NULL, passages_fp TEXT NOT NULL, block_slots TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sheet_blocks (block_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, notes_hash TEXT NOT NULL, passages_fp TEXT NOT NULL);
 """
 
 YEAR_SYSTEM_PT = (
@@ -132,37 +125,22 @@ _NOTE_LINE_RE = re.compile(
 )
 _SINGLE_DATE_RE = re.compile(r"^((?:19|20)\d\d)(?:-(0[1-9]|1[0-2])(?:-([0-2]\d|3[01]))?)?$")
 _RANGE_SPLIT_RE = re.compile(r"\s*(?:\.\.|–|—|\ba\b|\bto\b)\s*|(?<=\d)-(?=(?:19|20)\d\d)")
-_BLOCK_STAMP_RE = re.compile(r"\[((?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\s+([^\]]+)\]")
-_SPEAKER_PREFIX_RE = re.compile(r"^[^:\n]{1,40}:\s*", re.M)
+_BLOCK_LINE_RE = re.compile(
+    r"^\[((?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\s+([^\]]+)\]\s*"
+    rf"(?:(?:{re.escape(markers.ME)}|{re.escape(markers.CONTACT)}):\s*)?(.*)$"
+)
 _SECTION_HEAD_RE = re.compile(r"^\[[^\]]+\]$")
 _NOTE_CODE_RE = re.compile(r"\b(N\d{1,4})\b")
 _POST_PUNCT_CITE_RE = re.compile(r"([.!?])\s*(\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\](?:\s*\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\])*)")
 _BRACKET_NOTE_CITE_RE = re.compile(r"\[\s*(N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\s*\]")
 _CONTACT_TOKEN_RE = re.compile(rf"\b{re.escape(markers.CONTACT)}\b")
-
-_NOTE_META_WORDS = frozenset(
-    "eu contato dono arquivo archive owner contact mensagem mensagens message messages email emails conversa conversas "
-    "conversaram conversou chat chats whatsapp telegram signal linkedin facebook instagram twitter icq disse contou "
-    "falou falaram comentou escreveu enviou mandou perguntou respondeu mencionou lembrou combinou combinaram trocaram "
-    "pediu ofereceu citou relatou explicou avisou confirmou agradeceu cumprimentos cumprimento combinacoes combinacao "
-    "rapidas rapidos rapida rapido relevantes relevante fatos fato apenas somente periodo bloco linha resumindo resumo "
-    "registro registrada registrado nenhuma nenhum sobre entre para como onde quando disso isso este esta esse essa "
-    "mes meses ano anos dia dias semana semanas said told spoke talked wrote sent asked replied mentioned recalled "
-    "discussed exchanged requested offered noted explained confirmed thanked greetings quick scheduling relationship "
-    "facts period block only no month months year years week weeks day days transcrito audio".split()
-)
 _VERB_SUFFIXES = ("aram", "eram", "iram", "ando", "endo", "indo", "ou", "ei", "eu", "iu")
 _has = story._has
 
 
 @dataclass(frozen=True)
 class ParsedNote:
-    when_date: str; sort_day: str; end_day: str; win_start: str; win_end: str; exact_day: str | None; text: str  # noqa: E702
-
-
-@dataclass(frozen=True)
-class _BlockFilter:
-    first_day: str; last_day: str; days: frozenset[str]; tokens: frozenset[str]  # noqa: E702
+    when_date: str; sort_day: str; end_day: str; text: str; refs: tuple[int, ...] = ()  # noqa: E702
 
 
 @dataclass(frozen=True)
@@ -175,6 +153,13 @@ def ensure_schema(con: sqlite3.Connection) -> None:
 
 
 def ensure_memoria_schema(mem: sqlite3.Connection) -> None:
+    for obsolete in ("sheet_note_vectors", "passages_vocab"):
+        if _has(mem, obsolete):
+            db.ddl(mem, f"DROP TABLE IF EXISTS {obsolete};")
+    if _has(mem, "sheet_person_state"):
+        cols = {r[1] for r in mem.execute("PRAGMA table_info(sheet_person_state)")}
+        if "vec_fp" in cols:
+            db.ddl(mem, "DROP TABLE IF EXISTS sheet_person_state; DROP TABLE IF EXISTS sheet_blocks; DROP TABLE IF EXISTS sheet_notes;")
     db.ddl(mem, MEMORIA_SCHEMA)
 
 
@@ -223,33 +208,27 @@ def _month_end(year: int, month: int) -> str:
     return f"{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}"
 
 
-def _shift_iso_day(iso_day: str, delta_days: int) -> str:
-    try:
-        return (date.fromisoformat(iso_day[:10]) + timedelta(days=delta_days)).isoformat()
-    except ValueError:
-        return iso_day[:10]
-
-
-def _date_bounds(spec: str, blk: story_notes.Block) -> tuple[str, str, str | None] | None:
+def _date_bounds(spec: str, blk: story_notes.Block) -> tuple[str, str, bool] | None:
     if not (m := _SINGLE_DATE_RE.match(spec.strip())):
         return None
     yr, mo, dy = int(m.group(1)), (int(m.group(2)) if m.group(2) else None), (int(m.group(3)) if m.group(3) else None)
     if mo is not None and dy is not None:
         exact = f"{yr:04d}-{mo:02d}-{min(dy, calendar.monthrange(yr, mo)[1]):02d}"
-        return exact, exact, exact
+        return exact, exact, True
     if mo is not None:
-        return f"{yr:04d}-{mo:02d}-01", _month_end(yr, mo), None
+        return f"{yr:04d}-{mo:02d}-01", _month_end(yr, mo), False
     y_start, y_end = f"{yr:04d}-01-01", f"{yr:04d}-12-31"
     b_start, b_end = (blk.first_day[:10] if blk.first_day else y_start), (blk.last_day[:10] if blk.last_day else y_end)
     start = max(y_start, b_start) if b_start <= y_end and b_end >= y_start else b_start
     end = min(y_end, b_end) if b_start <= y_end and b_end >= y_start else b_end
-    return (b_start, b_end, None) if start > end else (start, end, None)
+    return (b_start, b_end, False) if start > end else (start, end, False)
 
 
 def parse_note_lines(notes_text: str, blk: story_notes.Block) -> list[ParsedNote]:
     out: list[ParsedNote] = []
     for raw in (notes_text or "").splitlines():
-        line = " ".join(story_notes.split_refs(raw)[0].split()).strip()
+        clean_raw, refs = story_notes.split_refs(raw)
+        line = " ".join(clean_raw.split()).strip()
         if not line or _SECTION_HEAD_RE.match(line) or not (m := _NOTE_LINE_RE.match(line)):
             continue
         raw_when, body = m.group(1).strip(), m.group(2).strip()
@@ -259,17 +238,13 @@ def parse_note_lines(notes_text: str, blk: story_notes.Block) -> list[ParsedNote
         if len(parts) == 1:
             if (parsed := _date_bounds(parts[0], blk)) is None:
                 continue
-            sort_day, end_day, exact_day = parsed
-            when_norm = exact_day if exact_day else (sort_day[:7] if len(parts[0].strip()) >= 7 else parts[0][:4])
-            if exact_day:
-                win_start, win_end = _shift_iso_day(f"{exact_day[:7]}-01", -1), _shift_iso_day(_month_end(int(exact_day[:4]), int(exact_day[5:7])), 1)
-            else:
-                win_start, win_end = _shift_iso_day(sort_day, -1), _shift_iso_day(end_day, 1)
+            sort_day, end_day, is_exact = parsed
+            when_norm = sort_day if is_exact else (sort_day[:7] if len(parts[0].strip()) >= 7 else parts[0][:4])
         else:
             p1, p2 = _date_bounds(parts[0], blk), _date_bounds(parts[-1], blk)
             if p1 is None or p2 is None:
                 continue
-            sort_day, end_day, exact_day = min(p1[0], p2[0]), max(p1[1], p2[1]), None
+            sort_day, end_day = min(p1[0], p2[0]), max(p1[1], p2[1])
             if blk.first_day and blk.last_day:
                 if sort_day < blk.first_day[:10] <= end_day:
                     sort_day = blk.first_day[:10]
@@ -277,9 +252,81 @@ def parse_note_lines(notes_text: str, blk: story_notes.Block) -> list[ParsedNote
                     end_day = blk.last_day[:10]
             w1, w2 = (parts[0][:7] if len(parts[0]) >= 7 else parts[0][:4]), (parts[-1][:7] if len(parts[-1]) >= 7 else parts[-1][:4])
             when_norm = f"{w1}..{w2}" if w1 != w2 else w1
-            win_start, win_end = _shift_iso_day(sort_day, -1), _shift_iso_day(end_day, 1)
-        out.append(ParsedNote(when_norm, sort_day, end_day, win_start, win_end, exact_day, body))
+        out.append(ParsedNote(when_norm, sort_day, end_day, body, tuple(refs)))
     return out
+
+
+def _parse_block_lines(blk: story_notes.Block) -> list[tuple[str, str, str, int] | None]:
+    raw_lines = blk.text.split("\n") if blk.text else []
+    n = min(len(raw_lines), len(blk.stamps))
+    out: list[tuple[str, str, str, int] | None] = []
+    for idx in range(n):
+        m = _BLOCK_LINE_RE.match(raw_lines[idx])
+        if not m:
+            out.append(None)
+            continue
+        raw_ch = m.group(2).strip().lower()
+        ch = "email" if raw_ch in ("e-mail", "email") else raw_ch
+        out.append((m.group(1), ch, m.group(3), int(blk.stamps[idx] or 0)))
+    return out
+
+
+def _detect_line_lang(text: str, fallback: str) -> str:
+    from . import memoria
+
+    raw_toks = set(re.findall(r"[^\W\d_]+", text.lower()))
+    flat_toks = set(re.findall(r"[a-z0-9']+", memoria.flat(text)))
+    det = lexicon.by_language("detect.words", lexicon.LANGS)
+    frm = lexicon.by_language("question.framing", lexicon.LANGS)
+    con_w = lexicon.by_language("kin.connector", lexicon.LANGS)
+    scores = {
+        lg: len(raw_toks & det.get(lg, frozenset())) + len(flat_toks & (frm.get(lg, frozenset()) | con_w.get(lg, frozenset())))
+        for lg in lexicon.LANGS
+    }
+    fb = fallback if fallback in lexicon.LANGS else "pt"
+    best = max(lexicon.LANGS, key=lambda lg: (scores[lg], lg == fb))
+    return best if scores[best] > scores[fb] else fb
+
+
+def _has_negation(text: str, lang_hint: str, *, is_note: bool) -> bool:
+    from . import memoria
+
+    toks = set(re.findall(r"[a-z0-9']+", memoria.flat(text)))
+    if not toks:
+        return False
+    if toks & lexicon.words("note.negation", lexicon.LANGS, strict=True):
+        return True
+    eff_lang = (lang_hint if lang_hint in lexicon.LANGS else "pt") if is_note else _detect_line_lang(text, lang_hint)
+    return bool(toks & lexicon.words("note.negation", (eff_lang,)))
+
+
+def _prove_note(
+    pnote: ParsedNote,
+    parsed_blk: list[tuple[str, str, str, int] | None],
+    note_lang: str,
+    person_lang: str | None,
+    person_passages: list[tuple[str, str, int, int]],
+) -> list[str]:
+    """Resolve `pnote.refs` (`#n` -> `Block.stamps[n - 1]`) to `passages.key` of the person in the
+    cited line's channel with `ts <= stamp <= ts_end`, enforcing date and negation checks."""
+    if not pnote.refs or not parsed_blk:
+        return []
+    cited: list[tuple[str, str, str, int]] = []
+    for n in pnote.refs:
+        if n < 1 or n > len(parsed_blk) or (entry := parsed_blk[n - 1]) is None or entry[3] <= 0:
+            return []
+        if not (pnote.sort_day <= entry[0] <= pnote.end_day):
+            return []
+        cited.append(entry)
+    cited_text = " ".join(e[2] for e in cited)
+    if _has_negation(pnote.text, note_lang, is_note=True) != _has_negation(cited_text, person_lang or note_lang, is_note=False):
+        return []
+    keys: list[str] = []
+    for _day, ch, _body, stamp in cited:
+        for p_key, p_ch, p_ts, p_ts_end in person_passages:
+            if p_ch == ch and p_ts <= stamp <= p_ts_end and p_key not in keys:
+                keys.append(p_key)
+    return keys
 
 
 def _note_stem(token: str) -> str:
@@ -294,98 +341,11 @@ def _note_stem(token: str) -> str:
     return s
 
 
-def _strip_passage_speakers(kind: str, title: str | None, body: str) -> str:
-    cleaned = _SPEAKER_PREFIX_RE.sub("", body or "") if kind != "email" else (body or "")
-    return f"{title}\n{cleaned}" if title else cleaned
-
-
-def _prepare_block_filter(blk: story_notes.Block) -> _BlockFilter:
-    from . import memoria
-
-    days = frozenset(d for d, _ch in _BLOCK_STAMP_RE.findall(blk.text or ""))
-    tokens = frozenset(re.findall(r"[a-z0-9]{3,}", memoria.flat(blk.text or "")))
-    return _BlockFilter(blk.first_day[:10] if blk.first_day else "", blk.last_day[:10] if blk.last_day else "", days, tokens)
-
-
-def _passage_in_block(p_info: dict, bf: _BlockFilter) -> bool:
-    s_day, e_day = p_info["start_day"], p_info["end_day"]
-    if (bf.first_day and e_day < _shift_iso_day(bf.first_day, -1)) or (bf.last_day and s_day > _shift_iso_day(bf.last_day, 1)):
-        return False
-    if bf.days and s_day not in bf.days and e_day not in bf.days and _shift_iso_day(s_day, -1) not in bf.days and _shift_iso_day(e_day, 1) not in bf.days:
-        return False
-    words = p_info["block_words"]
-    return bool(words) and (sum(1 for w in words if w in bf.tokens) / len(words)) >= BLOCK_TOKEN_OVERLAP_MIN
-
-
-def _note_content_terms(note_text: str, person_tokens: set[str], when_date: str) -> list[str]:
-    from . import memoria
-
-    skip = person_tokens | _NOTE_META_WORDS | memoria.STOPWORDS | set(memoria.MONTHS)
-    date_nums = set(re.findall(r"\d+", when_date))
-    seen: set[str] = set()
-    out: list[str] = []
-    for tok in re.findall(r"[a-z0-9]+", memoria.flat(note_text)):
-        if tok in seen or tok in skip or (tok.isdigit() and (tok in date_nums or len(tok) < 2)) or (not tok.isdigit() and len(tok) < 3):
-            continue
-        seen.add(tok)
-        out.append(tok)
-    return out
-
-
-def _ground_note(
-    note: ParsedNote, candidates: list[dict], person_tokens: set[str], *, n_docs: int,
-    doc_freq: Counter[str] | dict[str, int], stem_freq: Counter[str] | dict[str, int],
-    note_vec: np.ndarray | None = None, vecs_by_pid: dict[int, np.ndarray] | None = None,
-) -> tuple[list[str], float, bool]:
-    in_window = [p for p in candidates if p["end_day"] >= note.win_start and p["start_day"] <= note.win_end]
-    if not in_window:
-        return [], 0.0, False
-    terms = _note_content_terms(note.text, person_tokens, note.when_date)
-    if not terms and note_vec is None:
-        return [], 0.0, False
-    _idf = lambda tok: math.log(1.0 + (n_docs + 1.0) / (doc_freq.get(tok, 0) + 1.0))  # noqa: E731
-    _stem_idf = lambda st: math.log(1.0 + (n_docs + 1.0) / (stem_freq.get(st, 0) + 1.0))  # noqa: E731
-    term_stems = [(w, _note_stem(w) if len(w) >= 5 and not w.isdigit() else w) for w in terms]
-    total_note_idf = sum(_idf(w) for w in terms)
-    scored: list[tuple[float, str, int]] = []
-    best_raw, rare_doc_cap = 0.0, max(3, n_docs // 4)
-
-    for p in in_window:
-        p_tokens, p_stems = p["tokens"], p["stems"]
-        exact_hits = [w for w, _ in term_stems if w in p_tokens]
-        stem_hits = [(w, st) for w, st in term_stems if w not in p_tokens and len(st) >= 4 and st in p_stems]
-        n_matched = len(exact_hits) + len(stem_hits)
-        lex_idf = sum(_idf(w) for w in exact_hits) + sum(0.85 * _stem_idf(st) for _, st in stem_hits)
-        coverage = (lex_idf / total_note_idf) if total_note_idf > 1e-9 else 0.0
-        vec_sim = max(0.0, float(note_vec @ vecs_by_pid[p["id"]])) if (note_vec is not None and vecs_by_pid and p["id"] in vecs_by_pid) else 0.0
-        day_bonus = 0.0
-        if note.exact_day:
-            if p["start_day"] <= note.exact_day <= p["end_day"]:
-                day_bonus = 0.20
-            elif _shift_iso_day(p["start_day"], -1) <= note.exact_day <= _shift_iso_day(p["end_day"], 1):
-                day_bonus = 0.08
-        raw_score = lex_idf + (3.0 * vec_sim if vec_sim > 0 else 0.0) + day_bonus
-        best_raw = max(best_raw, raw_score)
-        lex_ok = n_matched >= 2 and coverage >= MIN_IDF_COVERAGE
-        if not lex_ok and n_matched == 1 and len(terms) <= 3 and coverage >= SINGLE_WORD_COVERAGE_MIN:
-            tok = exact_hits[0] if exact_hits else stem_hits[0][0]
-            df_val = doc_freq.get(tok, 0) if exact_hits else stem_freq.get(stem_hits[0][1], 0)
-            lex_ok = len(tok) >= 5 and df_val <= rare_doc_cap
-        if lex_ok or vec_sim >= VEC_ONLY_MIN or (n_matched >= 1 and vec_sim >= VEC_WITH_LEX_MIN):
-            scored.append((raw_score, p["key"], p["ts"]))
-
-    if not scored:
-        return [], round(best_raw, 4), False
-    scored.sort(key=lambda r: (-r[0], r[2], r[1]))
-    top_score = scored[0][0]
-    return [key for sc, key, _ts in scored if sc >= top_score * 0.55][:MAX_NOTE_PASSAGES], round(top_score, 4), True
-
-
 def _short_hash(*parts) -> str:
     return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
 
 
-def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection, space: str) -> tuple[str, bool]:
+def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection) -> str:
     notes_h = years_h = "0"
     if _has(con, "story_notes"):
         nh = hashlib.sha256()
@@ -400,15 +360,11 @@ def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection, spac
     p_cnt, p_max = con.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM people").fetchone() if _has(con, "people") else (0, 0)
     a_cnt = con.execute("SELECT COUNT(*) FROM uid_alias").fetchone()[0] if _has(con, "uid_alias") else 0
     pi_cnt = con.execute("SELECT COUNT(*) FROM person_identities").fetchone()[0] if _has(con, "person_identities") else 0
+    pl_cnt = con.execute("SELECT COUNT(*) FROM person_language").fetchone()[0] if _has(con, "person_language") else 0
     idx_at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
     m_cnt, m_max = mem.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM passages").fetchone()
-    vec_v = mem.execute("SELECT value FROM meta WHERE key = 'vectors_version'").fetchone()
-    has_v = bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone())
     prep_tag = 0 if story_notes.prepare_person is _ORIG_PREPARE_PERSON else id(story_notes.prepare_person)
-    return (
-        f"{GROUNDING_VERSION}|{notes_h}|{years_h}|{p_cnt}:{p_max}:{a_cnt}:{pi_cnt}|"
-        f"{idx_at[0] if idx_at else ''}|{m_cnt}:{m_max}|{space}:{int(has_v)}:{vec_v[0] if vec_v else '0'}|{prep_tag}"
-    ), has_v
+    return f"{GROUNDING_VERSION}|{notes_h}|{years_h}|{p_cnt}:{p_max}:{a_cnt}:{pi_cnt}:{pl_cnt}|{idx_at[0] if idx_at else ''}|{m_cnt}:{m_max}|{prep_tag}"
 
 
 def _project_year_sheets_to_memoria(con: sqlite3.Connection, mem: sqlite3.Connection) -> int:
@@ -440,50 +396,14 @@ def _project_year_sheets_to_memoria(con: sqlite3.Connection, mem: sqlite3.Connec
     return len(inserts)
 
 
-def _fill_vocab_freqs(mem: sqlite3.Connection, terms: list[str], n_docs: int, df_cache: dict[str, int], stem_df_cache: dict[str, int]) -> None:
-    missing_t = [w for w in terms if w not in df_cache]
-    for w in missing_t:
-        df_cache[w] = 0
-    for start in range(0, len(missing_t), 200):
-        batch = missing_t[start : start + 200]
-        for term, doc in mem.execute(f"SELECT term, doc FROM passages_vocab WHERE term IN ({','.join('?' * len(batch))})", batch):
-            df_cache[str(term)] = int(doc)
-    for w in terms:
-        st = _note_stem(w) if len(w) >= 5 and not w.isdigit() else w
-        if st not in stem_df_cache:
-            if len(st) < 4 or st.isdigit():
-                stem_df_cache[st] = df_cache.get(st, 0)
-            else:
-                row = mem.execute("SELECT COALESCE(SUM(doc), 0) FROM passages_vocab WHERE term >= ? AND term < ?", (st, st[:-1] + chr(ord(st[-1]) + 1))).fetchone()
-                stem_df_cache[st] = min(n_docs, int(row[0] or 0))
-
-
-def _load_person_passages(mem: sqlite3.Connection, uids: list[str]) -> list[dict]:
-    from . import memoria
-
-    p_ids = [int(pid) for (pid,) in mem.execute(f"SELECT DISTINCT passage_id FROM passage_people WHERE uid IN ({','.join('?' * len(uids))}) ORDER BY ts ASC, passage_id ASC", uids)]
-    out: list[dict] = []
-    for start in range(0, len(p_ids), 900):
-        chunk = p_ids[start : start + 900]
-        rows = {
-            int(pid): r for pid, *r in mem.execute(
-                f"SELECT id, key, kind, ts, ts_end, title, body FROM passages WHERE id IN ({','.join('?' * len(chunk))}) AND kind != 'group'", chunk
-            )
-        }
-        for pid in chunk:
-            if (row := rows.get(pid)) is None:
-                continue
-            key, kind, ts, ts_end, title, body = row
-            all_words = re.findall(r"[a-z0-9]{3,}", memoria.flat(_strip_passage_speakers(kind, title, body)))
-            tok_set = set(all_words)
-            out.append({
-                "id": pid, "key": key, "ts": ts,
-                "start_day": datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d"),
-                "end_day": datetime.fromtimestamp(ts_end, timezone.utc).strftime("%Y-%m-%d"),
-                "block_words": [w for w in all_words if w not in ("audio", "transcrito")],
-                "tokens": tok_set, "stems": {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in tok_set},
-            })
-    return out
+def _load_person_passages(mem: sqlite3.Connection, uids: list[str]) -> list[tuple[str, str, int, int]]:
+    rows = mem.execute(
+        f"SELECT DISTINCT p.key, p.channel, p.ts, p.ts_end, p.part FROM passage_people pp "
+        f"JOIN passages p ON p.id = pp.passage_id WHERE pp.uid IN ({','.join('?' * len(uids))}) AND p.kind != 'group' "
+        f"ORDER BY p.ts ASC, p.part ASC",
+        uids,
+    ).fetchall()
+    return [(str(k), str(ch), int(ts), int(ts_end)) for k, ch, ts, ts_end, _part in rows]
 
 
 def _sync_counts(mem: sqlite3.Connection) -> dict[str, int]:
@@ -497,25 +417,22 @@ def sync_memoria(
     con: sqlite3.Connection, mem: sqlite3.Connection, *, embedder=None,
     space: str | None = None, today: str | None = None, use_gpu: bool = False,
 ) -> dict[str, int]:
-    from . import memoria
-
+    """Incrementally sync `sheet_notes`, `sheet_notes_fts`, and `sheet_years` in `memoria.db`
+    from `story_notes`, `year_sheets`, and `passages`, one person at a time, model-free."""
+    del embedder, space, use_gpu
     ensure_memoria_schema(mem)
-    eff_space = space or memoria.active_space(mem)
-    base_stamp, has_vecs = _compute_sheets_stamp(con, mem, eff_space)
+    stamp = _compute_sheets_stamp(con, mem)
     stored_row = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
-    stored_stamp = str(stored_row[0]) if stored_row else ""
-    if (use_gpu and has_vecs and stored_stamp == f"{base_stamp}|gpu1") or (
-        not (use_gpu and has_vecs) and stored_stamp in (f"{base_stamp}|gpu1", f"{base_stamp}|gpu0")
-    ):
+    if stored_row and str(stored_row[0]) == stamp:
         return _sync_counts(mem)
 
-    stored_notes: dict[str, tuple[str, str]] = {}
+    stored_notes: dict[str, tuple[str, str, str]] = {}
     model_langs: list[tuple[str, str]] = []
     if _has(con, "story_notes"):
         seen_ml: set[tuple[str, str]] = set()
         for bh, mdl, lg, ntxt in con.execute("SELECT block_hash, model, lang, notes FROM story_notes"):
             if ntxt:
-                stored_notes[str(bh)] = (str(ntxt), _short_hash(ntxt))
+                stored_notes[str(bh)] = (str(ntxt), _short_hash(ntxt), str(lg))
             if (pair := (str(mdl), str(lg))) not in seen_ml:
                 seen_ml.add(pair)
                 model_langs.append(pair)
@@ -526,7 +443,7 @@ def sync_memoria(
         try:
             for tbl in ("sheet_notes", "sheet_blocks", "sheet_person_state", "sheet_years"):
                 mem.execute(f"DELETE FROM {tbl}")
-            mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (f"{base_stamp}|gpu1",))
+            mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
             mem.commit()
         except BaseException:
             if mem.in_transaction:
@@ -541,36 +458,29 @@ def sync_memoria(
 
     idx_at_r = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
     m_cnt, m_max = mem.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM passages").fetchone()
-    vec_v_r = mem.execute("SELECT value FROM meta WHERE key = 'vectors_version'").fetchone()
-    mem_fp = f"{idx_at_r[0] if idx_at_r else ''}|{m_cnt}:{m_max}|{eff_space}:{int(has_vecs)}:{vec_v_r[0] if vec_v_r else '0'}"
+    mem_fp = f"{idx_at_r[0] if idx_at_r else ''}|{m_cnt}:{m_max}"
     prev_mem_fp_r = mem.execute("SELECT value FROM meta WHERE key = 'sheets_mem_fp'").fetchone()
     mem_changed = (not prev_mem_fp_r) or (str(prev_mem_fp_r[0]) != mem_fp)
 
-    prev_person_state = {str(u): (str(c), str(p), str(v), str(b)) for u, c, p, v, b in mem.execute("SELECT uid, con_fp, passages_fp, vec_fp, block_slots FROM sheet_person_state")}
-    prev_blocks = {str(bh): (str(u), str(nh), str(pf), str(vs)) for bh, u, nh, pf, vs in mem.execute("SELECT block_hash, uid, notes_hash, passages_fp, vec_stamp FROM sheet_blocks")}
+    prev_person_state = {str(u): (str(c), str(p), str(b)) for u, c, p, b in mem.execute("SELECT uid, con_fp, passages_fp, block_slots FROM sheet_person_state")}
+    prev_blocks = {str(bh): (str(u), str(nh), str(pf)) for bh, u, nh, pf in mem.execute("SELECT block_hash, uid, notes_hash, passages_fp FROM sheet_blocks")}
 
-    raw_uid_pfp: dict[str, tuple[str, str]] = {}
+    raw_uid_pfp: dict[str, str] = {}
     if mem_changed and m_cnt > 0:
         cur = mem.execute(
-            "SELECT pp.uid, p.id, p.text_hash, CASE WHEN v.passage_id IS NOT NULL THEN 1 ELSE 0 END "
-            "FROM passage_people pp JOIN passages p ON p.id = pp.passage_id "
-            "LEFT JOIN vectors v ON v.space = ? AND v.passage_id = p.id AND v.text_hash = p.text_hash "
-            "WHERE p.kind != 'group' ORDER BY pp.uid, p.id", (eff_space,),
+            "SELECT pp.uid, p.id, p.ts, p.ts_end, p.channel FROM passage_people pp "
+            "JOIN passages p ON p.id = pp.passage_id WHERE p.kind != 'group' ORDER BY pp.uid, p.id"
         )
         for raw_u, grp in itertools.groupby(cur, key=lambda r: r[0]):
-            ph, vh = hashlib.sha256(), hashlib.sha256()
-            for _u, pid, th, hv in grp:
-                ph.update(f"{pid}:{th}\n".encode())
-                if hv:
-                    vh.update(f"{pid}:{th}\n".encode())
-            raw_uid_pfp[str(raw_u)] = (ph.hexdigest()[:16], vh.hexdigest()[:16])
+            ph = hashlib.sha256()
+            for _u, pid, ts, ts_end, ch in grp:
+                ph.update(f"{pid}:{ch}:{ts}:{ts_end}\n".encode())
+            raw_uid_pfp[str(raw_u)] = ph.hexdigest()[:16]
 
     all_active_bhs: set[str] = set()
     live_uids: set[str] = set()
-    person_state_upserts: list[tuple[str, str, str, str, str]] = []
-    block_inserts: dict[str, tuple[tuple[str, str, str, str, str], list[tuple]]] = {}
-    new_note_vecs: list[tuple[str, str, bytes]] = []
-    any_vec_pending = embed_failed = False
+    person_state_upserts: list[tuple[str, str, str, str]] = []
+    block_inserts: dict[str, tuple[tuple[str, str, str, str], list[tuple]]] = {}
 
     if m_cnt > 0 and stored_notes and _has(con, "people"):
         alias_by_live: dict[str, list[str]] = {}
@@ -581,6 +491,7 @@ def sync_memoria(
         if _has(con, "person_identities"):
             for pid, iid in con.execute("SELECT person_id, identity_id FROM person_identities ORDER BY person_id, identity_id"):
                 idents_by_pid.setdefault(int(pid), []).append(int(iid))
+        plang_by_pid = dict(con.execute("SELECT person_id, lang FROM person_language").fetchall()) if _has(con, "person_language") else {}
         inter_by_pid: dict[int, tuple[int, int, int]] = {}
         has_inter_rows = _has(con, "interactions") and bool(con.execute("SELECT 1 FROM interactions LIMIT 1").fetchone())
         if has_inter_rows:
@@ -592,7 +503,6 @@ def sync_memoria(
         today_iso = today or date.today().isoformat()
         open_yr, ml_key = today_iso[:4], ",".join(f"{m}:{l}" for m, l in model_langs)
         custom_prep = 0 if story_notes.prepare_person is _ORIG_PREPARE_PERSON else id(story_notes.prepare_person)
-        has_any_cached_nvecs = has_vecs and bool(mem.execute("SELECT 1 FROM sheet_note_vectors WHERE space = ? LIMIT 1", (eff_space,)).fetchone())
         todo_people = []
 
         for person_id, raw_uid, name in people_rows:
@@ -602,21 +512,17 @@ def sync_memoria(
             live_uids.add(uid)
             uids = [uid, *alias_by_live.get(uid, ())]
             prev_ps = prev_person_state.get(uid)
-            if not mem_changed and prev_ps is not None:
-                p_fp, v_fp = prev_ps[1], prev_ps[2]
-            else:
-                p_parts = [raw_uid_pfp.get(u, ("0", "0")) for u in uids]
-                p_fp, v_fp = _short_hash(*(x[0] for x in p_parts)), _short_hash(*(x[1] for x in p_parts))
+            p_fp = prev_ps[1] if (not mem_changed and prev_ps is not None) else _short_hash(*(raw_uid_pfp.get(u, "0") for u in uids), plang_by_pid.get(pid, ""))
             con_fp = _short_hash(pid, name or "", uids, idents_by_pid.get(pid, ()), inter_by_pid.get(pid, ()) if has_inter_rows else p_fp, open_yr, ml_key, custom_prep)
             prep_cached = None
             if prev_ps is not None and prev_ps[0] == con_fp:
-                block_slots = json.loads(prev_ps[3])
-                if prev_ps[1] != p_fp or prev_ps[2] != v_fp:
-                    person_state_upserts.append((uid, con_fp, p_fp, v_fp, prev_ps[3]))
+                block_slots = json.loads(prev_ps[2])
+                if prev_ps[1] != p_fp:
+                    person_state_upserts.append((uid, con_fp, p_fp, prev_ps[2]))
             else:
                 prep_cached = story_notes.prepare_person(con, pid, today=today_iso)
                 block_slots = [[blk.digest(mdl, lg) for mdl, lg in model_langs] for blk in prep_cached.blocks]
-                person_state_upserts.append((uid, con_fp, p_fp, v_fp, json.dumps(block_slots)))
+                person_state_upserts.append((uid, con_fp, p_fp, json.dumps(block_slots)))
 
             matched_slots: list[tuple[int, str]] = []
             seen_person_bh: set[str] = set()
@@ -628,119 +534,37 @@ def sync_memoria(
             if not matched_slots:
                 continue
 
-            want_vec_stamp = f"{eff_space}:{v_fp}" if has_vecs else ""
-            dirty_slots: list[tuple[int, str]] = []
-            for slot_idx, bh in matched_slots:
-                sb = prev_blocks.get(bh)
-                if sb is not None and sb[0] == uid and sb[1] == stored_notes[bh][1] and sb[2] == p_fp:
-                    if not has_vecs or sb[3] == want_vec_stamp:
-                        continue
-                    if not use_gpu and ((sb[3] != "" and prev_ps is not None and prev_ps[2] == v_fp) or (sb[3] == "" and not has_any_cached_nvecs)):
-                        any_vec_pending = True
-                        continue
-                dirty_slots.append((slot_idx, bh))
+            dirty_slots = [
+                (slot_idx, bh) for slot_idx, bh in matched_slots
+                if (sb := prev_blocks.get(bh)) is None or sb != (uid, stored_notes[bh][1], p_fp)
+            ]
             if dirty_slots:
-                todo_people.append((pid, uid, name or "", uids, p_fp, v_fp, prep_cached, dirty_slots))
+                todo_people.append((pid, uid, uids, p_fp, plang_by_pid.get(pid), prep_cached, dirty_slots))
 
-        if todo_people:
-            n_docs = int(mem.execute("SELECT COUNT(*) FROM passages WHERE kind != 'group'").fetchone()[0] or 0)
-            df_cache: dict[str, int] = {}
-            stem_df_cache: dict[str, int] = {}
-            v_model, _doc_p, query_p, v_dim = memoria.parse_space(eff_space)
-            emb_fn = embedder or memoria.ollama_embed
-            cached_nvecs_mem: dict[str, np.ndarray] = {}
-            step_ctx = ollama.logged_step("memoria: vetores", con, lazy=True) if (use_gpu and has_vecs) else contextlib.nullcontext()
-            with step_ctx:
-                for pid, uid, name, uids, p_fp, v_fp, prep_cached, dirty_slots in todo_people:
-                    prep = prep_cached if prep_cached is not None else story_notes.prepare_person(con, pid, today=today_iso)
-                    if not prep.blocks:
-                        continue
-                    person_passages = _load_person_passages(mem, uids)
-                    person_vecs: dict[int, np.ndarray] = {}
-                    if has_vecs and person_passages:
-                        pp_ids = [p["id"] for p in person_passages]
-                        for s_i in range(0, len(pp_ids), 900):
-                            ch_ids = pp_ids[s_i : s_i + 900]
-                            for passage_id, blob in mem.execute(
-                                f"SELECT v.passage_id, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id AND p.text_hash = v.text_hash "
-                                f"WHERE v.space = ? AND v.passage_id IN ({','.join('?' * len(ch_ids))})", (eff_space, *ch_ids),
-                            ):
-                                if len(arr := np.frombuffer(blob, dtype=np.float16)) == v_dim:
-                                    person_vecs[int(passage_id)] = arr.astype(np.float32)
-
-                    person_tokens = set(norm_name(name).split())
-                    parsed_by_bh: list[tuple[str, list[ParsedNote], list[dict]]] = []
-                    needed_ths: dict[str, str] = {}
-                    for slot_idx, bh in dirty_slots:
-                        if slot_idx >= len(prep.blocks):
-                            continue
-                        blk = prep.blocks[slot_idx]
-                        parsed_lines = parse_note_lines(stored_notes[bh][0], blk)
-                        bf = _prepare_block_filter(blk)
-                        parsed_by_bh.append((bh, parsed_lines, [p for p in person_passages if _passage_in_block(p, bf)] if parsed_lines else []))
-                        if has_vecs:
-                            for pnote in parsed_lines:
-                                if (nth := _short_hash(pnote.text)) not in cached_nvecs_mem:
-                                    needed_ths[nth] = pnote.text
-
-                    if has_vecs and needed_ths:
-                        th_list = list(needed_ths)
-                        for s_i in range(0, len(th_list), 900):
-                            ch_th = th_list[s_i : s_i + 900]
-                            for th_k, blob in mem.execute(f"SELECT text_hash, vector FROM sheet_note_vectors WHERE space = ? AND text_hash IN ({','.join('?' * len(ch_th))})", (eff_space, *ch_th)):
-                                if len(arr := np.frombuffer(blob, dtype=np.float16)) == v_dim:
-                                    cached_nvecs_mem[str(th_k)] = arr.astype(np.float32)
-                        if missing_ths := [th_k for th_k in th_list if th_k not in cached_nvecs_mem]:
-                            if use_gpu and not embed_failed:
-                                ollama.mark_step_used()
-                                try:
-                                    for s_i in range(0, len(missing_ths), 64):
-                                        batch_th = missing_ths[s_i : s_i + 64]
-                                        vecs_arr = emb_fn([query_p + needed_ths[k] for k in batch_th], v_model, v_dim)
-                                        if len(vecs_arr) != len(batch_th):
-                                            raise ValueError("unexpected embedding batch length")
-                                        for k, v_row in zip(batch_th, vecs_arr):
-                                            v32 = np.asarray(v_row, dtype=np.float32)
-                                            cached_nvecs_mem[k] = v32
-                                            new_note_vecs.append((eff_space, k, v32.astype(np.float16).tobytes()))
-                                except (Exception, SystemExit):
-                                    embed_failed = any_vec_pending = True
-                            else:
-                                any_vec_pending = True
-
-                    want_vec_stamp = f"{eff_space}:{v_fp}" if has_vecs else ""
-                    for bh, parsed_lines, block_passages in parsed_by_bh:
-                        block_rows: list[tuple] = []
-                        all_ready, new_backed = True, 0
-                        for pnote in parsed_lines:
-                            if (terms := _note_content_terms(pnote.text, person_tokens, pnote.when_date)) and n_docs > 0:
-                                _fill_vocab_freqs(mem, terms, n_docs, df_cache, stem_df_cache)
-                            n_vec = cached_nvecs_mem.get(_short_hash(pnote.text)) if has_vecs else None
-                            if has_vecs and n_vec is None:
-                                all_ready = False
-                            p_keys, score, is_backed = _ground_note(
-                                pnote, block_passages, person_tokens, n_docs=max(1, n_docs),
-                                doc_freq=df_cache, stem_freq=stem_df_cache,
-                                note_vec=n_vec, vecs_by_pid=person_vecs if n_vec is not None else None,
-                            )
-                            backed_int = 1 if (is_backed and p_keys) else 0
-                            new_backed += backed_int
-                            block_rows.append((uid, pnote.when_date, pnote.sort_day, pnote.end_day, pnote.text, bh, json.dumps(p_keys if backed_int else []), score, backed_int))
-                        if embed_failed and bh in prev_blocks:
-                            old_backed = int(mem.execute("SELECT COUNT(*) FROM sheet_notes WHERE block_hash = ? AND backed = 1", (bh,)).fetchone()[0] or 0)
-                            if new_backed < old_backed:
-                                continue
-                        if has_vecs and not all_ready:
-                            any_vec_pending = True
-                        block_inserts[bh] = ((bh, uid, stored_notes[bh][1], p_fp, want_vec_stamp if (has_vecs and all_ready) else ""), block_rows)
-                    del person_passages, person_vecs
+        for pid, uid, uids, p_fp, p_lang, prep_cached, dirty_slots in todo_people:
+            prep = prep_cached if prep_cached is not None else story_notes.prepare_person(con, pid, today=today_iso)
+            if not prep.blocks:
+                continue
+            person_passages = _load_person_passages(mem, uids)
+            for slot_idx, bh in dirty_slots:
+                if slot_idx >= len(prep.blocks):
+                    continue
+                blk = prep.blocks[slot_idx]
+                ntxt, notes_h, note_lang = stored_notes[bh]
+                parsed_lines = parse_note_lines(ntxt, blk)
+                parsed_blk = _parse_block_lines(blk) if parsed_lines else []
+                block_rows: list[tuple] = []
+                for pnote in parsed_lines:
+                    p_keys = _prove_note(pnote, parsed_blk, note_lang, p_lang, person_passages)
+                    backed_int = 1 if p_keys else 0
+                    block_rows.append((uid, pnote.when_date, pnote.sort_day, pnote.end_day, pnote.text, bh, json.dumps(p_keys), float(backed_int), backed_int))
+                block_inserts[bh] = ((bh, uid, notes_h, p_fp), block_rows)
+            del person_passages
 
     stale_bhs = [bh for bh in prev_blocks if bh not in all_active_bhs]
     stale_uids = [u for u in prev_person_state if u not in live_uids]
     mem.execute("BEGIN IMMEDIATE")
     try:
-        if new_note_vecs:
-            mem.executemany("INSERT OR REPLACE INTO sheet_note_vectors(space, text_hash, vector) VALUES (?, ?, ?)", new_note_vecs)
         for bh in stale_bhs:
             mem.execute("DELETE FROM sheet_notes WHERE block_hash = ?", (bh,))
             mem.execute("DELETE FROM sheet_blocks WHERE block_hash = ?", (bh,))
@@ -748,15 +572,14 @@ def sync_memoria(
             mem.execute("DELETE FROM sheet_notes WHERE block_hash = ?", (bh,))
             if note_rows:
                 mem.executemany("INSERT INTO sheet_notes(uid, when_date, sort_day, end_day, text, block_hash, passage_keys, score, backed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", note_rows)
-            mem.execute("INSERT OR REPLACE INTO sheet_blocks(block_hash, uid, notes_hash, passages_fp, vec_stamp) VALUES (?, ?, ?, ?, ?)", sb_row)
+            mem.execute("INSERT OR REPLACE INTO sheet_blocks(block_hash, uid, notes_hash, passages_fp) VALUES (?, ?, ?, ?)", sb_row)
         for u in stale_uids:
             mem.execute("DELETE FROM sheet_person_state WHERE uid = ?", (u,))
         if person_state_upserts:
-            mem.executemany("INSERT OR REPLACE INTO sheet_person_state(uid, con_fp, passages_fp, vec_fp, block_slots) VALUES (?, ?, ?, ?, ?)", person_state_upserts)
+            mem.executemany("INSERT OR REPLACE INTO sheet_person_state(uid, con_fp, passages_fp, block_slots) VALUES (?, ?, ?, ?)", person_state_upserts)
         _project_year_sheets_to_memoria(con, mem)
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_mem_fp', ?)", (mem_fp,))
-        if not embed_failed:
-            mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (base_stamp + ("|gpu0" if (has_vecs and any_vec_pending) else "|gpu1"),))
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
         mem.commit()
     except BaseException:
         if mem.in_transaction:
@@ -979,13 +802,11 @@ def write_year_sheets(
                 written += 1
 
         if written > 0:
-            prev_row = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
-            gpu_tail = "|gpu0" if (prev_row and str(prev_row[0]).endswith("|gpu0")) else "|gpu1"
-            stamp_before, _ = _compute_sheets_stamp(con, mem, memoria.active_space(mem))
+            stamp_now = _compute_sheets_stamp(con, mem)
             mem.execute("BEGIN IMMEDIATE")
             try:
                 _project_year_sheets_to_memoria(con, mem)
-                mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp_before + gpu_tail,))
+                mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp_now,))
                 mem.commit()
             except BaseException:
                 if mem.in_transaction:
@@ -1185,7 +1006,7 @@ def open_context(memoria_obj, question: str, plan: dict, lang: str = "pt") -> tu
         if (pid := item["passage_ids"][0]) not in seen_pids:
             seen_pids.add(pid)
             supporting_pids.append(pid)
-    return wide, notes_shown, (supporting_pids[:2] if (wide and has_subject) else supporting_pids)
+    return wide, notes_shown, (supporting_pids[:2] if has_subject else supporting_pids)
 
 
 def blend_wide_passages(sheet_pids: list[int], search_pids: list[int], *, k: int = 8) -> list[int]:
@@ -1200,16 +1021,40 @@ def blend_wide_passages(sheet_pids: list[int], search_pids: list[int], *, k: int
     return list(dict.fromkeys([*search_pids[:keep_search], *sampled, *search_pids, *sheet_pids]))
 
 
+def fit_notes_to_shown(notes_shown: dict[str, dict], shown_passages: dict[str, dict], *, renumber: bool = True) -> dict[str, dict]:
+    """Keep ONLY notes that have at least one supporting passage in `shown_passages` (`TRECHOS`)."""
+    shown_keys = {p["key"] for p in shown_passages.values()}
+    shown_ids = {p["id"] for p in shown_passages.values()}
+    kept_pairs: list[tuple[str, dict]] = []
+    for nh, item in sorted(notes_shown.items(), key=lambda kv: (kv[1]["sort_day"], kv[1]["ord"])):
+        pks = [pk for pk in item["passage_keys"] if pk in shown_keys]
+        if not pks:
+            continue
+        pids = [pid for pid in item.get("passage_ids", ()) if pid in shown_ids]
+        kept_pairs.append((nh, {**item, "passage_keys": pks, "passage_ids": pids}))
+    if renumber:
+        return {f"N{idx}": it for idx, (_nh, it) in enumerate(kept_pairs, 1)}
+    return dict(kept_pairs)
+
+
 def extend_notes_for_search(
     memoria_obj, q_terms: list[str], filt: dict, lang: str, notes_shown: dict[str, dict],
     *, notes_first: bool = False, named: list[str] | None = None,
-) -> None:
+) -> list[int]:
+    del lang
     max_total = WIDE_MAX_NOTES if notes_first else (POINT_MAX_NOTES + 2)
     if not q_terms or len(notes_shown) >= max_total:
-        return
+        return []
     have_ids = {int(it["id"]) for it in notes_shown.values() if it.get("id") is not None}
+    used_nums = [int(k[1:]) for k in notes_shown if k.startswith("N") and k[1:].isdigit()]
+    next_num = (max(used_nums) if used_nums else 0) + 1
+    new_pids: list[int] = []
     for item in _select_person_notes(memoria_obj, q_terms, filt, named=named, exclude_ids=have_ids, limit=6, ord_start=len(notes_shown))[: min(2, max_total - len(notes_shown))]:
-        notes_shown[f"N{len(notes_shown) + 1}"] = item
+        notes_shown[f"N{next_num}"] = item
+        next_num += 1
+        if item["passage_ids"]:
+            new_pids.append(item["passage_ids"][0])
+    return new_pids
 
 
 def format_notes_section(notes_shown: dict[str, dict], shown_passages: dict[str, dict], *, notes_first: bool = False) -> str:
@@ -1225,8 +1070,9 @@ def format_notes_section(notes_shown: dict[str, dict], shown_passages: dict[str,
 def resolve_open_citations(
     memoria_obj, reply: dict, shown_passages: dict[str, dict], notes_shown: dict[str, dict],
 ) -> tuple[str | None, list[dict], bool]:
-    from . import memoria
-
+    """Verify `reply['citacoes']` strictly against `shown_passages` (`P1..`) and `notes_shown` (`N1..`),
+    resolving cited notes ONLY to passages that were actually shown in the prompt."""
+    del memoria_obj
     handles: list[str] = []
     for entry in (reply.get("citacoes") if isinstance(reply.get("citacoes"), list) else []):
         for tok in re.split(r"[\s,;]+", str(entry).strip().strip("[]()")):
@@ -1238,11 +1084,6 @@ def resolve_open_citations(
     num_by_pid: dict[int, int] = {}
     handle_to_nums: dict[str, list[int]] = {}
 
-    def _fetch(p_key: str) -> dict | None:
-        if p_key not in shown_by_key and (loaded := memoria.read_passage(memoria_obj, p_key)) is not None:
-            shown_by_key[p_key] = loaded
-        return shown_by_key.get(p_key)
-
     for h in handles:
         if h in shown_passages:
             p = shown_passages[h]
@@ -1253,7 +1094,7 @@ def resolve_open_citations(
         elif h in notes_shown:
             nums: list[int] = []
             for pk in notes_shown[h]["passage_keys"]:
-                if (p := _fetch(pk)) is not None:
+                if (p := shown_by_key.get(pk)) is not None:
                     if p["id"] not in num_by_pid:
                         cited_passages.append(p)
                         num_by_pid[p["id"]] = len(cited_passages)
@@ -1419,12 +1260,12 @@ def read_sheets(
                 from . import memoria
 
                 if mem is not None:
-                    sync_memoria(con, mem, today=today_iso, use_gpu=True)
+                    sync_memoria(con, mem, today=today_iso)
                 elif memoria.path().exists():
                     with contextlib.suppress(sqlite3.Error):
                         m_con = memoria.connect()
                         try:
-                            sync_memoria(con, m_con, today=today_iso, use_gpu=True)
+                            sync_memoria(con, m_con, today=today_iso)
                         finally:
                             m_con.close()
 
