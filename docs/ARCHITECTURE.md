@@ -446,7 +446,7 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 | Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first; imported addresses nobody has wait in a queue with name-based candidates, to be linked to a person or set aside) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
 | Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
 | Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
-| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence, including non-empty voice transcriptions formatted as `"{speaker}: [áudio transcrito] {text}"` and sentence-split with repeated prefix when longer than `CHUNK_CHARS`; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
+| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence, including non-empty voice transcriptions formatted as `"{speaker}: [áudio transcrito] {text}"` and sentence-split with repeated prefix when longer than `CHUNK_CHARS`; stable keys, SQLite metadata headers, incremental by `text_hash` for FTS and `body_hash` — without chat speaker prefixes — for vector validity), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`); durable user verdicts in `ask_verdict` (`contacts.db`) |
 
 `story_notes.py` and `story.py` split relationship stories into two local-model roles so a fast
 MoE reader can process the whole archive once while a denser writer crafts the prose:
@@ -501,8 +501,17 @@ vectors fused with RRF, with dates and people parsed in code) and pass retrieved
 the local model, which can only cite passage keys returned by tools (`search_messages`,
 `read_passage`) or answer that nothing was found. If the local model is unavailable, search
 reports what it looked for without summarizing; without vector embeddings, it falls back to
-keyword search. `contacts memory evaluate` benchmarks the pilot and prints aggregate counts
-only.
+keyword search. On **Ask** (`#/ask`, `web/memoria_api.py`, `views/ask.js`), when meaning search
+has no vectors yet (or is incomplete), the screen explains in plain words what meaning search
+adds, how many passages exist, and the measured time remaining (`vectors_rate` in `memoria.db`),
+lets the user download a missing embedding model through `POST /api/intake/ai-pull`, supports
+cooperative stop and incremental resume (`X of Y passages`) while keeping word queries responsive,
+and places discrete right/wrong buttons (`Certa` / `Errada`, plus an optional one-line expected
+answer and a collapsed **Marked questions** list) under every answer, recording the server-held
+answer in `ask_verdict` (`contacts.db`). `contacts memory evaluate` benchmarks the pilot (and,
+with `--with-model` / `--com-modelo`, re-runs marked questions from `ask_verdict` to count how
+many right ones still cite at least one of the same passages and how many wrong ones changed
+their answer) and prints aggregate counts only.
 
 People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
 sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person
@@ -1085,6 +1094,7 @@ before every click while keeping the day's first full `.db` copy intact.
 | `owner_place` | User-confirmed person place (free text and resolved country, region, city, and coordinates, or `mode = 'none'` to keep unknown) by identity |
 | `owner_lists`, `owner_list_members`, `owner_list_addresses` | User-created lists, members and dismissed suggestions (by identity), and imported email addresses (normalized for matching, plus the address as written, the name its line carried, and whether the user set it aside) |
 | `voice_transcripts` | Local voice-message transcriptions keyed by audio `sha256` (`text`, `folded`, `language`, `engine`, `model`, `seconds`, `created_ts`), preserved across source re-imports and backed up/restored in `OWNER_TABLES` (`backup.restore` backfills `folded` on legacy exports) |
+| `ask_verdict` | User right/wrong verdicts (`ok` / `errado`), optional one-line expected answer, cited passage keys, and server-recorded answer on **Ask** questions (keyed by stable hash of normalized question, pinned person `uid`, and `groups` flag; backed up/restored in `OWNER_TABLES` and never copied into `memoria.db` or disguised demo archives) |
 
 ## Configuration
 
@@ -1124,7 +1134,8 @@ run `shape.leaks` across the raw bytes of every file in `demo.building/` (databa
 of every table of its SQLite files (in the file, the columns of a row are stored side by side,
 so a whole name next to another text column has no edge in the raw bytes): if any occurrence
 of a real name, address, phone, handle, title, secret, audio `sha256` hash (`chat_media` /
-`voice_transcripts`), or >=25-character sentence (including `voice_transcripts.text`) is found, or
+`voice_transcripts`), or >=25-character sentence (including `voice_transcripts.text` and
+`ask_verdict` questions, answers, and corrections, plus >=6-character words from `ask_verdict`) is found, or
 a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
 stays untouched; the worker then draws the base again from another seed and checks it in full
 (`demo_mode.DRAWS` attempts in all, each from an empty folder). The generated databases are compacted first (`VACUUM`, no pending journal),
