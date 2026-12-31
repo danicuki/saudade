@@ -455,6 +455,8 @@ Takeout rebuild.
    ollama pull qwen3.8:latest
    ollama pull gemma4:26b-a4b-it-q8_0
    ```
+   Optional, for **Ask** to also find what was said in other words (~0.6 GB):
+   `ollama pull embeddinggemma:300m`.
 2. Install Python dependencies with `uv sync` (add `--extra voice`, i.e. `uv sync --extra voice`,
    if you want local voice-message transcription from a source checkout). To transcribe voice
    notes, you do not need Ollama: open **Sources** (or the **Voice** filter in **Messages**),

@@ -348,6 +348,21 @@ def test_citations_are_only_passages_a_tool_returned(archive):
     assert r["found"] is False and r["citations"] == [] and r["answer"].startswith("Não encontrei")
 
 
+def test_each_model_gets_the_prefixes_it_was_trained_with():
+    """The separator of a setting may be part of a prefix, and must come back whole."""
+    space = memoria.make_space("embeddinggemma:300m")
+    assert space.count("|") == 3
+    assert memoria.parse_space(space) == ("embeddinggemma:300m", "title: none | text: ", "task: search result | query: ", 768)
+    assert memoria.parse_space(memoria.make_space("nomic-embed-text:latest")) == (
+        "nomic-embed-text:latest", "search_document: ", "search_query: ", 768)
+    # as stored before the prefixes were escaped
+    assert memoria.make_space("nomic-embed-text:latest") == "nomic-embed-text:latest|search_document: |search_query: |768"
+    assert memoria.parse_space(memoria.make_space("modelo-inventado", dim=64)) == ("modelo-inventado", "", "", 64)
+    odd = ("m", "100% | %7C ", "|q|", 8)
+    assert memoria.parse_space(memoria.make_space(*odd)) == odd
+    assert memoria.parse_space(memoria.make_space("nomic-embed-text", "", "x: "))[1:3] == ("", "x: ")    # given: kept
+
+
 def test_a_name_guides_the_search_and_a_chosen_person_limits_it(archive):
     """What is told about someone is often told by someone else: a name read in the question must
     not hide it. A person the owner chose (their page) still limits the search."""

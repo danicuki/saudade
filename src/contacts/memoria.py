@@ -17,12 +17,15 @@ invent; this one looks things up and cites what it found:
 - Keyword search: SQLite FTS5, accents and case ignored; filters by person (uid), period,
   channel and groups. Portuguese has no stemmer in FTS5, so each query word also matches
   as a prefix of its stem ("meditação" finds "meditar").
-- Meaning search: vectors of its own, never the topics' `units`; nomic-embed-text with the
-  search_document:/search_query: prefixes by default. The model, prefixes and width are a
-  setting (`space`), and vectors of several settings can live side by side for a comparison.
+- Meaning search: vectors of its own, never the topics' `units`; by default a small model that
+  reads many languages (`VECTOR_MODEL`), with the prefixes it was trained with
+  (`VECTOR_PROMPTS`). The model, prefixes and width are a setting (`space`), and vectors of
+  several settings can live side by side for a comparison.
 - Hybrid: reciprocal rank fusion of both rankings, a light nudge towards recent passages
   (the present weighs more than the past), dates read from the question by code, people
-  found by name or uid in the people tables.
+  found by name or uid in the people tables. A person chosen by uid limits the search; a
+  name read in the question only guides it, because what happened to someone is often told
+  by someone else (`hybrid`, `named`).
 - Fixed tools, no free SQL: find_person, person_timeline, count_messages, search_messages,
   read_passage, last_conversations, owed_replies; and people_query.find for lists of people
   ("os e-mails de quem me mandou mais de 3 mensagens", "as 200 pessoas mais próximas que
@@ -103,10 +106,16 @@ MAX_HEADER_PEOPLE = 6        # recipients named in an email's header
 MAX_GROUP_PEOPLE = 30        # senders listed for a group passage
 
 ANSWER_MODEL = "gemma4:26b-a4b-it-q8_0"
-VECTOR_MODEL = "nomic-embed-text:latest"
-DOC_PREFIX = "search_document: "
-QUERY_PREFIX = "search_query: "
+VECTOR_MODEL = "embeddinggemma:300m"      # reads 100+ languages; docs/PERSONAL-MEMORY.md has the comparison
 VECTOR_DIM = 768
+# What each model was trained to see before a document and before a question (its model card).
+VECTOR_PROMPTS = {
+    "embeddinggemma": ("title: none | text: ", "task: search result | query: "),
+    "embeddinggemma-2": ("title: none | text: ", "task: search result | query: "),
+    "nomic-embed-text": ("search_document: ", "search_query: "),
+    "nomic-embed-text-v2-moe": ("search_document: ", "search_query: "),
+    "qwen3-embedding": ("", "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"),
+}
 EMBED_CHARS = 2000           # header and text given to the embedding model, at most
 EMBED_BATCH = 32
 EMBED_WORKERS = 4
@@ -783,14 +792,18 @@ def status(mem=None) -> dict:
 # --- vectors (a setting of their own, never the topics' units) -------------------------------
 
 
-def make_space(model: str = VECTOR_MODEL, doc_prefix: str = DOC_PREFIX, query_prefix: str = QUERY_PREFIX,
+def make_space(model: str = VECTOR_MODEL, doc_prefix: str | None = None, query_prefix: str | None = None,
                dim: int = VECTOR_DIM) -> str:
-    return f"{model}|{doc_prefix}|{query_prefix}|{dim}"
+    """The name of a vector setting. Prefixes left out are the ones the model was trained with."""
+    known = VECTOR_PROMPTS.get(model.split("/")[-1].split(":")[0], ("", ""))
+    parts = (model, known[0] if doc_prefix is None else doc_prefix, known[1] if query_prefix is None else query_prefix)
+    # A prefix may hold the separator itself ("title: none | text: ").
+    return "|".join([*(part.replace("%", "%25").replace("|", "%7C") for part in parts), str(dim)])
 
 
 def parse_space(space: str) -> tuple[str, str, str, int]:
     model, doc_prefix, query_prefix, dim = space.split("|")
-    return model, doc_prefix, query_prefix, int(dim)
+    return (*(part.replace("%7C", "|").replace("%25", "%") for part in (model, doc_prefix, query_prefix)), int(dim))
 
 
 def active_space(mem) -> str:
@@ -3364,8 +3377,8 @@ def register(sub) -> list[str]:
     i.add_argument("--vetores", action="store_true", help="também os vetores de busca (usa a GPU)")
     i.add_argument("--limite", type=int, default=None, help="no máximo N vetores nesta rodada (os mais recentes)")
     i.add_argument("--modelo-vetores", default=VECTOR_MODEL)
-    i.add_argument("--prefixo-doc", default=DOC_PREFIX)
-    i.add_argument("--prefixo-busca", default=QUERY_PREFIX)
+    i.add_argument("--prefixo-doc", default=None)
+    i.add_argument("--prefixo-busca", default=None)
     i.add_argument("--dim", type=int, default=VECTOR_DIM)
     q = msub.add_parser("perguntar", help="responde uma pergunta citando os trechos (mostra conteúdo: rode você mesmo)")
     q.add_argument("pergunta")
