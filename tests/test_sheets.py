@@ -293,9 +293,10 @@ def test_story_prune_orphans_preserves_sheet_only_notes_and_deletes_true_orphans
         quiet=True,
     )
     con = db.connect()
-    fabio_hashes, _ = sheets.active_hashes(con, model=story.MODEL, out_lang="pt", today="2026-12-30")
+    fabio_hashes = {b.digest(story.MODEL, "pt") for b in story_notes.prepare_person(con, 3, today="2026-12-30").blocks}
     assert len(fabio_hashes) == 1
     assert fabio_hashes <= {r[0] for r in con.execute("SELECT block_hash FROM story_notes")}
+    assert fabio_hashes <= story_notes.active_hashes(con, today="2026-12-30")
     con.close()
 
     # Step B: Complete `story.write_stories(limit=1)` pass runs (processes ONLY Clara, rank #1) and runs `prune_orphans`.
@@ -1054,3 +1055,232 @@ def test_ask_relationship_evolution_and_point_questions_verify_codes_and_preserv
 
     m.close()
     con.close()
+
+
+# ------------------------------------------------------------------ 36b Stage A1 tests (Items 1, 9, 11a)
+
+
+def test_prune_preserves_all_people_across_lang_reader_and_threshold_and_model_never_becomes_reader(
+    tmp_path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    db_path = tmp_path / "prune_36b.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Person 2 (closest, 22 msgs in 2021) + Person 3 (distant, 21 msgs in 2020).
+    _add_contact(
+        con, 2, "palice002", "Alice Rocha", "alice@inventario.example",
+        [(f"2021-{(i % 12) + 1:02d}-{(i % 20) + 1:02d}", i % 2, f"Alice falou sobre astronomia observacional passo {i}.") for i in range(22)],
+        today_score=50.0, peak_score=50.0,
+    )
+    _add_contact(
+        con, 3, "pbruno003", "Bruno Prado", "bruno@inventario.example",
+        [(f"2020-{(i % 12) + 1:02d}-{(i % 20) + 1:02d}", i % 2, f"Bruno falou sobre marcenaria fina passo {i}.") for i in range(21)],
+        today_score=5.0, peak_score=8.0,
+    )
+    interactions.build(con, quiet=True)
+    con.close()
+
+    models_called: list[tuple[str, str]] = []
+
+    def fake_chat(model, messages, **_kw):
+        usr_p = messages[-1]["content"]
+        kind = "year" if ("NOTAS DE " in usr_p or "NOTES FROM " in usr_p) else "read"
+        models_called.append((kind, model))
+        if kind == "year":
+            return "Em 2021 houve astronomia observacional [N1]." if "NOTAS DE " in usr_p else "In 2021 there was astronomy [N1]."
+        return "- 2021-05: EU e CONTATO falaram sobre astronomia observacional." if "astronomia" in usr_p else "- 2020-05: EU e CONTATO falaram sobre marcenaria fina."
+
+    # 1. `--model` on `sheets` is strictly for year summaries and MUST NOT become the reader model!
+    sheets.read_sheets(model="writer-ano:latest", chat=fake_chat, today="2026-12-30", quiet=True)
+    read_models = {m for k, m in models_called if k == "read"}
+    year_models = {m for k, m in models_called if k == "year"}
+    assert read_models == {story.MODEL}
+    assert year_models == {"writer-ano:latest"}
+
+    # `sheets.run` with `--estado --modelo writer-ano:latest` must ALSO report the reader model, never `--modelo`.
+    capsys.readouterr()
+    sheets.run(SimpleNamespace(estado=True, leitor=None, modelo="writer-ano:latest", lang="pt"))
+    assert story.MODEL in capsys.readouterr().out
+
+    # 2. Read notes with a second `--reader` model as well (`leitor-extra:latest`).
+    sheets.read_sheets(reader="leitor-extra:latest", write_years=False, chat=fake_chat, today="2026-12-30", quiet=True)
+
+    con = db.connect()
+    hashes_default_pt = {
+        r[0] for r in con.execute("SELECT block_hash FROM story_notes WHERE model = ? AND lang = 'pt'", (story.MODEL,))
+    }
+    hashes_extra_pt = {
+        r[0] for r in con.execute("SELECT block_hash FROM story_notes WHERE model = 'leitor-extra:latest' AND lang = 'pt'")
+    }
+    assert len(hashes_default_pt) == 2 and len(hashes_extra_pt) == 2
+    # Plant a true orphan to make sure real stale rows are still cleaned up.
+    con.execute(
+        "INSERT INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+        " VALUES ('orfao_real_999', ?, 'pt', '2010-01-01', '2010-01-02', '- 2010-01: velho', 1)",
+        (story.MODEL,),
+    )
+    con.commit()
+    con.close()
+
+    # 3. Raise `sheets_min_messages` to 100 (so NEITHER Alice NOR Bruno is eligible for sheets!),
+    #    set `story_people` to 1 (so Bruno is NOT eligible for stories either!),
+    #    and switch `interface_language` to `en`!
+    settings.save({"sheets_min_messages": 100, "story_people": 1, "interface_language": "en"})
+
+    # Run a full `sheets.read_sheets()` pass in English (default reader) AND a full `story.write_stories(limit=1)` pass!
+    sheets.read_sheets(chat=fake_chat, today="2026-12-30", quiet=True)
+
+    def fake_story_en(model, messages, **_kw):
+        usr_p = messages[-1]["content"]
+        if "Write short, factual notes" in usr_p:
+            return "- 2021-05: EU and CONTATO discussed astronomia."
+        return (
+            "Alice Rocha exchanged frequent messages with you throughout 2021 about astronomy and shared study steps "
+            "by email across several months of 2021.\n\n"
+            "The last recorded contact between you and Alice Rocha was in December 2021, closing that sequence of "
+            "2021 conversations about astronomy in your archive."
+            + (" You discussed astronomy observations together in 2021 by email." * 3)
+        )
+
+    res_story = story.write_stories(limit=1, today="2026-12-30", chat=fake_story_en, ask=lambda *_a, **_kw: 0.95)
+    assert res_story["failed"] == 0
+
+    con = db.connect()
+    surviving = {r[0] for r in con.execute("SELECT block_hash FROM story_notes")}
+    con.close()
+
+    # EVERY previously read note (both people, both reader models, both pt and en) survived, while true orphan died!
+    assert hashes_default_pt <= surviving
+    assert hashes_extra_pt <= surviving
+    assert "orfao_real_999" not in surviving
+
+
+def test_duplicate_text_blocks_count_as_one_and_do_not_stop_round_early(tmp_path, monkeypatch):
+    db_path = tmp_path / "dup_blocks.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "palice002", "Alice Rocha", "alice@inventario.example",
+        [(f"2020-{(i % 12) + 1:02d}-05", i % 2, f"Alice texto {i}") for i in range(21)],
+        today_score=50.0,
+    )
+    _add_contact(
+        con, 3, "pbruno003", "Bruno Prado", "bruno@inventario.example",
+        [(f"2021-{(i % 12) + 1:02d}-06", i % 2, f"Bruno marcenaria {i}") for i in range(21)],
+        today_score=20.0,
+    )
+    interactions.build(con, quiet=True)
+    con.close()
+
+    # Force Alice (rank #1) to produce two blocks with the exact same text (identical block_hash).
+    dup_text = "[2020-03-05 email] CONTATO: Mensagem identica repetida em dois blocos."
+    dup_blocks = [
+        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text),
+        story_notes.Block("2020-03-05", "2020-03-05", 2020, 2020, dup_text),
+    ]
+    orig_prepare = story_notes.prepare_person
+
+    def patched_prepare(c, pid, **kw):
+        if int(pid) == 2:
+            return story_notes.PreparedPerson(len(dup_text) * 2, len(dup_text) * 2, False, list(dup_blocks), [])
+        return orig_prepare(c, pid, **kw)
+
+    monkeypatch.setattr(story_notes, "prepare_person", patched_prepare)
+
+    st0 = sheets.sheets_status(db.connect(), today="2026-12-30")
+    # Two identical blocks for Alice + 1 block for Bruno = 2 distinct blocks total (NOT 3).
+    assert st0["blocks"] == 2 and st0["missing_blocks"] == 2
+
+    res = sheets.read_sheets(
+        chat=lambda _m, msgs, **_kw: (
+            "Em 2021 houve marcenaria [N1]."
+            if "NOTAS DE " in msgs[-1]["content"]
+            else "- 2021-06: CONTATO falou de marcenaria."
+            if "marcenaria" in msgs[-1]["content"]
+            else "- 2020-03: CONTATO enviou mensagem identica."
+        ),
+        today="2026-12-30",
+        quiet=True,
+    )
+    # Round MUST NOT stop early after Alice: Bruno's block and year sheets must also run!
+    assert res["stopped_early"] is False
+    assert res["blocks_read"] == 2
+    assert res["missing_blocks"] == 0
+
+
+def test_time_budget_covers_cpu_work_and_runs_at_most_one_sync_per_round(tmp_path, monkeypatch):
+    db_path = tmp_path / "cpu_budget.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "pcpu00002", "Contato 2", "c2@inventario.example",
+        [(f"2020-{(i % 12) + 1:02d}-10", i % 2, f"Assunto mineralogia regional 2 item {i}.") for i in range(21)],
+        today_score=40.0,
+    )
+    interactions.build(con, quiet=True)
+    con.close()
+
+    # 1. Verify at most ONE `sync_memoria` call per `read_sheets` round (even when blocks are read AND year sheets written).
+    sync_calls = 0
+    orig_sync = sheets.sync_memoria
+
+    def counted_sync(*a, **kw):
+        nonlocal sync_calls
+        sync_calls += 1
+        return orig_sync(*a, **kw)
+
+    monkeypatch.setattr(sheets, "sync_memoria", counted_sync)
+    res_full = sheets.read_sheets(
+        chat=lambda _m, msgs, **_kw: (
+            "Em 2020 houve mineralogia regional [N1]."
+            if "NOTAS DE " in msgs[-1]["content"]
+            else "- 2020-05: CONTATO falou de mineralogia regional."
+        ),
+        today="2026-12-30",
+        quiet=True,
+    )
+    assert res_full["blocks_read"] == 1 and res_full["years_written"] == 1
+    assert sync_calls == 1
+
+    # Add two more eligible contacts for part 2.
+    con = db.connect()
+    for idx in (1, 2):
+        pid = idx + 2
+        _add_contact(
+            con, pid, f"pcpu0000{pid}", f"Contato {pid}", f"c{pid}@inventario.example",
+            [(f"2021-{(i % 12) + 1:02d}-10", i % 2, f"Assunto cartografia {pid} item {i}.") for i in range(21)],
+            today_score=35.0 - idx * 5,
+        )
+    interactions.build(con, quiet=True)
+    con.close()
+
+    # 2. Verify CPU work BEFORE the people loop (e.g. `eligible_people`) + inside `prepare_person` is covered by `minutes`.
+    clock = [500.0]
+    monkeypatch.setattr(sheets.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(story_notes.time, "monotonic", lambda: clock[0])
+
+    orig_elig = sheets.eligible_people
+
+    def slow_cpu_elig(c, **kw):
+        clock[0] += 70.0  # > 1 minute of CPU time before the loop even starts!
+        return orig_elig(c, **kw)
+
+    monkeypatch.setattr(sheets, "eligible_people", slow_cpu_elig)
+
+    model_calls = 0
+
+    def should_not_be_called(*_a, **_kw):
+        nonlocal model_calls
+        model_calls += 1
+        return "- 2021-05: Nota."
+
+    res_cpu = sheets.read_sheets(minutes=1, chat=should_not_be_called, today="2026-12-30", quiet=True)
+    assert model_calls == 0
+    assert res_cpu["blocks_read"] == 0
+    assert res_cpu["stopped_early"] is True
+

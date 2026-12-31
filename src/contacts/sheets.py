@@ -376,52 +376,6 @@ def _person_lang(uid: str, out_lang: str, known_stories: dict, *, lang_forced: b
     return p_lang if p_lang in story_notes.READER_SYSTEM_BY_LANG else "en"
 
 
-def active_hashes(
-    con,
-    *,
-    model: str,
-    out_lang: str = "pt",
-    known_stories: dict | None = None,
-    lang_forced: bool = False,
-    min_messages: int | None = None,
-    today: str | None = None,
-) -> tuple[set[str], set[str]]:
-    """All `story_notes` block hashes (and decade hashes if present) referenced by eligible
-    sheet people -> `(hashes, langs_used)`. Computed with zero model calls."""
-    people = eligible_people(con, min_messages=min_messages)
-    if not people:
-        return set(), set()
-    known = known_stories if known_stories is not None else story._stored_stories_by_live_uid(con)
-    langs_by_pid = {
-        pid: _person_lang(uid, out_lang, known, lang_forced=lang_forced)
-        for pid, uid in people
-    }
-    hashes = story_notes.active_hashes_for(
-        con, [pid for pid, _ in people], model=model, langs_by_pid=langs_by_pid, today=today,
-    )
-    return hashes, set(langs_by_pid.values())
-
-
-def _story_people_for_prune(con, *, story_limit: int | None = None) -> list[tuple[int, str]]:
-    """All people whose `story_notes` a story pass wants to keep (top `story_people` + existing stories)."""
-    if not _has(con, "people"):
-        return []
-    lim = story.default_limit(story_limit)
-    person_where = _person_only_sql(con)
-    known = story._stored_stories_by_live_uid(con)
-    top = con.execute(
-        f"SELECT c.person_id, p.uid FROM closeness c JOIN people p ON p.id = c.person_id"
-        f" WHERE {person_where} ORDER BY MAX(c.today, c.peak * 0.6) DESC LIMIT ?",
-        (lim,),
-    ).fetchall() if _has(con, "closeness") else []
-    seen = {u for _, u in top}
-    more = [
-        (pid, u) for pid, u in con.execute(f"SELECT p.id, p.uid FROM people p WHERE {person_where} ORDER BY p.id")
-        if u in known and u not in seen
-    ]
-    return [(int(pid), str(u)) for pid, u in (*top, *more)]
-
-
 # ------------------------------------------------------------------ Step 2: grounding notes in passages
 
 
@@ -1411,7 +1365,17 @@ def write_year_sheets(
                 written += 1
 
         if written > 0:
-            sync_memoria(con, mem, today=today_iso)
+            eff_space = memoria.active_space(mem)
+            mem.execute("BEGIN IMMEDIATE")
+            try:
+                _project_year_sheets_to_memoria(con, mem)
+                stamp = _compute_sheets_stamp(con, mem, eff_space)
+                mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
+                mem.commit()
+            except BaseException:
+                if mem.in_transaction:
+                    mem.rollback()
+                raise
 
         return {
             "written": written,
@@ -1946,15 +1910,15 @@ def sheets_status(
     for pid, uid in people:
         eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
         prep = story_notes.prepare_person(con, pid, today=today_iso)
-        b_hashes = [b.digest(r_model, eff_lang) for b in prep.blocks]
+        b_hashes = list(dict.fromkeys(b.digest(r_model, eff_lang) for b in prep.blocks))
         prepared_by_pid[pid] = (b_hashes, eff_lang)
         all_hashes.extend(b_hashes)
 
+    unique_all = list(dict.fromkeys(all_hashes))
     stored: set[str] = set()
-    if has_notes_table and all_hashes:
-        unique_h = list(dict.fromkeys(all_hashes))
-        for start in range(0, len(unique_h), 900):
-            chunk = unique_h[start : start + 900]
+    if has_notes_table and unique_all:
+        for start in range(0, len(unique_all), 900):
+            chunk = unique_all[start : start + 900]
             stored.update(
                 r[0] for r in con.execute(
                     "SELECT block_hash FROM story_notes WHERE block_hash IN (SELECT value FROM json_each(?))",
@@ -1962,16 +1926,15 @@ def sheets_status(
                 )
             )
 
-    people_ready = people_pending = total_blocks = cached_blocks = 0
+    people_ready = people_pending = 0
     for pid, _uid in people:
         b_hashes, _ = prepared_by_pid[pid]
-        total_blocks += len(b_hashes)
-        c = sum(1 for h in b_hashes if h in stored)
-        cached_blocks += c
-        if c == len(b_hashes):
+        if all(h in stored for h in b_hashes):
             people_ready += 1
         else:
             people_pending += 1
+    total_blocks = len(unique_all)
+    cached_blocks = sum(1 for h in unique_all if h in stored)
 
     years_written = 0
     if _has(con, "year_sheets"):
@@ -2061,12 +2024,15 @@ def read_sheets(
 ) -> dict[str, object]:
     """Read missing correspondence blocks for eligible people (closest first) and write/refresh
     year sheets within the same limit/time budget."""
+    started = time.monotonic()
+    budget_s = (max(0.001, float(minutes)) * 60.0) if minutes is not None else None
+    deadline = (started + budget_s) if budget_s is not None else None
     own = con is None
     con = con or db.connect()
     try:
         story_notes.ensure_schema(con)
         ensure_schema(con)
-        r_model = story.reader_model(model if (reader is None and model is not None) else reader)
+        r_model = story.reader_model(reader)
         w_model = story.writer_model(model)
         out_lang, fallback_from = story.output_language(lang)
         if fallback_from and not quiet:
@@ -2075,7 +2041,6 @@ def read_sheets(
         min_msgs = min_messages_setting(min_messages)
         if limit is not None and limit < 0:
             limit = 0
-        budget_s = (max(0.001, float(minutes)) * 60.0) if minutes is not None else None
 
         people = eligible_people(con, min_messages=min_msgs)
         known_stories = story._stored_stories_by_live_uid(con)
@@ -2089,12 +2054,12 @@ def read_sheets(
                 model=r_model,
             ), flush=True)
 
-        started = time.monotonic()
-        deadline = (started + budget_s) if budget_s is not None else None
         blocks_done = blocks_cached = failed = 0
         spent_blocks = 0.0
         stopped_early = False
-        active_langs: set[str] = set()
+
+        def _budget_expired() -> bool:
+            return (should_stop is not None and should_stop()) or (deadline is not None and time.monotonic() >= deadline)
 
         def _record_block(elapsed: float) -> None:
             nonlocal blocks_done, spent_blocks
@@ -2106,20 +2071,18 @@ def read_sheets(
 
         with ollama.logged_step("fichas", con, lazy=True):
             for pid, uid in people:
-                if (
-                    (should_stop is not None and should_stop())
-                    or (limit is not None and blocks_done >= limit)
-                    or (deadline is not None and time.monotonic() >= deadline)
-                ):
+                if _budget_expired() or (limit is not None and blocks_done >= limit):
                     stopped_early = True
                     break
 
                 eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
-                active_langs.add(eff_lang)
                 prep = story_notes.prepare_person(con, pid, today=today_iso)
+                if _budget_expired():
+                    stopped_early = True
+                    break
                 if not prep.blocks:
                     continue
-                hashes = [b.digest(r_model, eff_lang) for b in prep.blocks]
+                hashes = list(dict.fromkeys(b.digest(r_model, eff_lang) for b in prep.blocks))
                 known_map = story_notes._stored_map(con, hashes)
                 already = sum(1 for h in hashes if h in known_map)
                 blocks_cached += already
@@ -2159,34 +2122,13 @@ def read_sheets(
                     break
 
             # Prune orphaned notes ONLY after a complete unfiltered pass with zero failures,
-            # preserving BOTH sheet people's notes and story people's notes.
-            if not stopped_early and limit is None and failed == 0:
-                keep_hashes, sheet_langs = active_hashes(
-                    con,
-                    model=r_model,
-                    out_lang=out_lang,
-                    known_stories=known_stories,
-                    lang_forced=(lang is not None),
-                    min_messages=min_msgs,
-                    today=today_iso,
-                )
-                story_people = _story_people_for_prune(con)
-                if story_people:
-                    story_langs_by_pid = {
-                        spid: _person_lang(suid, out_lang, known_stories, lang_forced=(lang is not None))
-                        for spid, suid in story_people
-                    }
-                    keep_hashes |= story_notes.active_hashes_for(
-                        con, [spid for spid, _ in story_people],
-                        model=r_model, langs_by_pid=story_langs_by_pid, today=today_iso,
-                    )
-                    active_langs |= set(story_langs_by_pid.values())
-                active_langs |= sheet_langs
-                if active_langs:
-                    story_notes.prune_orphans(con, keep_hashes, langs=active_langs)
+            # keeping current blocks of all people for every (model, lang) present in `story_notes`.
+            if not stopped_early and limit is None and failed == 0 and not _budget_expired():
+                keep_hashes = story_notes.active_hashes(con, today=today_iso)
+                story_notes.prune_orphans(con, keep_hashes)
 
             years_written = 0
-            if write_years and not stopped_early:
+            if write_years and not stopped_early and not _budget_expired():
                 y_res = write_year_sheets(
                     con,
                     mem=mem,
@@ -2201,7 +2143,7 @@ def read_sheets(
                 failed += int(y_res["failed"])
                 if y_res["stopped"]:
                     stopped_early = True
-            elif blocks_done > 0:
+            elif blocks_done > 0 and not _budget_expired():
                 from . import memoria
 
                 if mem is not None:
@@ -2293,7 +2235,7 @@ def register(sub) -> list[str]:
 def run(args) -> None:
     if getattr(args, "estado", False):
         print_status(
-            reader=getattr(args, "leitor", None) or getattr(args, "modelo", None),
+            reader=getattr(args, "leitor", None),
             lang=getattr(args, "lang", None),
         )
     else:

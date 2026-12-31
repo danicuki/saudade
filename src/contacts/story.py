@@ -2174,23 +2174,11 @@ def write_stories(
                                done=i18n.fmt_num(done), rate=i18n.fmt_num(rate), left=i18n.fmt_num(left, 1)),
                       flush=True)
 
-    # Prune orphaned notes ONLY after a complete pass (not `uids`, not `outdated_only`, and zero failures).
+    # Prune orphaned notes ONLY after a complete pass (not `uids`, not `outdated_only`, and zero failures),
+    # keeping current blocks of all people for every (model, lang) present in `story_notes`.
     if uids is None and not outdated_only and failed == 0:
-        from . import sheets
-
-        all_pids = [pid for pid, _ in people]
-        langs_by_pid = {
-            pid: (known[u][3] if (lang is None and u in known and has_safety_filters(known[u][3])) else out_lang)
-            for pid, u in people
-        }
-        active_note_hashes |= story_notes.active_hashes_for(
-            con, all_pids, model=r_model, langs_by_pid=langs_by_pid, today=today_iso,
-        )
-        sheet_hashes, _ = sheets.active_hashes(
-            con, model=r_model, out_lang=out_lang, known_stories=known, lang_forced=(lang is not None), today=today_iso,
-        )
-        active_note_hashes |= sheet_hashes
-        story_notes.prune_orphans(con, active_note_hashes, langs=active_langs)
+        keep_hashes = active_note_hashes | story_notes.active_hashes(con, today=today_iso)
+        story_notes.prune_orphans(con, keep_hashes)
 
     if uids is None and (not outdated_only or done > 0):
         db.set_meta(con, "stories_built_at", int(time.time()))

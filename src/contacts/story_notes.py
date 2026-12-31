@@ -589,28 +589,54 @@ def read_person_notes(
     return _fit(assembled, max_notes_chars), prep, used_hashes
 
 
-def active_hashes_for(con, person_ids: list[int], *, model: str, langs_by_pid: dict[int, str],
-                      today: str | None = None) -> set[str]:
-    """All block hashes currently referenced by `person_ids` (plus any cached decade hashes
-    already in `story_notes` for those people), computed without calling any model."""
+def active_hashes(con, *, today: str | None = None) -> set[str]:
+    """Current block hashes (and cached decade hashes) of ALL people across every `(model, lang)`
+    pair present in `story_notes`, whether or not a person is currently eligible for stories or
+    sheets. Prevents language switches, model overrides, or threshold changes from pruning notes."""
+    from . import kinds
+
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'story_notes'").fetchone():
+        return set()
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'people'").fetchone():
+        return set()
+    model_langs = [
+        (str(mdl), str(lg) if str(lg) in READER_SYSTEM_BY_LANG else "en")
+        for mdl, lg in con.execute("SELECT DISTINCT model, lang FROM story_notes")
+    ]
+    if not model_langs:
+        return set()
+    cols = {r[1] for r in con.execute("PRAGMA table_info(people)")}
+    where = f"p.is_me = 0 AND {kinds.PERSON_ONLY}" if "kind" in cols else "p.is_me = 0"
+    has_inter = (
+        bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'interactions'").fetchone())
+        and bool(con.execute("SELECT 1 FROM interactions LIMIT 1").fetchone())
+    )
+    inter_clause = (
+        " AND EXISTS (SELECT 1 FROM interactions i WHERE i.person_id = p.id AND i.kind != 'call')"
+        if has_inter else ""
+    )
+    pids = [int(pid) for (pid,) in con.execute(f"SELECT p.id FROM people p WHERE {where}{inter_clause} ORDER BY p.id")]
     keep: set[str] = set()
-    for pid in person_ids:
-        lang = langs_by_pid.get(pid, "pt")
-        eff_lang = lang if lang in READER_SYSTEM_BY_LANG else "en"
+    for pid in pids:
         prep = prepare_person(con, pid, today=today)
-        hashes = [b.digest(model, eff_lang) for b in prep.blocks]
-        keep.update(hashes)
-        if len(prep.blocks) > 1 and con.execute("SELECT 1 FROM sqlite_master WHERE name = 'story_notes'").fetchone():
-            known = _stored_map(con, hashes)
-            if len(known) == len(hashes):
-                by_decade: dict[int, list[tuple[Block, str]]] = {}
-                for blk, h in zip(prep.blocks, hashes):
-                    dec = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
-                    by_decade.setdefault(dec, []).append((blk, known[h]))
-                for dec, entries in by_decade.items():
-                    dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
-                    keep.update(block_hash(model, eff_lang, part, kind=f"decade:{dec_label}")
-                                for part, _, _ in _decade_parts(entries, eff_lang))
+        if not prep.blocks:
+            continue
+        for mdl, eff_lang in model_langs:
+            hashes = [b.digest(mdl, eff_lang) for b in prep.blocks]
+            keep.update(hashes)
+            if len(prep.blocks) > 1:
+                known = _stored_map(con, hashes)
+                if len(known) == len(hashes):
+                    by_decade: dict[int, list[tuple[Block, str]]] = {}
+                    for blk, h in zip(prep.blocks, hashes):
+                        dec = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
+                        by_decade.setdefault(dec, []).append((blk, known[h]))
+                    for dec, entries in by_decade.items():
+                        dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
+                        keep.update(
+                            block_hash(mdl, eff_lang, part, kind=f"decade:{dec_label}")
+                            for part, _, _ in _decade_parts(entries, eff_lang)
+                        )
     return keep
 
 
