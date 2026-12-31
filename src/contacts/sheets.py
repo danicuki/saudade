@@ -22,10 +22,13 @@ from datetime import date, datetime, timezone
 from . import db, evidence, i18n, interactions, lexicon, markers, ollama, settings, story, story_notes, topics
 from .i18n import N_, t, tn
 
-SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION = 18.0, "3", 1
+SECONDS_PER_BLOCK, GROUNDING_VERSION, YEAR_VERSION = 18.0, "4", 1
 YEAR_MAX_PEOPLE, YEAR_MAX_NOTES_PER_PERSON, YEAR_MAX_GROUPS = 30, 18, 8
 YEAR_MIN_GROUP_MESSAGES, YEAR_SNIPPETS_PER_GROUP, YEAR_PART_CHARS = 2, 3, 18_000
 YEAR_PREDICT, YEAR_MIN_READY_NOTES, YEAR_BUDGET_SHARE = 650, 3, 0.25
+# While a year still has people to read, its summary waits for this many people (one person's notes are not
+# "that year") and is written again at most once in this many days, not every night.
+YEAR_MIN_READY_PEOPLE, YEAR_REWRITE_DAYS = 5, 7
 WIDE_PERIOD_DAYS, WIDE_MAX_NOTES, POINT_MAX_NOTES = 300, 24, 4
 
 _WIDE_EVOLUTION_RE = re.compile(
@@ -272,17 +275,13 @@ def _parse_block_lines(blk: story_notes.Block) -> list[tuple[str, str, str, int]
 
 
 def _detect_line_lang(text: str, fallback: str) -> str:
+    """The language whose small words a line has most of; `fallback` unless another one clearly wins."""
     from . import memoria
 
-    raw_toks = set(re.findall(r"[^\W\d_]+", text.lower()))
-    flat_toks = set(re.findall(r"[a-z0-9']+", memoria.flat(text)))
-    det = lexicon.by_language("detect.words", lexicon.LANGS)
-    frm = lexicon.by_language("question.framing", lexicon.LANGS)
-    con_w = lexicon.by_language("kin.connector", lexicon.LANGS)
-    scores = {
-        lg: len(raw_toks & det.get(lg, frozenset())) + len(flat_toks & (frm.get(lg, frozenset()) | con_w.get(lg, frozenset())))
-        for lg in lexicon.LANGS
-    }
+    said = {*re.findall(r"[^\W\d_]+", text.lower()), *re.findall(r"[a-z0-9']+", memoria.flat(text))}
+    lists = [lexicon.by_language(key, lexicon.LANGS)
+             for key in ("detect.words", "search.stopwords", "question.framing", "kin.connector")]
+    scores = {lg: len(said & frozenset().union(*(words.get(lg, ()) for words in lists))) for lg in lexicon.LANGS}
     fb = fallback if fallback in lexicon.LANGS else "pt"
     best = max(lexicon.LANGS, key=lambda lg: (scores[lg], lg == fb))
     return best if scores[best] > scores[fb] else fb
@@ -298,6 +297,23 @@ def _has_negation(text: str, lang_hint: str, *, is_note: bool) -> bool:
         return True
     eff_lang = (lang_hint if lang_hint in lexicon.LANGS else "pt") if is_note else _detect_line_lang(text, lang_hint)
     return bool(toks & lexicon.words("note.negation", (eff_lang,)))
+
+
+def _denied(note_text: str, note_lang: str, cited: list[str], lang: str) -> bool:
+    """Whether the note and its messages disagree on a "not". Only the sentence that speaks of the
+    same thing counts (the most words in common; two at least, unless the message is that one
+    sentence): a long email says "not" somewhere."""
+    from . import memoria
+
+    said_not = _has_negation(note_text, note_lang, is_note=True)
+    if said_not:
+        return not any(_has_negation(text, lang, is_note=False) for text in cited)
+    words = lambda text: {_note_stem(w) for w in re.findall(r"[a-z0-9]{4,}", memoria.flat(text))}  # noqa: E731
+    mine = words(note_text)
+    sentences = [x for text in cited for x in re.split(r"(?<=[.!?;…])\s+|\n+", text) if x.strip()]
+    common = [len(mine & words(x)) for x in sentences]
+    most = max(common, default=0)
+    return most >= min(2, len(sentences)) and all(_has_negation(x, lang, is_note=False) for x, n in zip(sentences, common) if n == most)
 
 
 def _prove_note(
@@ -318,8 +334,7 @@ def _prove_note(
         if not (pnote.sort_day <= entry[0] <= pnote.end_day):
             return []
         cited.append(entry)
-    cited_text = " ".join(e[2] for e in cited)
-    if _has_negation(pnote.text, note_lang, is_note=True) != _has_negation(cited_text, person_lang or note_lang, is_note=False):
+    if _denied(pnote.text, note_lang, [e[2] for e in cited], person_lang or note_lang):
         return []
     keys: list[str] = []
     for _day, ch, _body, stamp in cited:
@@ -430,7 +445,7 @@ def sync_memoria(
         seen_ml: set[tuple[str, str]] = set()
         for bh, mdl, lg, ntxt in con.execute("SELECT block_hash, model, lang, notes FROM story_notes"):
             if ntxt:
-                stored_notes[str(bh)] = (str(ntxt), _short_hash(ntxt), str(lg))
+                stored_notes[str(bh)] = (str(ntxt), _short_hash(GROUNDING_VERSION, ntxt), str(lg))
             if (pair := (str(mdl), str(lg))) not in seen_ml:
                 seen_ml.add(pair)
                 model_langs.append(pair)
@@ -746,9 +761,14 @@ def write_year_sheets(
         if years is not None:
             wanted = {int(y) for y in years}
             inputs_by_year = {y: its for y, its in inputs_by_year.items() if y in wanted}
+        existing, fresh = {}, set()
+        for yr, mdl, ih, at in con.execute("SELECT year, model, input_hash, created_at FROM year_sheets WHERE lang = ?", (eff_lang,)):
+            existing[int(yr)] = (str(mdl), str(ih))
+            if time.time() - int(at) < YEAR_REWRITE_DAYS * 86400:
+                fresh.add(int(yr))
         if pending_years:
-            inputs_by_year = {y: its for y, its in inputs_by_year.items() if y not in pending_years or len(its) >= min_ready_notes}
-        existing = {int(yr): (str(mdl), str(ih)) for yr, mdl, ih in con.execute("SELECT year, model, input_hash FROM year_sheets WHERE lang = ?", (eff_lang,))}
+            ready = lambda its: len(its) >= min_ready_notes and len({it.person_id for it in its} - {None}) >= YEAR_MIN_READY_PEOPLE  # noqa: E731
+            inputs_by_year = {y: its for y, its in inputs_by_year.items() if y not in pending_years or (y not in fresh and ready(its))}
         roles_cache: dict[int, set[str]] = {}
 
         def _roles_for(it: YearInputItem) -> set[str]:
@@ -824,6 +844,13 @@ def is_wide_or_relationship(question: str, plan: dict) -> bool:
         return True
     q_flat = " ".join(re.findall(r"[a-z0-9']+", memoria.flat(question)))
     return bool(_WIDE_EVOLUTION_RE.search(q_flat) or (plan.get("match") and (_RELATIONSHIP_RE.search(q_flat) or not plan.get("terms"))))
+
+
+def _about_the_relationship(question: str) -> bool:
+    from . import memoria
+
+    q_flat = " ".join(re.findall(r"[a-z0-9']+", memoria.flat(question)))
+    return bool(_WIDE_EVOLUTION_RE.search(q_flat) or _RELATIONSHIP_RE.search(q_flat))
 
 
 def _filter_passage_keys_for_plan(mem: sqlite3.Connection, keys: list[str], filt: dict, cache: dict[str, tuple[int, int, str, str] | None]) -> list[tuple[str, int]]:
@@ -986,6 +1013,13 @@ def open_context(memoria_obj, question: str, plan: dict, lang: str = "pt") -> tu
             memoria_obj, search_t, filt, named=named, panorama=(wide and not has_subject),
             ord_start=ord_counter, pk_cache=pk_cache, people_names=people_names, fallback_name=match["name"] if match else "",
         )
+        if wide and has_subject and match and not note_candidates and not selected and _about_the_relationship(question):
+            # "Which were the best moments with her": no note uses the question's words, all are about her.
+            has_subject = False
+            note_candidates = _select_person_notes(
+                memoria_obj, [], filt, named=named, panorama=True, ord_start=ord_counter, pk_cache=pk_cache,
+                people_names=people_names, fallback_name=match["name"],
+            )
         if wide and not has_subject:
             note_candidates.sort(key=lambda it: (it["sort_day"], it["ord"]))
             selected.extend(_even_chronological_sample(note_candidates, max(4, WIDE_MAX_NOTES - len(selected))))

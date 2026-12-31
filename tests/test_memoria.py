@@ -243,6 +243,8 @@ def test_dates_are_read_from_the_question():
     assert p("ontem", now)["start"] == T(2026, 11, 22, 0)
     assert p("há 3 anos", now)["start"] == T(2023, 1, 1, 0)
     assert p("o que a Ana disse sobre o retiro?", now) is None
+    assert p("como foi 2009 para mim?", now)["end"] == T(2010, 1, 1, 0) and p("what was 2009 like?", now)["start"] == T(2009, 1, 1, 0)
+    assert p("foram 2000 pessoas na festa", now) is None
     assert memoria.say_period(p("em 2012", now), "pt") == "em 2012"
     assert memoria.say_period(p("em março de 2014", now), "pt") == "em março de 2014"
     assert memoria.parse_channel("o que ela me disse no WhatsApp?") == "whatsapp"

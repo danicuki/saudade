@@ -1486,8 +1486,9 @@ def parse_period(question: str, now: int) -> dict | None:
             return out(_ts(dec), _ts(dec + 10), m)
     # A year alone only after a preposition or at the end of a clause: "2000 reais" is no year.
     if m := re.search(rf"\b(?:em|no|de|do|durante|ano|in|during|of|year|en|nel|nell)\s+{_Y}\b"
-                      rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))", q):
-        year = int(m.group(1) or m.group(2))
+                      rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))"
+                      rf"|\b(?:como (?:foi|fue|era)|(?:how|what) was|com ?'?e stato)\s+{_Y}\b", q):
+        year = int(m.group(1) or m.group(2) or m.group(3))
         return out(_ts(year), _ts(year + 1), m)
     if m := re.search(
             r"\b(?:no |nos |do |o |el |en el |nell'?|l'?)?ultimo (ano|mes|semestre|trimestre|anno|mese)\b"
@@ -2556,6 +2557,20 @@ SYSTEM_NOTES = {
         "The N lines (N1, N2...) are notes written by a model from the messages and are less reliable than the "
         "passages (P1, P2...); if they disagree, the passage wins."),
 }
+# A year or a whole relationship: no message says it alone, so the rules for one fact would refuse it.
+SYSTEM_WIDE = {
+    "pt": (
+        "Esta pergunta é sobre um período ou uma relação inteira, e nenhum trecho sozinho a responde. Em vez das "
+        "regras (2) e (4): conte o que as notas e os trechos mostram, por ordem de tempo, em 3 a 8 frases, com datas "
+        "e nomes, terminando cada frase com os códigos em que se apoia (ex.: [N2], [P5]) e pondo os mesmos códigos em "
+        "'citacoes'. Se eles só cobrem uma parte, diga qual. Só use 'nao_encontrei' se nada for desse período ou "
+        "dessa pessoa."),
+    "en": (
+        "This question is about a whole period or relationship, and no passage answers it alone. Instead of rules (2) "
+        "and (4): tell what the notes and passages show, in order of time, in 3 to 8 sentences, with dates and names, "
+        "ending each sentence with the codes it rests on (e.g. [N2], [P5]) and listing the same codes in 'citacoes'. "
+        "If they cover only a part, say which. Use 'nao_encontrei' only if nothing is from that period or person."),
+}
 STEP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -2747,6 +2762,8 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 system = SYSTEM.get(lang, SYSTEM["en"])
                 if notes_now:
                     system = f"{system} {SYSTEM_NOTES.get(lang, SYSTEM_NOTES['en'])}"
+                    if notes_first:
+                        system = f"{system} {SYSTEM_WIDE.get(lang, SYSTEM_WIDE['en'])}"
                 messages = [{"role": "system", "content": system},
                             {"role": "user", "content": _prompt(question, lang, plan, shown, left, memoria.now, asked_order,
                                                                 notes_shown=notes_now, notes_first=notes_first)}]

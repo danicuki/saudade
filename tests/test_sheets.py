@@ -1461,6 +1461,8 @@ def test_index_and_no_gpu_never_embed_and_building_vectors_leaves_the_notes_alon
 def test_year_sheets_run_within_reserved_budget_before_all_blocks_finish_and_refresh_when_more_notes_arrive(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(sheets, "YEAR_MIN_READY_PEOPLE", 1)
+    monkeypatch.setattr(sheets, "YEAR_REWRITE_DAYS", 0)
     db_path = tmp_path / "year_early.db"
     monkeypatch.setattr(db, "DB", db_path)
     con = _build_base(db_path)
@@ -2072,6 +2074,135 @@ def test_note_date_and_lexicon_negation_checks_mark_mismatched_notes_unbacked(tm
     ]
     assert backed_flags == [1, 0, 0, 0, 0, 1, 0, 0, 0]
 
+    mem.close()
+    con.close()
+
+
+def test_a_not_elsewhere_in_a_long_message_does_not_take_a_notes_proof_away():
+    long = ("Não consegui ligar ontem, desculpa. Assinamos o contrato da editora no bairro. "
+            "Não esqueças o guarda-chuva!")
+    note = "CONTATO assinou o contrato da editora."
+    assert not sheets._denied(note, "pt", [long], "pt")
+    assert sheets._denied(note, "pt", ["Que semana longa. Não assinamos o contrato da editora."], "pt")
+    assert sheets._denied("CONTATO não assinou o contrato da editora.", "pt", ["Assinamos o contrato da editora."], "pt")
+    assert not sheets._denied("CONTATO não assinou o contrato.", "pt", ["O contrato? Não assinamos."], "pt")
+    assert not sheets._denied("CONTATO foi de férias.", "pt", ["No, we did not move house."], "en")   # nothing in common
+    # Portuguese "no" ("in the") is no "not", with or without a word that other languages share.
+    assert not sheets._denied("CONTATO falou sobre o remo.", "pt", ["Conversamos sobre o remo no lago."], "pt")
+    assert sheets._denied("CONTATO assistiu ao seminário.", "pt", ["No pude asistir al seminario en Madrid."], "pt")
+
+
+def test_a_year_still_being_read_waits_for_enough_people_and_is_not_rewritten_every_night(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "year_people.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    monkeypatch.setattr(sheets, "YEAR_MIN_READY_PEOPLE", 2)
+    subjects = {2: "a cerâmica esmaltada", 3: "o remo no lago", 4: "o coral da vila"}
+    for pid, what in subjects.items():
+        _add_contact(con, pid, f"ppessoa{pid:03d}", f"Pessoa Inventada {pid}", f"p{pid}@inventario.example",
+                     [(f"2019-0{m}-12", 0, f"Conversamos sobre {what} no encontro {m}.") for m in (2, 5, 8)], today_score=30.0 - pid)
+    interactions.build(con, quiet=True)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    def read(pid):
+        story_notes.read_person_notes(
+            con, pid, model=story.MODEL, lang="pt", today="2026-12-30",
+            chat=lambda *_a, **_kw: "\n".join(f"- 2019-0{m}: CONTATO falou sobre {subjects[pid]} (#{n})." for n, m in enumerate((2, 5, 8), 1)))
+
+    written = []
+
+    def writer(_m, msgs, **_kw):
+        written.append(msgs[-1]["content"])
+        return "Você acompanhou conversas sobre vários encontros [N1]."
+
+    def write(pending):
+        return sheets.write_year_sheets(con, mem, lang="pt", pending_years=pending, chat=writer, today="2026-12-30")["written"]
+
+    read(2)
+    assert write({2019}) == 0 and written == []         # one person is not "that year"
+    read(3)
+    assert write({2019}) == 1
+    read(4)
+    assert write({2019}) == 0                           # the notes grew, but it was written today
+    con.execute("UPDATE year_sheets SET created_at = created_at - 8 * 86400")
+    con.commit()
+    assert write({2019}) == 1
+    con.execute("UPDATE year_sheets SET input_hash = 'x'")
+    con.commit()
+    assert write(set()) == 1                            # everyone read: brought up to date at once
+    mem.close()
+    con.close()
+
+
+def test_a_whole_relationship_or_year_is_told_from_the_notes_and_not_refused_as_one_fact(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "wide.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    _add_contact(con, 2, "pclara002", "Clara Mendes", "clara@inventario.example",
+                 [(f"{y}-04-12", 0, f"Assinamos o contrato da editora número {y}.") for y in (2009, 2012, 2015)], today_score=30.0)
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda _m, msgs, **_kw: "\n".join(
+            f"- {year}-04: EU e CONTATO assinaram um contrato da editora ({n})."
+            for n, year in sheets.re.findall(r"^(#\d+) \[(\d{4})", msgs[-1]["content"], sheets.re.M)))
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+    asked = []
+
+    def chat(_m, msgs, schema):
+        if schema is not memoria.STEP_SCHEMA:
+            return {}                       # the planner's turn, not the answer's
+        asked.append(msgs)
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "Vocês assinaram contratos [N1].", "citacoes": ["N1"]}
+
+    def no_check(*_a):
+        raise AssertionError("no single message answers a whole year")
+
+    for question, uid, notes in (("Quais foram os momentos mais importantes da nossa amizade?", "pclara002", 3),
+                                 ("Como mudou minha relação com a Clara Mendes?", None, 3),
+                                 ("Como foi 2009 para mim?", None, 1), ("How was 2009 for me?", None, 1)):
+        asked.clear()
+        r = memoria.ask(question, uid=uid, memoria=m, chat=chat, check=no_check)
+        system, prompt = asked[0][0]["content"], asked[0][1]["content"]
+        assert r["found"] and r["citations"] and len(asked) == 1, question
+        assert len(sheets.re.findall(r"^- \[N\d", prompt, sheets.re.M)) == notes, question
+        assert memoria.SYSTEM_WIDE["pt"] in system or memoria.SYSTEM_WIDE["en"] in system, question
+    # A fact keeps the rules for one fact.
+    asked.clear()
+    memoria.ask("Que contrato da editora a Clara Mendes assinou?", memoria=m, chat=chat)
+    assert not any(wide in asked[0][0]["content"] for wide in memoria.SYSTEM_WIDE.values())
+    mem.close()
+    con.close()
+
+
+def test_a_new_rule_for_the_proof_checks_the_notes_again(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "grounding.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    _add_contact(con, 2, "pclara002", "Clara Mendes", "clara@inventario.example",
+                 [("2019-04-12", 0, "Assinamos o contrato da editora no bairro ontem.")], today_score=30.0)
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+                                  chat=lambda *_a, **_kw: "- 2019-04: CONTATO assinou o contrato da editora (#1).")
+    mem = memoria.connect(":memory:")
+    with monkeypatch.context() as mp:
+        mp.setattr(sheets, "_denied", lambda *_a: True)
+        memoria.index(con, mem, quiet=True)
+        assert mem.execute("SELECT backed FROM sheet_notes").fetchall() == [(0,)]
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    assert mem.execute("SELECT backed FROM sheet_notes").fetchall() == [(0,)]       # the same rule: nothing to do
+    monkeypatch.setattr(sheets, "GROUNDING_VERSION", "next")
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    assert mem.execute("SELECT backed FROM sheet_notes").fetchall() == [(1,)]
     mem.close()
     con.close()
 

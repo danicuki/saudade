@@ -163,7 +163,7 @@ TABLES = {
         change changed changes changing evolve evolved evolution transform transformed relationship relationships
         friendship history story summary summarize summarise overview panorama trajectory phase phases
         happened happen mostly main highlight highlights important notable significant memorable
-        life time years year overall general everything done""",
+        life time years year overall general everything done over like best worst moment moments our""",
     "note.negation": [
         Note("no", not_in=("pt",), why="'in the' (em + o) in Portuguese"),
         "not", "never", "none", "nobody", "nothing", "neither", "nor", "cannot",

@@ -216,7 +216,8 @@ TABLES = {
         ao aos pelo pela pelos pelas mudou mudaram mudanca mudancas evoluiu evoluiram evolucao transformou
         relacao relacionamento amizade historia convivencia trajetoria fases fase panorama resumo resuma resumir
         longo tempo anos ano vida aconteceu aconteceram acontecimentos geral tudo importante importantes
-        destaque destaques marcante marcantes principal principais fiz fez fizemos fazer feito passei vivi""",
+        destaque destaques marcante marcantes principal principais fiz fez fizemos fazer feito passei vivi
+        nosso nossa nossos nossas foi foram era eram melhor melhores pior piores convivi convivemos conte conta contar fale""",
     "note.negation": ["nao", "nunca", "jamais", "nenhum", "nenhuma", "nenhuns", "nenhumas", "ninguem", "nada", "nem", "tampouco"],
     "channel.words": {"e mail": "email", "e mails": "email", "zap": "whatsapp", "wpp": "whatsapp"},
     # --- a local model's yes or no ("*": a longer token starting so counts too)
