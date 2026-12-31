@@ -1582,3 +1582,269 @@ def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_oll
     con.close()
 
 
+# ------------------------------------------------------------------ 36b Stage A3 tests (Items 6, 7, 8, 10)
+
+
+def test_year_sheets_run_within_reserved_budget_before_all_blocks_finish_and_refresh_when_more_notes_arrive(
+    tmp_path, monkeypatch
+):
+    db_path = tmp_path / "year_early.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Contact 2 (closest, 2019): will yield 3 backed notes in 2019 (>= threshold -> 2019 summarized immediately!).
+    _add_contact(
+        con, 2, "palice002", "Alice Rocha", "alice@inventario.example",
+        [
+            ("2019-02-10", 0, "Iniciamos astronomia observacional com luneta refratora."),
+            ("2019-06-12", 1, "Montamos botanica tropical na estufa nova."),
+            ("2019-10-15", 0, "Concluimos ceramica esmaltada no forno eletrico."),
+        ] + [(f"2019-{(i % 12) + 1:02d}-20", i % 2, f"Conversa extra {i} no arquivo.") for i in range(18)],
+        today_score=60.0,
+    )
+    # Contact 3 (second, 2018): yields only 1 backed note in 2018, while Contact 5 ALSO has unread 2018 messages
+    # -> 2018 does NOT have enough notes yet during a partial run!
+    _add_contact(
+        con, 3, "pbruno003", "Bruno Prado", "bruno@inventario.example",
+        [("2018-04-10", 0, "Estudamos xilogravura japonesa na oficina.")]
+        + [(f"2018-{(i % 12) + 1:02d}-22", i % 2, f"Nota curta {i} do Bruno.") for i in range(20)],
+        today_score=40.0,
+    )
+    # Contact 4 (third, ALSO 2019): unread in Round 1; when read in Round 2, adds a new 2019 note -> 2019 MUST refresh by hash!
+    _add_contact(
+        con, 4, "pclara004", "Clara Lins", "clara@inventario.example",
+        [("2019-11-08", 0, "Fizemos expedicao de espeleologia calcaria na serra.")]
+        + [(f"2019-{(i % 12) + 1:02d}-25", i % 2, f"Detalhe {i} da Clara.") for i in range(20)],
+        today_score=25.0,
+    )
+    # Contact 5 (fourth, ALSO 2018): unread in Round 1, keeping 2018 pending.
+    _add_contact(
+        con, 5, "pdora0005", "Dora Paz", "dora@inventario.example",
+        [("2018-09-14", 0, "Revisamos cartografia nautica costeira antiga.")]
+        + [(f"2018-{(i % 12) + 1:02d}-27", i % 2, f"Detalhe {i} da Dora.") for i in range(20)],
+        today_score=10.0,
+    )
+    interactions.build(con, quiet=True)
+    con.close()
+
+    clock = [1000.0]
+    monkeypatch.setattr(sheets.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(story_notes.time, "monotonic", lambda: clock[0])
+
+    year_calls: list[str] = []
+
+    def timed_chat(_model, messages, **_kw):
+        prompt = messages[-1]["content"]
+        if "NOTAS DE " in prompt:
+            clock[0] += 15.0
+            year_calls.append(prompt)
+            if "NOTAS DE 2019" in prompt:
+                if "espeleologia" in prompt:
+                    return "Em 2019 houve astronomia, botânica, cerâmica e espeleologia [N1, N2, N3, N4]."
+                return "Em 2019 houve astronomia, botânica e cerâmica [N1, N2, N3]."
+            return "Em 2018 houve xilogravura e cartografia [N1]."
+
+        # Reader call: each block takes 460s out of a 20-min (1200s) budget.
+        # With reserved year budget, 2 blocks (920s) fit in the block share (~900s) leaving ~280s for year summaries!
+        clock[0] += 460.0
+        if "luneta refratora" in prompt:
+            return "\n".join([
+                "- 2019-02: CONTATO iniciou astronomia observacional com luneta refratora.",
+                "- 2019-06: EU montou botanica tropical na estufa nova.",
+                "- 2019-10: CONTATO concluiu ceramica esmaltada no forno eletrico.",
+            ])
+        if "xilogravura japonesa" in prompt:
+            return "- 2018-04: CONTATO estudou xilogravura japonesa na oficina."
+        if "espeleologia calcaria" in prompt:
+            return "- 2019-11: CONTATO fez expedicao de espeleologia calcaria na serra."
+        return "- 2018-09: CONTATO revisou cartografia nautica costeira antiga."
+
+    # Round 1 (20 min budget): stops block reading after 2 of 4 contacts, STILL writes 2019 (3 notes >= threshold),
+    # and holds back 2018 (only 1 note while Contact 5 still has unread 2018 blocks)!
+    r1 = sheets.read_sheets(minutes=20, chat=timed_chat, today="2026-12-30", quiet=True)
+    assert r1["blocks_read"] == 2 and r1["missing_blocks"] == 2
+    assert r1["years_written"] == 1
+
+    con = db.connect()
+    y2019_v1 = con.execute("SELECT text, input_hash FROM year_sheets WHERE year = 2019 AND lang = 'pt'").fetchone()
+    y2018_v1 = con.execute("SELECT text FROM year_sheets WHERE year = 2018 AND lang = 'pt'").fetchone()
+    con.close()
+    assert y2019_v1 is not None and "astronomia" in y2019_v1[0] and "espeleologia" not in y2019_v1[0]
+    assert y2018_v1 is None
+
+    # Round 2 (20 min budget): reads Contacts 4 and 5 -> 2019 gets Clara's new note so its hash changes and 2019 is
+    # REFRESHED, and 2018 now has all blocks read so 2018 is also summarized!
+    r2 = sheets.read_sheets(minutes=20, chat=timed_chat, today="2026-12-30", quiet=True)
+    assert r2["blocks_read"] == 2 and r2["missing_blocks"] == 0
+    assert r2["years_written"] == 2
+
+    con = db.connect()
+    y2019_v2 = con.execute("SELECT text, input_hash FROM year_sheets WHERE year = 2019 AND lang = 'pt'").fetchone()
+    y2018_v2 = con.execute("SELECT text FROM year_sheets WHERE year = 2018 AND lang = 'pt'").fetchone()
+    con.close()
+    assert y2019_v2 is not None and y2019_v2[1] != y2019_v1[1] and "espeleologia" in y2019_v2[0]
+    assert y2018_v2 is not None and "xilogravura" in y2018_v2[0]
+
+
+def test_year_sheet_role_guard_uses_only_people_behind_cited_notes_not_whole_year(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "year_guard.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Person 2 (Maria): owner explicitly marked her as `familia` in `profile_overrides` (anchor = 2).
+    _add_contact(
+        con, 2, "pmaria002", "Maria Prado", "maria@inventario.example",
+        [("2019-03-10", 0, "Organizamos o almoco de domingo no sitio antigo.")],
+        today_score=50.0,
+    )
+    con.execute(
+        "INSERT INTO profile_overrides(anchor, relation, roles) VALUES (2, 'familia', ?)",
+        (json.dumps({"familia": 100}),),
+    )
+    # Person 3 (Ines): colleague with NO guarded role (`familia`, `romance`, `socio` all unsupported).
+    _add_contact(
+        con, 3, "pines0003", "Inês Bastos", "ines@inventario.example",
+        [("2019-07-15", 0, "Revisamos o relatorio de hidrologia urbana ontem.")],
+        today_score=30.0,
+    )
+    con.commit()
+    interactions.build(con, quiet=True)
+
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2019-03: CONTATO organizou almoco de domingo no sitio antigo.",
+    )
+    story_notes.read_person_notes(
+        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2019-07: CONTATO revisou relatorio de hidrologia urbana.",
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    # N1 is Maria (familia supported); N2 is Ines (familia NOT supported!).
+    # Sentence 1 cites [N1] ("Maria Prado, sua irmã,") -> ALLOWED.
+    # Sentence 2 cites [N2] ("Inês Bastos, sua irmã,") -> MUST BE DROPPED even though Maria is in the same year!
+    sheets.write_year_sheets(
+        con, mem=mem, today="2026-12-30",
+        chat=lambda *_a, **_kw: (
+            "Em março de 2019, Maria Prado, sua irmã, organizou o almoço no sítio [N1]. "
+            "Em julho de 2019, Inês Bastos, sua irmã, revisou o relatório de hidrologia [N2]."
+        ),
+    )
+    txt, sents_json = con.execute("SELECT text, sentences FROM year_sheets WHERE year = 2019 AND lang = 'pt'").fetchone()
+    sents = json.loads(sents_json)
+    assert len(sents) == 1
+    assert "Maria Prado" in txt
+    assert "Inês Bastos" not in txt
+
+    mem.close()
+    con.close()
+
+
+def test_note_codes_only_count_inside_square_brackets_preserving_n95_and_rodovia_n1(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    # 1. Year summary sentence extraction:
+    # - Bare "rodovia N1" without `[N1]` is NOT a valid citation -> dropped!
+    # - "máscaras N95" and "rodovia N1" in a properly `[N1]`-cited sentence MUST stay intact!
+    sents = sheets.extract_verified_year_sentences(
+        "Vocês viajaram pela rodovia N1 sem colchetes. "
+        "Em maio de 2020, você comprou máscaras N95 e seguiu pela rodovia N1 [N1].",
+        {"N1": ["e:gm1:1"]},
+        lang="pt",
+        allowed_dates_text="2020\n2020-05",
+    )
+    assert len(sents) == 1
+    assert "máscaras N95" in sents[0]["text"]
+    assert "rodovia N1" in sents[0]["text"]
+    assert "[N1]" not in sents[0]["text"]
+
+    # 2. Ask `resolve_open_citations`:
+    db_path = tmp_path / "codes_ask.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    _add_contact(
+        con, 2, "palice002", "Alice Rocha", "alice@inventario.example",
+        [("2020-05-10", 0, "Comprei mascaras N95 para a viagem pela rodovia N1.")],
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2020-05: CONTATO comprou mascaras N95 para viagem pela rodovia N1.",
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    res = memoria.ask(
+        "Como foi 2020?",
+        memoria=m,
+        chat=lambda *_a: {
+            "acao": "responder",
+            "consulta": "",
+            "resposta": "Em maio de 2020, Alice comprou máscaras N95 para a viagem pela rodovia N1 [N1].",
+            "citacoes": ["N1"],
+        },
+    )
+    assert res["found"] is True
+    assert "máscaras N95" in res["answer"]
+    assert "rodovia N1 [1]" in res["answer"]
+
+    m.close()
+    con.close()
+
+
+def test_sensitive_group_passages_are_filtered_out_before_choosing_year_snippets(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "sens_group.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "pines0002", "Inês Bastos", "ines@inventario.example",
+        [("2021-03-10", 0, "Iniciamos o projeto de jardinagem urbana no parque.")],
+        today_score=25.0,
+    )
+    con.execute("INSERT INTO identities(id, kind, value) VALUES (20, 'whatsapp', '+5511988880002')")
+    con.execute("INSERT INTO person_identities VALUES (2, 20)")
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (10, 'whatsapp', 'g21@g.us', 'Turma do Parque', 1)")
+    con.execute("INSERT INTO chat_members VALUES (10, 20)")
+    # Session 1 (sensitive: hospital / cirurgia / quimioterapia) and Session 2 (4 hours later, safe: piquenique / mudas).
+    con.executemany(
+        "INSERT INTO chat_messages(thread_id, ts, sender_id, from_me, kind, text) VALUES (10, ?, ?, ?, 'text', ?)",
+        [
+            (_ts("2021-04-02", 9), 20, 0, "Ele ficou internado no hospital para cirurgia e quimioterapia."),
+            (_ts("2021-04-02", 15), 20, 0, "Levamos mudas de manjericão para o piquenique no gramado."),
+            (_ts("2021-04-02", 16), None, 1, "O piquenique com as mudas de manjericão foi ótimo."),
+        ],
+    )
+    con.commit()
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2021-03: CONTATO iniciou projeto de jardinagem urbana.",
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    seen_year_prompts: list[str] = []
+    sheets.write_year_sheets(
+        con, mem=mem, today="2026-12-30",
+        chat=lambda _m, msgs, **_kw: (
+            seen_year_prompts.append(msgs[-1]["content"])
+            or "Em 2021 houve jardinagem e piquenique [N1, N2]."
+        ),
+    )
+    assert len(seen_year_prompts) == 1
+    assert "manjericão" in seen_year_prompts[0]
+    assert "quimioterapia" not in seen_year_prompts[0]
+    assert "hospital" not in seen_year_prompts[0]
+
+    mem.close()
+    con.close()
+
+
+

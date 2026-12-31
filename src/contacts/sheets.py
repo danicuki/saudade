@@ -41,7 +41,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
-from . import classify, db, i18n, interactions, kinds, markers, ollama, settings, story, story_notes, topics
+from . import db, evidence, i18n, interactions, kinds, lexicon, markers, ollama, settings, story, story_notes, topics
 from .i18n import N_, t, tn
 from .identity import norm_name
 
@@ -62,6 +62,8 @@ YEAR_MIN_GROUP_MESSAGES = 2
 YEAR_SNIPPETS_PER_GROUP = 3
 YEAR_PART_CHARS = 18_000
 YEAR_PREDICT = 650
+YEAR_MIN_READY_NOTES = 3
+YEAR_BUDGET_SHARE = 0.25
 
 WIDE_PERIOD_DAYS = 300
 WIDE_MAX_NOTES = 24
@@ -93,8 +95,8 @@ _FRAMING_TERMS = frozenset({
     "history", "story", "summary", "summarize", "summarise", "happened", "mostly", "life",
     "time", "years", "overall",
 })
-_MULTI_CITE_GROUP_RE = re.compile(r"\[(\s*[PN]\d{1,3}(?:\s*[,;/]\s*[PN]\d{1,3})+\s*)\]")
-_ANY_HANDLE_RE = re.compile(r"\[?\b([PN]\d{1,3})\b\]?")
+_MULTI_CITE_GROUP_RE = re.compile(r"\[(\s*[PN]\d{1,4}(?:\s*[,;/]\s*[PN]\d{1,4})+\s*)\]")
+_BRACKET_HANDLE_RE = re.compile(r"\[\s*([PN]\d{1,4})\s*\]")
 _DUP_NUM_CITE_RE = re.compile(r"(\[\d+\])(?:\s*\1)+")
 
 YEAR_SCHEMA = """
@@ -251,12 +253,9 @@ _SPEAKER_PREFIX_RE = re.compile(r"^[^:\n]{1,40}:\s*", re.M)
 _SECTION_HEAD_RE = re.compile(r"^\[[^\]]+\]$")
 _NOTE_CODE_RE = re.compile(r"\b(N\d{1,4})\b")
 _POST_PUNCT_CITE_RE = re.compile(
-    r"([.!?])\s*(\[(?:N\d{1,4}(?:[\s,;]+N\d{1,4})*)\](?:\s*\[(?:N\d{1,4}(?:[\s,;]+N\d{1,4})*)\])*)"
+    r"([.!?])\s*(\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\](?:\s*\[(?:N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\])*)"
 )
-_CITE_BRACKET_RE = re.compile(
-    r"\[\s*N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*\s*\]|\(\s*N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*\s*\)"
-)
-_BARE_NOTE_CODE_RE = re.compile(r"\bN\d{1,4}\b")
+_BRACKET_NOTE_CITE_RE = re.compile(r"\[\s*(N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\s*\]")
 _CONTACT_TOKEN_RE = re.compile(rf"\b{re.escape(markers.CONTACT)}\b")
 
 _NOTE_META_WORDS = frozenset({
@@ -1303,26 +1302,21 @@ def extract_verified_year_sentences(
     *,
     lang: str = "pt",
     allowed_dates_text: str = "",
+    code_to_roles: dict[str, set[str]] | None = None,
     supported_roles: set[str] | None = None,
 ) -> list[dict]:
-    """Parse model year-summary prose, keeping ONLY sentences that cite at least one valid `Nk`
-    present in `code_to_keys` (with non-empty `passage_keys`) and pass empty-doubt, date, and
-    guarded-claim checks. Strips `[Nk]` markers from the clean prose."""
+    """Parse model year-summary prose, keeping ONLY sentences that cite at least one bracketed
+    valid `[Nk]` present in `code_to_keys` (with non-empty `passage_keys`) and pass empty-doubt,
+    date, and per-cited-person guarded-claim checks. Strips `[Nk]` markers from clean prose."""
     if not raw_text or not raw_text.strip() or not code_to_keys:
         return []
     eff_lang, _ = story.output_language(lang)
     empty_doubt = story.EMPTY_DOUBT_BY_LANG[eff_lang]
     keep_fact = story.KEEP_FACT_BY_LANG.get(eff_lang, story.KEEP_FACT)
-    supp = supported_roles if supported_roles is not None else set()
+    fallback_supp = supported_roles if supported_roles is not None else set()
 
     cleaned = re.sub(r"^\s*#+.*$", "", raw_text, flags=re.M).replace("**", "")
-    # Normalize `(N1, N2)` -> `[N1, N2]` and pull post-punctuation `[N1]` before the period so
-    # sentence splitting never detaches a trailing citation from its sentence.
-    cleaned = re.sub(
-        r"\(\s*(N\d{1,4}(?:[\s,;/e&and]+N\d{1,4})*)\s*\)",
-        r"[\1]",
-        cleaned,
-    )
+    # Pull post-punctuation `[N1]` before the period so sentence splitting never detaches it.
     cleaned = _POST_PUNCT_CITE_RE.sub(r" \2\1", cleaned)
 
     candidates: list[str] = []
@@ -1337,13 +1331,13 @@ def extract_verified_year_sentences(
 
     kept: list[dict] = []
     for cand in candidates:
-        found_codes = list(dict.fromkeys(_NOTE_CODE_RE.findall(cand)))
+        bracket_groups = _BRACKET_NOTE_CITE_RE.findall(cand)
+        found_codes = list(dict.fromkeys(c for grp in bracket_groups for c in _NOTE_CODE_RE.findall(grp)))
         valid_codes = [c for c in found_codes if c in code_to_keys and code_to_keys[c]]
         if not valid_codes:
             continue
 
-        prose = _CITE_BRACKET_RE.sub("", cand)
-        prose = _BARE_NOTE_CODE_RE.sub("", prose)
+        prose = _BRACKET_NOTE_CITE_RE.sub("", cand)
         prose = re.sub(r"\s+([.,;:!?])", r"\1", re.sub(r"\s{2,}", " ", prose)).strip(" ,;:-–—")
         if not prose:
             continue
@@ -1355,13 +1349,22 @@ def extract_verified_year_sentences(
             continue
         if allowed_dates_text and story.unbacked_dates(prose, allowed_dates_text):
             continue
-        if story.unsupported(prose, supp, lang=eff_lang):
+        if code_to_roles is not None:
+            sent_supp: set[str] = set()
+            for c in valid_codes:
+                sent_supp |= code_to_roles.get(c, set())
+        else:
+            sent_supp = fallback_supp
+        if story.unsupported(prose, sent_supp, lang=eff_lang):
             continue
 
         p_keys = list(dict.fromkeys(pk for c in valid_codes for pk in code_to_keys[c] if pk))
         if not p_keys:
             continue
-        kept.append({"text": prose, "passage_keys": p_keys})
+        entry: dict = {"text": prose, "passage_keys": p_keys}
+        if code_to_roles is not None:
+            entry["roles"] = sent_supp
+        kept.append(entry)
     return kept
 
 
@@ -1474,14 +1477,21 @@ def _collect_year_inputs(
                     person_id=pid,
                 ))
 
-        # 2. Most active group chats in year `yr`.
+        # 2. Most active group chats in year `yr` (filtering sensitive passages BEFORE picking).
         g_map = groups_by_year.get(yr, {})
         if g_map:
+            arch_langs = lexicon.langs("archive")
             ranked_groups = []
             for g_id, entries in g_map.items():
                 total_g_msgs = sum(e[4] for e in entries)
-                if total_g_msgs >= YEAR_MIN_GROUP_MESSAGES:
-                    ranked_groups.append((total_g_msgs, g_id, entries))
+                if total_g_msgs < YEAR_MIN_GROUP_MESSAGES:
+                    continue
+                safe_entries = [
+                    e for e in entries
+                    if not evidence.is_sensitive(f"{e[3]}\n{e[5].partition('\x00')[2]}", arch_langs)
+                ]
+                if safe_entries:
+                    ranked_groups.append((total_g_msgs, g_id, safe_entries))
             ranked_groups.sort(key=lambda r: (-r[0], r[1]))
             for total_g_msgs, g_id, entries in ranked_groups[:YEAR_MAX_GROUPS]:
                 if len(entries) <= YEAR_SNIPPETS_PER_GROUP:
@@ -1542,14 +1552,14 @@ def _summarize_numbered_entries(
     w_model: str,
     eff_lang: str,
     year: int,
-    entries: list[tuple[str, tuple[str, ...] | list[str]]],
+    entries: list[tuple[str, tuple[str, ...] | list[str], set[str]]],
     *,
     prompt_template: str,
-    supported_roles: set[str],
     ask_chat,
 ) -> list[dict]:
-    numbered_lines = [f"[N{idx}] {line}" for idx, (line, _pks) in enumerate(entries, 1)]
-    code_to_keys = {f"N{idx}": list(pks) for idx, (_line, pks) in enumerate(entries, 1)}
+    numbered_lines = [f"[N{idx}] {line}" for idx, (line, _pks, _roles) in enumerate(entries, 1)]
+    code_to_keys = {f"N{idx}": list(pks) for idx, (_line, pks, _roles) in enumerate(entries, 1)}
+    code_to_roles = {f"N{idx}": set(roles) for idx, (_line, _pks, roles) in enumerate(entries, 1)}
     notes_block = "\n".join(numbered_lines)
     messages = [
         {"role": "system", "content": YEAR_SYSTEM_BY_LANG[eff_lang]},
@@ -1562,7 +1572,7 @@ def _summarize_numbered_entries(
         code_to_keys,
         lang=eff_lang,
         allowed_dates_text=allowed_dates_text,
-        supported_roles=supported_roles,
+        code_to_roles=code_to_roles,
     )
 
 
@@ -1573,11 +1583,14 @@ def write_year_sheets(
     model: str | None = None,
     lang: str | None = None,
     years: list[int] | None = None,
+    pending_years: set[int] | None = None,
+    min_ready_notes: int = YEAR_MIN_READY_NOTES,
     part_chars: int = YEAR_PART_CHARS,
     deadline: float | None = None,
     should_stop=None,
     chat=None,
     today: str | None = None,
+    synced: bool = False,
 ) -> dict[str, int]:
     """Write or refresh `year_sheets` for years whose inputs changed, most recent year first.
     Closed years with unchanged inputs skip with zero model calls."""
@@ -1593,15 +1606,21 @@ def write_year_sheets(
     if mem is None:
         mem = memoria.connect()
     try:
-        if not mem.execute("SELECT 1 FROM passages LIMIT 1").fetchone():
-            memoria.index(con=con, mem=mem, quiet=True)
-        else:
-            sync_memoria(con, mem, today=today_iso)
+        if not synced:
+            if not mem.execute("SELECT 1 FROM passages LIMIT 1").fetchone():
+                memoria.index(con=con, mem=mem, quiet=True)
+            else:
+                sync_memoria(con, mem, today=today_iso)
 
         inputs_by_year = _collect_year_inputs(con, mem, lang=eff_lang)
         if years is not None:
             wanted = set(int(y) for y in years)
             inputs_by_year = {y: its for y, its in inputs_by_year.items() if y in wanted}
+        if pending_years:
+            inputs_by_year = {
+                y: its for y, its in inputs_by_year.items()
+                if y not in pending_years or len(its) >= min_ready_notes
+            }
 
         existing = {
             int(yr): (str(mdl), str(ih))
@@ -1610,17 +1629,14 @@ def write_year_sheets(
             )
         }
 
-        # Union of supported guarded roles per person (`story.roles`) cached on demand.
         roles_cache: dict[int, set[str]] = {}
 
-        def _supported_for_items(its: list[YearInputItem]) -> set[str]:
-            supp: set[str] = set()
-            for it in its:
-                if it.person_id is not None:
-                    if it.person_id not in roles_cache:
-                        roles_cache[it.person_id] = story.roles(con, it.person_id, lang=eff_lang)[2]
-                    supp |= roles_cache[it.person_id]
-            return supp
+        def _roles_for_item(it: YearInputItem) -> set[str]:
+            if it.person_id is None:
+                return set()
+            if it.person_id not in roles_cache:
+                roles_cache[it.person_id] = story.roles(con, it.person_id, lang=eff_lang)[2]
+            return roles_cache[it.person_id]
 
         written = current = failed = empty_cut = 0
         stopped = False
@@ -1640,19 +1656,17 @@ def write_year_sheets(
                     current += 1
                     continue
 
-                supp = _supported_for_items(items)
                 parts = _split_year_parts(items, part_chars=part_chars)
                 ollama.mark_step_used()
                 try:
                     if len(parts) == 1:
-                        entries = [(it.line, it.passage_keys) for it in parts[0]]
-                        sents = _summarize_numbered_entries(
+                        entries = [(it.line, it.passage_keys, _roles_for_item(it)) for it in parts[0]]
+                        raw_sents = _summarize_numbered_entries(
                             w_model,
                             eff_lang,
                             yr,
                             entries,
                             prompt_template=YEAR_PROMPT_BY_LANG[eff_lang],
-                            supported_roles=supp,
                             ask_chat=ask_chat,
                         )
                     else:
@@ -1664,36 +1678,39 @@ def write_year_sheets(
                             ):
                                 stopped = True
                                 break
-                            p_entries = [(it.line, it.passage_keys) for it in part]
+                            p_entries = [(it.line, it.passage_keys, _roles_for_item(it)) for it in part]
                             part_sents.extend(_summarize_numbered_entries(
                                 w_model,
                                 eff_lang,
                                 yr,
                                 p_entries,
                                 prompt_template=YEAR_PART_PROMPT_BY_LANG[eff_lang],
-                                supported_roles=supp,
                                 ask_chat=ask_chat,
                             ))
                         if stopped:
                             break
                         if part_sents:
-                            merge_entries = [( f"{yr}: {s['text']}", s["passage_keys"]) for s in part_sents]
-                            sents = _summarize_numbered_entries(
+                            merge_entries = [
+                                (f"{yr}: {s['text']}", s["passage_keys"], set(s.get("roles") or ()))
+                                for s in part_sents
+                            ]
+                            raw_sents = _summarize_numbered_entries(
                                 w_model,
                                 eff_lang,
                                 yr,
                                 merge_entries,
                                 prompt_template=YEAR_PROMPT_BY_LANG[eff_lang],
-                                supported_roles=supp,
                                 ask_chat=ask_chat,
                             )
                         else:
-                            sents = []
+                            raw_sents = []
                 except SystemExit:
                     raise
                 except Exception:
                     failed += 1
                     continue
+
+                sents = [{"text": s["text"], "passage_keys": s["passage_keys"]} for s in raw_sents]
 
                 clean_text = " ".join(s["text"] for s in sents)
                 if not sents:
@@ -2162,13 +2179,9 @@ def resolve_open_citations(
     def _fetch_by_key(p_key: str) -> dict | None:
         if p_key in shown_by_key:
             return shown_by_key[p_key]
-        row = memoria_obj.mem.execute(
-            f"SELECT {memoria.PASSAGE_COLUMNS} FROM passages p WHERE p.key = ?", (p_key,)
-        ).fetchone()
-        if not row:
-            return None
-        loaded = memoria._passage(memoria_obj, row)
-        shown_by_key[p_key] = loaded
+        loaded = memoria.read_passage(memoria_obj, p_key)
+        if loaded is not None:
+            shown_by_key[p_key] = loaded
         return loaded
 
     for h in handles:
@@ -2215,7 +2228,8 @@ def resolve_open_citations(
             if mapped:
                 handle_to_nums[nh] = list(dict.fromkeys(mapped))
 
-    # Expand `[N1, N2]` -> `[N1][N2]`, replace valid handles with `[1]`, strip invalid handles (`[P99]`, `[N99]`).
+    # Expand `[N1, N2]` -> `[N1][N2]`, replace bracketed `[Nk]`/`[Pk]` (and bare `Pk` only, NEVER
+    # bare `Nk` so terms like "N95" or "rodovia N1" remain untouched), and strip invalid `[N99]`/`[P99]`.
     expanded = _MULTI_CITE_GROUP_RE.sub(
         lambda m: "".join(f"[{c.strip()}]" for c in re.split(r"[,;/]", m.group(1)) if c.strip()),
         raw_answer,
@@ -2228,7 +2242,8 @@ def resolve_open_citations(
             return ""
         return "".join(f"[{n}]" for n in nums)
 
-    cleaned = _ANY_HANDLE_RE.sub(_sub_handle, expanded)
+    cleaned = _BRACKET_HANDLE_RE.sub(_sub_handle, expanded)
+    cleaned = markers.PASSAGE_CODE.sub(_sub_handle, cleaned)
     cleaned = _DUP_NUM_CITE_RE.sub(r"\1", cleaned)
     cleaned = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", cleaned)).strip()
     return cleaned, cited_passages, True
@@ -2403,12 +2418,24 @@ def read_sheets(
                 model=r_model,
             ), flush=True)
 
+        block_deadline = (
+            (started + budget_s * (1.0 - YEAR_BUDGET_SHARE))
+            if (budget_s is not None and write_years)
+            else deadline
+        )
         blocks_done = blocks_cached = failed = 0
         spent_blocks = 0.0
         stopped_early = False
+        completed_pids: set[int] = set()
 
-        def _budget_expired() -> bool:
-            return (should_stop is not None and should_stop()) or (deadline is not None and time.monotonic() >= deadline)
+        def _should_halt() -> bool:
+            return should_stop is not None and bool(should_stop())
+
+        def _block_budget_expired() -> bool:
+            return _should_halt() or (block_deadline is not None and time.monotonic() >= block_deadline)
+
+        def _total_budget_expired() -> bool:
+            return _should_halt() or (deadline is not None and time.monotonic() >= deadline)
 
         def _record_block(elapsed: float) -> None:
             nonlocal blocks_done, spent_blocks
@@ -2420,16 +2447,17 @@ def read_sheets(
 
         with ollama.logged_step("fichas", con, lazy=True):
             for pid, uid in people:
-                if _budget_expired() or (limit is not None and blocks_done >= limit):
+                if _block_budget_expired() or (limit is not None and blocks_done >= limit):
                     stopped_early = True
                     break
 
                 eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
                 prep = story_notes.prepare_person(con, pid, today=today_iso)
-                if _budget_expired():
+                if _block_budget_expired():
                     stopped_early = True
                     break
                 if not prep.blocks:
+                    completed_pids.add(int(pid))
                     continue
                 hashes = list(dict.fromkeys(b.digest(r_model, eff_lang) for b in prep.blocks))
                 known_map = story_notes._stored_map(con, hashes)
@@ -2437,6 +2465,7 @@ def read_sheets(
                 blocks_cached += already
                 missing_here = len(hashes) - already
                 if missing_here == 0:
+                    completed_pids.add(int(pid))
                     continue
 
                 rem_limit = (limit - blocks_done) if limit is not None else None
@@ -2453,7 +2482,7 @@ def read_sheets(
                         prepared=prep,
                         condense=False,
                         max_new_blocks=rem_limit,
-                        deadline=deadline,
+                        deadline=block_deadline,
                         should_stop=should_stop,
                         on_block=_record_block,
                     )
@@ -2469,20 +2498,34 @@ def read_sheets(
                 if read_here < missing_here:
                     stopped_early = True
                     break
+                completed_pids.add(int(pid))
 
             # Prune orphaned notes ONLY after a complete unfiltered pass with zero failures,
             # keeping current blocks of all people for every (model, lang) present in `story_notes`.
-            if not stopped_early and limit is None and failed == 0 and not _budget_expired():
+            if not stopped_early and limit is None and failed == 0 and not _total_budget_expired():
                 keep_hashes = story_notes.active_hashes(con, today=today_iso)
                 story_notes.prune_orphans(con, keep_hashes)
 
             years_written = 0
-            if write_years and not stopped_early and not _budget_expired():
+            if write_years and not _total_budget_expired():
+                pending_pids = [int(pid) for pid, _ in people if int(pid) not in completed_pids]
+                pending_years: set[int] = set()
+                if pending_pids and _has(con, "interaction_years"):
+                    for s_i in range(0, len(pending_pids), 900):
+                        ch_pids = pending_pids[s_i : s_i + 900]
+                        pending_years.update(
+                            int(yr) for (yr,) in con.execute(
+                                f"SELECT DISTINCT year FROM interaction_years"
+                                f" WHERE person_id IN ({','.join('?' * len(ch_pids))}) AND (n_in + n_out) > 0",
+                                ch_pids,
+                            )
+                        )
                 y_res = write_year_sheets(
                     con,
                     mem=mem,
                     model=w_model,
                     lang=out_lang,
+                    pending_years=pending_years or None,
                     deadline=deadline,
                     should_stop=should_stop,
                     chat=year_chat or chat,
@@ -2492,7 +2535,7 @@ def read_sheets(
                 failed += int(y_res["failed"])
                 if y_res["stopped"]:
                     stopped_early = True
-            elif blocks_done > 0 and not (should_stop is not None and should_stop()):
+            elif blocks_done > 0 and not _should_halt():
                 from . import memoria
 
                 if mem is not None:
