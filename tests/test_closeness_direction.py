@@ -424,3 +424,42 @@ def test_days_sql_and_person_days_agree_by_day_and_direction_with_and_without_vo
     row_4 = con.execute("SELECT today, peak, days FROM closeness WHERE person_id = 4").fetchone()
     assert row_3 == row_4
     assert closeness.yearly(con, 3) == closeness.yearly(con, 4)
+
+
+def test_a_sender_of_long_notices_stays_out_whatever_the_cap_of_the_score():
+    """Who only broadcasts is judged on the whole text. Thirty long notices and four short
+    answers are a broadcast (under 5% of the text is the owner's); the lower cap of the score
+    alone would make it look like a conversation (10%) and bring it into the ranking."""
+    con = _base_con()
+    _add_person(con, 2, "Colégio Aurora", "secretaria@avisos.example")
+    _add_person(con, 3, "Marta Lins", "marta@amigos.example")
+    mid = 1
+    for k in range(30):
+        day = TODAY - timedelta(days=10 + k * 20)
+        _send_mail(con, mid, day, 2, False, "n" * 5000)
+        mid += 1
+        if k < 4:
+            _send_mail(con, mid, day, 2, True, "r" * 500)
+            mid += 1
+    for k in range(6):                                   # someone the owner does talk with
+        day = TODAY - timedelta(days=7 + k * 30)
+        _send_mail(con, mid, day, 3, False, "x" * 400)
+        _send_mail(con, mid + 1, day, 3, True, "y" * 400)
+        mid += 2
+    identity._derive(con)
+    interactions.build(con, quiet=True)
+    closeness.build(con, today=TODAY)
+    assert [r[0] for r in con.execute("SELECT person_id FROM closeness")] == [3]
+
+    # with chats only (no mail tables at all) the same judgement still runs
+    chat = _base_con()
+    tid = _add_person(chat, 4, "Ivo Brandão", "ivo@amigos.example", phone="+5511911112222")
+    for k in range(5):
+        ts = _ts(TODAY - timedelta(days=3 + k * 9))
+        chat.execute("INSERT INTO chat_messages(thread_id, ts, from_me, text, kind) VALUES (?, ?, 0, ?, 'text')", (tid, ts, "oi " * 20))
+        chat.execute("INSERT INTO chat_messages(thread_id, ts, from_me, text, kind) VALUES (?, ?, 1, ?, 'text')", (tid, ts + 60, "olá " * 20))
+    for table in ("message_labels", "message_addresses", "messages"):
+        chat.execute(f"DROP TABLE IF EXISTS {table}")
+    interactions.build(chat, quiet=True)
+    closeness.build(chat, today=TODAY)
+    assert [r[0] for r in chat.execute("SELECT person_id FROM closeness")] == [4]

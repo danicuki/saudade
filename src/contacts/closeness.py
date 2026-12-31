@@ -28,6 +28,7 @@ WORDS_FOR_FULL_DAY = 100     # a day with this many words weighs 1.0
 MAX_DAY_WEIGHT = 2.0
 CHARS_PER_WORD = 6
 MIN_SHARE = 0.2              # share of the text the quieter side must have written for full weight
+BROADCAST_CAP_CHARS = 1800   # about 300 words a message, when judging who only broadcasts
 ONE_SIDED = 0.05             # below this share it is a broadcast, not a relationship: left out
 CALL_CHARS = 180             # a call (no text) weighs as much as a short note
 MEDIA_CHARS = 30             # a photo, untranscribed audio or sticker as a few words
@@ -154,21 +155,21 @@ CREATE TABLE closeness (
 );
 """
 
-def chars_sql(length: str, kind: str = "'text'") -> str:
+def chars_sql(length: str, kind: str = "'text'", cap: int | None = None) -> str:
     """SQL for what one message adds to its day: its text, capped; messages without text still
     mean contact, so a call is worth a short note and media a few words. The ranking (`days_sql`)
     and the yearly series (`person_days`, from the interaction stream) count alike."""
-    return (f"MIN({length}, {message_cap_chars()})"
+    return (f"MIN({length}, {message_cap_chars() if cap is None else cap})"
             f" + CASE {kind} WHEN 'call' THEN {CALL_CHARS} WHEN 'text' THEN 0 ELSE {MEDIA_CHARS} END")
 
 
-def days_sql(con) -> str:
+def days_sql(con, cap: int | None = None) -> str:
     """(person_id, day, chars, from_me) for every message, on the pairs the interaction stream
     uses: an email once per person however many of their addresses it reached, and a
     one-to-one chat for the one person it is with (see interactions)."""
     email = f"""
 SELECT h.person_id, date(m.ts, 'unixepoch') AS day,
-       {chars_sql("COALESCE(LENGTH(m.body_new), 0)")} AS chars, f.from_me
+       {chars_sql("COALESCE(LENGTH(m.body_new), 0)", cap=cap)} AS chars, f.from_me
 FROM ({interactions.EMAIL_HITS}) h
 JOIN messages m ON m.id = h.message_id
 JOIN message_flags f ON f.message_id = h.message_id
@@ -177,9 +178,9 @@ UNION ALL"""
     has_mail = all(_has(con, table) for table in ("messages", "message_addresses", "addresses", "message_flags"))
     chat_length, vt_join = interactions.voice_chars_sql(con, "m")
     return (email if has_mail else "") + f"""
-SELECT pr.person_id, date(m.ts, 'unixepoch'),
-       {chars_sql(chat_length, "m.kind")},
-       m.from_me
+SELECT pr.person_id, date(m.ts, 'unixepoch') AS day,
+       {chars_sql(chat_length, "m.kind", cap=cap)} AS chars,
+       m.from_me AS from_me
 FROM ({interactions.chat_pairs(con)}) pr
 JOIN chat_messages m ON m.thread_id = pr.thread_id{vt_join}
 WHERE m.ts IS NOT NULL
@@ -335,6 +336,13 @@ def build(con=None, today: date | None = None) -> None:
             side = 1 if from_me else 0
             days[person_id][date.fromisoformat(day).toordinal()][side] += chars
             written[person_id][side] += chars
+    # Who is a broadcast is judged on the whole text (each message up to BROADCAST_CAP_CHARS):
+    # the lower cap of the score would make a sender of long notices look like a conversation.
+    whole: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])
+    for person_id, from_me, chars in con.execute(
+            f"SELECT person_id, from_me, SUM(chars) FROM ({days_sql(con, cap=BROADCAST_CAP_CHARS)})"
+            " WHERE day >= '1990-01-01' GROUP BY 1, 2"):
+        whole[person_id][1 if from_me else 0] += chars
     me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
     two_way = {r[0] for r in con.execute(
         "SELECT id FROM people p WHERE (p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1)")}
@@ -372,7 +380,8 @@ def build(con=None, today: date | None = None) -> None:
         # (a bank, a shop, a newsletter the owner once answered) is left out; so is a
         # lopsided one whose name is the name of its own mail domain ("AcmeBank" at acmebank.example).
         share = _share(written[person_id])
-        if share < ONE_SIDED or (share < MIN_SHARE and person_id in brand_named):
+        broadcast = _share(whole[person_id])
+        if broadcast < ONE_SIDED or (broadcast < MIN_SHARE and person_id in brand_named):
             left_out += 1
             continue
         today_balance = _recent_balance(by_day, ordinals, now)
