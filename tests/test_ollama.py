@@ -285,3 +285,39 @@ def test_a_model_of_another_program_is_never_unloaded(monkeypatch):
     with pytest.raises(urllib.error.HTTPError):
         topics.chat("writer:1b", [{"role": "user", "content": "oi"}])
     assert unloaded == [] and chats == ["writer:1b"] and memory == {"someone-elses:7b"}
+
+
+def test_a_request_keeps_the_context_size_its_model_is_loaded_with(monkeypatch):
+    """Ollama loads the whole model again for another size, so two steps with different sizes made
+    each other wait for a load on every request."""
+    loaded, asked = {}, []
+
+    class Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(request, timeout=0):
+        url = request if isinstance(request, str) else request.full_url
+        if url == ollama.LOADED_URL:
+            return Reply(json.dumps(loaded).encode())
+        if url == ollama.CHAT_URL:
+            asked.append(json.loads(request.data)["options"]["num_ctx"])
+        return Reply(json.dumps({"message": {"content": "oi"}}).encode())
+
+    monkeypatch.setattr(ollama, "_open", fake_urlopen)
+
+    def size(models, want=8192):
+        loaded.clear()
+        loaded.update(models)
+        assert topics.chat("writer:1b", [{"role": "user", "content": "oi"}], num_ctx=want) == "oi"
+        return asked[-1]
+
+    assert size({"models": [{"model": "writer:1b", "context_length": 16384}]}) == 16384
+    assert size({"models": [{"model": "writer:1b", "context_length": 4096}]}) == 8192          # too small: loads again
+    assert size({"models": [{"model": "other:1b", "context_length": 16384}]}) == 8192
+    assert size({"models": [{"model": "writer:1b", "context_length": 262144}]}) == 8192        # not a size of ours
+    assert size({"models": [{"model": "writer:1b"}]}) == size({}) == size({"models": None}) == 8192   # an older Ollama
+    assert len(asked) == 7
