@@ -498,6 +498,18 @@ def post_intake_build(con, query, body):
         ordered.append("identificar")
     ordered.extend(updates_api.FAST_CHAIN)
 
+    import threading
+
+    from .. import i18n
+    from . import desktop_api
+
+    stop_event = threading.Event()
+
+    def _build_should_stop() -> bool:
+        if stop_event.is_set():
+            return True
+        return bool(desktop_api.SHELL is not None and desktop_api.SHELL.leaving.is_set())
+
     def work(job_con, progress):
         total = len(ordered) + 1
         progress(0, total, t("Cópia de segurança…"))
@@ -516,6 +528,8 @@ def post_intake_build(con, query, body):
         warnings: list[str] = []
         takes_progress = "on_progress" in inspect.signature(updates_api.run_step).parameters
         for idx, key in enumerate(ordered):
+            if _build_should_stop():
+                break
             step_label = t(updates_api.STEP_INFO[key][0])
             progress(idx, total, t("Etapa {step}/{total}: {label}…", step=idx + 1, total=total, label=step_label))
 
@@ -538,6 +552,21 @@ def post_intake_build(con, query, body):
 
         intake.mark_imported_fingerprints(job_con)
         job_con.commit()
+        if settings.get("voice_auto") and not _build_should_stop():
+            progress(len(ordered), total, t("Transcrevendo mensagens de voz novas…"))
+
+            def _voice_prog(done_n: int, total_n: int) -> None:
+                progress(
+                    len(ordered),
+                    total,
+                    t(
+                        "Transcrevendo mensagens de voz novas ({done} de {total})…",
+                        done=i18n.fmt_num(done_n),
+                        total=i18n.fmt_num(total_n),
+                    ),
+                )
+
+            updates_api._auto_transcribe_voice(job_con, on_progress=_voice_prog, should_stop=_build_should_stop)
         idx_step = len(ordered)
         index_label = t("Índice de busca")
         progress(
@@ -575,5 +604,5 @@ def post_intake_build(con, query, body):
             summary = t("Pronto: {done}.", done=done_text)
         return {"steps": ordered, "message": summary, "warnings": warnings}
 
-    job = JOBS.start(t("montar meu mapa"), work, meta={"kind": "intake_build", "steps": ordered})
+    job = JOBS.start(t("montar meu mapa"), work, meta={"kind": "intake_build", "steps": ordered}, stop_event=stop_event)
     return {"job": job["id"], "steps": ordered}

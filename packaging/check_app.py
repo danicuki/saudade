@@ -14,6 +14,7 @@
 
 Exit code 0 only when all of it worked. Standard library only.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -85,10 +86,26 @@ def ask(port: int, key: str, path: str, post: bool = False, body: dict | None = 
         return json.load(response)
 
 
+def expect_voice_engine(env=None, *, find_spec=importlib.util.find_spec) -> bool:
+    """Whether the built app must carry the bundled voice transcription runtime."""
+    active_env = os.environ if env is None else env
+    return active_env.get("SAUDADE_EXPECT_VOICE") == "1" or find_spec("faster_whisper") is not None
+
+
+def voice_status_ok(voice_payload: dict | None, *, expect_voice: bool) -> bool:
+    """With an empty isolated `HF_HOME`, a bundled engine must answer `why == 'no_model'`."""
+    if not expect_voice:
+        return True
+    voice_eng = (voice_payload or {}).get("engine") or {}
+    return voice_eng.get("why") == "no_model"
+
+
 def plain_start(app: str, out: Path) -> bool:
     home = Path(tempfile.mkdtemp(prefix="saudade-first-"))
-    env = {**os.environ, "SAUDADE_HOME": str(home)}
-    env.pop("CONTACTS_ROOT", None)
+    env = {**os.environ, "SAUDADE_HOME": str(home), "HF_HOME": str(home / "hf")}
+    for inherited in ("CONTACTS_ROOT", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        env.pop(inherited, None)
+    expect_voice = expect_voice_engine()
     first = subprocess.Popen([app], env=env)
     try:
         state = home / "data" / "app.json"
@@ -106,14 +123,20 @@ def plain_start(app: str, out: Path) -> bool:
         time.sleep(5)   # the window, brought forward
         screenshot(out / "first-run.png")
         meta = ask(port, key, "/api/meta")
+        voice = ask(port, key, "/api/voice/status")
+        voice_eng = voice.get("engine") or {}
         ask(port, key, "/api/desktop/quit", post=True)
         code = first.wait(timeout=60)
-        print(f"plain start: closed with exit {code}; desktop = {meta.get('desktop')}; setup = {meta.get('setup')}")
+        print(f"plain start: closed with exit {code}; desktop = {meta.get('desktop')}; "
+              f"setup = {meta.get('setup')}; voice = {voice_eng}")
         chosen = home / "data" / "config.json"   # what the first start took from the system
         print("plain start: first settings =", chosen.read_text(encoding="utf-8") if chosen.is_file() else "none")
+        voice_ok = voice_status_ok(voice, expect_voice=expect_voice)
+        if not voice_ok:
+            print(f"plain start: expected bundled voice engine to answer 'no_model', got {voice_eng}")
         ok = (pong.get("app") == "saudade" and second.returncode == 0 and code == 0
               and (meta.get("desktop") or {}).get("mode") == "window" and not state.exists()
-              and (meta.get("setup") or {}).get("first_run") is True)
+              and (meta.get("setup") or {}).get("first_run") is True and voice_ok)
         ok = data_step(app, env, home, out) and ok
         ok = start_over(app, env, home, out) and ok
         log = home / "logs" / "saudade.log"

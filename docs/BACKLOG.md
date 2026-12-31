@@ -209,22 +209,24 @@ still lacks to be trusted on a real archive:
   the Latin alphabet: a name in Greek or Cyrillic letters is found as it is written, not in
   another case. Fold the case of every alphabet (on both sides, byte length kept).
 
-### Voice messages stream (`voice.py`, `voice_engine.py`, `web/messages_api.py`)
+### Voice messages stream (`voice.py`, `voice_engine.py`, `voice_models.py`, `web/voice_api.py`, `views/voice_card.js`)
 
 Step 1 (voice messages stored as `chat_messages.kind = 'voice'` with `chat_media`, content-addressed
 audio files under `<sources>/voice/`, `GET /api/voice/<sha256>` with HTTP `Range`, inline player on
-**Messages**, and per-source audio counts and hints on **Sources**) and Step 2 on the server and
+**Messages**, and per-source audio counts and hints on **Sources**), Step 2 on the server and
 command line (`voice_engine.py` offline `faster-whisper` adapter, `voice.transcribe_pending`
 newest-first incremental worker with per-model failure retry, `voice_transcripts.folded` SQL search,
-voice transcripts in **Ask** passages, and `contacts voice` / `contacts voz`) are built. Remaining
-steps:
+voice transcripts in **Ask** passages, and `contacts voice` / `contacts voz`), and Step 3 on the
+screen (`web/voice_api.py` codes-only background transcription and model-download routes,
+`views/voice_card.js` on **Sources** and in the **Messages** voice filter, explicit-consent
+anonymous Whisper model download into `~/.cache/huggingface/hub` with `outbound_log` audit and HTTP
+`Range` resume, `voice_model` and `voice_auto` preferences, and PyInstaller bundling hooks in
+`packaging/saudade.spec` + `packaging/check_app.py`) are built. Remaining steps:
 
-- **Screen button, progress, and preferences.** A transcription button with live progress on
-  **Sources** / **Messages**, model choice in **Preferences**, and an opt-in "transcribe new
-  arrivals on every update" preference (off by default).
-- **Downloading a model from the UI and bundling the runtime.** Download a Whisper model from a
-  screen (explicit consent, size shown beforehand, logged in `outbound_log`) and bundle the
-  transcription engine in the macOS and Windows installers (measure the installer size first).
+- **Importing a Whisper model folder from disk on offline or firewalled machines.** People
+  behind strict firewalls that block Hugging Face can already place a CTranslate2 Whisper folder
+  in `~/.cache/huggingface/hub`, but the download panel on **Sources** has no button to pick a
+  model folder already saved on a USB drive or local share.
 - **Deleting audio files after transcription (opt-in preference).** Requires a durable
   `message → sha256` mapping table first, because source re-imports rebuild `chat_media` from the
   audio files currently present on disk.

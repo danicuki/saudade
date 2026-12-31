@@ -40,7 +40,15 @@ module-name = "contacts"
 dev = ["pytest>=8"]
 # The desktop app (a window around the local web interface) and its installers; see docs/DESKTOP.md.
 # Not needed to run Saudade from a terminal: uv sync --group desktop
-desktop = ["pywebview>=6.2", "pyinstaller>=6.22"]
+# The installers bring the transcription engine too: the app has no terminal to install it later.
+# The last onnxruntime built for Intel Macs is the 1.23 series.
+desktop = [
+    "pywebview>=6.2",
+    "pyinstaller>=6.22",
+    "faster-whisper>=1.1",
+    "av<19",
+    "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 # Only evaluate.evaluate_laya uses it (it brings torch and CUDA, ~5 GB); not installed by default:
 # HF_HUB_OFFLINE=1 uv run --group eval ...
 eval = ["laya==0.5.0"]

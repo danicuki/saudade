@@ -19,6 +19,11 @@ read-only `gmail.readonly` permission. It never sends, changes, or deletes email
   another machine of yours on a private network (such as your local network or Tailscale) only
   after you explicitly accept it on screen, with each step logged beforehand in `outbound_log`.
   Cloud models (`:cloud`) and public internet addresses are always refused.
+- Voice-message transcription runs completely offline on your computer (`HF_HUB_OFFLINE=1`).
+  If you choose to download a Whisper speech model from the screen, Saudade shows the public
+  Hugging Face repository and download size beforehand, waits for your explicit click, logs the
+  request beforehand in `outbound_log` (`provider = "whisper_model"`), and fetches the model
+  files anonymously without any account token or personal data.
 - Online lookups (DNS, Gravatar, GitHub, personal websites) are off by default. You can turn
   them on provider by provider, and every request is logged before it goes out.
 

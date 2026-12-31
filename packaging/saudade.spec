@@ -7,11 +7,18 @@ dependency group installed:
 Output: dist/Saudade/ (the app's folder: the windowed program `Saudade` and the terminal one
 `saudade-cli` side by side) and, on macOS, dist/Saudade.app. See docs/DESKTOP.md.
 """
+import importlib.util
+import os
 import sys
 import tomllib
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+    copy_metadata,
+)
 
 ROOT = Path(SPECPATH).parent
 PACKAGE = ROOT / "src" / "contacts"
@@ -37,7 +44,33 @@ hidden = (
 )
 
 excludes = ["tkinter", "pytest", "_pytest", "IPython", "matplotlib", "PyQt5", "PyQt6", "PySide2", "PySide6",
-            "laya", "torch"]
+            "laya", "torch", "hf_xet"]
+
+binaries = []
+has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
+if os.environ.get("SAUDADE_EXPECT_VOICE") == "1" and not has_faster_whisper:
+    raise SystemExit("SAUDADE_EXPECT_VOICE=1 requires faster_whisper in the build environment")
+if has_faster_whisper:
+    datas += collect_data_files("faster_whisper")   # Silero VAD ONNX assets used by vad_filter=True
+    for dist_name in ("faster-whisper", "huggingface-hub", "tokenizers", "tqdm"):
+        datas += copy_metadata(dist_name)
+    binaries += collect_dynamic_libs("ctranslate2")
+    binaries += collect_dynamic_libs("onnxruntime")
+    hidden += collect_submodules("faster_whisper")
+    hidden += collect_submodules(
+        "ctranslate2",
+        filter=lambda name: not name.startswith(("ctranslate2.converters", "ctranslate2.specs")),
+    )
+    hidden += collect_submodules(
+        "huggingface_hub",
+        filter=lambda name: not name.startswith((
+            "huggingface_hub.cli",
+            "huggingface_hub.commands",
+            "huggingface_hub.fastai",
+            "huggingface_hub.keras",
+        )),
+    )
+    hidden += ["av", "onnxruntime", "tokenizers"]
 
 
 # UTF-8 everywhere: on Windows Python would otherwise read and write text in the system's old
@@ -70,7 +103,8 @@ if WINDOWS:
 
 # One analysis for the two programs: they are the same code behind two doors.
 both = Analysis([str(ROOT / "packaging" / "launch.py"), str(ROOT / "packaging" / "launch_cli.py")],
-                pathex=[str(ROOT / "src")], datas=datas, hiddenimports=hidden, excludes=excludes, noarchive=False)
+                pathex=[str(ROOT / "src")], binaries=binaries, datas=datas, hiddenimports=hidden,
+                excludes=excludes, noarchive=False)
 pyz = PYZ(both.pure)
 
 

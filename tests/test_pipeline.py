@@ -533,3 +533,63 @@ def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ol
     monkeypatch.setattr(pipeline, "missing_models", lambda: [])
     pipeline.run_all(gpu=True, skip_import=True, backup=False, start=21)
     assert ["story", "--limit", "120"] in ran
+
+
+def test_voice_auto_off_by_default_runs_before_ask_index_and_never_fails_update(
+    calls, monkeypatch, tmp_path, capsys
+):
+    from contacts import settings, voice
+    from contacts.web import server, updates_api
+
+    events: list[str] = []
+    monkeypatch.setattr(
+        voice,
+        "auto_transcribe",
+        lambda *a, **kw: events.append("voice") or {"done": 2, "empty": 0, "failed": 0, "pending": 0},
+    )
+    monkeypatch.setattr(pipeline, "_refresh_indexes", lambda main, gpu: events.append(f"index:{gpu}"))
+
+    # 1. Default (`voice_auto=False`): voice transcription does NOT run during update.
+    assert settings.get("voice_auto") is False
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    assert events == ["index:False"]
+
+    # 2. Enabled (`voice_auto=True`): runs after steps and BEFORE Ask's index refresh!
+    events.clear()
+    settings.save({"voice_auto": True})
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    assert events == ["voice", "index:False"]
+
+    # 3. A crash or SystemExit inside voice transcription NEVER brings down `contacts update` or screen updates!
+    events.clear()
+
+    def broken_voice(*_a, **_kw):
+        events.append("voice_crash")
+        raise RuntimeError("broken decoder")
+
+    monkeypatch.setattr(voice, "auto_transcribe", broken_voice)
+    pipeline.run_all(gpu=False, skip_import=True, backup=False)
+    assert events == ["voice_crash", "index:False"]
+    assert "adiada (RuntimeError)" in capsys.readouterr().out
+
+    # Also check screen fast-chain (`updates_api.start_steps(..., auto_voice=True)`): succeeds despite broken voice!
+    db_file = tmp_path / "upd.db"
+    sqlite3.connect(db_file).close()
+    monkeypatch.setattr(db, "DB", db_file)
+    monkeypatch.setattr(paths, "DB", db_file)
+    step_events: list[str] = []
+    monkeypatch.setattr(updates_api, "run_backup", lambda: None)
+    monkeypatch.setattr(updates_api, "run_step", lambda con, key, **kw: step_events.append(key))
+    started = updates_api.start_steps(["pessoas", "circulos"], "teste", auto_voice=True)
+    job_id = started["job"]
+    import time
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        j = server.JOBS.get(job_id)
+        if j and j["status"] != "running":
+            break
+        time.sleep(0.05)
+    j = server.JOBS.get(job_id)
+    assert j is not None and j["status"] == "done"
+    assert step_events == ["pessoas", "circulos"]

@@ -544,6 +544,19 @@ def _refresh_ask(con) -> None:
     memoria.refresh(con=con)
 
 
+def _auto_transcribe_voice(con, on_progress=None, should_stop=None) -> dict | None:
+    """Optional end-of-update voice transcription (`voice_auto`): never fails the update chain."""
+    if not settings.get("voice_auto"):
+        return None
+    try:
+        from . import voice_api
+
+        return voice_api.run_auto_for_update(con, on_progress=on_progress, should_stop=should_stop)
+    except (Exception, SystemExit) as exc:
+        data.log(t("transcrição automática de voz falhou ({error})", error=type(exc).__name__))
+        return {"why": "transcribe_failed", "error": type(exc).__name__, "done": 0}
+
+
 def _main_base() -> bool:
     """Is the web on the owner's own base? Only that one imports the files in sources/:
     a demo or scratch base must never receive the real archive."""
@@ -554,7 +567,7 @@ def _main_base() -> bool:
     return str(db.DB) != ":memory:" and Path(db.DB).resolve() == (paths.DATA / "contacts.db").resolve()
 
 
-def run_step(con, key: str, on_progress=None) -> None:
+def run_step(con, key: str, on_progress=None, should_stop=None) -> None:
     """Execute one update step synchronously. Monkeypatched in tests for heavy/GPU steps."""
     from .. import circles, cli, closeness, extract, ingest, intake, orgs, ties
 
@@ -675,6 +688,20 @@ def run_step(con, key: str, on_progress=None) -> None:
             cli.main(["relacoes"])
         from .. import text_index
 
+        def _fast_voice_prog(done_n: int, total_n: int) -> None:
+            if on_progress is None:
+                return
+            frac = (done_n / total_n) if total_n > 0 else 0.0
+            on_progress(
+                frac,
+                t(
+                    "Transcrevendo mensagens de voz novas ({done} de {total})…",
+                    done=i18n.fmt_num(done_n),
+                    total=i18n.fmt_num(total_n),
+                ),
+            )
+
+        _auto_transcribe_voice(con, on_progress=_fast_voice_prog, should_stop=should_stop)
         text_index.sync(con)
         _refresh_ask(con)
     elif key == "enrich_gravatar":
@@ -732,11 +759,22 @@ def run_backup() -> dict | None:
 
 
 def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False,
-                meta: dict | None = None, do_backup: bool = True) -> dict:
+                meta: dict | None = None, do_backup: bool = True,
+                auto_voice: bool = False) -> dict:
     """Queue a single background job that backs up the database first and runs `steps` in order."""
+    import threading
+
+    from . import desktop_api
+
     ordered = list(dict.fromkeys(steps))
     if not ordered:
         raise actions.BadRequest(t("nenhuma etapa para rodar"))
+    stop_event = threading.Event()
+
+    def _job_should_stop() -> bool:
+        if stop_event.is_set():
+            return True
+        return bool(desktop_api.SHELL is not None and desktop_api.SHELL.leaving.is_set())
 
     def work(job_con, progress):
         total = len(ordered)
@@ -752,8 +790,12 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
                 raise SystemExit(t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=type(exc).__name__)) from None
         done_labels: list[str] = []
         warnings: list[str] = []
-        takes_progress = "on_progress" in inspect.signature(run_step).parameters
+        sig_params = inspect.signature(run_step).parameters
+        takes_progress = "on_progress" in sig_params
+        takes_stop = "should_stop" in sig_params
         for idx, key in enumerate(ordered):
+            if _job_should_stop():
+                break
             step_label = t(STEP_INFO[key][0])
             progress(idx, total, t("Etapa {step}/{total}: {label}…", step=idx + 1, total=total, label=step_label))
 
@@ -761,7 +803,11 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
                 clamped = max(0.0, min(0.99, float(frac)))
                 progress(round(base_idx + clamped, 3), total, detail_text)
 
-            call_kw = {"on_progress": _sub} if takes_progress else {}
+            call_kw: dict = {}
+            if takes_progress:
+                call_kw["on_progress"] = _sub
+            if takes_stop:
+                call_kw["should_stop"] = _job_should_stop
             if allow_import_warn and key == "importar":
                 try:
                     run_step(job_con, key, **call_kw)
@@ -771,6 +817,31 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
             else:
                 run_step(job_con, key, **call_kw)
             done_labels.append(step_label)
+        if auto_voice and settings.get("voice_auto") and not _job_should_stop():
+            progress(total, total, t("Transcrevendo mensagens de voz novas…"))
+
+            def _voice_prog(done_n: int, total_n: int) -> None:
+                progress(
+                    total,
+                    total,
+                    t(
+                        "Transcrevendo mensagens de voz novas ({done} de {total})…",
+                        done=i18n.fmt_num(done_n),
+                        total=i18n.fmt_num(total_n),
+                    ),
+                )
+
+            vres = _auto_transcribe_voice(job_con, on_progress=_voice_prog, should_stop=_job_should_stop)
+            if (vres or {}).get("done", 0) > 0:
+                try:
+                    from .. import text_index
+
+                    text_index.sync(job_con)
+                    _refresh_ask(job_con)
+                except (Exception, SystemExit) as exc:
+                    data.log(t("índice após transcrição de voz falhou ({error})", error=type(exc).__name__))
+        if _job_should_stop() and len(done_labels) < len(ordered):
+            return {"steps": ordered, "stopped": True, "message": t("Atualização interrompida."), "warnings": warnings}
         progress(total, total, t("Pronto."))
         done_text = ", ".join(done_labels) if done_labels else t("concluído")
         if warnings:
@@ -779,7 +850,7 @@ def start_steps(steps: list[str], label: str, *, allow_import_warn: bool = False
             summary = t("Pronto: {done}.", done=done_text)
         return {"steps": ordered, "message": summary, "warnings": warnings}
 
-    job = JOBS.start(label, work, meta=meta or {"kind": "update", "steps": ordered})
+    job = JOBS.start(label, work, meta=meta or {"kind": "update", "steps": ordered}, stop_event=stop_event)
     return {"job": job["id"]}
 
 
@@ -810,7 +881,8 @@ def post_sources_run(con, query, body):
             raise actions.BadRequest(t("confirme antes de atualizar tudo"))
         steps_fast = [s for s in FAST_CHAIN if s != "importar"] if demo_mode.active() else list(FAST_CHAIN)
         return start_steps(steps_fast, t("atualizar tudo (passos rápidos)"),
-                           allow_import_warn=True, meta={"kind": "sources", "steps": steps_fast})
+                           allow_import_warn=True, meta={"kind": "sources", "steps": steps_fast},
+                           auto_voice=True)
 
     if demo_mode.active():
         for s in requested:

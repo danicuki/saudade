@@ -343,6 +343,8 @@ export async function render(el) {
     syncCountsAndFilters();
   }
 
+  const isOwnJob = (j) => j?.meta?.kind === "settings" || j?.meta?.kind === "rebuild";
+
   async function follow(id) {
     if (following === id || ac.signal.aborted) return;
     following = id;
@@ -354,14 +356,16 @@ export async function render(el) {
       }, { every: 600, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
       activeJob = null;
-      if (finished.status === "done") {
-        ownAddressesCtl.refresh({ applied: true });
-        applySteps = null;
-        notice = { bad: false, text: renderMsg(finished.result?.message) || t("Mudanças aplicadas.") };
-        toast(t("Mudanças aplicadas."));
-      } else {
-        notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
-        toast(notice.text, "bad");
+      if (isOwnJob(finished)) {
+        if (finished.status === "done") {
+          ownAddressesCtl.refresh({ applied: true });
+          applySteps = null;
+          notice = { bad: false, text: renderMsg(finished.result?.message) || t("Mudanças aplicadas.") };
+          toast(t("Mudanças aplicadas."));
+        } else {
+          notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
+          toast(notice.text, "bad");
+        }
       }
       updateStatus();
     } catch (err) {

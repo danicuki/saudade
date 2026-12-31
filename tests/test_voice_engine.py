@@ -17,6 +17,16 @@ import pytest
 from contacts import paths, settings, voice_engine
 
 
+@pytest.fixture(autouse=True)
+def protect_hf_env(monkeypatch):
+    for var in ("HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
+
+
 @pytest.fixture()
 def isolated_settings(tmp_path, monkeypatch):
     cfg = tmp_path / "config.json"
@@ -281,3 +291,262 @@ def test_the_language_of_the_screens_never_decides_the_language_heard(isolated_s
     assert pick({"cy": 0.9}, ("pt", "en")) is None        # nothing about the owner's languages
     assert pick({}, ("pt", "en")) is None                  # nothing heard
     assert pick({}, ("pt",)) == "pt"                       # only one possible: no need to listen
+
+
+def test_installed_models_rejects_partial_directory_and_honors_voice_model_preference(
+    tmp_path, monkeypatch, isolated_settings
+):
+    complete_small = tmp_path / "snap-small"
+    complete_small.mkdir()
+    (complete_small / "model.bin").write_bytes(b"ct2-weights")
+
+    complete_tiny = tmp_path / "snap-tiny"
+    complete_tiny.mkdir()
+    (complete_tiny / "model.bin").write_bytes(b"ct2-tiny")
+
+    # Half-downloaded snapshot: config.json exists, model.bin is missing or 0 bytes!
+    partial_turbo = tmp_path / "snap-turbo"
+    partial_turbo.mkdir()
+    (partial_turbo / "config.json").write_text("{}")
+
+    empty_bin_base = tmp_path / "snap-base"
+    empty_bin_base.mkdir()
+    (empty_bin_base / "model.bin").write_bytes(b"")
+
+    mapping = {
+        "large-v3-turbo": str(partial_turbo),
+        "small": str(complete_small),
+        "base": str(empty_bin_base),
+        "tiny": str(complete_tiny),
+    }
+
+    def fake_download_model(name: str, *, local_files_only: bool = False, cache_dir: str | None = None):
+        assert local_files_only is True
+        if name not in mapping:
+            raise FileNotFoundError(name)
+        return mapping[name]
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.WhisperModel = lambda model_path, **kw: SimpleNamespace(
+        model_path=model_path,
+        feature_extractor=SimpleNamespace(sampling_rate=16000),
+        transcribe=lambda *a, **k: ([], SimpleNamespace(duration=1.0, language="pt")),
+    )
+    fake_fw.utils = SimpleNamespace(download_model=fake_download_model)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+
+    # Partial `large-v3-turbo` and 0-byte `base` are rejected; only `small` and `tiny` count!
+    assert voice_engine.installed_models() == ["small", "tiny"]
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+    assert voice_engine.status("large-v3-turbo")["why"] == "no_model"
+    assert voice_engine.status("base")["why"] == "no_model"
+
+    # Setting `voice_model = "tiny"` switches the default model without breaking explicit `model="small"`.
+    settings.save({"voice_model": "tiny"})
+    assert voice_engine.status()["model"] == "tiny"
+    assert voice_engine.status("small")["model"] == "small"
+    with voice_engine.open_engine() as eng:
+        assert eng.model == "tiny"
+
+    # If the configured `voice_model` (e.g. `medium` or `large-v3-turbo`) was removed from disk
+    # while `small` and `tiny` remain installed, `status()` and `open_engine()` fall back to the
+    # best installed model (`small`) and report `why == "fallback_model"`!
+    for gone in ("medium", "large-v3", "large-v3-turbo"):
+        settings.save({"voice_model": gone})
+        st_fb = voice_engine.status()
+        assert st_fb == {
+            "engine": "faster-whisper",
+            "model": "small",
+            "ok": True,
+            "why": "fallback_model",
+            "missing_model": gone,
+        }
+        # Explicit lookup for the missing model still answers `no_model`.
+        assert voice_engine.status(gone)["why"] == "no_model"
+        with voice_engine.open_engine() as fb_eng:
+            assert fb_eng.model == "small"
+
+
+def test_status_reports_no_engine_when_vad_asset_or_onnxruntime_missing(tmp_path, monkeypatch):
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.utils = SimpleNamespace(
+        get_assets_path=lambda: str(assets_dir),
+        download_model=lambda name, **kw: str(tmp_path / name),
+    )
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.ModuleType("onnxruntime"))
+
+    # Missing silero_vad_v6.onnx -> reported as no_engine before any model runs.
+    assert voice_engine.status()["why"] == "no_engine"
+
+    # Present silero_vad_v6.onnx, but onnxruntime missing -> also no_engine.
+    (assets_dir / "silero_vad_v6.onnx").write_bytes(b"onnx")
+    monkeypatch.delitem(sys.modules, "onnxruntime", raising=False)
+    real_import = builtins.__import__
+
+    def block_ort(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "onnxruntime" or name.startswith("onnxruntime."):
+            raise ModuleNotFoundError("No module named 'onnxruntime'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", block_ort)
+    assert voice_engine.status()["why"] == "no_engine"
+
+
+def test_installer_voice_guard_in_release_workflow_spec_and_check_app(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    import re
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1. `.github/workflows/release.yml` sets `SAUDADE_EXPECT_VOICE: "1"` in Build and both Check steps.
+    workflow_text = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for step_name in (
+        "Build the app",
+        "Check the built app (macOS)",
+        "Check the built app (Windows)",
+    ):
+        pattern = rf"- name: {re.escape(step_name)}\n(?:        .*\n)+"
+        m = re.search(pattern, workflow_text)
+        assert m is not None, f"missing workflow step {step_name!r}"
+        assert 'SAUDADE_EXPECT_VOICE: "1"' in m.group(0), f"{step_name!r} lacks SAUDADE_EXPECT_VOICE"
+
+    # 2. `packaging/saudade.spec` fails when `SAUDADE_EXPECT_VOICE=1` and `faster_whisper` is absent.
+    spec_path = repo_root / "packaging" / "saudade.spec"
+    spec_code = compile(spec_path.read_text(encoding="utf-8"), str(spec_path), "exec")
+
+    fake_hooks = types.ModuleType("PyInstaller.utils.hooks")
+    fake_hooks.collect_data_files = lambda *a, **kw: []
+    fake_hooks.collect_dynamic_libs = lambda *a, **kw: []
+    fake_hooks.collect_submodules = lambda *a, **kw: []
+    fake_hooks.copy_metadata = lambda *a, **kw: []
+    fake_pyi = types.ModuleType("PyInstaller")
+    fake_pyi_utils = types.ModuleType("PyInstaller.utils")
+    monkeypatch.setitem(sys.modules, "PyInstaller", fake_pyi)
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils", fake_pyi_utils)
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", fake_hooks)
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: None if name == "faster_whisper" else real_find_spec(name, *a, **kw),
+    )
+
+    def make_spec_ns():
+        return {
+            "SPECPATH": str(spec_path.parent),
+            "Analysis": lambda *a, **kw: SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[]),
+            "PYZ": lambda *a, **kw: SimpleNamespace(),
+            "EXE": lambda *a, **kw: SimpleNamespace(),
+            "COLLECT": lambda *a, **kw: SimpleNamespace(),
+            "BUNDLE": lambda *a, **kw: SimpleNamespace(),
+        }
+
+    # Without SAUDADE_EXPECT_VOICE, building from source without faster_whisper still succeeds.
+    monkeypatch.delenv("SAUDADE_EXPECT_VOICE", raising=False)
+    exec(spec_code, make_spec_ns())
+
+    # With SAUDADE_EXPECT_VOICE=1, missing faster_whisper aborts the build!
+    monkeypatch.setenv("SAUDADE_EXPECT_VOICE", "1")
+    with pytest.raises(SystemExit, match="faster_whisper"):
+        exec(spec_code, make_spec_ns())
+
+    # 3. `packaging/check_app.py` requires `why == "no_model"` when `SAUDADE_EXPECT_VOICE=1`,
+    #    even if `faster_whisper` were missing from the test runner environment.
+    check_path = repo_root / "packaging" / "check_app.py"
+    mod_spec = importlib.util.spec_from_file_location("_check_app_test", check_path)
+    assert mod_spec is not None and mod_spec.loader is not None
+    check_mod = importlib.util.module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(check_mod)
+
+    assert check_mod.expect_voice_engine({"SAUDADE_EXPECT_VOICE": "1"}, find_spec=lambda _: None) is True
+    assert check_mod.expect_voice_engine({}, find_spec=lambda _: None) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "no_engine"}}, expect_voice=True) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "ok"}}, expect_voice=True) is False
+    assert check_mod.voice_status_ok({"engine": {"why": "no_model"}}, expect_voice=True) is True
+    assert check_mod.voice_status_ok({"engine": {"why": "no_engine"}}, expect_voice=False) is True
+
+
+def test_non_importerror_on_engine_load_and_versioned_silero_vad_assets(tmp_path, monkeypatch):
+    import functools
+
+    # 1. Windows `ctypes.CDLL` inside `ctranslate2` raising `OSError` -> `no_engine` with code, never exception text!
+    monkeypatch.delitem(sys.modules, "faster_whisper", raising=False)
+    monkeypatch.delitem(sys.modules, "faster_whisper.utils", raising=False)
+    real_import = builtins.__import__
+
+    def dll_fail_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "faster_whisper" or name.startswith("faster_whisper."):
+            raise OSError("WinError 126: The specified module C:\\secret\\ct2.dll could not be found")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", dll_fail_import)
+    st_dll = voice_engine.status()
+    assert st_dll == {
+        "engine": "faster-whisper",
+        "model": None,
+        "ok": False,
+        "why": "no_engine",
+        "reason": "load_failed",
+    }
+    assert "WinError" not in repr(st_dll) and "secret" not in repr(st_dll)
+    assert voice_engine.installed_models() == []
+    with pytest.raises(voice_engine.EngineUnavailableError) as exc_info:
+        voice_engine.open_engine()
+    assert exc_info.value.why == "no_engine" and exc_info.value.reason == "load_failed"
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 2. `onnxruntime` raising `OSError` -> `no_engine` with `reason == "vad_load_failed"`.
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    (assets_dir / "silero_vad_v7.onnx").write_bytes(b"onnx-v7")
+    snap_small = tmp_path / "snap-small"
+    snap_small.mkdir()
+    (snap_small / "model.bin").write_bytes(b"weights")
+
+    fake_fw = types.ModuleType("faster_whisper")
+    fake_fw.utils = SimpleNamespace(
+        get_assets_path=lambda: str(assets_dir),
+        download_model=lambda name, **kw: str(snap_small) if name == "small" else (_ for _ in ()).throw(FileNotFoundError(name)),
+    )
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_fw)
+    monkeypatch.delitem(sys.modules, "onnxruntime", raising=False)
+
+    def ort_dll_fail(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "onnxruntime" or name.startswith("onnxruntime."):
+            raise OSError("WinError 1114: onnxruntime DLL init routine failed")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", ort_dll_fail)
+    st_ort = voice_engine.status()
+    assert st_ort["why"] == "no_engine" and st_ort["reason"] == "vad_load_failed"
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    # 3. With `onnxruntime` working, `silero_vad_v7.onnx` (not hardcoded v6!) is accepted!
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.ModuleType("onnxruntime"))
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+
+    # 4. `faster-whisper 1.1.x` style (`@lru_cache def get_vad_model()` referencing v5 encoder + decoder):
+    #    asks the package's `vad.get_vad_model` and checks those exact files!
+    (assets_dir / "silero_vad_v7.onnx").unlink()
+
+    @functools.lru_cache
+    def fake_v11_get_vad_model():
+        enc = os.path.join(str(assets_dir), "silero_encoder_v5.onnx")
+        dec = os.path.join(str(assets_dir), "silero_decoder_v5.onnx")
+        return (enc, dec)
+
+    fake_fw.vad = SimpleNamespace(get_vad_model=fake_v11_get_vad_model)
+    (assets_dir / "silero_encoder_v5.onnx").write_bytes(b"enc-v5")
+    # Missing decoder -> still `missing_vad_asset`
+    st_half = voice_engine.status()
+    assert st_half["why"] == "no_engine" and st_half["reason"] == "missing_vad_asset"
+
+    # Both v5 encoder + decoder present (and NO v6 file) -> `ok`!
+    (assets_dir / "silero_decoder_v5.onnx").write_bytes(b"dec-v5")
+    assert voice_engine.status() == {"engine": "faster-whisper", "model": "small", "ok": True, "why": "ok"}
+

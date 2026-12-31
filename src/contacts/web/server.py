@@ -73,6 +73,9 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 
 # ---------------------------------------------------------------- background jobs
 
+RETRY_BASE_SECONDS = 5.0
+
+
 class Jobs:
     """Background work with progress, one model job at a time (the GPU is shared)."""
 
@@ -83,17 +86,22 @@ class Jobs:
     def running(self) -> dict | None:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
-    def start(self, label: str, work, poll=None, meta: dict | None = None) -> dict:
+    def start(self, label: str, work, poll=None, meta: dict | None = None,
+              *, total: int | None = None, stop_event: threading.Event | None = None,
+              before_start=None, on_finish=None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
             busy = self.running()
             if busy:
-                raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]))
+                raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
+            ev = stop_event if stop_event is not None else threading.Event()
             job = {"id": secrets.token_hex(6), "label": label, "detail": None, "status": "running", "done": 0,
-                   "total": None, "started": time.time(), "finished": None, "error": None, "result": None,
-                   "poll": poll, "meta": meta or {}}
+                   "total": total, "started": time.time(), "finished": None, "error": None, "result": None,
+                   "poll": poll, "meta": meta or {}, "_stop": ev}
             self.items[job["id"]] = job
+            if before_start is not None:
+                before_start(job)
 
         def progress(done: int, total: int | None = None, detail: str | None = None) -> None:
             job["done"] = done
@@ -119,7 +127,7 @@ class Jobs:
                             raise
                         con.rollback()
                         job["label"] = t("{label} (base ocupada pela atualização; tentando de novo)", label=label)
-                        time.sleep(5 + 5 * attempt)
+                        ev.wait(RETRY_BASE_SECONDS + RETRY_BASE_SECONDS * attempt)
                 job["label"] = label
                 job["status"] = "done"
             except BaseException as exc:  # SystemExit too (e.g. "rode contacts identify"): never a job stuck "running"
@@ -130,6 +138,9 @@ class Jobs:
             finally:
                 job["finished"] = time.time()
                 con.close()
+                if on_finish is not None:
+                    with contextlib.suppress(Exception):
+                        on_finish(job)
 
         # The job speaks the language of the request that started it (threads do not inherit it).
         threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True,
@@ -139,8 +150,21 @@ class Jobs:
     def get(self, job_id: str) -> dict | None:
         return self.items.get(job_id)
 
+    def stop(self, job_id: str | None = None) -> dict | None:
+        """Request cooperative cancellation of the running job (or `job_id`)."""
+        with self.lock:
+            cand = self.items.get(job_id) if job_id else self.running()
+            if cand is None or cand["status"] != "running":
+                return None
+            ev = cand.get("_stop")
+            if isinstance(ev, threading.Event):
+                ev.set()
+            return cand
+
 
 JOBS = Jobs()
+VOICE_JOBS = Jobs()
+JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running()  # type: ignore[attr-defined]
 _ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
 
 
@@ -625,7 +649,7 @@ def get_person_photo(con, query, body, uid):
     return RawResponse(payload=raw, content_type=ctype, cache="private, max-age=86400", headers={"ETag": f'"{sha}"'})
 
 
-@route("GET", r"/api/voice/(?P<sha256>.+)")
+@route("GET", r"/api/voice/(?!status$)(?P<sha256>.+)")
 def get_voice(con, query, body, sha256):
     """Serve a stored voice audio file by SHA-256 (authenticated, read-only, Range-capable).
 
@@ -946,7 +970,9 @@ def _public_job(con, job: dict | None) -> dict | None:
         return None
     if job["poll"]:
         job["done"], job["total"] = job["poll"](con)
-    out = {k: v for k, v in job.items() if k not in ("poll", "result")}
+    out = {k: v for k, v in job.items() if k not in ("poll", "result") and not k.startswith("_")}
+    if isinstance(out.get("meta"), dict):
+        out["meta"] = {mk: mv for mk, mv in out["meta"].items() if not str(mk).startswith("_")}
     out["result"] = job["result"] if job["status"] == "done" and isinstance(job["result"], dict) else None
     return out
 
@@ -956,9 +982,19 @@ def get_current_job(con, query, body):
     return {"job": _public_job(con, JOBS.running())}
 
 
+@route("POST", "/api/jobs/stop")
+def post_stop_job(con, query, body):
+    raw_id = body.get("job")
+    job_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+    stopped = JOBS.stop(job_id)
+    if stopped is None:
+        return {"ok": True, "stopping": False, "job": None}
+    return {"ok": True, "stopping": True, "job": stopped["id"]}
+
+
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")
 def get_job(con, query, body, job_id):
-    job = JOBS.get(job_id)
+    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id)
     if job is None:
         raise actions.NotFound(job_id)
     return _public_job(con, job)
@@ -1594,3 +1630,4 @@ from . import settings_api  # noqa: E402,F401  (registers the preferences routes
 from . import ties_api  # noqa: E402,F401  (registers the routes of the ties between people)
 from . import updates_api  # noqa: E402,F401  (registers the Sources update panel routes)
 from . import intake_api  # noqa: E402,F401  (registers the first-run intake routes)
+from . import voice_api  # noqa: E402,F401  (registers the voice transcription and model routes)

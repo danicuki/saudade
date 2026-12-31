@@ -130,7 +130,7 @@ export async function render(el, _params, ctx) {
   const qStep = Number(hashQuery().get("step") || 0);
   let step = [1, 2, 3, 4].includes(qStep) ? qStep : (
     activeJob && activeJob.status === "running" && activeJob.meta?.kind === "ai_pull" ? 4
-      : (activeJob && activeJob.status === "running" && activeJob.meta?.kind !== "whatsapp_local") || d.ingest_interrupted ? 3
+      : (activeJob && activeJob.status === "running" && activeJob.meta?.kind === "intake_build") || d.ingest_interrupted ? 3
         : basePath === "/sources/add" ? 2
           : d.first_run ? 1 : 2
   );
@@ -1048,16 +1048,21 @@ export async function render(el, _params, ctx) {
         draw();
         return;
       }
-      if (finished.status === "done") {
-        buildNotice = { bad: false, text: renderMsg(finished.result?.message) || t("Mapa montado com sucesso.") };
-        toast(t("Mapa montado com sucesso."));
-        if (advanceOnDone) {
-          goToStep(4, true);
-          return;
+      const wasIntakeBuild = finished.meta?.kind === "intake_build";
+      const wasRebuild = finished.meta?.kind === "rebuild";
+      if (wasIntakeBuild || wasRebuild) {
+        if (finished.status === "done") {
+          const fallbackMsg = wasIntakeBuild ? t("Mapa montado com sucesso.") : t("Pronto.");
+          buildNotice = { bad: false, text: renderMsg(finished.result?.message) || fallbackMsg };
+          toast(wasIntakeBuild ? t("Mapa montado com sucesso.") : buildNotice.text);
+          if (wasIntakeBuild && advanceOnDone) {
+            goToStep(4, true);
+            return;
+          }
+        } else {
+          buildNotice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
+          toast(buildNotice.text, "bad");
         }
-      } else {
-        buildNotice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
-        toast(buildNotice.text, "bad");
       }
       draw();
     } catch (err) {

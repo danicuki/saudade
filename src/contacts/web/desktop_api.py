@@ -204,9 +204,9 @@ def post_start_over(con, query, body):
     if body.get("confirm") != ERASE_CODE:
         raise actions.BadRequest(t("confirmação ausente"), code="not_confirmed")
     from .. import desktop, paths
-    from .server import JOBS
+    from .server import JOBS, VOICE_JOBS
 
-    busy = JOBS.running()
+    busy = JOBS.running() or VOICE_JOBS.running()
     if busy:
         raise actions.BadRequest(
             t("Há um trabalho rodando ({label}). Espere terminar antes de apagar tudo.", label=busy["label"]),

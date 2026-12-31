@@ -2,6 +2,7 @@
 import {
   $, api, CHANNEL_LABEL, currentTag, date, html, icon, mount, N_, num, renderMsg, t, tHtml, tn, toast, vocab, waitJob,
 } from "../lib.js";
+import { mountVoiceCard } from "./voice_card.js";
 
 const sourceName = (key) => (key === "agenda" ? t("Agenda") : CHANNEL_LABEL[key] || key);
 const KIND_LABEL = vocab({
@@ -71,6 +72,8 @@ function stepRow(s, busy) {
 
 export function jobMarkup(job, notice) {
   if (job && job.status === "running") {
+    const kind = job.meta?.kind || "";
+    if (kind === "voice_transcribe" || kind === "voice_download") return "";
     const frac = job.total ? job.done / job.total : null;
     const text = renderMsg(job.detail || job.label);
     return html`<div class="jobbar" role="status">
@@ -95,11 +98,31 @@ export async function render(el) {
   let d = await api.get("/api/sources");
   if (!el.isConnected) return () => ac.abort();
   let activeJob = d.running_job || null;
+  let voiceJob = null;
   let notice = null;
   let following = null;
 
+  // Persistent page shell: `voiceCard` (`#src-voice-host`) and `#src-gpu-dialog` stay permanently
+  // attached so redrawing Sources never detaches an open modal `<dialog>` or resets voice card state.
+  mount(el, html`<div class="page" id="src-page">
+    <div id="src-main-slot" style="display:contents"></div>
+    <div id="src-voice-host" style="display:contents"></div>
+    <div id="src-tail-slot" style="display:contents"></div>
+    <dialog id="src-gpu-dialog" class="modal-box" aria-labelledby="src-gpu-title"></dialog>
+  </div>`);
+  const pageEl = $("#src-page", el);
+  const mainSlot = $("#src-main-slot", el);
+  const voiceCard = $("#src-voice-host", el);
+  const tailSlot = $("#src-tail-slot", el);
+  let voiceCtl = null;
+
   const draw = () => {
     const busy = Boolean(activeJob && activeJob.status === "running");
+    const voiceActive = Boolean(voiceJob && (voiceJob.status === "running" || voiceJob.status === "stopping"));
+    if (pageEl) {
+      if (voiceActive) pageEl.dataset.voiceJob = voiceJob.kind || "voice_transcribe";
+      else delete pageEl.dataset.voiceJob;
+    }
     const steps = d.steps || [];
     const fast = steps.filter((s) => s.group === "rapido");
     const gpu = steps.filter((s) => s.group === "gpu");
@@ -113,13 +136,20 @@ export async function render(el) {
              <div class="dates"><span>${date(s.first)}</span><span>${date(s.last)}</span></div>`
       : html`<span class="muted small">${t("sem datas")}</span>`);
 
-    const sub = [
+    const subParts = [
       d.sources.length ? tn(d.sources.length, "{n} fonte importada", "{n} fontes importadas") : t("nenhuma fonte importada"),
       staleCount ? tn(staleCount, "{n} etapa desatualizada", "{n} etapas desatualizadas") : t("etapas em dia"),
-    ].join(" · ");
+    ];
+    if (voiceActive) {
+      subParts.push(
+        voiceJob.kind === "voice_download"
+          ? t("baixando modelo de voz")
+          : t("transcrição de voz em andamento"),
+      );
+    }
+    const sub = subParts.join(" · ");
 
-    mount(el, html`<div class="page">
-      <div class="page-head">
+    mount(mainSlot, html`<div class="page-head">
         <div>
           <h1>${t("Fontes")}</h1>
           <p class="sub">${sub}</p>
@@ -197,42 +227,66 @@ export async function render(el) {
           })}
         </div>` : ""}
       </section>`;
-      })() : ""}
+      })() : ""}`);
 
-      ${d.identities.length ? html`<section class="card">
+    mount(tailSlot, d.identities.length ? html`<section class="card">
         <div class="card-head"><h2>${t("Formas de contato")}</h2><span class="hint">${t("identidades distintas, por tipo")}</span></div>
         <div class="src-idents">${d.identities.map((i) => html`<span class="src-ident">
           <b class="num">${num(i.n)}</b><span>${KIND_LABEL[i.kind] || i.kind}</span>
         </span>`)}</div>
-      </section>` : ""}
-
-      <dialog id="src-gpu-dialog" class="modal-box" aria-labelledby="src-gpu-title"></dialog>
-    </div>`);
+      </section>` : "");
   };
+
+  voiceCtl = mountVoiceCard(voiceCard, ac.signal, {
+    mode: "card",
+    onStart: (vst) => {
+      if (ac.signal.aborted) return;
+      voiceJob = vst?.job || { kind: "voice_transcribe", status: "running" };
+      draw();
+    },
+    onDone: async () => {
+      voiceJob = null;
+      try {
+        d = await api.get("/api/sources", null, { signal: ac.signal });
+        if (ac.signal.aborted) return;
+        activeJob = d.running_job || null;
+        draw();
+      } catch { /* ignore on abort */ }
+    },
+  });
 
   async function follow(id) {
     if (following === id || ac.signal.aborted) return;
     following = id;
+    let sawAutoVoice = false;
     try {
       const finished = await waitJob(id, (j) => {
         if (ac.signal.aborted) return;
         activeJob = j;
         const bar = $("#src-job", el);
         if (bar) mount(bar, jobMarkup(activeJob, notice));
+        if (!sawAutoVoice && j.total != null && Number(j.done || 0) >= Number(j.total)) {
+          sawAutoVoice = true;
+          voiceCtl?.refresh();
+        }
       }, { every: 600, signal: ac.signal });
       if (ac.signal.aborted || !finished) return;
+      const isSourcesJob = finished.meta?.kind === "sources" || finished.meta?.kind === "update";
       activeJob = null;
-      if (finished.status === "done") {
-        notice = { bad: false, text: renderMsg(finished.result?.message) || t("Atualização concluída.") };
-        toast(t("Atualização concluída."));
-      } else {
-        notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
-        toast(notice.text, "bad");
+      if (isSourcesJob) {
+        if (finished.status === "done") {
+          notice = { bad: false, text: renderMsg(finished.result?.message) || t("Atualização concluída.") };
+          toast(t("Atualização concluída."));
+        } else {
+          notice = { bad: true, text: t("Não concluiu: {error}", { error: finished.error || t("erro") }) };
+          toast(notice.text, "bad");
+        }
       }
       d = await api.get("/api/sources");
       if (ac.signal.aborted) return;
       if (d.running_job) activeJob = d.running_job;
       draw();
+      voiceCtl?.refresh();
     } catch (err) {
       if (ac.signal.aborted) return;
       activeJob = null;

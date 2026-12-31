@@ -8,6 +8,7 @@ import {
   hashQuery, html, icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast,
   vocab, voiceSampleLabel,
 } from "../lib.js";
+import { mountVoiceCard } from "./voice_card.js";
 
 const SOURCES = ["email", "whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram", "icq"];
 const SOURCE_SET = new Set(SOURCES);
@@ -244,11 +245,10 @@ function sourceChipsHtml(st, facets) {
   </div>`;
 }
 
-function filtersCardHtml(st, threadsData) {
+function filtersInnerHtml(st, threadsData) {
   const facets = threadsData?.facets || {};
   const activePerson = threadsData?.person || (st.pessoa ? { uid: st.pessoa, name: st.pessoa } : null);
-  return html`<section class="card msg-filters ${st.conversa ? "mobile-collapse" : ""}">
-    ${sourceChipsHtml(st, facets)}
+  return html`${sourceChipsHtml(st, facets)}
     <div class="msg-controls-row">
       <div class="search msg-search">
         ${icon("search")}
@@ -312,11 +312,11 @@ function filtersCardHtml(st, threadsData) {
           ${st.voz === "audio" || threadsData?.voice?.audio ? html`<button type="button" data-voz="audio" class="${st.voz === "audio" ? "on" : ""}"
             title="${t("Só as mensagens de voz que vieram com o arquivo de áudio e podem ser ouvidas aqui")}">${t("Com áudio")}</button>` : ""}
         </div>
+        ${!st.voz && threadsData?.voice?.audio ? html`<a class="btn ghost sm" id="msg-voice-sources-link" href="#/sources" title="${t("Transcrever mensagens de voz em Fontes")}">${icon("mic")}${t("Transcrever…")}</a>` : ""}
       </div>` : ""}
 
       ${hasAnyFilter(st) ? html`<button type="button" class="btn ghost sm" id="msg-clear-filters">${icon("x")}${t("Limpar filtros")}</button>` : ""}
-    </div>
-  </section>`;
+    </div>`;
 }
 
 function threadListPaneHtml(threadsData, openId) {
@@ -642,6 +642,9 @@ export async function render(el) {
 
   let listAc = null;
   let threadAc = null;
+  const viewAc = new AbortController();
+  let voiceStripMounted = false;
+  let voiceStripCtl = null;
   let personSearchSeq = 0;
   let drawnList = null;   // the threadsData on screen, to keep the list's scroll while it is the same
   let shownAt = "";       // the address's moment the open conversation was loaded at, if any
@@ -657,12 +660,18 @@ export async function render(el) {
         <p class="sub" id="msg-sub">${t("Carregando…")}</p>
       </div>
     </div>
-    <div id="msg-filters-slot"></div>
+    <div id="msg-filters-slot">
+      <section class="card msg-filters ${state.conversa ? "mobile-collapse" : ""}" id="msg-filters-card">
+        <div id="msg-filters-body" style="display:contents"></div>
+        <div id="msg-voice-host" style="display:none"></div>
+      </section>
+    </div>
     <div class="msg-split ${state.conversa ? "has-open" : ""}" id="msg-split">
       <section class="card flush msg-list-pane" id="msg-list-pane"></section>
       <section class="card flush msg-reader-pane" id="msg-reader-pane"></section>
     </div>
   </div>`);
+  const voiceStrip = $("#msg-voice-host", el);
 
   bindPager($("#msg-list-pane", el), {
     getPage: () => state.page,
@@ -689,13 +698,32 @@ export async function render(el) {
 
   function drawFilters() {
     const slot = $("#msg-filters-slot", el);
-    if (!slot) return;
+    const card = $("#msg-filters-card", el);
+    const body = $("#msg-filters-body", el);
+    if (!slot || !card || !body) return;
     const focusedId = document.activeElement?.id;
     const selStart = document.activeElement?.selectionStart;
     const selEnd = document.activeElement?.selectionEnd;
-    mount(slot, filtersCardHtml(state, threadsData));
+    card.classList.toggle("mobile-collapse", Boolean(state.conversa));
+    mount(body, filtersInnerHtml(state, threadsData));
+    if (state.voz) {
+      if (voiceStrip) voiceStrip.style.display = "contents";
+      if (!voiceStripMounted && voiceStrip) {
+        voiceStripMounted = true;
+        voiceStripCtl = mountVoiceCard(voiceStrip, viewAc.signal, {
+          mode: "strip",
+          onDone: () => {
+            if (alive) loadList();
+          },
+        });
+      }
+    } else if (voiceStrip) {
+      const openDlg = $("[data-voice-models-dialog]", voiceStrip);
+      if (openDlg?.open) openDlg.close();
+      voiceStrip.style.display = "none";
+    }
     if (focusedId && (focusedId === "msg-q" || focusedId === "msg-de" || focusedId === "msg-ate")) {
-      const input = $(`#${focusedId}`, slot);
+      const input = $(`#${focusedId}`, body);
       if (input) {
         input.focus({ preventScroll: true });
         try { if (selStart != null) input.setSelectionRange(selStart, selEnd); } catch { /* ignore */ }
@@ -1150,6 +1178,7 @@ export async function render(el) {
 
   return () => {
     alive = false;
+    viewAc.abort();
     listAc?.abort();
     threadAc?.abort();
     window.removeEventListener("hashchange", onHash);
