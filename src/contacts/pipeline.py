@@ -21,6 +21,7 @@ resumes from that step.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 import traceback
 import urllib.request
@@ -163,17 +164,33 @@ def _auto_transcribe_voice() -> None:
         print(t("Transcrição automática de voz adiada ({error}).", error=type(exc).__name__), flush=True)
 
 
+# A step that read the base and then writes fails at once ("database is locked", no waiting)
+# when another program of the owner's wrote in between: a transcription, the screen. Every step
+# can be run again, so it starts over a little later instead of leaving the update half done.
+LOCKED_WAITS = (5.0, 20.0)
+
+
+def _locked(exc: BaseException) -> bool:
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc))
+
+
 def _call(main, argv: list[str]) -> str | None:
     """Run one command; None when it went well, else a short reason (no names: messages are not printed)."""
-    try:
-        main(argv)
-    except SystemExit as exc:
-        if exc.code in (0, None):
-            return None
-        return exc.code if isinstance(exc.code, str) else t("saiu com código {code}", code=exc.code)
-    except Exception as exc:
-        traceback.print_exc()
-        return t("erro {error}", error=type(exc).__name__)
+    for wait in (*LOCKED_WAITS, None):
+        try:
+            main(argv)
+        except SystemExit as exc:
+            if exc.code in (0, None):
+                return None
+            return exc.code if isinstance(exc.code, str) else t("saiu com código {code}", code=exc.code)
+        except Exception as exc:
+            if wait is not None and _locked(exc):
+                print(t("A base estava em uso por outro programa; tentando esta etapa de novo."), flush=True)
+                time.sleep(wait)
+                continue
+            traceback.print_exc()
+            return t("erro {error}", error=type(exc).__name__)
+        return None
     return None
 
 
