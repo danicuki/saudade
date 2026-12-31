@@ -447,12 +447,13 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 | Topics | `topics.py` | `topic_clusters`, `person_topics`, `person_vectors` |
 | Correspondence notes (reader pass) | `story_notes.py` | `story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)` — content-addressed dated notes over ~24k-char blocks |
 | Relationship story (writer + checks) | `story.py` | `person_story` |
+| Correspondence & year sheets for Ask | `sheets.py` | reuses `story_notes` across active contacts (`≥ sheets_min_messages` 1-to-1 messages in a year), stores content-hashed annual summaries in `year_sheets(year, lang, model, input_hash, text, sentences, created_at)`, and indexes passage-grounded notes (`sheet_notes`, `sheet_notes_fts`, `sheet_years`) in `data/memoria.db` |
 | Email deliverability | `deliverability.py` | `email_status` |
 | Relationship circles | `circles.py` | `circles`, `circle_members` (+ user edits in `circle_overrides`) |
 | Your lists (user-curated groups with keyword/circle suggestions and imported email lists, closest first; imported addresses nobody has wait in a queue with name-based candidates, to be linked to a person or set aside) | `lists.py` | durable user tables: `owner_lists`, `owner_list_members`, `owner_list_addresses` |
 | Relations between people (couples, family, colleagues) | `relations.py` | `person_relations` (+ user answers in `owner_relations`) |
 | Profile (dossier) | `dossier.py` | on-demand dictionary (contract below) |
-| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence, including non-empty voice transcriptions formatted as `"{speaker}: [áudio transcrito] {text}"` and sentence-split with repeated prefix when longer than `CHUNK_CHARS`; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`) |
+| Ask your archive (pilot; `docs/PERSONAL-MEMORY.md`) | `memoria.py` | `data/memoria.db` (separate from backups): `passages` (~1,500-char email chunks and chat sessions split at 2 h of silence, including non-empty voice transcriptions formatted as `"{speaker}: [áudio transcrito] {text}"` and sentence-split with repeated prefix when longer than `CHUNK_CHARS`; stable keys, SQLite metadata headers, incremental by hash), `passages_fts` (accent-insensitive FTS5), `vectors` (dedicated search vectors per model/prefix setting; separate from topic `units`), plus `sheet_notes`, `sheet_notes_fts`, and `sheet_years` synced by `sheets.py` |
 
 `story_notes.py` and `story.py` split relationship stories into two local-model roles so a fast
 MoE reader can process the whole archive once while a denser writer crafts the prose:
@@ -470,7 +471,8 @@ MoE reader can process the whole archive once while a denser writer crafts the p
    `(VERSION, model, lang, block_text)` so merges, splits, and person renumberings reuse every
    previously read block. Assembled notes exceeding 32,000 characters are condensed by decade
    (also cached in `story_notes`). Orphaned notes are pruned only after a complete,
-   failure-free pass.
+   failure-free pass, keeping active block hashes for both story people and sheet-eligible
+   contacts (`sheets.active_hashes`).
 2. **All relationship sources & proportional prose (`story.py`)**: alongside the block notes,
    the writer prompt includes (each with its own cap and omitted when empty): user career and
    user-stated roles/kinship/notes (`profile_overrides` and `owner_relations`), address-book
@@ -497,6 +499,35 @@ MoE reader can process the whole archive once while a denser writer crafts the p
    zero model calls). When `story_auto` is enabled, `contacts update --no-gpu` refreshes
    outdated stories at the end if local Ollama responds and continues without error if offline.
 
+`sheets.py` (`contacts sheets` / `contacts fichas`) extends those dated correspondence notes beyond
+the top `story_people` so **Ask** can answer year-wide, multi-year, and relationship-evolution
+questions while citing the real messages behind every claim:
+
+1. **Shared block reading across active contacts**: every real person (`kinds.PERSON_ONLY`) with at
+   least `sheets_min_messages` (default 20) one-to-one messages in any single UTC year is eligible,
+   ordered closest first (`MAX(today, peak × 0.6)`). `sheets.read_sheets` calls
+   `story_notes.prepare_person` / `read_person_notes` with the exact same `story_reader_model`,
+   language, prompts, and `block_hash` as `story.py`, committing block by block so runs are
+   interruptible and resumable (`--limit N`, `--minutes M`, or `--status` reporting counts and a
+   time estimate from measured `meta.sheet_block_seconds`). Every block read for a story serves Ask,
+   and every block read for Ask serves a future story with zero duplicate model calls.
+2. **Code-only grounding to message passages**: during `memoria.index()` (and lazily when `memoria`
+   opens), each dated note line in `story_notes` is matched deterministically — with no LLM call —
+   against that person's `passages` in `data/memoria.db` within the note's month (or the source
+   block's date span when only a year is given), restricted to passages whose text actually came
+   from that ~24k-char block. Candidate passages are scored by IDF-weighted content-word and stem
+   overlap plus vector cosine similarity when search vectors exist. Notes below the measured proof
+   floor are stored with `backed = 0` (`passage_keys = []`, excluded from `sheet_notes_fts`) and are
+   never cited as facts on their own.
+3. **Content-hashed year sheets**: for each active year, `sheets.write_year_sheets` asks
+   `story_writer_model` for a short factual summary (`year_sheets` in `contacts.db`, projected to
+   `sheet_years` in `data/memoria.db`) built from the backed notes of the year's most present people
+   and short dated samples of its busiest group chats (explicitly marked `"em grupo"` / `"in group"`,
+   splitting large years into chronological parts). Closed years cache by input hash and rerun only
+   if an underlying note or group sample changed. Every sentence must carry valid `[N1, N2...]`
+   note references (resolved to existing `passage_keys`) and pass date and guarded-claim checks; any
+   sentence without valid passage proof is cut in code.
+
 `memoria.py` answers natural-language questions. Count and date questions ("first time", "how
 many", "how many messages did Ana send me", "how many times did Beto call me", "in what year",
 "who did I talk to most", "owed replies", optionally scoped to a date range) go directly to SQL
@@ -505,7 +536,14 @@ via fixed tools (`find_person`, `person_timeline`, `count_messages`, `last_conve
 `person_language` and their contact card. Open-ended questions run hybrid search (FTS5 +
 vectors fused with RRF, with dates and people parsed in code) and pass retrieved snippets to
 the local model, which can only cite passage keys returned by tools (`search_messages`,
-`read_passage`) or answer that nothing was found. If the local model is unavailable, search
+`read_passage`) or answer that nothing was found. For wide-period questions (a year, a decade,
+"over time", "how did … change") or questions about the user's relationship with a person,
+`_open` places matching `sheet_years` and backed `sheet_notes` in chronological order
+(`NOTAS DO PERÍODO`) ahead of `TRECHOS` and blends their supporting passages into the pool;
+other open questions keep `TRECHOS` first with at most four `NOTAS RELACIONADAS`. Any `[Nk]`
+handle the model cites resolves in code to its underlying `passages` keys (never citing the note
+itself, and rejecting invalid codes); when an archive has no notes yet, prompts and behavior are
+unchanged. If the local model is unavailable, search
 reports what it looked for without summarizing; without vector embeddings, it falls back to
 keyword search. `contacts memory evaluate` benchmarks the pilot and prints aggregate counts
 only.
@@ -1013,6 +1051,7 @@ edges by `uid`.
 | Topic names, outreach drafts | `gemma4:26b-a4b-it-q8_0` | text generation from evidence snippets |
 | Relationship stories: block reader & sentence verifier (`story_reader_model`) | `gemma4:26b-a4b-it-q8_0` | dated notes over ~24k-char blocks (`story_notes`) + per-sentence `evaluate.noul` verification |
 | Relationship stories: prose writer (`story_writer_model`) | `gemma4:26b-a4b-it-q8_0` | multi-paragraph prose (80–450 words) from notes and structured profile sources; a larger model such as `muse-glimmer-1.5` writes fuller stories from the same notes, about five times slower |
+| Correspondence & year sheets (`contacts sheets`) | `gemma4:26b-a4b-it-q8_0` | reuses `story_reader_model` dated block notes across contacts with `≥ sheets_min_messages` messages in a year + writes content-hashed annual summaries (`story_writer_model`) whose `[N1, N2...]` citations resolve to passages in code |
 | Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
 | Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
 | Ask: semantic retrieval (pilot) | `nomic-embed-text:latest` | dedicated vectors in `data/memoria.db` with `search_document: ` / `search_query: ` prefixes |
@@ -1052,6 +1091,7 @@ Backup (`contacts backup`) → sources → people → match candidates → peopl
 → topics → duplicate judge → match candidates → people → match candidates → people (final) →
 company vs. person (`contacts orgs --all`, uninspected contacts only) → circles → emails →
 topics → estimated roles → person-to-person relations (rules, seconds) → LLM roles → stories →
+sheets (`contacts fichas --minutos <sheets_budget_minutes>`, bounded time budget per update) →
 (with `--relations-model` only) LLM relations on uncertain close pairs. Fast mode (`--no-gpu`)
 stops after the rule-based steps, ending with unnamed circles; the full pipeline names changed
 circles with the local model. If one source fails during import, its previous rows stay and the
@@ -1130,7 +1170,8 @@ run `shape.leaks` across the raw bytes of every file in `demo.building/` (databa
 of every table of its SQLite files (in the file, the columns of a row are stored side by side,
 so a whole name next to another text column has no edge in the raw bytes): if any occurrence
 of a real name, address, phone, handle, title, secret, audio `sha256` hash (`chat_media` /
-`voice_transcripts`), or >=25-character sentence (including `voice_transcripts.text`) is found, or
+`voice_transcripts`), or >=25-character sentence (including `voice_transcripts.text`,
+`year_sheets.text`, and date-stripped `story_notes` lines) is found, or
 a file cannot be read, `demo.building/` is deleted immediately and the previous `<home>/demo/`
 stays untouched; the worker then draws the base again from another seed and checks it in full
 (`demo_mode.DRAWS` attempts in all, each from an empty folder). The generated databases are compacted first (`VACUUM`, no pending journal),
@@ -1232,6 +1273,8 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `story_reader_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that reads correspondence blocks into dated notes and checks each written sentence (`:cloud` rejected). | `contacts story` |
 | `story_writer_model` | `"gemma4:26b-a4b-it-q8_0"` | Stories: Local Ollama model that writes the relationship story from notes and profile cards (`:cloud` rejected). | `contacts story` |
 | `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, rewrite outdated stories and write missing ones if local Ollama responds (continuing without error when offline). | next fast update |
+| `sheets_min_messages` | `20` | Stories: Minimum one-to-one messages exchanged in a single calendar year for a person to receive dated correspondence notes for **Ask**, starting from the closest contacts (`1`–`1000`). | `contacts sheets` |
+| `sheets_budget_minutes` | `20` | Stories: Minutes each full `contacts update` may spend reading new correspondence blocks and annual sheets for **Ask** (`1`–`720`, never unlimited; remaining blocks resume on the next update). | `contacts update` |
 | `voice_model` | `"auto"` | Voice: Local Whisper model to use for voice-message transcription (`"auto"` picks the best installed model on disk; Preferences narrows choices to installed models). | next transcription |
 | `voice_auto` | `false` | Voice: At the end of every update (before refreshing **Ask**), transcribe newly arrived voice messages locally when the Whisper engine and a local model are present (continuing without error if unavailable). | next update |
 | `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |
