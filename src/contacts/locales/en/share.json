@@ -476,8 +476,6 @@
   "O índice é montado neste computador, lendo as suas mensagens, e pode levar alguns minutos num arquivo grande. Não usa o modelo local.": "The index is built on this computer, by reading your messages, and can take a few minutes on a large archive. It does not use the local model.",
   "Atualizar o índice": "Refresh the index",
   "Atualizar a busca por significado": "Refresh search by meaning",
-  "Acrescentar busca por significado": "Add search by meaning",
-  "A busca por significado pede ao modelo local (Ollama) um vetor para cada trecho: num arquivo grande leva bastante tempo, e o computador fica ocupado.": "Search by meaning asks the local model (Ollama) for a vector of each passage: on a large archive it takes a long time, and the computer stays busy.",
   "Começar": "Start",
   "Agora não": "Not now",
   "Montando o índice de busca…": "Building the search index…",

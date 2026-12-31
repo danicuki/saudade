@@ -126,7 +126,7 @@ def post_demo_switch(con, query, body):
     target = body.get("target")
     if target not in ("demo", "real"):
         raise actions.BadRequest(t("destino inválido"), code="invalid_target")
-    busy = JOBS.running() or VOICE_JOBS.running()
+    busy = JOBS.any_running()
     if busy:
         raise actions.BadRequest(
             t("Há um trabalho rodando ({label}). Espere terminar antes de trocar de base.", label=busy["label"]),

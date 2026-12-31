@@ -206,7 +206,7 @@ def post_start_over(con, query, body):
     from .. import desktop, paths
     from .server import JOBS, VOICE_JOBS
 
-    busy = JOBS.running() or VOICE_JOBS.running()
+    busy = JOBS.any_running()
     if busy:
         raise actions.BadRequest(
             t("Há um trabalho rodando ({label}). Espere terminar antes de apagar tudo.", label=busy["label"]),

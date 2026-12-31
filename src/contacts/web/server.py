@@ -87,8 +87,7 @@ class Jobs:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
-              *, total: int | None = None, stop_event: threading.Event | None = None,
-              before_start=None, on_finish=None) -> dict:
+              *, total: int | None = None, stop_event: threading.Event | None = None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
@@ -100,8 +99,6 @@ class Jobs:
                    "total": total, "started": time.time(), "finished": None, "error": None, "result": None,
                    "poll": poll, "meta": meta or {}, "_stop": ev}
             self.items[job["id"]] = job
-            if before_start is not None:
-                before_start(job)
 
         def progress(done: int, total: int | None = None, detail: str | None = None) -> None:
             job["done"] = done
@@ -138,9 +135,6 @@ class Jobs:
             finally:
                 job["finished"] = time.time()
                 con.close()
-                if on_finish is not None:
-                    with contextlib.suppress(Exception):
-                        on_finish(job)
 
         # The job speaks the language of the request that started it (threads do not inherit it).
         threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True,
@@ -164,7 +158,8 @@ class Jobs:
 
 JOBS = Jobs()
 VOICE_JOBS = Jobs()
-JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running()  # type: ignore[attr-defined]
+ASK_JOBS = Jobs()
+JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running() or ASK_JOBS.running()  # type: ignore[attr-defined]
 _ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
 
 
@@ -994,7 +989,7 @@ def post_stop_job(con, query, body):
 
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")
 def get_job(con, query, body, job_id):
-    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id)
+    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id) or ASK_JOBS.get(job_id)
     if job is None:
         raise actions.NotFound(job_id)
     return _public_job(con, job)

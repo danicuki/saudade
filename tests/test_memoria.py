@@ -1404,3 +1404,178 @@ def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_onl
             "Aurora", "Horizonte", "astronomia", "SegredoUnico", "SegredoDois",
         ):
             assert secret not in printed, (lang, secret)
+
+
+def test_meaning_search_status_stop_resume_model_pull_and_concurrent_ask(tmp_path_factory, monkeypatch):
+    """GET /api/memory/status exposes vector counts, measured speed/ETA, and Ollama model readiness;
+    missing vector models download via /api/intake/ai-pull; build_vectors stops cooperatively leaving
+    X of Y vectors committed and resumes from X; and keyword/structural Ask queries work concurrently."""
+    import demo
+    import test_web
+    from contacts import intake, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    release_batch2 = threading.Event()
+    try:
+        demo.generate(tmp_path_factory.mktemp("meaning-api") / "demo.db", n_people=36, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        person_name, person_uid = con.execute(
+            "SELECT p.name, p.uid FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()
+        con.close()
+        mem = memoria.connect()
+        sample_word = next(
+            tok
+            for (body,) in mem.execute("SELECT body FROM passages ORDER BY id LIMIT 30")
+            for tok in re.findall(r"[A-Za-zÀ-ÿ]{6,}", body)
+            if tok.lower() not in {"mensagem", "assunto", "pessoa", "exemplo"}
+        )
+        mem.close()
+
+        srv, base = test_web.start_server()
+        try:
+            # 1) Initial indexed status before any vectors exist
+            st0 = test_web.get(base, "/api/memory/status")
+            total_p = st0["passages"]
+            assert st0["indexed"] is True and total_p >= 20
+            assert st0["vectors_ready"] == 0 and st0["vectors_missing"] == total_p
+            assert st0["vectors_rate"] is None and st0["eta_seconds"] is None
+            assert st0["vector_model"] == memoria.VECTOR_MODEL
+            assert st0["ollama_running"] is False
+
+            # 2) Ollama running without VECTOR_MODEL -> status reports missing, /api/intake/ai-pull downloads it
+            installed_tags: list[dict] = [{"name": "qwen3:8b", "size": 5_000_000_000}]
+            monkeypatch.setattr(intake, "_fetch_ollama_tags", lambda *_a, **_kw: list(installed_tags))
+            st_missing = test_web.get(base, "/api/memory/status")
+            assert st_missing["ollama_running"] is True and st_missing["vector_model_installed"] is False
+
+            pulled: list[str] = []
+
+            def fake_pull(model_name, on_progress=None):
+                pulled.append(model_name)
+                if on_progress:
+                    on_progress(50, 100, "50%")
+                    on_progress(100, 100, "100%")
+                installed_tags.append({"name": model_name, "size": 274_000_000})
+                return {"model": model_name, "status": "success"}
+
+            monkeypatch.setattr(intake, "pull_ollama_model", fake_pull)
+            code, _, pull_started = test_web.call(base, "/api/intake/ai-pull", {"model": st_missing["vector_model"]})
+            assert code == 200 and pull_started.get("job")
+            pull_job = test_web.wait(base, pull_started["job"])
+            assert pull_job["status"] == "done" and pulled == [st_missing["vector_model"]]
+
+            st_installed = test_web.get(base, "/api/memory/status")
+            assert st_installed["ollama_running"] is True and st_installed["vector_model_installed"] is True
+            assert st_installed["vector_model_size"] == 274_000_000
+
+            # 3) Incremental vector build with measured rate, concurrent word Ask, cooperative stop, and resume
+            monkeypatch.setattr(memoria, "EMBED_BATCH", 128)
+            monkeypatch.setattr(memoria, "EMBED_WORKERS", 1)
+            embedded_texts: list[str] = []
+            batch2_entered = threading.Event()
+            call_count = 0
+
+            def gated_embed(texts, model, dim):
+                nonlocal call_count
+                call_count += 1
+                embedded_texts.extend(texts)
+                if call_count == 1:
+                    time.sleep(0.02)
+                elif call_count == 2 and not release_batch2.is_set():
+                    batch2_entered.set()
+                    release_batch2.wait(timeout=30)
+                return stub_embed(texts, model, dim)
+
+            def word_chat(model, messages, schema, *_a, **_kw):
+                if schema is memoria.PLAN_SCHEMA:
+                    return {"ferramenta": "busca"}
+                handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+                if handles:
+                    return {
+                        "acao": "responder",
+                        "consulta": "",
+                        "resposta": f"Encontrado nas palavras [{handles[0]}].",
+                        "citacoes": [handles[0]],
+                    }
+                return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+            monkeypatch.setattr(memoria, "ollama_embed", gated_embed)
+            monkeypatch.setattr(memoria, "_plan_chat", word_chat)
+            monkeypatch.setattr(memoria, "ollama_json", word_chat)
+
+            code, _, idx_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert code == 200
+            idx_id = idx_started["job"]
+            assert batch2_entered.wait(timeout=30)
+
+            for _ in range(100):
+                live_job = test_web.get(base, f"/api/jobs/{idx_id}")
+                if live_job["meta"]["vectors_ready"] == 128:
+                    break
+                time.sleep(0.02)
+            assert live_job["status"] == "running"
+            assert live_job["meta"]["phase"] == "vectors"
+            assert live_job["meta"]["vectors_ready"] == 128
+            assert live_job["meta"]["vectors_rate"] > 0 and live_job["meta"]["eta_seconds"] >= 1
+            live_status = test_web.get(base, "/api/memory/status")
+            assert live_status["job"] and live_status["job"]["id"] == idx_id
+
+            # Concurrent structural Ask AND keyword-search Ask succeed while vector build is running!
+            calls_before_ask = call_count
+            c_struct, _, ask_s = test_web.call(
+                base, "/api/memory/ask", {"question": f"Quando conheci {person_name}?", "uid": person_uid}
+            )
+            assert c_struct == 200
+            j_struct = test_web.wait(base, ask_s["job"])
+            assert j_struct["status"] == "done" and j_struct["result"]["route"] == "estrutural"
+
+            c_word, _, ask_w = test_web.call(
+                base, "/api/memory/ask", {"question": f"O que foi dito sobre {sample_word}?"}
+            )
+            assert c_word == 200
+            j_word = test_web.wait(base, ask_w["job"])
+            assert j_word["status"] == "done" and j_word["result"]["route"] == "busca"
+            assert j_word["result"]["found"] is True and j_word["result"]["citations"]
+            assert call_count == calls_before_ask  # concurrent Ask never called gated_embed
+            assert test_web.get(base, f"/api/jobs/{idx_id}")["status"] == "running"
+
+            # Stop mid-build -> commits what finished so far (8 of total_p)
+            c_stop, _, stop_res = test_web.call(base, "/api/jobs/stop", {"job": idx_id})
+            assert c_stop == 200 and stop_res["stopping"] is True
+            release_batch2.set()
+            stopped_job = test_web.wait(base, idx_id)
+            assert stopped_job["status"] == "done" and stopped_job["result"]["stopped"] is True
+            partial_done = stopped_job["result"]["vectors_ready"]
+            assert 0 < partial_done < total_p
+
+            st_mid = test_web.get(base, "/api/memory/status")
+            assert st_mid["vectors_ready"] == partial_done
+            assert st_mid["vectors_missing"] == total_p - partial_done
+            assert st_mid["vectors_rate"] > 0 and st_mid["eta_seconds"] >= 1
+
+            # Resume -> embeds ONLY the remaining passages
+            embedded_texts.clear()
+            c_res, _, res_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert c_res == 200
+            resumed_job = test_web.wait(base, res_started["job"])
+            assert resumed_job["status"] == "done" and resumed_job["result"]["stopped"] is False
+            assert resumed_job["result"]["vectors"] == total_p - partial_done
+            assert len(embedded_texts) == total_p - partial_done
+
+            st_done = test_web.get(base, "/api/memory/status")
+            assert st_done["vectors_ready"] == total_p and st_done["vectors_missing"] == 0
+            assert st_done["eta_seconds"] == 0
+        finally:
+            release_batch2.set()
+            for _ in range(100):
+                if server.JOBS.any_running() is None:
+                    break
+                time.sleep(0.05)
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep

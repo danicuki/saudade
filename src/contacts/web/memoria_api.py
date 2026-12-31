@@ -12,9 +12,10 @@ from collections import OrderedDict
 import re
 import threading
 
+from .. import demo_mode, intake, ollama, pipeline
 from ..i18n import fmt_num, t
 from . import actions, data
-from .server import JOBS, route
+from .server import ASK_JOBS, JOBS, _public_job, route
 
 UID = re.compile(r"[\w-]{1,40}")
 JOB_ID_RE = re.compile(r"[0-9a-f]{12}")
@@ -37,9 +38,12 @@ def _lookup_answer(job_id: str) -> dict | None:
         found = _ANSWERS.get(job_id)
     if found is not None:
         return dict(found)
-    job = JOBS.get(job_id)
+    get_fn = getattr(JOBS, "get", None)
+    job = ASK_JOBS.get(job_id) or (get_fn(job_id) if callable(get_fn) else None)
     if job and job.get("status") == "done" and isinstance((job.get("meta") or {}).get("_answer"), dict):
-        return dict(job["meta"]["_answer"])
+        record = dict(job["meta"]["_answer"])
+        _remember_answer(job_id, record)
+        return record
     return None
 
 
@@ -47,14 +51,71 @@ def _module():
     return actions.need("memoria", "ask", "status")
 
 
+def _probe_vector_model(vector_model: str) -> tuple[bool, bool | None, int | None]:
+    """Check whether active Ollama responds and already has `vector_model` installed."""
+    target_tag = pipeline._tag(vector_model)
+    try:
+        listed = intake._fetch_ollama_tags(pipeline.OLLAMA_TAGS, timeout=1.5)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, GeneratorExit)):
+            raise
+        return False, None, None
+    installed = False
+    size_bytes: int | None = None
+    for entry in listed:
+        if not isinstance(entry, dict):
+            continue
+        tags = {pipeline._tag(str(entry[k])) for k in ("name", "model") if entry.get(k)}
+        if target_tag in tags:
+            installed = True
+            raw_sz = entry.get("size")
+            if isinstance(raw_sz, (int, float)) and not isinstance(raw_sz, bool) and raw_sz > 0:
+                size_bytes = int(raw_sz)
+            break
+    return True, installed, size_bytes
+
+
+def _active_memory_job(con, vector_model: str) -> dict | None:
+    running = JOBS.running()
+    if running is None:
+        return None
+    meta = running.get("meta") or {}
+    kind = meta.get("kind")
+    if kind == "memoria_index":
+        return _public_job(con, running)
+    if kind == "ai_pull" and pipeline._tag(str(meta.get("model") or "")) == pipeline._tag(vector_model):
+        return _public_job(con, running)
+    return None
+
+
 @route("GET", "/api/memory/status")
 def get_status(con, query, body):
-    """Counts only: is there an index and how big; with ?uid=, that person's name for the page."""
-    out = _module().status()
+    """Counts only: index size, vector progress, measured speed, Ollama model state, and running job."""
+    memoria = _module()
+    out = memoria.status()
     uid = query.get("uid")
     if uid and UID.fullmatch(uid) and (pid := data.person_id(con, uid)) is not None:
         live, name = con.execute("SELECT uid, name FROM people WHERE id = ?", (pid,)).fetchone()
         out["person"] = {"uid": live, "name": name or ""}
+    out["verdict_counts"] = memoria.verdict_counts(con)
+    out["demo"] = demo_mode.active()
+    out["ollama_host"] = ollama.address()
+    v_model = out.get("vector_model") or getattr(memoria, "VECTOR_MODEL", "")
+    active_job = _active_memory_job(con, v_model)
+    out["job"] = active_job
+    if out["demo"]:
+        out["ollama_running"] = False
+        out["vector_model_installed"] = None
+        out["vector_model_size"] = None
+    elif active_job is not None:
+        out["ollama_running"] = True
+        out["vector_model_installed"] = active_job.get("meta", {}).get("kind") == "memoria_index" or None
+        out["vector_model_size"] = None
+    else:
+        running_ok, model_ok, model_sz = _probe_vector_model(v_model) if v_model else (False, None, None)
+        out["ollama_running"] = running_ok
+        out["vector_model_installed"] = model_ok
+        out["vector_model_size"] = model_sz
     return out
 
 
@@ -68,22 +129,87 @@ def post_index(con, query, body):
     if not isinstance(vectors, bool):
         raise actions.BadRequest(t("vetores: sim ou não"), code="invalid_vectors")
 
+    stop_event = threading.Event()
+    job_meta: dict = {
+        "kind": "memoria_index",
+        "vectors": vectors,
+        "phase": "index",
+        "passages_total": None,
+        "vectors_ready": 0,
+        "vectors_missing": None,
+        "vectors_rate": None,
+        "eta_seconds": None,
+        "stopping": False,
+    }
+
     def work(job_con, progress):
         out = memoria.index(con=job_con, quiet=True, progress=progress)
-        if vectors and out["passages"]:
+        if vectors and out["passages"] and not stop_event.is_set():
+            st = memoria.status()
+            total_p = int(st.get("passages") or out["passages"])
+            base_ready = int(st.get("vectors_ready") or 0)
+            base_missing = int(st.get("vectors_missing") or max(0, total_p - base_ready))
+            v_model = st.get("vector_model") or memoria.VECTOR_MODEL
+            job_meta.update({
+                "phase": "vectors",
+                "passages_total": total_p,
+                "vectors_ready": base_ready,
+                "vectors_missing": base_missing,
+                "vectors_rate": st.get("vectors_rate"),
+                "eta_seconds": st.get("eta_seconds"),
+                "stopping": stop_event.is_set(),
+            })
+            progress(
+                base_ready,
+                total_p,
+                t("{done} de {total} trechos com vetor…", done=fmt_num(base_ready), total=fmt_num(total_p)),
+            )
+
+            def _on_batch(batch_done: int, batch_todo: int, rate: float) -> None:
+                now_ready = min(total_p, base_ready + batch_done)
+                now_missing = max(0, batch_todo - batch_done)
+                eta = max(1, round(now_missing / rate)) if now_missing > 0 and rate > 0 else 0
+                job_meta.update({
+                    "vectors_ready": now_ready,
+                    "vectors_missing": now_missing,
+                    "vectors_rate": round(rate, 2),
+                    "eta_seconds": eta,
+                    "stopping": stop_event.is_set(),
+                })
+                progress(
+                    now_ready,
+                    total_p,
+                    t("{done} de {total} trechos com vetor…", done=fmt_num(now_ready), total=fmt_num(total_p)),
+                )
+
             try:
-                out["vectors"] = memoria.build_vectors(quiet=True, progress=progress)["done"]
+                vres = memoria.build_vectors(
+                    quiet=True,
+                    should_stop=stop_event.is_set,
+                    on_batch=_on_batch,
+                )
+                out["vectors"] = vres["done"]
+                out["stopped"] = bool(vres.get("stopped"))
+                out["vectors_ready"] = min(total_p, base_ready + vres["done"])
+                out["passages"] = total_p
             except OSError as exc:   # no Ollama, or it lacks the model: the words index stays
                 raise SystemExit(t(
                     "O índice por palavras ficou pronto, mas o modelo local não respondeu ({error}). "
                     "A busca por significado precisa do Ollama com o modelo {model}.",
-                    error=type(exc).__name__, model=memoria.VECTOR_MODEL,
+                    error=type(exc).__name__, model=v_model,
                 )) from exc
+        elif vectors and stop_event.is_set():
+            out["vectors"] = 0
+            out["stopped"] = True
         return out
 
     label = t("índice de busca com significado") if vectors else t("índice de busca")
-    job = JOBS.start(label, work, meta={"kind": "memoria_index"})
+    job = JOBS.start(label, work, meta=job_meta, stop_event=stop_event)
     return {"job": job["id"]}
+
+
+def _words_only_embedder(_texts, _model, _dim):
+    raise OSError("vectors_building")
 
 
 @route("POST", "/api/memory/ask")
@@ -105,10 +231,31 @@ def post_ask(con, query, body):
         raise actions.BadRequest(t("grupos: sim ou não"), code="invalid_groups")
 
     clean_q = " ".join(question.split())[:MAX_QUESTION]
+    running_fn = getattr(JOBS, "running", None)
+    other_job = running_fn() if callable(running_fn) else None
+    index_running = bool(other_job and (other_job.get("meta") or {}).get("kind") == "memoria_index")
     job_meta: dict = {"kind": "memoria"}
 
     def work(job_con, progress):
-        res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress)
+        cur_idx = running_fn() if callable(running_fn) else None
+        building_vectors = index_running or bool(
+            cur_idx
+            and (cur_idx.get("meta") or {}).get("kind") == "memoria_index"
+            and (cur_idx.get("meta") or {}).get("vectors")
+        )
+        if building_vectors:
+            class _WordsOnlyMemoria(memoria.Memoria):
+                @property
+                def has_vectors(self) -> bool:
+                    return False
+
+            mem_ctx = _WordsOnlyMemoria(con=job_con, embedder=_words_only_embedder)
+            try:
+                res = memoria.ask(question, uid=uid, groups=groups, memoria=mem_ctx, progress=progress)
+            finally:
+                mem_ctx.close()
+        else:
+            res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress)
         vid = memoria.verdict_id(clean_q, uid, groups)
         record = {
             "id": vid,
@@ -130,14 +277,12 @@ def post_ask(con, query, body):
             res["verdict"] = None
         return res
 
-    def _on_start(j):
-        job_meta["_job_id"] = j["id"]
-
-    def _on_finish(j):
+    runner = ASK_JOBS if index_running else JOBS
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta)
+    if isinstance(job, dict) and isinstance(job.get("id"), str):
+        job_meta["_job_id"] = job["id"]
         if isinstance(job_meta.get("_answer"), dict):
-            _remember_answer(j["id"], job_meta["_answer"])
-
-    job = JOBS.start(t("pergunta ao seu passado"), work, meta=job_meta, before_start=_on_start, on_finish=_on_finish)
+            _remember_answer(job["id"], job_meta["_answer"])
     return {"job": job["id"]}
 
 

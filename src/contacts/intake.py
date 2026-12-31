@@ -2074,6 +2074,11 @@ def used_ollama_models() -> dict[str, list[str]]:
             cmds = models_map.setdefault(m, [])
             if cmd not in cmds:
                 cmds.append(cmd)
+    from . import memoria
+
+    for m_ask in (memoria.VECTOR_MODEL, memoria.ANSWER_MODEL):
+        if m_ask and "cloud" not in m_ask.lower() and m_ask not in models_map:
+            models_map[m_ask] = ["memoria"]
     return {m: cmds for m, cmds in models_map.items() if "cloud" not in m.lower()}
 
 

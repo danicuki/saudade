@@ -874,18 +874,69 @@ def _size_mb(mem) -> float:
 
 
 def status(mem=None) -> dict:
-    """Counts only: is there an index, how big, vectors per setting."""
+    """Counts only: is there an index, how big, vectors per setting, ready/missing, measured speed."""
     own = mem is None
     if own and not path().exists():
-        return {"available": True, "indexed": False, "passages": 0, "by_kind": {}, "vectors": {}, "indexed_at": None}
+        default_space = make_space()
+        return {
+            "available": True,
+            "indexed": False,
+            "passages": 0,
+            "by_kind": {},
+            "vectors": {},
+            "vector_space": default_space,
+            "vector_model": parse_space(default_space)[0],
+            "vectors_ready": 0,
+            "vectors_missing": 0,
+            "vectors_rate": None,
+            "eta_seconds": None,
+            "size_mb": 0,
+            "indexed_at": None,
+        }
     mem = mem or connect()
     try:
         by_kind = dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind"))
         vectors = dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))
         at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
-        return {"available": True, "indexed": bool(by_kind), "passages": sum(by_kind.values()), "by_kind": by_kind,
-                "vectors": vectors, "vector_space": active_space(mem), "size_mb": round(_size_mb(mem)),
-                "indexed_at": _day(int(at[0])) if at else None}
+        space = active_space(mem)
+        vector_model = parse_space(space)[0]
+        total_passages = sum(by_kind.values())
+        ready = int(
+            mem.execute(
+                "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
+                " AND v.space = ? AND v.text_hash = p.body_hash",
+                (space,),
+            ).fetchone()[0]
+        )
+        missing = max(0, total_passages - ready)
+        rate_row = mem.execute("SELECT value FROM meta WHERE key = 'vectors_rate'").fetchone()
+        rate: float | None = None
+        if rate_row and rate_row[0]:
+            with contextlib.suppress(ValueError):
+                parsed_rate = float(rate_row[0])
+                if parsed_rate > 0:
+                    rate = round(parsed_rate, 2)
+        if missing == 0 and total_passages > 0:
+            eta_seconds: int | None = 0
+        elif missing > 0 and rate:
+            eta_seconds = max(1, round(missing / rate))
+        else:
+            eta_seconds = None
+        return {
+            "available": True,
+            "indexed": bool(by_kind),
+            "passages": total_passages,
+            "by_kind": by_kind,
+            "vectors": vectors,
+            "vector_space": space,
+            "vector_model": vector_model,
+            "vectors_ready": ready,
+            "vectors_missing": missing,
+            "vectors_rate": rate,
+            "eta_seconds": eta_seconds,
+            "size_mb": round(_size_mb(mem)),
+            "indexed_at": _day(int(at[0])) if at else None,
+        }
     finally:
         if own:
             mem.close()
@@ -924,7 +975,7 @@ def ollama_embed(texts: list[str], model: str, dim: int) -> np.ndarray:
 
 
 def build_vectors(mem=None, space: str | None = None, limit: int | None = None, embedder=None,
-                  quiet: bool = False, progress=None) -> dict:
+                  quiet: bool = False, progress=None, should_stop=None, on_batch=None) -> dict:
     """Vectors for every passage that has none in this setting (or one made from another
     text), newest first, so an interrupted run already serves the recent years.
     `progress(done, total, detail)` hears each batch stored (a screen's job)."""
@@ -947,6 +998,8 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
         print(t("Vetores ({model}): {total} trechos sem vetor neste modelo; {todo} agora.",
                 model=model, total=fmt_num(total), todo=fmt_num(len(todo))), flush=True)
     done, next_report = 0, 0.05
+    stopped = False
+    measured_rate: float | None = None
 
     def work(texts):
         return embedder([doc_prefix + text[:EMBED_CHARS] for text in texts], model, dim)
@@ -956,31 +1009,62 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
 
     with (ollama.logged_step("memoria: vetores") if todo else contextlib.nullcontext()), ThreadPoolExecutor(EMBED_WORKERS) as pool:
         for start in range(0, len(todo), window):
+            if should_stop is not None and should_stop():
+                stopped = True
+                break
             part = todo[start:start + window]
             texts = {pid: f"{header}\n{body}" for pid, header, body in mem.execute(
                 f"SELECT id, header, body FROM passages WHERE id IN ({','.join('?' * len(part))})", [p for p, _ in part])}
             batches = [part[i:i + EMBED_BATCH] for i in range(0, len(part), EMBED_BATCH)]
-            for batch, vectors in zip(batches, pool.map(work, [[texts[pid] for pid, _ in b] for b in batches])):
-                mem.executemany("INSERT OR REPLACE INTO vectors(space, passage_id, text_hash, vector) VALUES (?, ?, ?, ?)",
-                                [(space, pid, th, v.astype(np.float16).tobytes()) for (pid, th), v in zip(batch, vectors)])
-                mem.commit()
-                done += len(batch)
-                if progress is not None:
-                    progress(done, len(todo), t("{done} de {total} trechos com vetor…",
-                                                done=fmt_num(done), total=fmt_num(len(todo))))
-                if not quiet and done / max(len(todo), 1) >= next_report:
-                    rate = done / max(time.monotonic() - started, 1e-6)
-                    print("  " + t(
-                        "{pct}%  {done} trechos  {rate}/s  faltam ~{mins} min",
-                        pct=f"{100 * done / len(todo):3.0f}",
-                        done=fmt_num(done),
-                        rate=f"{rate:.0f}",
-                        mins=f"{(len(todo) - done) / rate / 60:.0f}",
-                    ), flush=True)
-                    next_report += 0.05
+            futures = [pool.submit(work, [texts[pid] for pid, _ in b]) for b in batches]
+            try:
+                for idx_b, (batch, fut) in enumerate(zip(batches, futures)):
+                    if should_stop is not None and should_stop():
+                        stopped = True
+                        for pending in futures[idx_b:]:
+                            pending.cancel()
+                        break
+                    vectors = fut.result()
+                    mem.executemany(
+                        "INSERT OR REPLACE INTO vectors(space, passage_id, text_hash, vector) VALUES (?, ?, ?, ?)",
+                        [(space, pid, th, v.astype(np.float16).tobytes()) for (pid, th), v in zip(batch, vectors)],
+                    )
+                    done += len(batch)
+                    elapsed = max(time.monotonic() - started, 1e-6)
+                    rate = done / elapsed
+                    measured_rate = round(rate, 2)
+                    mem.execute("INSERT OR REPLACE INTO meta VALUES ('vectors_rate', ?)", (f"{rate:.4f}",))
+                    mem.commit()
+                    if progress is not None:
+                        progress(done, len(todo), t("{done} de {total} trechos com vetor…",
+                                                    done=fmt_num(done), total=fmt_num(len(todo))))
+                    if on_batch is not None:
+                        on_batch(done, len(todo), rate)
+                    if not quiet and done / max(len(todo), 1) >= next_report:
+                        print("  " + t(
+                            "{pct}%  {done} trechos  {rate}/s  faltam ~{mins} min",
+                            pct=f"{100 * done / len(todo):3.0f}",
+                            done=fmt_num(done),
+                            rate=f"{rate:.0f}",
+                            mins=f"{(len(todo) - done) / rate / 60:.0f}",
+                        ), flush=True)
+                        next_report += 0.05
+            except BaseException:
+                for pending in futures:
+                    pending.cancel()
+                raise
+            if stopped:
+                break
     if own:
         mem.close()
-    return {"space": space, "missing": total, "done": done, "seconds": round(time.monotonic() - started, 1)}
+    return {
+        "space": space,
+        "missing": total,
+        "done": done,
+        "stopped": stopped,
+        "rate": measured_rate,
+        "seconds": round(time.monotonic() - started, 1),
+    }
 
 
 def refresh(con=None, mem=None, vectors: bool = False, embedder=None, quiet: bool = True) -> dict | None:

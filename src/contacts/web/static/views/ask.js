@@ -30,29 +30,136 @@ const STEPS = [
   N_("conferindo as citações…"),
 ];
 
+function fmtBytes(bytes) {
+  const b = Number(bytes) || 0;
+  if (b >= 2 ** 30) return t("{n} GB", { n: num((b / 2 ** 30).toFixed(1)) });
+  return t("{n} MB", { n: num(Math.max(1, Math.round(b / 2 ** 20))) });
+}
+
+function fmtEstimate(seconds) {
+  if (!(seconds > 0)) return t("leva de minutos a horas, conforme o computador");
+  if (seconds < 60) return tn(Math.max(1, Math.round(seconds)), "leva ~{n} segundo", "leva ~{n} segundos");
+  if (seconds < 3600) return tn(Math.max(1, Math.round(seconds / 60)), "leva ~{n} minuto", "leva ~{n} minutos");
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  if (!m) return tn(h, "leva ~{n} hora", "leva ~{n} horas");
+  return t("leva ~{h} h {m} min", { h: num(h), m: num(m) });
+}
+
+function fmtRemaining(seconds) {
+  if (!(seconds > 0)) return t("leva de minutos a horas, conforme o computador");
+  if (seconds < 60) return tn(Math.max(1, Math.round(seconds)), "falta ~{n} segundo", "faltam ~{n} segundos");
+  if (seconds < 3600) return tn(Math.max(1, Math.round(seconds / 60)), "falta ~{n} minuto", "faltam ~{n} minutos");
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  if (!m) return tn(h, "falta ~{n} hora", "faltam ~{n} horas");
+  return t("faltam ~{h} h {m} min", { h: num(h), m: num(m) });
+}
+
 // The state of the search index, and the buttons that build it here: no terminal. `work` is the
-// progress line of a build that is running; `confirmVectors` asks before the local model is used.
-function statusNote(s, { work = null, confirmVectors = false } = {}) {
+// progress line of a words-only index build; `indexJob` is a running meaning-search vector build;
+// `pullJob` is a running vector-model download via /api/intake/ai-pull.
+function statusNote(s, { work = null, confirmVectors = false, indexJob = null, pullJob = null, stopping = false } = {}) {
   if (!s) return "";
+  if (pullJob && pullJob.status === "running") {
+    const modelName = pullJob.meta?.model || s.vector_model || "";
+    const pct = pullJob.total > 0 ? Math.min(100, Math.round((100 * (pullJob.done || 0)) / pullJob.total)) : 0;
+    return html`<div class="ask-vector-box" role="status">
+      <div class="ask-vector-head">
+        <span>${icon("refresh")} ${pullJob.detail || t("Baixando {model}…", { model: modelName })}</span>
+      </div>
+      ${pullJob.total > 0 ? html`<div class="meter"><span style="width:${pct}%"></span></div>` : ""}
+    </div>`;
+  }
+  if (indexJob && indexJob.status === "running" && indexJob.meta?.vectors) {
+    const meta = indexJob.meta || {};
+    if (meta.phase === "index") {
+      return html`<p class="tag-note" role="status">${icon("refresh")} ${indexJob.detail || t("Montando o índice de busca…")}</p>`;
+    }
+    const total = meta.passages_total ?? s.passages ?? 0;
+    const ready = meta.vectors_ready ?? 0;
+    const pct = total > 0 ? Math.min(100, Math.round((100 * ready) / total)) : 0;
+    const eta = fmtRemaining(meta.eta_seconds);
+    const isStopping = stopping || Boolean(meta.stopping);
+    return html`<div class="ask-vector-box" role="status">
+      <div class="ask-vector-head">
+        <span>${icon("refresh")} ${t("{done} de {total} trechos · {eta}", { done: num(ready), total: num(total), eta })}</span>
+        <button class="btn sm" type="button" data-stop-vectors ${isStopping ? "disabled" : ""}>${isStopping ? t("Parando…") : t("Parar")}</button>
+      </div>
+      <div class="meter"><span style="width:${pct}%"></span></div>
+      <span class="tag-note">${t("Roda neste computador. Durante a construção, a busca por palavras continua funcionando.")}</span>
+    </div>`;
+  }
   if (work) return html`<p class="tag-note" role="status">${icon("refresh")} ${work}</p>`;
   if (!s.indexed) {
     return html`<p class="flag-note">${icon("alert")}<span>${t("O índice de busca ainda não foi montado: até lá, só as perguntas de contagem e datas funcionam.")}</span></p>
       <p style="margin-top:8px"><button class="btn sm" type="button" data-index>${icon("refresh")}${t("Montar o índice de busca")}</button></p>
       <p class="tag-note" style="margin-top:6px">${t("O índice é montado neste computador, lendo as suas mensagens, e pode levar alguns minutos num arquivo grande. Não usa o modelo local.")}</p>`;
   }
-  const vectors = Object.values(s.vectors || {}).reduce((a, n) => a + n, 0);
+
+  const total = s.passages || 0;
+  const ready = s.vectors_ready != null
+    ? s.vectors_ready
+    : Object.values(s.vectors || {}).reduce((a, n) => a + n, 0);
+  const modelName = s.vector_model || "nomic-embed-text:latest";
+  const missingModel = Boolean(s.ollama_running && s.vector_model_installed === false && !s.demo);
+
   const indexed = s.indexed_at
-    ? tn(s.passages, "{n} trecho indexado em {date}", "{n} trechos indexados em {date}", { date: date(s.indexed_at) })
-    : tn(s.passages, "{n} trecho indexado", "{n} trechos indexados");
-  const search = vectors
-    ? tn(vectors, "busca por palavras e por significado ({n} vetor)", "busca por palavras e por significado ({n} vetores)")
-    : t("busca por palavras");
-  return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}
+    ? tn(total, "{n} trecho indexado em {date}", "{n} trechos indexados em {date}", { date: date(s.indexed_at) })
+    : tn(total, "{n} trecho indexado", "{n} trechos indexados");
+
+  if (total > 0 && ready >= total) {
+    const search = tn(ready, "busca por palavras e por significado ({n} vetor)", "busca por palavras e por significado ({n} vetores)");
+    return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}
       <button class="btn sm ghost" type="button" data-index>${t("Atualizar o índice")}</button>
-      ${confirmVectors ? "" : html`<button class="btn sm ghost" type="button" data-index-vectors>${vectors ? t("Atualizar a busca por significado") : t("Acrescentar busca por significado")}</button>`}</p>
-    ${confirmVectors ? html`<p class="tag-note" style="margin-top:6px">${t("A busca por significado pede ao modelo local (Ollama) um vetor para cada trecho: num arquivo grande leva bastante tempo, e o computador fica ocupado.")}
-      <button class="btn sm" type="button" data-index-vectors-go>${t("Começar")}</button>
-      <button class="btn sm ghost" type="button" data-index-vectors-no>${t("Agora não")}</button></p>` : ""}`;
+      <button class="btn sm ghost" type="button" data-index-vectors-resume>${t("Atualizar a busca por significado")}</button></p>`;
+  }
+
+  if (ready > 0 && ready < total) {
+    const search = t("busca por palavras e por significado ({done} de {total} trechos)", { done: num(ready), total: num(total) });
+    const eta = fmtRemaining(s.eta_seconds);
+    return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search })}
+        <button class="btn sm ghost" type="button" data-index>${t("Atualizar o índice")}</button></p>
+      <div class="ask-meaning-offer">
+        <span>${t("Busca por significado incompleta: {done} de {total} trechos ({eta}). Roda neste computador e continua de onde parou.", {
+          done: num(ready),
+          total: num(total),
+          eta,
+        })}</span>
+        <div class="ask-meaning-actions">
+          ${missingModel
+            ? html`<span class="tag-note">${t("O modelo {model} ainda não está no Ollama.", { model: modelName })}</span>
+              <button class="btn sm" type="button" data-pull-vector-model="${modelName}">${icon("download")}${s.vector_model_size > 0
+                ? t("Baixar {model} (~{size})", { model: modelName, size: fmtBytes(s.vector_model_size) })
+                : t("Baixar {model}", { model: modelName })}</button>`
+            : html`<button class="btn sm" type="button" data-index-vectors-resume>${t("Continuar")}</button>`}
+        </div>
+      </div>`;
+  }
+
+  const passagesLabel = tn(total, "{n} trecho", "{n} trechos");
+  const estimate = fmtEstimate(s.eta_seconds);
+  return html`<p class="tag-note">${t("{indexed} · {search}. Datas em UTC.", { indexed, search: t("busca por palavras") })}
+      <button class="btn sm ghost" type="button" data-index>${t("Atualizar o índice")}</button></p>
+    ${total > 0 ? html`<div class="ask-meaning-offer">
+      <span>${t("Hoje a busca só acha as palavras da pergunta; ligar a busca por significado acha também o que foi dito com outras palavras.")}</span>
+      <span class="tag-note">${t("Roda neste computador ({passages}; {estimate}) e você pode parar e continuar quando quiser.", {
+        passages: passagesLabel,
+        estimate,
+      })}</span>
+      <div class="ask-meaning-actions">
+        ${missingModel
+          ? html`<span class="tag-note">${t("O modelo {model} ainda não está no Ollama.", { model: modelName })}</span>
+            <button class="btn sm" type="button" data-pull-vector-model="${modelName}">${icon("download")}${s.vector_model_size > 0
+              ? t("Baixar {model} (~{size})", { model: modelName, size: fmtBytes(s.vector_model_size) })
+              : t("Baixar {model}", { model: modelName })}</button>`
+          : confirmVectors
+            ? html`<span class="tag-note">${t("Usa o modelo local ({model}) no Ollama deste computador.", { model: modelName })}</span>
+              <button class="btn sm" type="button" data-index-vectors-go>${t("Começar")}</button>
+              <button class="btn sm ghost" type="button" data-index-vectors-no>${t("Agora não")}</button>`
+            : html`<button class="btn sm" type="button" data-index-vectors>${t("Ligar a busca por significado")}</button>`}
+      </div>
+    </div>` : ""}`;
 }
 
 function personChip(person) {
@@ -145,7 +252,54 @@ function notes(r) {
     : html`<p class="flag-note" data-note="${n.kind}">${icon("alert")}<span>${n.text}</span></p>`)}</div>`;
 }
 
-function answer(r) {
+function verdictBar(r, jobId) {
+  if (r.needs_index || (!jobId && !r.verdict?.id)) return "";
+  const cur = r.verdict?.verdict || null;
+  const expected = r.verdict?.expected || "";
+  const okOn = cur === "ok";
+  const badOn = cur === "errado";
+  return html`<div class="ask-verdict" data-job="${jobId || ""}" data-vid="${r.verdict_id || r.verdict?.id || ""}">
+    <div class="ask-verdict-row">
+      <span class="muted small">${t("Esta resposta está:")}</span>
+      <button type="button" class="ask-verdict-btn ${okOn ? "on" : ""}" data-ask-verdict="ok" aria-pressed="${String(okOn)}">${icon("check")}${t("Certa")}</button>
+      <button type="button" class="ask-verdict-btn ${badOn ? "on" : ""}" data-ask-verdict="errado" aria-pressed="${String(badOn)}">${icon("x")}${t("Errada")}</button>
+    </div>
+    ${badOn ? html`<form class="ask-expected-form">
+      <input type="text" class="ask-expected-input" maxlength="500" value="${expected}"
+        placeholder="${t("O que seria o certo? (opcional)")}" aria-label="${t("O que seria o certo?")}">
+      <button type="submit" class="btn sm">${t("Guardar")}</button>
+    </form>` : ""}
+  </div>`;
+}
+
+function markedSection(items, counts, isOpen = false) {
+  if (!items?.length) return "";
+  const summaryCounts = t("{ok} · {wrong}", {
+    ok: tn(counts?.ok || 0, "{n} certa", "{n} certas"),
+    wrong: tn(counts?.errado || 0, "{n} errada", "{n} erradas"),
+  });
+  return html`<details class="card how-it-works ask-marked" id="ask-marked" ${isOpen ? "open" : ""}>
+    <summary><span>${t("Perguntas marcadas")}</span>
+      <span class="muted small num" style="margin-left:auto">${summaryCounts}</span></summary>
+    <div class="how-body">
+      <ul class="list-plain ask-marked-list">
+        ${items.map((v) => html`<li class="ask-marked-row" data-marked-id="${v.id}">
+          <div class="ask-marked-main">
+            <span class="ask-verdict-pill ${v.verdict === "ok" ? "is-ok" : "is-bad"}">${v.verdict === "ok" ? t("Certa") : t("Errada")}</span>
+            <span class="ask-marked-q">${v.question}</span>
+            ${v.person_name || v.uid ? html`<span class="chip">${v.person_name || v.uid}</span>` : ""}
+            ${v.expected ? html`<span class="muted small ask-marked-exp">${t("Certo: {text}", { text: v.expected })}</span>` : ""}
+          </div>
+          <div class="ask-marked-actions">
+            <button type="button" class="btn sm ghost" data-reask="${v.id}">${icon("refresh")}${t("Perguntar de novo")}</button>
+          </div>
+        </li>`)}
+      </ul>
+    </div>
+  </details>`;
+}
+
+function answer(r, jobId = "") {
   let how = r.route === "estrutural"
     ? t("contagem exata no banco")
     : t("busca + {model}", { model: r.model || t("modelo local") });
@@ -164,6 +318,7 @@ function answer(r) {
       ${r.person?.note ? html`<p class="tag-note" style="margin-top:8px">${r.person.note}
         <a href="#/p/${r.person.uid}">${t("abrir o dossiê")}</a></p>` : ""}
       ${r.period?.label ? html`<p class="tag-note">${t("Período lido da pergunta: {period}.", { period: r.period.label })}</p>` : ""}
+      <div id="ask-verdict-slot">${verdictBar(r, jobId)}</div>
     </section>
     ${peopleTable(r.table, r.question || "")}
     ${(r.citations || []).length ? html`<section class="card">
@@ -179,7 +334,13 @@ export async function render(el, _args, ctx) {
   const again = Boolean(ctx?.relocalize);
   const query = hashQuery();
   let uid = query.get("uid") || "";
-  let status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null);
+  const [initialStatus, initialVerdicts] = await Promise.all([
+    api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null),
+    api.get("/api/memory/verdicts").catch(() => ({ verdicts: [], counts: { total: 0, ok: 0, errado: 0 } })),
+  ]);
+  let status = initialStatus;
+  let marked = initialVerdicts?.verdicts || [];
+  let markedCounts = initialVerdicts?.counts || { total: 0, ok: 0, errado: 0 };
   if (status && status.available === false) {
     mount(el, empty(t("Perguntar ainda não está disponível nesta base.")));
     return;
@@ -206,18 +367,31 @@ export async function render(el, _args, ctx) {
       <div id="ask-status" style="margin-top:10px">${statusNote(status)}</div>
     </section>
     <div id="ask-out" class="stack"></div>
+    <div id="ask-marked-wrap">${markedSection(marked, markedCounts, false)}</div>
   </div>`);
   const box = $("#ask-q", el);
   box.value = query.get("q") || "";
 
   let running = false;
   let last = null;
+  let lastJobId = "";
+
+  async function refreshMarked() {
+    const wasOpen = Boolean($("#ask-marked", el)?.open);
+    const data = await api.get("/api/memory/verdicts").catch(() => null);
+    if (!data) return;
+    marked = data.verdicts || [];
+    markedCounts = data.counts || { total: 0, ok: 0, errado: 0 };
+    const wrap = $("#ask-marked-wrap", el);
+    if (wrap) mount(wrap, markedSection(marked, markedCounts, wasOpen));
+  }
+
   // Waits for the job of a question and shows its answer (asked now, or before a change of language).
   async function follow(id, out) {
     const job = await waitJob(id, (j) => {
       const p = $("#ask-progress", el);
       if (p && j.status === "running") p.textContent = t(STEPS[Math.min(j.done || 0, STEPS.length - 1)]);
-    }, 1000);
+    }, 500);
     if (job.status !== "done" || !job.result) {
       const errMsg = job.error
         ? t("Não deu para responder agora ({error}). Se o modelo local estiver ocupado, tente de novo em alguns minutos.", { error: job.error })
@@ -225,10 +399,12 @@ export async function render(el, _args, ctx) {
       mount(out, html`<section class="card"><p class="flag-note">${icon("alert")}<span>${errMsg}</span></p></section>`);
     } else {
       last = job.result;
+      lastJobId = id;
       if (lastAsked?.job === id) lastAsked.result = job.result;
-      mount(out, answer(job.result));
+      mount(out, answer(job.result, id));
     }
   }
+
   async function wait(start) {
     if (running) return;
     running = true;
@@ -245,37 +421,88 @@ export async function render(el, _args, ctx) {
       go.disabled = false;
     }
   }
+
   async function ask() {
     const question = box.value.trim();
     if (question.length < 3) return toast(t("Escreva a pergunta"), "bad");
     if (running) return;
+    const groups = $("#ask-groups", el).checked;
     setHashQuery("/ask", { uid, q: question });
     await wait(async () => {
-      const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups: $("#ask-groups", el).checked });
-      lastAsked = { uid, question, job: id, result: null };
+      const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups });
+      lastAsked = { uid, question, groups, job: id, result: null };
       return id;
     });
   }
 
-  // The search index, built or refreshed from here. One job at a time: not while a question waits.
+  // Index / vector construction and missing-model download. Word queries remain available while vectors build!
   let indexing = false;
-  const drawStatus = (opts) => { const box = $("#ask-status", el); if (box) mount(box, statusNote(status, opts)); };
-  async function buildIndex(vectors) {
-    if (indexing || running) return;
+  let activeIndexJobId = null;
+  let stoppingVectors = false;
+  const drawStatus = (opts) => { const sBox = $("#ask-status", el); if (sBox) mount(sBox, statusNote(status, opts)); };
+
+  async function followIndexJob(id, vectors) {
     indexing = true;
-    drawStatus({ work: t("Montando o índice de busca…") });
+    activeIndexJobId = id;
+    stoppingVectors = false;
     try {
-      const { job: id } = await api.post("/api/memory/index", { vectors });
       const job = await waitJob(id, (j) => {
-        if (j.status === "running" && j.detail) drawStatus({ work: j.detail });
-      }, 1000);
+        if (j.status !== "running") return;
+        if (vectors || j.meta?.vectors) {
+          drawStatus({ indexJob: j, stopping: stoppingVectors });
+        } else if (j.detail) {
+          drawStatus({ work: j.detail });
+        }
+      }, 400);
       status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => status);
       if (job.status !== "done") {
         toast(job.error ? t("O índice não ficou pronto: {error}", { error: job.error }) : t("O índice não ficou pronto."), "bad");
       } else if (!job.result?.passages) {
         toast(t("Ainda não há mensagens para indexar. Traga os seus dados primeiro."), "bad");
+      } else if (job.result?.stopped) {
+        toast(t("Busca por significado pausada: {done} de {total} trechos prontos.", {
+          done: num(job.result.vectors_ready ?? status?.vectors_ready ?? 0),
+          total: num(job.result.passages ?? status?.passages ?? 0),
+        }));
       } else {
         toast(tn(job.result.passages, "Índice de busca pronto: {n} trecho.", "Índice de busca pronto: {n} trechos."));
+      }
+    } catch (err) {
+      toast(err.message, "bad");
+    } finally {
+      indexing = false;
+      activeIndexJobId = null;
+      stoppingVectors = false;
+      drawStatus();
+    }
+  }
+
+  async function buildIndex(vectors) {
+    if (indexing) return;
+    if (!vectors && running) return;
+    indexing = true;
+    drawStatus(vectors ? { indexJob: { status: "running", meta: { vectors: true, phase: "index" } } } : { work: t("Montando o índice de busca…") });
+    try {
+      const { job: id } = await api.post("/api/memory/index", { vectors });
+      await followIndexJob(id, vectors);
+    } catch (err) {
+      indexing = false;
+      drawStatus();
+      toast(err.message, "bad");
+    }
+  }
+
+  async function followPullJob(id, modelName) {
+    indexing = true;
+    try {
+      const job = await waitJob(id, (j) => {
+        if (j.status === "running") drawStatus({ pullJob: j });
+      }, 400);
+      status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => status);
+      if (job.status === "done") {
+        toast(t("Modelo {model} baixado.", { model: modelName }));
+      } else {
+        toast(job.error || t("Não deu para baixar o modelo."), "bad");
       }
     } catch (err) {
       toast(err.message, "bad");
@@ -285,7 +512,73 @@ export async function render(el, _args, ctx) {
     }
   }
 
-  el.addEventListener("submit", (e) => { e.preventDefault(); ask(); });
+  async function pullVectorModel(modelName) {
+    if (indexing || !modelName) return;
+    indexing = true;
+    drawStatus({ pullJob: { status: "running", meta: { model: modelName }, detail: t("Baixando {model}…", { model: modelName }) } });
+    try {
+      const { job: id } = await api.post("/api/intake/ai-pull", { model: modelName });
+      await followPullJob(id, modelName);
+    } catch (err) {
+      indexing = false;
+      drawStatus();
+      toast(err.message, "bad");
+    }
+  }
+
+  async function stopVectors() {
+    if (!activeIndexJobId || stoppingVectors) return;
+    stoppingVectors = true;
+    const stopBtn = $("[data-stop-vectors]", el);
+    if (stopBtn) {
+      stopBtn.disabled = true;
+      stopBtn.textContent = t("Parando…");
+    }
+    try {
+      await api.post("/api/jobs/stop", { job: activeIndexJobId });
+    } catch (err) {
+      stoppingVectors = false;
+      toast(err.message, "bad");
+    }
+  }
+
+  async function sendVerdict(verdictCode, expectedText = undefined) {
+    if (!last) return;
+    const payload = { verdict: verdictCode };
+    if (lastJobId) payload.job = lastJobId;
+    else if (last.verdict_id || last.verdict?.id) payload.id = last.verdict_id || last.verdict.id;
+    if (expectedText !== undefined) payload.expected = expectedText;
+    const res = await api.post("/api/memory/verdict", payload);
+    if (res.status === "removed") {
+      last.verdict = null;
+      toast(t("Marca retirada"));
+    } else {
+      last.verdict = { id: res.id, verdict: res.verdict, expected: res.expected || "" };
+      last.verdict_id = res.id;
+      if (expectedText !== undefined) toast(t("Correção guardada"));
+      else toast(res.verdict === "ok" ? t("Marcada como certa") : t("Marcada como errada"));
+    }
+    if (lastAsked?.result === last) lastAsked.result = last;
+    const slot = $("#ask-verdict-slot", el);
+    if (slot) mount(slot, verdictBar(last, lastJobId));
+    if (res.verdict === "errado" && expectedText === undefined) {
+      $(".ask-expected-input", el)?.focus();
+    }
+    await refreshMarked();
+  }
+
+  el.addEventListener("submit", (e) => {
+    if (e.target.closest(".ask-expected-form")) {
+      e.preventDefault();
+      const input = $(".ask-expected-input", e.target);
+      sendVerdict("errado", input ? input.value : "").catch((err) => toast(err.message, "bad"));
+      return;
+    }
+    if (e.target.id === "ask-form") {
+      e.preventDefault();
+      ask();
+    }
+  });
   el.addEventListener("keydown", (e) => {
     if (e.target === box && e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ask(); }
   });
@@ -303,6 +596,32 @@ export async function render(el, _args, ctx) {
     if (e.target.closest("[data-index-vectors]")) return void drawStatus({ confirmVectors: true });
     if (e.target.closest("[data-index-vectors-no]")) return void drawStatus();
     if (e.target.closest("[data-index-vectors-go]")) return void buildIndex(true);
+    if (e.target.closest("[data-index-vectors-resume]")) return void buildIndex(true);
+    if (e.target.closest("[data-stop-vectors]")) return void stopVectors();
+    const pullBtn = e.target.closest("[data-pull-vector-model]");
+    if (pullBtn) return void pullVectorModel(pullBtn.dataset.pullVectorModel);
+
+    const vBtn = e.target.closest("[data-ask-verdict]");
+    if (vBtn && last) {
+      const targetCode = vBtn.dataset.askVerdict;
+      const nextCode = last.verdict?.verdict === targetCode ? null : targetCode;
+      sendVerdict(nextCode).catch((err) => toast(err.message, "bad"));
+      return;
+    }
+    const reaskBtn = e.target.closest("[data-reask]");
+    if (reaskBtn) {
+      const item = marked.find((m) => m.id === reaskBtn.dataset.reask);
+      if (item && !running) {
+        box.value = item.question;
+        const groupsCheck = $("#ask-groups", el);
+        if (groupsCheck) groupsCheck.checked = Boolean(item.groups);
+        uid = item.uid || "";
+        person = uid ? { uid, name: item.person_name || uid } : null;
+        mount($("#ask-person-wrap", el), personChip(person));
+        ask();
+      }
+      return;
+    }
     const copy = e.target.closest("[data-copy]");
     if (copy && last?.table) {
       copyEmails(last.table.rows, copy.dataset.copy);
@@ -319,10 +638,21 @@ export async function render(el, _args, ctx) {
       setHashQuery("/ask", { q: box.value.trim() });
     }
   });
+
+  // Re-attach to an already-running index or model-download job if the user navigated back to #/ask.
+  if (status?.job && status.job.status === "running") {
+    if (status.job.meta?.kind === "ai_pull") {
+      followPullJob(status.job.id, status.job.meta?.model || status.vector_model || "");
+    } else if (status.job.meta?.kind === "memoria_index") {
+      followIndexJob(status.job.id, Boolean(status.job.meta?.vectors));
+    }
+  }
+
   const kept = again && lastAsked?.uid === uid && lastAsked.question === box.value.trim() ? lastAsked : null;
   if (kept?.result) {
     last = kept.result;
-    mount($("#ask-out", el), answer(kept.result));
+    lastJobId = kept.job;
+    mount($("#ask-out", el), answer(kept.result, kept.job));
   } else if (kept) {
     wait(async () => kept.job);
   } else if (query.get("go") === "1" && box.value.trim()) ask();
