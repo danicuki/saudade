@@ -376,14 +376,15 @@ def test_closeness_counts_each_message_alike_in_the_ranking_and_the_yearly_serie
     con = synthetic_db()
     interactions.build(con, quiet=True)
     for pid in (2, 3):
-        by_day, written = defaultdict(int), [0, 0]
+        by_day, written = defaultdict(lambda: [0, 0]), [0, 0]
         for p, day, chars, from_me in con.execute(closeness.days_sql(con)):
             if p == pid and day >= "1990-01-01":
-                by_day[date.fromisoformat(day).toordinal()] += chars
-                written[1 if from_me else 0] += chars
-        assert closeness.person_days(con, pid) == (by_day, written)
+                side = 1 if from_me else 0
+                by_day[date.fromisoformat(day).toordinal()][side] += chars
+                written[side] += chars
+        assert closeness.person_days(con, pid) == (dict(by_day), written)
     call_day = date.fromisoformat(_day(NOW - DAY)).toordinal()
-    assert closeness.person_days(con, 2)[0][call_day] >= closeness.CALL_CHARS   # Ana's call that day
+    assert closeness.person_days(con, 2)[0][call_day][1] >= closeness.CALL_CHARS   # owner's call with Ana that day
 
 
 def test_yearly_closeness_fades_to_today_after_the_last_contact():

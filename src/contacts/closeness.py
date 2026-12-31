@@ -20,14 +20,18 @@ from .i18n import N_, NX_, t
 
 PEAK_WINDOW_DAYS = 730
 DAYS_PER_MONTH = 365.25 / 12
-MESSAGE_CAP_CHARS = 1800     # about 300 words: beyond that a message adds nothing
 WORDS_FOR_FULL_DAY = 100     # a day with this many words weighs 1.0
 MAX_DAY_WEIGHT = 2.0
 CHARS_PER_WORD = 6
 MIN_SHARE = 0.2              # share of the text the quieter side must have written for full weight
 ONE_SIDED = 0.05             # below this share it is a broadcast, not a relationship: left out
 CALL_CHARS = 180             # a call (no text) weighs as much as a short note
-MEDIA_CHARS = 30             # a photo, audio or sticker as a few words
+MEDIA_CHARS = 30             # a photo, untranscribed audio or sticker as a few words
+
+
+def message_cap_chars() -> int:
+    """Maximum characters counted from a single message (setting, in words)."""
+    return settings.get("closeness_message_cap_words") * CHARS_PER_WORD
 
 
 def half_life_days() -> float:
@@ -114,7 +118,7 @@ def circle(today: float | None, peak: float | None) -> str | None:
 
 
 def __getattr__(name: str):
-    """Live module attributes CLOSE, PRESENT, PAST_PEAK and CIRCLES, read from settings on every access."""
+    """Live module attributes CLOSE, PRESENT, PAST_PEAK, CIRCLES and MESSAGE_CAP_CHARS, read from settings on every access."""
     if name == "CLOSE":
         return thresholds()[0]
     if name == "PRESENT":
@@ -123,6 +127,8 @@ def __getattr__(name: str):
         return thresholds()[2]
     if name == "CIRCLES":
         return circles_sql()
+    if name == "MESSAGE_CAP_CHARS":
+        return message_cap_chars()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -148,7 +154,7 @@ def chars_sql(length: str, kind: str = "'text'") -> str:
     """SQL for what one message adds to its day: its text, capped; messages without text still
     mean contact, so a call is worth a short note and media a few words. The ranking (`days_sql`)
     and the yearly series (`person_days`, from the interaction stream) count alike."""
-    return (f"MIN({length}, {MESSAGE_CAP_CHARS})"
+    return (f"MIN({length}, {message_cap_chars()})"
             f" + CASE {kind} WHEN 'call' THEN {CALL_CHARS} WHEN 'text' THEN 0 ELSE {MEDIA_CHARS} END")
 
 
@@ -176,25 +182,51 @@ WHERE m.ts IS NOT NULL
 """
 
 
-def person_days(con, person_id: int) -> tuple[dict[int, int], list[int]]:
-    """({day ordinal: chars}, [their chars, owner's chars]) for one person, from the interaction
-    stream (the same pairs and the same count as `days_sql`, read by person in a few ms)."""
-    by_day: defaultdict[int, int] = defaultdict(int)
+def person_days(con, person_id: int) -> tuple[dict[int, list[int]], list[int]]:
+    """({day ordinal: [their chars, owner's chars]}, [their chars, owner's chars]) for one person,
+    from the interaction stream (the same pairs and the same count as `days_sql`, read by person
+    in a few ms)."""
+    by_day: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])
     written = [0, 0]
     for day, chars, from_me in con.execute(
         f"SELECT day, {chars_sql('chars', 'kind')}, direction = 'out' FROM interactions WHERE person_id = ?",
         (person_id,),
     ):
         if day and day >= "1990-01-01":
-            by_day[date.fromisoformat(day).toordinal()] += chars
-            written[1 if from_me else 0] += chars
-    return by_day, written
+            side = 1 if from_me else 0
+            by_day[date.fromisoformat(day).toordinal()][side] += chars
+            written[side] += chars
+    return dict(by_day), written
 
 
-def _weights(by_day: dict[int, int], until: int) -> tuple[list[int], list[float]]:
-    """The days of contact up to `until` (an ordinal), in order, and the weight of each."""
+def _weights(by_day: dict[int, list[int]], until: int) -> tuple[list[int], list[float]]:
+    """The days of contact up to `until` (an ordinal), in order, and the directional weight of each."""
     ordinals = sorted(o for o in by_day if o <= until)
-    return ordinals, [day_weight(by_day[o]) for o in ordinals]
+    if not ordinals:
+        return [], []
+    reply_days = settings.get("closeness_reply_days")
+    one_way_out = settings.get("closeness_one_way_out_pct") / 100
+    one_way_in = settings.get("closeness_one_way_in_pct") / 100
+    in_days = [o for o in ordinals if by_day[o][0] > 0]
+    out_days = [o for o in ordinals if by_day[o][1] > 0]
+    in_idx = out_idx = 0
+    weights = []
+    for o in ordinals:
+        in_c, out_c = by_day[o]
+        while in_idx < len(in_days) and in_days[in_idx] < o - reply_days:
+            in_idx += 1
+        while out_idx < len(out_days) and out_days[out_idx] < o - reply_days:
+            out_idx += 1
+        if in_c > 0 and out_c > 0:
+            factor = 1.0
+        elif out_c > 0:
+            factor = 1.0 if (in_idx < len(in_days) and in_days[in_idx] <= o + reply_days) else one_way_out
+        elif in_c > 0:
+            factor = 1.0 if (out_idx < len(out_days) and out_days[out_idx] <= o + reply_days) else one_way_in
+        else:
+            factor = 1.0
+        weights.append(day_weight(in_c + out_c) * factor)
+    return ordinals, weights
 
 
 def _faded(ordinals: list[int], weights: list[float], at: int) -> float:
@@ -220,15 +252,32 @@ def _best_window(ordinals: list[int], weights: list[float]) -> tuple[float, int]
     return best, best_start
 
 
-def _share(written: list[int]) -> float:
+def _share(written: list[int] | tuple[float, float]) -> float:
     """Share of the text the quieter side wrote (0 to 0.5)."""
     theirs, mine = written
-    return min(theirs, mine) / max(theirs + mine, 1)
+    total = theirs + mine
+    return min(theirs, mine) / total if total > 0 else 0.0
 
 
 def _balance(share: float) -> float:
     """Full weight from MIN_SHARE up; less for a lopsided stream."""
     return min(1.0, share / MIN_SHARE)
+
+
+def _recent_balance(by_day: dict[int, list[int]], ordinals: list[int], at: int) -> float:
+    """Balance of the exchange at `at`, with each day's characters faded by age like `today`."""
+    hl = half_life_days()
+    faded_in = sum(by_day[o][0] * 0.5 ** ((at - o) / hl) for o in ordinals if o <= at)
+    faded_out = sum(by_day[o][1] * 0.5 ** ((at - o) / hl) for o in ordinals if o <= at)
+    return _balance(_share((faded_in, faded_out)))
+
+
+def _today_raw(by_day: dict[int, list[int]], at: int) -> float:
+    """Unscaled closeness as of `at`, using only the contact that existed up to `at`."""
+    ordinals, weights = _weights(by_day, at)
+    if not ordinals:
+        return 0.0
+    return _faded(ordinals, weights, at) * _recent_balance(by_day, ordinals, at)
 
 
 def yearly(con, person_id: int) -> list[dict]:
@@ -248,25 +297,16 @@ def yearly(con, person_id: int) -> list[dict]:
         return []
     if reference <= 0:
         return []
-    by_day, written = person_days(con, person_id)
-    ordinals, weights = _weights(by_day, end.toordinal())
-    if not ordinals:
+    by_day, _ = person_days(con, person_id)
+    first_ordinals = sorted(o for o in by_day if o <= end.toordinal())
+    if not first_ordinals:
         return []
-    balance = _balance(_share(written))
-    hl = half_life_days()
-    out, acc, at, i = [], 0.0, None, 0
-    for year in range(date.fromordinal(ordinals[0]).year, end.year):
+    out = []
+    for year in range(date.fromordinal(first_ordinals[0]).year, end.year):
         end_day = date(year, 12, 31).toordinal()
-        if at is not None:
-            acc *= 0.5 ** ((end_day - at) / hl)
-        while i < len(ordinals) and ordinals[i] <= end_day:
-            acc += weights[i] * 0.5 ** ((end_day - ordinals[i]) / hl)
-            i += 1
-        quiet = silence(end_day - ordinals[i - 1]) if i else 1.0
-        out.append({"year": year, "score": _scale(acc * quiet * balance, reference)})
-        at = end_day
-    # The last point is computed exactly as `build` computes today's score.
-    out.append({"year": end.year, "score": _scale(_faded(ordinals, weights, end.toordinal()) * balance, reference)})
+        out.append({"year": year, "score": _scale(_today_raw(by_day, end_day), reference)})
+    # The last point is computed by the exact same rule as `build` computes today's score.
+    out.append({"year": end.year, "score": _scale(_today_raw(by_day, end.toordinal()), reference)})
     return out
 
 
@@ -284,12 +324,13 @@ def build(con=None, today: date | None = None) -> None:
     own = con is None
     con = con or db.connect()
     today = today or datetime.now(timezone.utc).date()
-    days: defaultdict[int, defaultdict[int, int]] = defaultdict(lambda: defaultdict(int))  # person -> day -> chars
+    days: defaultdict[int, defaultdict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
     written: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])  # person -> [their chars, owner's chars]
     for person_id, day, chars, from_me in con.execute(days_sql(con)):
         if day and day >= "1990-01-01":
-            days[person_id][date.fromisoformat(day).toordinal()] += chars
-            written[person_id][1 if from_me else 0] += chars
+            side = 1 if from_me else 0
+            days[person_id][date.fromisoformat(day).toordinal()][side] += chars
+            written[person_id][side] += chars
     me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
     two_way = {r[0] for r in con.execute(
         "SELECT id FROM people p WHERE (p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1)")}
@@ -330,8 +371,9 @@ def build(con=None, today: date | None = None) -> None:
         if share < ONE_SIDED or (share < MIN_SHARE and person_id in brand_named):
             left_out += 1
             continue
-        balance = _balance(share)
-        raw[person_id] = (faded * balance, best * full_swing * balance, best_start, ordinals)
+        today_balance = _recent_balance(by_day, ordinals, now)
+        peak_balance = _balance(share)
+        raw[person_id] = (faded * today_balance, best * full_swing * peak_balance, best_start, ordinals)
     reference = max((v[0] for v in raw.values()), default=0.0)
     reference = max(reference, max((v[1] for v in raw.values()), default=0.0))
 
