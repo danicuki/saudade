@@ -145,25 +145,14 @@ Memory and Ask:
   `valid_to` (who worked where and when, moves, trips), linked to their supporting passages so
   newer facts supersede older ones and the owner can correct them.
 
-- **Search by meaning is off until asked for, and its default model was trained on English.**
-  Without it a question finds only the messages that use its own words. Compare multilingual
-  embedding models on the owner's own questions (the index keeps several settings side by side
-  for this), choose a default, and offer the first build in plain words on the Ask screen with
-  the time it takes.
-- **No answer is ever marked right or wrong.** Add the owner's verdict to each answer on the
-  Ask screen (kept on the computer, like every word of theirs) and let `memory evaluate` run the
-  marked questions again, so every change to the search is measured on real questions and
-  prints only numbers.
-- **A second reading before the model answers.** The search hands the model its first eight
-  passages as ranked by word and vector fusion. Reorder a wider set first (the local model's
-  yes/no score in `evaluate.noul`, or a small reranking model) and measure the gain.
-- **A vector is thrown away when only the passage's header changed.** The header names the
-  people, so a person renamed or joined to another makes every passage of theirs lose its
-  vector. Measure how many passages an ordinary update redoes and, if many, give the embedding
-  a text that changes less. Once decoupled, an inline rename on **Profile** (`owner_name`,
-  which already clears `memoria._NAMES` immediately for structural and person-scoped queries)
-  can also refresh that one person's passage headers in `memoria.db` without invalidating
-  their vectors.
+- **Tell a sure answer from a likely one.** Most right answers carry the note "likely", because
+  the local model rarely says it is sure, and its yes/no check of the cited messages tells right
+  from wrong only in part. The owner's own right and wrong marks are the material to set it by.
+- **Refresh a renamed person's passage headers on Profile.** Now that vector validity depends on
+  passage body (`body_hash`) rather than headers or chat speaker prefixes, an inline rename on
+  **Profile** (`owner_name`, which already clears `memoria._NAMES` immediately for structural and
+  person-scoped queries) can also refresh that one person's passage headers in `memoria.db` on the
+  spot without invalidating their vectors.
 - **A name the owner gave, in a campaign's greeting.** Drafts greet people by `people.name`, so
   a private nickname given on **Profile** would appear in a message to that person. Let the
   campaign choose between the given name and the name the sources give, and show which one a

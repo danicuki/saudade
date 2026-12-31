@@ -432,6 +432,90 @@ def test_the_search_answers_politely_when_the_local_model_is_off_or_says_nonsens
         assert r["found"] is False and r["citations"] == [], reply
 
 
+RETREAT = "O que a Ana Souza disse sobre o retiro de meditação?"
+
+
+def _reads(messages) -> list[str]:
+    return re.findall(r"^\[(P\d+)\]", messages[-1]["content"], re.M)
+
+
+def test_the_cited_messages_decide_there_is_an_answer_not_the_label_the_model_gives_it(archive):
+    """In front of the right message the local model wrote the answer, cited it, and still said "not found"."""
+    m, _ = archive
+    reply = {"acao": "nao_encontrei", "consulta": "", "resposta": "Ela contou do retiro [P1].", "citacoes": ["P1"]}
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: reply)
+    assert r["found"] and len(r["citations"]) == 1 and r["answer"].startswith("Ela contou do retiro [1].")
+    assert [n["kind"] for n in r["notes"]] == ["likely"] and r["notes"][0]["text"] in r["answer"]
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: {**reply, "acao": "responder"})
+    assert r["found"] and r["notes"] == [] and r["answer"] == "Ela contou do retiro [1]."
+    # Nothing cited, or codes it was not shown: no answer, whatever it wrote.
+    for cites in ([], ["P99"], None):
+        r = memoria.ask(RETREAT, memoria=m, chat=lambda *a, cites=cites: {**reply, "citacoes": cites})
+        assert r["found"] is False and r["citations"] == [] and "contou" not in r["answer"]
+
+
+def test_ask_reads_the_next_messages_when_the_first_ones_do_not_answer(archive, monkeypatch):
+    m, _ = archive
+    monkeypatch.setattr(memoria, "TOP_K", 1)
+    ids = memoria.hybrid(m, RETREAT, ["retiro", "meditacao"], {}, 3, named=["ana", "souza"])
+    assert len(ids) == 3
+    seen, checked = [], []
+
+    def chat(model, messages, schema, answer_at=2):
+        seen.append(messages[-1]["content"])
+        assert _reads(messages) == ["P1"]                       # one batch at a time, never piled up
+        here = len(seen) == answer_at
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": f"Resposta {len(seen)} [P1]." if here else "",
+                "citacoes": ["P1"] if here else []}
+
+    r = memoria.ask(RETREAT, memoria=m, chat=chat)
+    assert r["found"] and r["answer"].startswith("Resposta 2 [1].") and len(seen) == 2 and len(set(seen)) == 2
+    assert len(r["consulted"]) == 2                             # all it read is listed
+    seen.clear()
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: chat(*a, answer_at=9))
+    assert r["found"] is False and len(seen) == memoria.READS   # and it stops
+
+    # A doubtful answer does not end the reading; the clearest one is kept.
+    def doubtful(model, messages, schema):
+        seen.append(messages[-1]["content"])
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": f"Resposta {len(seen)} [P1].", "citacoes": ["P1"]}
+
+    def check(scores):
+        def one(question, passages, model):
+            checked.append([p["key"] for p in passages])
+            return scores[len(checked) - 1]
+        return one
+
+    for scores, best, kind, turns in (([.1, .9], 2, "likely", 2), ([.2, .4, .3], 2, "closest", 3), ([.9], 1, "likely", 1)):
+        seen.clear(), checked.clear()
+        r = memoria.ask(RETREAT, memoria=m, chat=doubtful, check=check(scores))
+        assert r["found"] and r["answer"].startswith(f"Resposta {best} [1].") and len(seen) == turns, scores
+        assert [n["kind"] for n in r["notes"]] == [kind] and r["citations"][0]["key"] == checked[best - 1][0]
+
+
+def test_a_model_that_stops_halfway_keeps_the_answer_it_gave(archive, monkeypatch):
+    m, _ = archive
+    monkeypatch.setattr(memoria, "TOP_K", 1)
+    turns = []
+
+    def chat(model, messages, schema):
+        turns.append(1)
+        if len(turns) > 1:
+            raise OSError("off")
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "Ela contou [P1].", "citacoes": ["P1"]}
+
+    keys = []
+    r = memoria.ask(RETREAT, memoria=m, chat=chat, check=lambda q, ps, model: keys.append(ps[0]["key"]) or .1)
+    assert r["found"] and r["citations"][0]["key"] == keys[0] and [n["kind"] for n in r["notes"]] == ["closest"]
+    turns.clear()                                               # a check that fails only stops the reading
+
+    def broken(*a):
+        raise OSError("off")
+
+    r = memoria.ask(RETREAT, memoria=m, chat=chat, check=broken)
+    assert r["found"] and len(turns) == 1 and [n["kind"] for n in r["notes"]] == ["likely"]
+
+
 def test_the_meaning_search_falls_back_to_words_when_the_embedder_is_off(archive):
     import urllib.error
 
@@ -826,13 +910,13 @@ def test_vector_cache_invalidates_on_same_length_inplace_reembed(archive):
     memoria.build_vectors(m.mem, space, embedder=stub_embed, quiet=True)
     ids1, mat1 = memoria._matrix(m.mem, space)
     pid = int(ids1[0])
-    old_hash = m.mem.execute("SELECT text_hash FROM passages WHERE id = ?", (pid,)).fetchone()[0]
+    old_hash = m.mem.execute("SELECT body_hash FROM passages WHERE id = ?", (pid,)).fetchone()[0]
     assert len(old_hash) == 16
-    # Replace with a DIFFERENT 16-char hash and a distinct unit vector (same COUNT, MAX(id), LENGTH(text_hash)).
+    # Replace with a DIFFERENT 16-char hash and a distinct unit vector (same COUNT, MAX(id), LENGTH(body_hash)).
     new_hash = ("0" if old_hash[0] != "0" else "f") + old_hash[1:]
     new_vec = np.zeros(16, dtype=np.float16)
     new_vec[0] = 1.0
-    m.mem.execute("UPDATE passages SET text_hash = ? WHERE id = ?", (new_hash, pid))
+    m.mem.execute("UPDATE passages SET body_hash = ? WHERE id = ?", (new_hash, pid))
     m.mem.execute("UPDATE vectors SET text_hash = ?, vector = ? WHERE space = ? AND passage_id = ?",
                   (new_hash, new_vec.tobytes(), space, pid))
     m.mem.commit()
@@ -1016,3 +1100,1288 @@ def test_voice_transcripts_in_passages_short_and_long_incremental_and_legacy_db(
             bare_mem.close()
     finally:
         bare.close()
+
+
+def test_pack_matches_main_byte_for_byte():
+    def main_pack(items: list[dict], size: int = memoria.CHUNK_CHARS) -> list[list[dict]]:
+        parts, current, used = [], [], 0
+        for item in items:
+            line = item["line"]
+            if len(line) > size:
+                if current:
+                    parts.append(current)
+                    current, used = [], 0
+                prefix = item.get("prefix")
+                if prefix is None:
+                    mark = f": {memoria._TRANSCRIBED_TAG} "
+                    pos = line.find(mark, 0, min(len(line), 160))
+                    if pos > 0:
+                        prefix = line[: pos + len(mark)]
+                if prefix and line.startswith(prefix) and len(prefix) < size // 2:
+                    speech = line[len(prefix) :]
+                    budget = max(memoria.MIN_TAIL, size - len(prefix))
+                    pieces = [" ".join(p.split()) for p in memoria.chunk(speech, budget)]
+                    parts.extend([[{**item, "line": f"{prefix}{p}"}] for p in pieces if p])
+                else:
+                    parts.extend([[{**item, "line": piece}] for piece in memoria.chunk(line, size)])
+                continue
+            if current and used + len(line) + 1 > size:
+                parts.append(current)
+                current, used = [], 0
+            current.append(item)
+            used += len(line) + 1
+        if current:
+            parts.append(current)
+        return parts
+
+    chat_items = [
+        {
+            "ts": 1000 + i,
+            "from_me": bool(i % 2),
+            "pid": None if i % 2 else 2,
+            "line": f"{'EU' if i % 2 else 'Ana'}: Linha {i} de uma conversa longa sobre a viagem e o hotel.",
+        }
+        for i in range(35)
+    ]
+    long_plain = [{"ts": 2000, "from_me": False, "pid": 2, "line": "Ana: " + ("Frase longa com detalhes do roteiro. " * 60)}]
+    v_prefix = f"Participante Exemplo: {memoria._TRANSCRIBED_TAG} "
+    long_voice = [{
+        "ts": 3000,
+        "from_me": False,
+        "pid": 2,
+        "prefix": v_prefix,
+        "line": v_prefix + ("Trecho falado sobre a trilha na serra com paradas. " * 55),
+    }]
+    for sample in (chat_items, long_plain, long_voice):
+        assert memoria._pack(sample) == main_pack(sample)
+
+
+def test_vectors_survive_header_and_speaker_renames_while_fts_follows(archive):
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_passages = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    built = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert built["done"] == total_passages
+
+    # Email body_hash keeps colons in prose; chat and group strip only the leading speaker prefix per line.
+    assert memoria.body_hash("Nota: reunião às 10:00", "email") != memoria.body_hash("reunião às 10:00", "email")
+    assert (
+        memoria.body_hash("Ana: Lembrete: reunião às 10:00\nEU: Combinado", "chat")
+        == memoria.body_hash("Mariana: Lembrete: reunião às 10:00\nEU: Combinado", "chat")
+    )
+    assert (
+        memoria.body_hash("Carla Dias: Alguém leva a barraca?\nEU: Eu levo", "group")
+        == memoria.body_hash("Dra. Carla Valente: Alguém leva a barraca?\nEU: Eu levo", "group")
+    )
+
+    # Rename Ana Souza -> Mariana Brastomil (email headers + 1-to-1 chat speaker prefix)
+    # and Carla Dias -> Dra. Carla Valente (group chat speaker prefix).
+    con.execute("UPDATE people SET name = 'Mariana Brastomil' WHERE uid = 'pana000001'")
+    con.execute("UPDATE people SET name = 'Dra. Carla Valente' WHERE uid = 'pcarla0001'")
+    con.commit()
+
+    reindexed = memoria.index(con, mem, quiet=True)
+    assert reindexed["changed"] > 0 and reindexed["new"] == 0 and reindexed["gone"] == 0
+
+    # FTS keyword index immediately reflects the new names in headers and chat lines.
+    assert memoria.fts_search(m, ["brastomil"], {})
+    assert memoria.fts_search(m, ["valente"], {})
+    assert not memoria.fts_search(m, ["souza"], {})
+
+    # Every email (short or multi-part) and every single-part chat/group keeps its vector;
+    # only the renamed person's multi-part long chat session may shift its cut and recompute.
+    stale_rows = mem.execute(
+        "SELECT p.kind, p.n_parts FROM passages p LEFT JOIN vectors v"
+        " ON v.passage_id = p.id AND v.space = ? AND v.text_hash = p.body_hash"
+        " WHERE v.passage_id IS NULL",
+        (space,),
+    ).fetchall()
+    assert all(kind == "chat" and n_parts > 1 for kind, n_parts in stale_rows)
+    assert len(stale_rows) <= 2
+    if stale_rows:
+        rebuilt_long = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+        assert rebuilt_long["done"] == len(stale_rows)
+    ids_after, _ = memoria._matrix(mem, space)
+    assert len(ids_after) == total_passages
+    assert memoria.build_vectors(mem, space, embedder=boom, quiet=True)["done"] == 0
+
+    # Direct header update in SQL also updates FTS without touching vectors.
+    first_pid = int(ids_after[0])
+    mem.execute("UPDATE passages SET header = header || ' · etiquetaextra' WHERE id = ?", (first_pid,))
+    mem.commit()
+    assert memoria.fts_search(m, ["etiquetaextra"], {})
+    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages
+
+    # Editing an actual message body changes body_hash, drops only that passage's vector, and recomputes 1 vector.
+    con.execute(
+        "UPDATE chat_messages SET text = 'Vamos sim, adorei a pousada do vale' WHERE text = 'Vamos sim, adorei a ideia'"
+    )
+    con.commit()
+    edited = memoria.index(con, mem, quiet=True)
+    assert edited["changed"] == 1
+    assert mem.execute("SELECT COUNT(*) FROM vectors WHERE space = ?", (space,)).fetchone()[0] == total_passages - 1
+    rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert rebuilt["done"] == 1
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+
+def test_legacy_code_writing_vectors_or_passages_after_migration_recovers(archive):
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_passages = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    assert memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)["done"] == total_passages
+    assert mem.execute("SELECT value FROM meta WHERE key = 'body_hash_v1'").fetchone() == ("1",)
+
+    # 1) Simulate old build_vectors writing vectors.text_hash = passages.text_hash AFTER migration.
+    mem.execute("UPDATE vectors SET text_hash = (SELECT text_hash FROM passages WHERE id = vectors.passage_id)")
+    mem.commit()
+    # Start of build_vectors reconverts legacy valid vectors instead of re-embedding them.
+    assert memoria.build_vectors(mem, space, embedder=boom, quiet=True)["done"] == 0
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+    # 2) Simulate old index + old build_vectors running AFTER migration:
+    #    - one changed message whose body + text_hash were updated by old index while body_hash stayed old (stale!),
+    #      leaving its old vector falsely matching the stale body_hash;
+    #    - one passage inserted by old index with body_hash = '' and embedded by old build_vectors (v.text_hash = p.text_hash).
+    target_id, target_hdr, old_bh = mem.execute(
+        "SELECT id, header, body_hash FROM passages WHERE body LIKE '%adorei a ideia%'"
+    ).fetchone()
+    con.execute(
+        "UPDATE chat_messages SET text = 'Vamos sim, reservei o chalé da serra' WHERE text = 'Vamos sim, adorei a ideia'"
+    )
+    con.commit()
+    new_body = "Ana: Oi! Vamos ao retiro de meditação em julho?\nEU: Vamos sim, reservei o chalé da serra"
+    new_th = memoria._digest(target_hdr, new_body)
+    # Old index updated body and text_hash without touching body_hash (trigger saw body_hash unchanged and text_hash changed):
+    mem.execute(
+        "UPDATE passages SET body = ?, text_hash = ? WHERE id = ?",
+        (new_body, new_th, target_id),
+    )
+    assert mem.execute("SELECT body_hash FROM passages WHERE id = ?", (target_id,)).fetchone()[0] == old_bh
+    assert mem.execute("SELECT text_hash FROM vectors WHERE space = ? AND passage_id = ?", (space, target_id)).fetchone()[0] == old_bh
+
+    # Another passage had body_hash = '' (as if inserted by old index) and vector with p.text_hash (from old build_vectors):
+    other_id, other_th = mem.execute(
+        "SELECT id, text_hash FROM passages WHERE id != ? LIMIT 1",
+        (target_id,),
+    ).fetchone()
+    mem.execute("UPDATE passages SET body_hash = '' WHERE id = ?", (other_id,))
+    mem.execute("UPDATE vectors SET text_hash = ? WHERE space = ? AND passage_id = ?", (other_th, space, other_id))
+    mem.commit()
+
+    # Running new index() detects the wrong body_hash on BOTH passages and converts valid legacy vectors at the end!
+    fixed = memoria.index(con, mem, quiet=True)
+    assert fixed["changed"] == 2
+    assert mem.execute("SELECT body_hash FROM passages WHERE id = ?", (target_id,)).fetchone()[0] == memoria.body_hash(new_body, "chat")
+    other_bh = mem.execute("SELECT body_hash FROM passages WHERE id = ?", (other_id,)).fetchone()[0]
+    assert other_bh != ""
+    # other_id's vector (which matched p.text_hash) was converted to p.body_hash at the end of index():
+    assert mem.execute("SELECT text_hash FROM vectors WHERE space = ? AND passage_id = ?", (space, other_id)).fetchone()[0] == other_bh
+    # target_id's vector (made from the old body!) is now properly recognized as stale (1 missing, not 0 and not 2):
+    assert len(memoria._matrix(mem, space)[0]) == total_passages - 1
+    rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+    assert rebuilt["missing"] == 1 and rebuilt["done"] == 1
+    assert len(memoria._matrix(mem, space)[0]) == total_passages
+
+
+def test_connect_migrates_legacy_body_hash_and_converts_valid_vectors_idempotently(tmp_path):
+    legacy_path = tmp_path / "legacy.memoria.db"
+    raw = sqlite3.connect(legacy_path)
+    try:
+        raw.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE passages (
+                id INTEGER PRIMARY KEY,
+                key TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                ts_end INTEGER NOT NULL,
+                part INTEGER NOT NULL,
+                n_parts INTEGER NOT NULL,
+                title TEXT,
+                people TEXT NOT NULL,
+                n_messages INTEGER NOT NULL,
+                n_mine INTEGER NOT NULL,
+                header TEXT NOT NULL,
+                body TEXT NOT NULL,
+                text_hash TEXT NOT NULL,
+                meta_hash TEXT NOT NULL,
+                src TEXT
+            );
+            CREATE VIRTUAL TABLE passages_fts USING fts5(
+                header, body, content='passages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+            CREATE TABLE vectors (
+                space TEXT NOT NULL,
+                passage_id INTEGER NOT NULL,
+                text_hash TEXT NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY (space, passage_id)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER passages_ai AFTER INSERT ON passages BEGIN
+                INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+            END;
+            CREATE TRIGGER passages_au AFTER UPDATE OF header, body ON passages BEGIN
+                INSERT INTO passages_fts(passages_fts, rowid, header, body) VALUES ('delete', old.id, old.header, old.body);
+                INSERT INTO passages_fts(rowid, header, body) VALUES (new.id, new.header, new.body);
+                DELETE FROM vectors WHERE passage_id = old.id;
+            END;
+            """
+        )
+        space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 16)
+        vec_blob = np.ones(16, dtype=np.float16).tobytes()
+        samples = [
+            (1, "e:1:1", "email", "email", "2020-01-01 · e-mail · de: Ana", "Texto do e-mail sobre o projeto."),
+            (2, "c:wa:1:1", "chat", "whatsapp", "2021-02-02 · conversa com Ana", "Ana: Oi, tudo certo?\nEU: Tudo ótimo!"),
+            (3, "g:wa:2:1", "group", "whatsapp", "2022-03-03 · grupo Turma", "Carla Dias: Quem leva o bolo?"),
+        ]
+        for pid, key, kind, ch, hdr, body in samples:
+            th = memoria._digest(hdr, body)
+            raw.execute(
+                "INSERT INTO passages VALUES (?, ?, ?, ?, 100, 100, 1, 1, NULL, '[]', 1, 0, ?, ?, ?, 'm', 's')",
+                (pid, key, kind, ch, hdr, body, th),
+            )
+            # Passages 1 and 2 have valid legacy vectors (v.text_hash == p.text_hash); passage 3 has a stale hash.
+            v_hash = th if pid in (1, 2) else "0000000000000000"
+            raw.execute("INSERT INTO vectors VALUES (?, ?, ?, ?)", (space, pid, v_hash, vec_blob))
+        raw.commit()
+    finally:
+        raw.close()
+
+    mem = memoria.connect(legacy_path)
+    try:
+        cols = {r[1] for r in mem.execute("PRAGMA table_info(passages)")}
+        assert "body_hash" in cols
+        rows = mem.execute("SELECT id, kind, body, body_hash FROM passages ORDER BY id").fetchall()
+        for _pid, kind, body, b_hash in rows:
+            assert b_hash == memoria.body_hash(body, kind) and len(b_hash) == 16
+
+        # Valid legacy vectors (1 and 2) were converted to body_hash; stale vector (3) stayed stale.
+        v_hashes = dict(mem.execute("SELECT passage_id, text_hash FROM vectors WHERE space = ?", (space,)))
+        assert v_hashes[1] == rows[0][3]
+        assert v_hashes[2] == rows[1][3]
+        assert v_hashes[3] == "0000000000000000"
+
+        # Header update on migrated DB updates FTS without deleting the converted vector!
+        mem.execute("UPDATE passages SET header = '2020-01-01 · e-mail · de: Mariana Nova' WHERE id = 1")
+        mem.commit()
+        assert mem.execute("SELECT COUNT(*) FROM vectors WHERE passage_id = 1").fetchone()[0] == 1
+        assert mem.execute("SELECT rowid FROM passages_fts WHERE passages_fts MATCH 'mariana'").fetchall() == [(1,)]
+
+        # build_vectors only recomputes passage 3 (the stale one).
+        rebuilt = memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+        assert rebuilt["missing"] == 1 and rebuilt["done"] == 1
+    finally:
+        mem.close()
+
+    # Second connect() is idempotent and leaves everything intact.
+    mem2 = memoria.connect(legacy_path)
+    try:
+        assert memoria.build_vectors(mem2, space, embedder=boom, quiet=True)["done"] == 0
+    finally:
+        mem2.close()
+
+
+def test_ask_verdict_lives_in_contacts_db_survives_backup_restore_and_legacy_json(archive, tmp_path):
+    from contacts import backup, people
+
+    m, _ = archive
+    con, mem = m.con, m.mem
+    assert "ask_verdict" in backup.OWNER_TABLES
+
+    # Record one right answer with citations and one wrong answer with an optional single-line correction.
+    r_ok = memoria.save_verdict(
+        con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="pana000001",
+        groups=True,
+        route="busca",
+        answer="Ela chamou para o retiro em julho [1].",
+        citations=["c:whatsapp:retiro:1"],
+        verdict="ok",
+        expected="ignorado quando certa",
+        now=1700000100,
+    )
+    assert r_ok["status"] == "saved" and r_ok["verdict"] == "ok" and r_ok["expected"] is None
+
+    r_bad = memoria.save_verdict(
+        con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="Em 2015, você e Beto Lima trocaram 2 mensagens.",
+        citations=[],
+        verdict="errado",
+        expected="  Foram 4 mensagens\nno total.  ",
+        now=1700000200,
+    )
+    assert r_bad["status"] == "saved" and r_bad["verdict"] == "errado"
+    assert r_bad["expected"] == "Foram 4 mensagens no total."
+
+    # Stored strictly in contacts.db, NEVER in memoria.db.
+    assert not mem.execute("SELECT 1 FROM sqlite_master WHERE name = 'ask_verdict'").fetchone()
+    listed = memoria.list_verdicts(con)
+    assert [x["id"] for x in listed] == [r_bad["id"], r_ok["id"]]
+    assert listed[1]["person_name"] == "Ana Souza" and listed[1]["citations_count"] == 1
+    assert memoria.verdict_counts(con) == {"total": 2, "ok": 1, "errado": 1}
+
+    # Absorbed person_uid follows uid_alias cleanly.
+    db.ddl(con, people.UID_SCHEMA)
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    con.execute("UPDATE ask_verdict SET person_uid = 'poldana001' WHERE id = ?", (r_ok["id"],))
+    con.commit()
+    assert memoria.list_verdicts(con)[1]["uid"] == "pana000001"
+
+    # Full backup + portable decisions export/restore round-trip into a fresh DB with shifted identity IDs.
+    con.execute("INSERT INTO link_decisions(a, b, same) VALUES (?, ?, 1)", (ANA, ANA_PHONE))
+    con.commit()
+    b_res = backup.backup(keep=1, path=tmp_path / "contacts.db", today=date(2026, 11, 20))
+    assert b_res["copy"].is_file() and b_res["decisions"].is_file()
+    exported = json.loads(b_res["decisions"].read_text(encoding="utf-8"))
+    assert len(exported["tables"]["ask_verdict"]["rows"]) == 2
+
+    dst_path = tmp_path / "restored.db"
+    dst_con = sqlite3.connect(dst_path)
+    try:
+        # Shift identity IDs before restoring so identity-mapped tables and ask_verdict restore together.
+        db.ddl(dst_con, db.CURATED_SCHEMA)
+        for idx in range(1, 12):
+            db.identity_id(dst_con, "email", f"filler{idx}@ shift.example")
+        restored = backup.restore(dst_con, b_res["decisions"])
+        assert restored["rows"] >= 3
+        assert memoria.verdict_counts(dst_con) == {"total": 2, "ok": 1, "errado": 1}
+        got_bad = memoria.get_verdict(dst_con, r_bad["id"])
+        assert got_bad["expected"] == "Foram 4 mensagens no total." and got_bad["groups"] is False
+        assert dst_con.execute("SELECT COUNT(*) FROM link_decisions").fetchone()[0] == 1
+
+        # Older backup JSON without `ask_verdict` still restores cleanly without wiping existing verdicts.
+        legacy_payload = {
+            "version": 1,
+            "created_at": 1700000000,
+            "tables": {k: v for k, v in exported["tables"].items() if k != "ask_verdict"},
+        }
+        assert "ask_verdict" not in legacy_payload["tables"]
+        backup.restore(dst_con, legacy_payload)
+        assert memoria.verdict_counts(dst_con) == {"total": 2, "ok": 1, "errado": 1}
+    finally:
+        dst_con.close()
+
+    # Clicking again (verdict=None) removes the row.
+    removed = memoria.save_verdict(
+        con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="",
+        citations=[],
+        verdict=None,
+    )
+    assert removed["status"] == "removed" and memoria.verdict_counts(con) == {"total": 1, "ok": 1, "errado": 0}
+
+
+def test_verdict_routes_use_server_answer_and_return_codes(tmp_path_factory):
+    import demo
+    from contacts import paths
+    import test_web
+
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("verdict-api") / "demo.db", n_people=45, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        name, uid = con.execute(
+            "SELECT p.name, p.uid FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()
+        con.close()
+
+        srv, base = test_web.start_server()
+        try:
+            # Cannot fabricate a verdict without a real server job.
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"verdict": "ok", "answer": "inventada"})
+            assert code == 400 and err["code"] == "missing_job"
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"job": "000000000000", "verdict": "ok"})
+            assert code == 400 and err["code"] == "unknown_job"
+            code, _, err = test_web.call(base, "/api/memory/verdict", {"id": "a" * 16, "verdict": "ok"})
+            assert code == 400 and err["code"] == "unknown_answer"
+
+            # Ask a real question on the server.
+            question = f"Quando conheci {name}?"
+            code, _, started = test_web.call(base, "/api/memory/ask", {"question": question, "uid": uid, "groups": False})
+            assert code == 200
+            job = test_web.wait(base, started["job"])
+            assert job["status"] == "done"
+            server_answer = job["result"]["answer"]
+            vid = job["result"]["verdict_id"]
+
+            # Client tries to smuggle fake answer/question text; server ignores it and saves its own answer.
+            code, _, saved = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {
+                    "job": started["job"],
+                    "verdict": "ok",
+                    "answer": "RESPOSTA FORJADA PELO NAVEGADOR",
+                    "question": "PERGUNTA FORJADA",
+                    "citations": ["e:forjada:1"],
+                },
+            )
+            assert code == 200 and saved["status"] == "saved" and saved["id"] == vid and saved["verdict"] == "ok"
+            assert saved["counts"] == {"total": 1, "ok": 1, "errado": 0}
+
+            con = db.connect()
+            try:
+                stored = memoria.get_verdict(con, vid)
+            finally:
+                con.close()
+            assert stored["answer"] == server_answer and "FORJADA" not in stored["answer"]
+            assert stored["question"] == question and stored["groups"] is False
+
+            # Switch to 'errado' with correction, list verdicts, then clear.
+            code, _, upd = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {"job": started["job"], "verdict": "errado", "expected": "Foi em março de 2010."},
+            )
+            assert code == 200 and upd["verdict"] == "errado" and upd["expected"] == "Foi em março de 2010."
+            listed = test_web.get(base, "/api/memory/verdicts")
+            assert listed["counts"] == {"total": 1, "ok": 0, "errado": 1}
+            assert listed["verdicts"][0]["id"] == vid and listed["verdicts"][0]["verdict"] == "errado"
+
+            code, _, clr = test_web.call(base, "/api/memory/verdict", {"id": vid, "verdict": None})
+            assert code == 200 and clr["status"] == "removed" and clr["counts"]["total"] == 0
+            assert test_web.get(base, "/api/memory/verdicts")["verdicts"] == []
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_verdict_preserves_expected_on_new_answer_and_deduplicates_merged_people(archive, tmp_path_factory, monkeypatch):
+    import demo
+    from contacts import paths, people
+    import test_web
+
+    # 1) Merged people (uid_alias -> live_uid): never mark or list the same question twice.
+    m, _ = archive
+    con = m.con
+    db.ddl(con, people.UID_SCHEMA)
+    # Before the merge, 'poldana001' and 'pana000001' were separate and both got marked on the same question:
+    r_old = memoria.save_verdict(
+        con,
+        question="Quando falamos pela primeira vez?",
+        uid="poldana001",
+        groups=True,
+        route="estrutural",
+        answer="Resposta antes da junção.",
+        citations=[],
+        verdict="errado",
+        expected="Em março de 2012.",
+        now=1700000100,
+    )
+    r_newer = memoria.save_verdict(
+        con,
+        question="Quando falamos pela primeira vez?",
+        uid="pana000001",
+        groups=True,
+        route="estrutural",
+        answer="Em 5 de março de 2012.",
+        citations=[],
+        verdict="ok",
+        now=1700000200,
+    )
+    assert r_old["id"] != r_newer["id"]
+    # Also a question marked ONLY on 'poldana001' before the merge, with a saved correction:
+    r_only_old = memoria.save_verdict(
+        con,
+        question="Para onde ela mudou?",
+        uid="poldana001",
+        groups=False,
+        route="busca",
+        answer="Lisboa antiga.",
+        citations=[],
+        verdict="errado",
+        expected="Cooperativa Aurora.",
+        now=1700000150,
+    )
+
+    # Now 'poldana001' is merged into 'pana000001':
+    con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    con.commit()
+
+    # Immediately after merge, list_verdicts and verdict_counts deduplicate by live_uid (newest wins):
+    listed = memoria.list_verdicts(con)
+    assert len(listed) == 2
+    assert [x["question"] for x in listed] == ["Quando falamos pela primeira vez?", "Para onde ela mudou?"]
+    assert listed[0]["uid"] == "pana000001" and listed[0]["verdict"] == "ok"
+    assert listed[1]["uid"] == "pana000001" and listed[1]["expected"] == "Cooperativa Aurora."
+    assert memoria.verdict_counts(con) == {"total": 2, "ok": 1, "errado": 1}
+
+    # Saving a new wrong verdict on 'pana000001' for "Para onde ela mudou?" without `expected`:
+    # replaces the old 'poldana001' row (no duplicate) AND keeps the pre-merge `expected`!
+    resaved = memoria.save_verdict(
+        con,
+        question="Para onde ela mudou?",
+        uid="pana000001",
+        groups=False,
+        route="busca",
+        answer="Nova resposta ainda errada.",
+        citations=[],
+        verdict="errado",
+        now=1700000300,
+    )
+    assert resaved["expected"] == "Cooperativa Aurora."
+    assert con.execute("SELECT COUNT(*) FROM ask_verdict WHERE question = 'Para onde ela mudou?'").fetchone()[0] == 1
+    assert r_only_old["id"] != resaved["id"]
+
+    # Clearing by id removes both the canonical row and any pre-merge alias duplicate:
+    memoria.clear_verdict(con, listed[0]["id"])
+    assert [x["question"] for x in memoria.list_verdicts(con)] == ["Para onde ela mudou?"]
+    assert memoria.verdict_counts(con) == {"total": 1, "ok": 0, "errado": 1}
+
+    # 2) HTTP route: marking a NEW answer "errado" without `expected` preserves the stored correction.
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("verdict-keep-exp") / "demo.db", n_people=35, quiet=True)
+        memoria.index(quiet=True)
+        mem = memoria.connect()
+        sample_word = next(
+            tok
+            for (body,) in mem.execute("SELECT body FROM passages ORDER BY id LIMIT 30")
+            for tok in re.findall(r"[A-Za-zÀ-ÿ]{6,}", body)
+        )
+        mem.close()
+        turn = {"text": "Primeira resposta errada"}
+
+        def fake_chat(model, messages, schema, *_a, **_kw):
+            if schema is memoria.PLAN_SCHEMA:
+                return {"ferramenta": "busca"}
+            handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+            h = handles[0] if handles else "P1"
+            return {"acao": "responder", "consulta": "", "resposta": f"{turn['text']} [{h}].", "citacoes": [h]}
+
+        monkeypatch.setattr(memoria, "_plan_chat", fake_chat)
+        monkeypatch.setattr(memoria, "ollama_json", fake_chat)
+
+        srv, base = test_web.start_server()
+        try:
+            q = f"O que disseram sobre {sample_word}?"
+            _, _, s1 = test_web.call(base, "/api/memory/ask", {"question": q})
+            j1 = test_web.wait(base, s1["job"])
+            assert j1["status"] == "done"
+            code, _, v1 = test_web.call(
+                base,
+                "/api/memory/verdict",
+                {"job": s1["job"], "verdict": "errado", "expected": "Correção guardada pelo dono."},
+            )
+            assert code == 200 and v1["expected"] == "Correção guardada pelo dono."
+
+            # Re-ask and get a different answer -> initially unmarked, then click Errada (no `expected` in body)
+            turn["text"] = "Segunda resposta diferente mas ainda errada"
+            _, _, s2 = test_web.call(base, "/api/memory/ask", {"question": q})
+            j2 = test_web.wait(base, s2["job"])
+            assert j2["status"] == "done" and j2["result"]["verdict"] is None
+            code, _, v2 = test_web.call(base, "/api/memory/verdict", {"job": s2["job"], "verdict": "errado"})
+            assert code == 200 and v2["verdict"] == "errado"
+            assert v2["expected"] == "Correção guardada pelo dono."
+
+            # Explicit empty string clears the stored correction.
+            code, _, v3 = test_web.call(
+                base, "/api/memory/verdict", {"job": s2["job"], "verdict": "errado", "expected": ""}
+            )
+            assert code == 200 and v3["expected"] is None
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_evaluate_reruns_marked_questions_only_with_model_and_prints_numbers_only(archive, tmp_path, monkeypatch):
+    from contacts import i18n, people
+
+    m, _ = archive
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    retiro_key = next(
+        k for (k,) in m.mem.execute("SELECT key FROM passages WHERE body LIKE '%retiro de meditação%'")
+    )
+    livro_key = next(
+        k for (k,) in m.mem.execute("SELECT key FROM passages WHERE body LIKE '%Pedra Azul%'")
+    )
+
+    # Pre-merge duplicate on 'poldana001' merged into 'pana000001' must not be counted twice:
+    db.ddl(m.con, people.UID_SCHEMA)
+    memoria.save_verdict(
+        m.con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="poldana001",
+        groups=True,
+        route="busca",
+        answer="Versão pré-junção.",
+        citations=[],
+        verdict="errado",
+        now=1700000050,
+    )
+    m.con.execute("INSERT INTO uid_alias(old_uid, uid) VALUES ('poldana001', 'pana000001')")
+    m.con.commit()
+
+    # 3 marked 'ok': 2 with citations (1 will still cite retiro_key, 1 will cite nothing) + 1 structural without citations.
+    memoria.save_verdict(
+        m.con,
+        question="O que a Ana Souza disse sobre o retiro?",
+        uid="pana000001",
+        groups=True,
+        route="busca",
+        answer="Ela convidou para o retiro de meditação em julho [1].",
+        citations=[retiro_key],
+        verdict="ok",
+        now=1700000100,
+    )
+    memoria.save_verdict(
+        m.con,
+        question="Qual livro o Beto Lima me indicou?",
+        uid="pbeto00001",
+        groups=True,
+        route="busca",
+        answer="Ele indicou Pedra Azul [1].",
+        citations=[livro_key],
+        verdict="ok",
+        now=1700000110,
+    )
+    memoria.save_verdict(
+        m.con,
+        question="Quantas mensagens troquei com Beto Lima em 2015?",
+        uid=None,
+        groups=False,
+        route="estrutural",
+        answer="Em 2015, você e Beto Lima trocaram 2 mensagens.",
+        citations=[],
+        verdict="ok",
+        now=1700000120,
+    )
+    # 3 marked 'errado': 1 changes answer, 1 repeats exact old wrong answer, 1 hits a model failure!
+    memoria.save_verdict(
+        m.con,
+        question="Para onde a Ana Souza mudou?",
+        uid="pana000001",
+        groups=False,
+        route="busca",
+        answer="Resposta antiga errada sobre Fundação Horizonte.",
+        citations=[],
+        verdict="errado",
+        expected="Cooperativa Aurora SegredoUnico",
+        now=1700000130,
+    )
+    memoria.save_verdict(
+        m.con,
+        question="O que o Beto Lima falou de astronomia?",
+        uid="pbeto00001",
+        groups=False,
+        route="busca",
+        answer="Ainda a mesma resposta errada.",
+        citations=[],
+        verdict="errado",
+        expected="Convite do congresso SegredoDois",
+        now=1700000140,
+    )
+    memoria.save_verdict(
+        m.con,
+        question="O que a Carla Dias falou sobre a barraca?",
+        uid="pcarla0001",
+        groups=True,
+        route="busca",
+        answer="Resposta antiga antes da falha do modelo.",
+        citations=[],
+        verdict="errado",
+        expected="SegredoTres",
+        now=1700000150,
+    )
+
+    # 1) Without --com-modelo: model is never called on marked questions; only counts are printed.
+    lines_off = []
+    res_off = memoria.evaluate_verdicts(m, with_model=False, chat=boom, out=lines_off.append)
+    assert res_off["total"] == 6 and res_off["ran"] == 0 and res_off["ok"] == 3 and res_off["errado"] == 3
+
+    # 2) With --com-modelo: right answers without citations stay out of denominator; model failures count apart!
+    def eval_stub(model, messages, schema):
+        if schema is memoria.PLAN_SCHEMA:
+            return {"ferramenta": "busca"}
+        prompt = messages[-1]["content"]
+        if "PERGUNTA: O que a Carla Dias falou sobre a barraca?" in prompt:
+            raise OSError("ollama offline")
+        if "PERGUNTA: O que a Ana Souza disse sobre o retiro?" in prompt:
+            handle = next(h for h, b in re.findall(r"\[(P\d+)\] [^\n]*\n([^\n]*)", prompt) if "retiro" in b)
+            return {"acao": "responder", "consulta": "", "resposta": f"Retiro em julho [{handle}].", "citacoes": [handle]}
+        if "PERGUNTA: Qual livro o Beto Lima me indicou?" in prompt:
+            return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+        if "PERGUNTA: Para onde a Ana Souza mudou?" in prompt:
+            handle = re.findall(r"\[(P\d+)\]", prompt)[0]
+            return {"acao": "responder", "consulta": "", "resposta": f"Agora está na Cooperativa Aurora [{handle}].", "citacoes": [handle]}
+        if "PERGUNTA: O que o Beto Lima falou de astronomia?" in prompt:
+            handle = re.findall(r"\[(P\d+)\]", prompt)[0]
+            return {"acao": "responder", "consulta": "", "resposta": "Ainda a mesma resposta errada.", "citacoes": [handle]}
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+    for lang, no_cite_phrase, fail_phrase in (
+        ("pt", "1 sem citação", "falhas do modelo: 1"),
+        ("en", "1 without citations", "model failures: 1"),
+    ):
+        lines_on = []
+        with i18n.using(lang):
+            res_on = memoria.evaluate_verdicts(m, with_model=True, chat=eval_stub, out=lines_on.append)
+        assert res_on == {
+            "total": 6,
+            "ran": 6,
+            "ok": 3,
+            "ok_with_citations": 2,
+            "ok_without_citations": 1,
+            "ok_same_citation": 1,
+            "errado": 3,
+            "errado_changed": 1,
+            "model_failed": 1,
+        }
+        joined_on = "\n".join(lines_on)
+        assert "1/2" in joined_on and "1/3" in joined_on
+        assert no_cite_phrase in joined_on and fail_phrase in joined_on
+        printed = "\n".join(lines_on + lines_off)
+        for secret in (
+            "Ana", "Souza", "Beto", "Lima", "Carla", "Dias", "pana", "pbeto", "pcarla",
+            "retiro", "Pedra Azul", "Aurora", "Horizonte", "astronomia", "barraca",
+            "SegredoUnico", "SegredoDois", "SegredoTres",
+        ):
+            assert secret not in printed, (lang, secret)
+
+
+def test_meaning_search_status_stop_resume_model_pull_and_concurrent_ask(tmp_path_factory, monkeypatch):
+    """GET /api/memory/status exposes vector counts, measured speed/ETA, and Ollama model readiness;
+    missing vector models download via /api/intake/ai-pull; build_vectors stops cooperatively leaving
+    X of Y vectors committed and resumes from X; and keyword/structural Ask queries work concurrently."""
+    import demo
+    import test_web
+    from contacts import intake, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    release_batch2 = threading.Event()
+    try:
+        demo.generate(tmp_path_factory.mktemp("meaning-api") / "demo.db", n_people=36, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        person_name, person_uid = con.execute(
+            "SELECT p.name, p.uid FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()
+        con.close()
+        mem = memoria.connect()
+        sample_word = next(
+            tok
+            for (body,) in mem.execute("SELECT body FROM passages ORDER BY id LIMIT 30")
+            for tok in re.findall(r"[A-Za-zÀ-ÿ]{6,}", body)
+            if tok.lower() not in {"mensagem", "assunto", "pessoa", "exemplo"}
+        )
+        mem.close()
+
+        srv, base = test_web.start_server()
+        try:
+            # 1) Initial indexed status before any vectors exist
+            st0 = test_web.get(base, "/api/memory/status")
+            total_p = st0["passages"]
+            assert st0["indexed"] is True and total_p >= 20
+            assert st0["vectors_ready"] == 0 and st0["vectors_missing"] == total_p
+            assert st0["vectors_rate"] is None and st0["eta_seconds"] is None
+            assert st0["vector_model"] == memoria.VECTOR_MODEL
+            assert st0["ollama_running"] is False
+
+            # 2) Ollama running without VECTOR_MODEL -> status reports missing, /api/intake/ai-pull downloads it
+            installed_tags: list[dict] = [{"name": "qwen3:8b", "size": 5_000_000_000}]
+            monkeypatch.setattr(intake, "_fetch_ollama_tags", lambda *_a, **_kw: list(installed_tags))
+            st_missing = test_web.get(base, "/api/memory/status")
+            assert st_missing["ollama_running"] is True and st_missing["vector_model_installed"] is False
+
+            pulled: list[str] = []
+
+            def fake_pull(model_name, on_progress=None):
+                pulled.append(model_name)
+                if on_progress:
+                    on_progress(50, 100, "50%")
+                    on_progress(100, 100, "100%")
+                installed_tags.append({"name": model_name, "size": 274_000_000})
+                return {"model": model_name, "status": "success"}
+
+            monkeypatch.setattr(intake, "pull_ollama_model", fake_pull)
+            code, _, pull_started = test_web.call(base, "/api/intake/ai-pull", {"model": st_missing["vector_model"]})
+            assert code == 200 and pull_started.get("job")
+            pull_job = test_web.wait(base, pull_started["job"])
+            assert pull_job["status"] == "done" and pulled == [st_missing["vector_model"]]
+
+            st_installed = test_web.get(base, "/api/memory/status")
+            assert st_installed["ollama_running"] is True and st_installed["vector_model_installed"] is True
+            assert st_installed["vector_model_size"] == 274_000_000
+
+            # 3) Incremental vector build with measured rate, concurrent word Ask, cooperative stop, and resume
+            monkeypatch.setattr(memoria, "EMBED_BATCH", 128)
+            monkeypatch.setattr(memoria, "EMBED_WORKERS", 1)
+            embedded_texts: list[str] = []
+            batch2_entered = threading.Event()
+            call_count = 0
+
+            def gated_embed(texts, model, dim):
+                nonlocal call_count
+                call_count += 1
+                embedded_texts.extend(texts)
+                if call_count == 1:
+                    time.sleep(0.02)
+                elif call_count == 2 and not release_batch2.is_set():
+                    batch2_entered.set()
+                    release_batch2.wait(timeout=30)
+                return stub_embed(texts, model, dim)
+
+            def word_chat(model, messages, schema, *_a, **_kw):
+                if schema is memoria.PLAN_SCHEMA:
+                    return {"ferramenta": "busca"}
+                handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+                if handles:
+                    return {
+                        "acao": "responder",
+                        "consulta": "",
+                        "resposta": f"Encontrado nas palavras [{handles[0]}].",
+                        "citacoes": [handles[0]],
+                    }
+                return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+            monkeypatch.setattr(memoria, "ollama_embed", gated_embed)
+            monkeypatch.setattr(memoria, "_plan_chat", word_chat)
+            monkeypatch.setattr(memoria, "ollama_json", word_chat)
+
+            code, _, idx_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert code == 200
+            idx_id = idx_started["job"]
+            assert batch2_entered.wait(timeout=30)
+
+            for _ in range(100):
+                live_job = test_web.get(base, f"/api/jobs/{idx_id}")
+                if live_job["meta"]["vectors_ready"] == 128:
+                    break
+                time.sleep(0.02)
+            assert live_job["status"] == "running"
+            assert live_job["meta"]["phase"] == "vectors"
+            assert live_job["meta"]["vectors_ready"] == 128
+            assert live_job["meta"]["vectors_rate"] > 0 and live_job["meta"]["eta_seconds"] >= 1
+            live_status = test_web.get(base, "/api/memory/status")
+            assert live_status["job"] and live_status["job"]["id"] == idx_id
+
+            # Concurrent structural Ask AND keyword-search Ask succeed while vector build is running!
+            calls_before_ask = call_count
+            c_struct, _, ask_s = test_web.call(
+                base, "/api/memory/ask", {"question": f"Quando conheci {person_name}?", "uid": person_uid}
+            )
+            assert c_struct == 200
+            j_struct = test_web.wait(base, ask_s["job"])
+            assert j_struct["status"] == "done" and j_struct["result"]["route"] == "estrutural"
+
+            c_word, _, ask_w = test_web.call(
+                base, "/api/memory/ask", {"question": f"O que foi dito sobre {sample_word}?"}
+            )
+            assert c_word == 200
+            j_word = test_web.wait(base, ask_w["job"])
+            assert j_word["status"] == "done" and j_word["result"]["route"] == "busca"
+            assert j_word["result"]["found"] is True and j_word["result"]["citations"]
+            assert call_count == calls_before_ask  # concurrent Ask never called gated_embed
+            assert test_web.get(base, f"/api/jobs/{idx_id}")["status"] == "running"
+
+            # Stop mid-build -> commits what finished so far (8 of total_p)
+            c_stop, _, stop_res = test_web.call(base, "/api/jobs/stop", {"job": idx_id})
+            assert c_stop == 200 and stop_res["stopping"] is True
+            release_batch2.set()
+            stopped_job = test_web.wait(base, idx_id)
+            assert stopped_job["status"] == "done" and stopped_job["result"]["stopped"] is True
+            partial_done = stopped_job["result"]["vectors_ready"]
+            assert 0 < partial_done < total_p
+
+            st_mid = test_web.get(base, "/api/memory/status")
+            assert st_mid["vectors_ready"] == partial_done
+            assert st_mid["vectors_missing"] == total_p - partial_done
+            assert st_mid["vectors_rate"] > 0 and st_mid["eta_seconds"] >= 1
+
+            # Resume -> embeds ONLY the remaining passages
+            embedded_texts.clear()
+            c_res, _, res_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert c_res == 200
+            resumed_job = test_web.wait(base, res_started["job"])
+            assert resumed_job["status"] == "done" and resumed_job["result"]["stopped"] is False
+            assert resumed_job["result"]["vectors"] == total_p - partial_done
+            assert len(embedded_texts) == total_p - partial_done
+
+            st_done = test_web.get(base, "/api/memory/status")
+            assert st_done["vectors_ready"] == total_p and st_done["vectors_missing"] == 0
+            assert st_done["eta_seconds"] == 0
+        finally:
+            release_batch2.set()
+            for _ in range(100):
+                if server.JOBS.any_running() is None:
+                    break
+                time.sleep(0.05)
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_vector_space_alignment_upgrade_atomicity_and_word_reindex_keeps_meaning(tmp_path_factory, monkeypatch):
+    """Item 4 & Item 8:
+    - Without vectors (even if meta.vector_space names a legacy model), active_space and build use the default.
+    - With vectors in a legacy model, status and POST /api/memory/index {vectors: true} both use that active setting.
+    - Switching to the current default ({vectors: true, upgrade: true}) keeps meta.vector_space on the legacy model
+      until all passages finish, so meaning search continues on the legacy model while paused/incomplete.
+    - Word-only reindex ({vectors: false}) never disables meaning search for concurrent Ask queries.
+    """
+    import demo
+    import test_web
+    from contacts import intake, paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    release_upgrade_batch2 = threading.Event()
+    release_word_index = threading.Event()
+    try:
+        demo.generate(tmp_path_factory.mktemp("space-align") / "demo.db", n_people=36, quiet=True)
+        memoria.index(quiet=True)
+        old_model = "nomic-embed-text:latest"
+        old_space = memoria.make_space(old_model)
+        default_space = memoria.make_space()
+        assert old_space != default_space
+
+        # 1) No vectors yet, even with a stale meta.vector_space -> active_space and status use the current default.
+        mem = memoria.connect()
+        try:
+            mem.execute("INSERT OR REPLACE INTO meta VALUES ('vector_space', ?)", (old_space,))
+            mem.commit()
+            assert memoria.active_space(mem) == default_space
+            st_empty = memoria.status(mem)
+            assert st_empty["vector_space"] == default_space
+            assert st_empty["vector_model"] == memoria.VECTOR_MODEL
+            target_pid, target_body = mem.execute(
+                "SELECT id, body FROM passages ORDER BY ts_end ASC, id ASC LIMIT 1"
+            ).fetchone()
+            target_snippet = " ".join(target_body.split())[:40]
+            total_p = st_empty["passages"]
+        finally:
+            mem.close()
+
+        embed_models_seen: list[tuple[str, int]] = []
+        upgrade_batch2_entered = threading.Event()
+        gemma_batch_calls = 0
+
+        def semantic_embed(texts, model, dim):
+            nonlocal gemma_batch_calls
+            embed_models_seen.append((model, len(texts)))
+            if model == memoria.VECTOR_MODEL and len(texts) > 1:
+                gemma_batch_calls += 1
+                if gemma_batch_calls == 1:
+                    time.sleep(0.02)
+                elif gemma_batch_calls == 2 and not release_upgrade_batch2.is_set():
+                    upgrade_batch2_entered.set()
+                    release_upgrade_batch2.wait(timeout=30)
+            vecs = stub_embed(texts, model, dim)
+            # Give target passage and the keyword-absent query "xilofonequantico" an exact match per model axis:
+            axis = 0 if model == old_model else 1
+            for idx, txt in enumerate(texts):
+                if target_snippet in txt or "xilofonequantico" in txt.lower():
+                    vecs[idx] = 0.0
+                    vecs[idx, axis] = 1.0
+            return vecs
+
+        def answer_chat(model, messages, schema, *_a, **_kw):
+            if schema is memoria.PLAN_SCHEMA:
+                return {"ferramenta": "busca"}
+            handles = re.findall(r"\[(P\d+)\]", messages[-1]["content"])
+            if handles:
+                return {"acao": "responder", "consulta": "", "resposta": f"Achado por significado [{handles[0]}].", "citacoes": [handles[0]]}
+            return {"acao": "nao_encontrei", "consulta": "", "resposta": "", "citacoes": []}
+
+        monkeypatch.setattr(memoria, "ollama_embed", semantic_embed)
+        monkeypatch.setattr(memoria, "_plan_chat", answer_chat)
+        monkeypatch.setattr(memoria, "ollama_json", answer_chat)
+        monkeypatch.setattr(
+            intake,
+            "_fetch_ollama_tags",
+            lambda *_a, **_kw: [{"name": old_model, "size": 274_000_000}, {"name": memoria.VECTOR_MODEL, "size": 620_000_000}],
+        )
+
+        # 2) Build old_space leaving 2 passages missing -> status and {vectors: true} both operate on old_space!
+        mem = memoria.connect()
+        try:
+            memoria.build_vectors(mem, old_space, limit=total_p - 2, embedder=semantic_embed, quiet=True)
+            # build_vectors with no prior vectors made old_space the active space:
+            assert memoria.active_space(mem) == old_space
+        finally:
+            mem.close()
+
+        srv, base = test_web.start_server()
+        try:
+            st_old = test_web.get(base, "/api/memory/status")
+            assert st_old["vector_space"] == old_space
+            assert st_old["vector_model"] == old_model
+            assert st_old["default_vector_space"] == default_space
+            assert st_old["default_vector_model"] == memoria.VECTOR_MODEL
+            assert st_old["vectors_ready"] == total_p - 2 and st_old["vectors_missing"] == 2
+
+            embed_models_seen.clear()
+            c_act, _, act_started = test_web.call(base, "/api/memory/index", {"vectors": True})
+            assert c_act == 200
+            act_job = test_web.wait(base, act_started["job"])
+            assert act_job["status"] == "done" and act_job["result"]["vectors"] == 2
+            assert embed_models_seen == [(old_model, 2)]
+
+            st_old_full = test_web.get(base, "/api/memory/status")
+            assert st_old_full["vector_space"] == old_space
+            assert st_old_full["vectors_ready"] == total_p and st_old_full["vectors_missing"] == 0
+
+            # 3) Word-only reindex ({vectors: false}) does NOT turn off meaning search for concurrent Ask!
+            orig_index = memoria.index
+            word_index_entered = threading.Event()
+
+            def gated_word_index(*args, **kwargs):
+                res = orig_index(*args, **kwargs)
+                if not release_word_index.is_set():
+                    word_index_entered.set()
+                    release_word_index.wait(timeout=30)
+                return res
+
+            monkeypatch.setattr(memoria, "index", gated_word_index)
+            c_widx, _, widx_started = test_web.call(base, "/api/memory/index", {"vectors": False})
+            assert c_widx == 200
+            assert word_index_entered.wait(timeout=30)
+            assert test_web.get(base, f"/api/jobs/{widx_started['job']}")["status"] == "running"
+
+            embed_models_seen.clear()
+            c_ask_meaning, _, ask_m = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            assert c_ask_meaning == 200
+            j_ask_m = test_web.wait(base, ask_m["job"])
+            assert j_ask_m["status"] == "done" and j_ask_m["result"]["found"] is True
+            assert any(m == old_model and n == 1 for m, n in embed_models_seen)
+
+            release_word_index.set()
+            assert test_web.wait(base, widx_started["job"])["status"] == "done"
+            monkeypatch.setattr(memoria, "index", orig_index)
+
+            # 4) Switch to current default ({vectors: true, upgrade: true}), stop mid-way:
+            #    meta.vector_space stays on old_space so meaning search still works on old_space!
+            monkeypatch.setattr(memoria, "EMBED_BATCH", 128)
+            monkeypatch.setattr(memoria, "EMBED_WORKERS", 1)
+            c_upg, _, upg_started = test_web.call(base, "/api/memory/index", {"vectors": True, "upgrade": True})
+            assert c_upg == 200
+            assert upgrade_batch2_entered.wait(timeout=30)
+            test_web.call(base, "/api/jobs/stop", {"job": upg_started["job"]})
+            release_upgrade_batch2.set()
+            upg_mid_job = test_web.wait(base, upg_started["job"])
+            assert upg_mid_job["status"] == "done" and upg_mid_job["result"]["stopped"] is True
+
+            st_mid = test_web.get(base, "/api/memory/status")
+            assert st_mid["vector_space"] == old_space and st_mid["vector_model"] == old_model
+            assert st_mid["vectors_ready"] == total_p
+            assert 0 < st_mid["default_vectors_ready"] < total_p
+            assert st_mid["default_vectors_missing"] == total_p - st_mid["default_vectors_ready"]
+
+            # Meaning search while switch is paused still uses old_space and finds target passage!
+            embed_models_seen.clear()
+            _, _, ask_paused = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            j_paused = test_web.wait(base, ask_paused["job"])
+            assert j_paused["status"] == "done" and j_paused["result"]["found"] is True
+            assert any(m == old_model and n == 1 for m, n in embed_models_seen)
+
+            # Finish the switch -> meta.vector_space finally switches to default_space!
+            embed_models_seen.clear()
+            c_upg2, _, upg2_started = test_web.call(base, "/api/memory/index", {"vectors": True, "upgrade": True})
+            assert c_upg2 == 200
+            upg2_job = test_web.wait(base, upg2_started["job"])
+            assert upg2_job["status"] == "done" and upg2_job["result"]["stopped"] is False
+            assert sum(n for m, n in embed_models_seen if m == memoria.VECTOR_MODEL) == st_mid["default_vectors_missing"]
+
+            st_new = test_web.get(base, "/api/memory/status")
+            assert st_new["vector_space"] == default_space and st_new["vector_model"] == memoria.VECTOR_MODEL
+            assert st_new["vectors_ready"] == total_p and st_new["vectors_missing"] == 0
+
+            # Meaning search now embeds queries with the new default model!
+            embed_models_seen.clear()
+            _, _, ask_new = test_web.call(
+                base, "/api/memory/ask", {"question": "O que disseram sobre xilofonequantico?"}
+            )
+            j_new = test_web.wait(base, ask_new["job"])
+            assert j_new["status"] == "done" and j_new["result"]["found"] is True
+            assert any(m == memoria.VECTOR_MODEL and n == 1 for m, n in embed_models_seen)
+        finally:
+            release_upgrade_batch2.set()
+            release_word_index.set()
+            for _ in range(100):
+                if server.JOBS.any_running() is None:
+                    break
+                time.sleep(0.05)
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_status_caches_counts_by_vectors_version_and_indexed_at_and_skips_ollama_when_asked(archive, tmp_path_factory, monkeypatch):
+    """Item 9: memoria.status caches passage/vector counts by (vectors_version, indexed_at),
+    and GET /api/memory/status?ollama=0 skips probing Ollama so the screen draws immediately."""
+    import demo
+    import test_web
+    from contacts import intake, paths
+
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_p = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+
+    st1 = memoria.status(mem)
+    assert st1["passages"] == total_p and st1["vectors_ready"] == total_p
+
+    # Second call with unchanged (vectors_version, indexed_at) reuses cached counts without scanning passages/vectors.
+    traced: list[str] = []
+    mem.set_trace_callback(traced.append)
+    try:
+        st_cached = memoria.status(mem)
+    finally:
+        mem.set_trace_callback(None)
+    assert st_cached == st1
+    assert not any("COUNT(*)" in sql.upper() for sql in traced), traced
+
+    # Changing vectors bumps vectors_version -> status refreshes immediately.
+    first_pid = mem.execute("SELECT id FROM passages ORDER BY id LIMIT 1").fetchone()[0]
+    mem.execute("DELETE FROM vectors WHERE space = ? AND passage_id = ?", (space, first_pid))
+    mem.commit()
+    st2 = memoria.status(mem)
+    assert st2["vectors_ready"] == total_p - 1 and st2["vectors_missing"] == 1
+
+    # Adding a new message and re-indexing bumps indexed_at -> status refreshes immediately.
+    chat(con, 2, T(2026, 11, 20, 10, 0), 0, "Nova mensagem para conferir o cache de status do índice.")
+    con.commit()
+    memoria.index(con, mem, quiet=True)
+    st3 = memoria.status(mem)
+    assert st3["passages"] == total_p + 1
+
+    # HTTP route: ?ollama=0 never touches Ollama; default probes Ollama.
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("status-fast") / "demo.db", n_people=30, quiet=True)
+        memoria.index(quiet=True)
+        probe_calls = 0
+
+        def counted_tags(*_a, **_kw):
+            nonlocal probe_calls
+            probe_calls += 1
+            return []
+
+        monkeypatch.setattr(intake, "_fetch_ollama_tags", counted_tags)
+        srv, base = test_web.start_server()
+        try:
+            fast = test_web.get(base, "/api/memory/status?ollama=0")
+            assert probe_calls == 0
+            assert fast["indexed"] is True and fast["ollama_running"] is None
+            assert fast["vector_model_installed"] is None
+
+            full = test_web.get(base, "/api/memory/status")
+            assert probe_calls == 1
+            assert full["ollama_running"] is True and full["vector_model_installed"] is False
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_job_meta_born_with_all_keys_for_concurrent_reads(tmp_path_factory, monkeypatch):
+    """Item 10: Every job meta dict in memoria_api is born with its complete set of keys before
+    the worker thread starts, so concurrent /api/jobs/<id> polling never hits missing keys or dict-resize errors."""
+    import demo
+    import test_web
+    from contacts import paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("job-meta-keys") / "demo.db", n_people=30, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        person_name = con.execute(
+            "SELECT p.name FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()[0]
+        con.close()
+
+        monkeypatch.setattr(memoria, "ollama_embed", stub_embed)
+        born_keys: dict[str, set[str]] = {}
+
+        def wrap_start(jobs_obj):
+            orig = jobs_obj.start
+
+            def tracked(label, work, poll=None, meta=None, **kw):
+                initial = set(meta.keys()) if isinstance(meta, dict) else set()
+                user_before = kw.pop("before_start", None)
+
+                def _on_before(job):
+                    if user_before is not None:
+                        user_before(job)
+                    born_keys[job["id"]] = set(job["meta"].keys())
+                    # Even before before_start, meta was already passed with all keys:
+                    assert initial == born_keys[job["id"]]
+
+                return orig(label, work, poll=poll, meta=meta, before_start=_on_before, **kw)
+
+            monkeypatch.setattr(jobs_obj, "start", tracked)
+
+        wrap_start(server.JOBS)
+        wrap_start(server.ASK_JOBS)
+
+        srv, base = test_web.start_server()
+        stop_reader = threading.Event()
+        reader_errors: list[BaseException] = []
+
+        def hammer_public_jobs():
+            rcon = db.connect()
+            try:
+                while not stop_reader.is_set():
+                    for pool in (server.JOBS, server.ASK_JOBS):
+                        for j in list(pool.items.values()):
+                            server._public_job(rcon, j)
+                    time.sleep(0.001)
+            except BaseException as exc:  # pragma: no cover
+                reader_errors.append(exc)
+            finally:
+                rcon.close()
+
+        reader = threading.Thread(target=hammer_public_jobs, daemon=True)
+        reader.start()
+        try:
+            _, _, idx_s = test_web.call(base, "/api/memory/index", {"vectors": True})
+            idx_done = test_web.wait(base, idx_s["job"])
+            assert idx_done["status"] == "done"
+            raw_idx = server.JOBS.get(idx_s["job"])
+            assert set(raw_idx["meta"].keys()) == born_keys[idx_s["job"]]
+
+            _, _, ask_s = test_web.call(base, "/api/memory/ask", {"question": f"Quando conheci {person_name}?"})
+            ask_done = test_web.wait(base, ask_s["job"])
+            assert ask_done["status"] == "done"
+            raw_ask = server.JOBS.get(ask_s["job"]) or server.ASK_JOBS.get(ask_s["job"])
+            assert set(raw_ask["meta"].keys()) == born_keys[ask_s["job"]]
+        finally:
+            stop_reader.set()
+            reader.join(timeout=5)
+            srv.shutdown()
+            srv.server_close()
+        assert not reader_errors, reader_errors
+    finally:
+        db.DB, paths.DB = keep

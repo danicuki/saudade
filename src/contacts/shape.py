@@ -1605,6 +1605,17 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
             _add_raw(ftxt[:120], min_len=6)
             for sent in _iter_long_sentences(ftxt):
                 _add_sentence(sent)
+    if "ask_verdict" in have:
+        av_cols = [c for c in ("question", "answer", "expected") if c in {r[1] for r in source_con.execute("PRAGMA table_info(ask_verdict)")}]
+        if av_cols:
+            for row in source_con.execute(f"SELECT {', '.join(av_cols)} FROM ask_verdict"):
+                for vtxt in row:
+                    if vtxt:
+                        s_vt = str(vtxt).strip()
+                        _add_raw(s_vt[:120], min_len=6)
+                        _add_word_phrase(s_vt, min_words=1, min_len=6)
+                        for sent in _iter_long_sentences(s_vt):
+                            _add_sentence(sent)
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:
             usable = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
@@ -2642,6 +2653,22 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                     yield it
             if len(ftxt.strip()) < 25:
                 yield from _from_title_or_org(ftxt, min_len=6)
+
+    if "ask_verdict" in have:
+        av_cols = [c for c in ("question", "answer", "expected") if c in {r[1] for r in source_con.execute("PRAGMA table_info(ask_verdict)")}]
+        if av_cols:
+            for row in source_con.execute(f"SELECT {', '.join(av_cols)} FROM ask_verdict"):
+                for vtxt in row:
+                    if not vtxt:
+                        continue
+                    s_vt = str(vtxt).strip()
+                    for sent in _iter_long_sentences(s_vt):
+                        if it := _emit("sub", sent):
+                            yield it
+                    if len(s_vt) < 25:
+                        yield from _from_title_or_org(s_vt, min_len=6)
+                    for tok in re.findall(r"[^\W_]{6,}", s_vt):
+                        yield from _from_title_or_org(tok, min_len=6)
 
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:

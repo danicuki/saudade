@@ -414,12 +414,10 @@ def _sync_counts(mem: sqlite3.Connection) -> dict[str, int]:
 
 
 def sync_memoria(
-    con: sqlite3.Connection, mem: sqlite3.Connection, *, embedder=None,
-    space: str | None = None, today: str | None = None, use_gpu: bool = False,
+    con: sqlite3.Connection, mem: sqlite3.Connection, *, today: str | None = None,
 ) -> dict[str, int]:
     """Incrementally sync `sheet_notes`, `sheet_notes_fts`, and `sheet_years` in `memoria.db`
     from `story_notes`, `year_sheets`, and `passages`, one person at a time, model-free."""
-    del embedder, space, use_gpu
     ensure_memoria_schema(mem)
     stamp = _compute_sheets_stamp(con, mem)
     stored_row = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()

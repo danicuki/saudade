@@ -164,7 +164,8 @@ class Jobs:
 
 JOBS = Jobs()
 VOICE_JOBS = Jobs()
-JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running()  # type: ignore[attr-defined]
+ASK_JOBS = Jobs()
+JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running() or ASK_JOBS.running()  # type: ignore[attr-defined]
 _ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
 
 
@@ -970,10 +971,11 @@ def _public_job(con, job: dict | None) -> dict | None:
         return None
     if job["poll"]:
         job["done"], job["total"] = job["poll"](con)
-    out = {k: v for k, v in job.items() if k not in ("poll", "result") and not k.startswith("_")}
+    snap = job.copy()
+    out = {k: v for k, v in snap.items() if k not in ("poll", "result") and not k.startswith("_")}
     if isinstance(out.get("meta"), dict):
-        out["meta"] = {mk: mv for mk, mv in out["meta"].items() if not str(mk).startswith("_")}
-    out["result"] = job["result"] if job["status"] == "done" and isinstance(job["result"], dict) else None
+        out["meta"] = {mk: mv for mk, mv in out["meta"].copy().items() if not str(mk).startswith("_")}
+    out["result"] = snap.get("result") if snap.get("status") == "done" and isinstance(snap.get("result"), dict) else None
     return out
 
 
@@ -994,7 +996,7 @@ def post_stop_job(con, query, body):
 
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")
 def get_job(con, query, body, job_id):
-    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id)
+    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id) or ASK_JOBS.get(job_id)
     if job is None:
         raise actions.NotFound(job_id)
     return _public_job(con, job)

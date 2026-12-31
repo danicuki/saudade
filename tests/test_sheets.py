@@ -1385,7 +1385,7 @@ def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp
     con.close()
 
 
-def test_index_and_no_gpu_never_embed_and_build_vectors_syncs_once_at_end(
+def test_index_and_no_gpu_never_embed_and_building_vectors_leaves_the_notes_alone(
     tmp_path, monkeypatch
 ):
     import numpy as np
@@ -1419,7 +1419,7 @@ def test_index_and_no_gpu_never_embed_and_build_vectors_syncs_once_at_end(
     assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
 
     # Build passage vectors in tiny batches (`EMBED_BATCH = 1` -> 2 batches) and count `sync_memoria` calls:
-    # `build_vectors` MUST sync once at the end (not once per batch!) and log remote Ollama in `outbound_log`.
+    # the notes' proof does not use vectors, so building them syncs nothing; remote Ollama is still logged.
     monkeypatch.setattr(memoria, "EMBED_BATCH", 1)
     sync_count = 0
     orig_sync = sheets.sync_memoria
@@ -1440,9 +1440,9 @@ def test_index_and_no_gpu_never_embed_and_build_vectors_syncs_once_at_end(
         memoria.build_vectors(
             mem, space,
             embedder=lambda texts, _m, dim: np.ones((len(texts), dim), dtype=np.float32),
-            quiet=True, con=con,
+            quiet=True,
         )
-        assert sync_count == 1
+        assert sync_count == 0
         check_con = db.connect()
         enrich.ensure_schema(check_con)
         logged = check_con.execute("SELECT what FROM outbound_log WHERE provider = 'ollama'").fetchall()
@@ -1904,7 +1904,7 @@ def test_year_with_subject_caps_note_passages_at_two_and_never_uses_panorama(tmp
 
     # 1. Year + subject WITH matching notes ("hidrologia em 2019"):
     #    Make sure Carlos's 8 search emails rank top 8 in `hybrid` (e.g. "hidrologia fluvial em 2019"),
-    #    while notes match "hidrologia" -> at most 2 of the 8 shown passages may come from Diana's notes!
+    #    while notes match "hidrologia" -> every one of them is still shown beside Diana's notes.
     seen_p: list[str] = []
     memoria.ask(
         "O que falamos sobre hidrologia fluvial em 2019?",
@@ -1918,8 +1918,8 @@ def test_year_with_subject_caps_note_passages_at_two_and_never_uses_panorama(tmp
     trechos_part = prompt_1.split("TRECHOS")[1].split("NOTAS")[0]
     diana_passages_shown = trechos_part.count("Diana Notas")
     carlos_passages_shown = trechos_part.count("Carlos Busca")
-    assert diana_passages_shown <= 2
-    assert carlos_passages_shown >= 6
+    assert carlos_passages_shown == 8       # the notes take no place from what the search found
+    assert diana_passages_shown <= memoria.WIDE_K - 8
 
     # 2. Year + subject WITHOUT matching notes ("criptografia em 2019"):
     #    Panorama stays strictly for questions WITHOUT a subject -> ZERO jardinagem/hidrologia notes shown!
@@ -2123,7 +2123,7 @@ def test_only_notes_with_shown_proof_passages_enter_prompt_and_citing_n_only_cit
     # Every single shown note MUST carry `-> Pk` pointing to a passage actually shown in `TRECHOS`;
     # notes whose proof passage did not fit in `TRECHOS` MUST NOT be shown!
     note_headers = sheets.re.findall(r"^- \[([^\]]+)\]", prompt, flags=sheets.re.M)
-    assert 2 <= len(note_headers) <= memoria.TOP_K
+    assert 2 <= len(note_headers) <= memoria.WIDE_K
     shown_p_codes = set(sheets.re.findall(r"^\[(P\d+)\]", prompt, flags=sheets.re.M))
     for hdr in note_headers:
         assert "->" in hdr, f"Shown note [{hdr}] lacks a shown proof passage in prompt!"

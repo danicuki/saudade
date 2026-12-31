@@ -44,6 +44,7 @@ UNLOAD_URL = f"{LOCAL}/api/generate"
 PULL_URL = f"{LOCAL}/api/pull"
 UNLOAD_WAIT = 60         # seconds: a model still answering another request leaves when it ends
 THINK_HEADROOM = 1024
+MAX_CTX = 24576          # the largest context any step asks for (stories, roles)
 ENV_SHELL_TIMEOUT = 4
 
 _OFF_LEVELS = frozenset({"false", "none", "off", "0", "no"})
@@ -526,6 +527,24 @@ def _loaded() -> set[str]:
         return {m.get("model") or m.get("name") for m in json.load(response).get("models", [])} - {None}
 
 
+def _same_context(request: urllib.request.Request) -> urllib.request.Request:
+    """The request asking for the context size its model is already loaded with, when that is enough.
+    Ollama loads the whole model again for any other size: a question asked during an update (each
+    with its own size) made both wait half a minute per request."""
+    try:
+        body = json.loads(request.data)
+        want = body["options"]["num_ctx"]
+        with urlopen(LOADED_URL, timeout=3) as response:
+            loaded = json.load(response)["models"]
+        have = next(m["context_length"] for m in loaded if body["model"] in (m.get("model"), m.get("name")))
+        if not want < have <= MAX_CTX:
+            return request
+        body["options"]["num_ctx"] = have
+        return urllib.request.Request(request.full_url, json.dumps(body).encode(), dict(request.headers))
+    except Exception:      # an older Ollama, or none: the request goes as it was, and says what is wrong
+        return request
+
+
 def make_room(keep: str) -> bool:
     """Unload the other models Saudade itself uses, never one another program loaded -> whether
     any of them was in memory."""
@@ -553,6 +572,7 @@ def make_room(keep: str) -> bool:
 def open_model(request: urllib.request.Request, timeout: float):
     """`urlopen` for a request to a model. Ollama answers 500 when a model does not fit beside
     the ones already loaded (roles, notes and stories each have their own): make room, try once more."""
+    request = _same_context(request)
     try:
         return urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
