@@ -1,5 +1,14 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.7**
+
+- **Voice messages become text you can search.** Sources has a voice card: one button transcribes the audio of your voice messages on this computer, with progress and a stop button, and it picks up where it left off. The text shows under each voice message, is found by the search in Messages, and Ask reads it too. Nothing is sent anywhere: the transcription engine now comes inside the app, and it runs on the processor, so a large archive takes hours.
+- **Choose and download a transcription model from the screen.** Four sizes, from about 75 MB to about 1.6 GB, with a recommendation for your computer. The download starts only after you click, is anonymous, is written in the log of what leaves the machine, and goes to the standard model cache so other programs can share the file. Preferences lets you choose which model to use and whether new voice messages are transcribed at every update (off unless you turn it on, and limited to ten minutes per update).
+- **Rename anyone.** A pencil beside the name on a person's or a company's page lets you call them what you want: fix a typo, complete a name. The name is yours to keep through every rebuild, "back to the original" undoes it, and the person is still found by the name the sources give.
+- **Voice messages from a second computer.** The Mac relay can bring the audio of WhatsApp and Signal voice messages (off until you turn it on with `voice on`), so they can be played and transcribed on the machine that holds your archive.
+- **A fix for the Mac relay:** WhatsApp's conversations are copied even when WhatsApp left its database closed.
+- The installers are larger (about 135 to 160 MB) because they now carry the transcription engine.
+
 **New in 0.1.6**
 
 - **Where someone lives and their gender, at the top of the profile.** Both now show in the first lines of a profile, with what your archive says (or that nothing is known) and a button each to say it or correct it yourself. The side panel of People shows the same, so you can go down the list of the people close to you and fill them in.
