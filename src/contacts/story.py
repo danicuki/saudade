@@ -1322,13 +1322,14 @@ def groups(con, person_id: int, lang: str = "pt") -> str:
     if not rows:
         return ""
 
+    said = interactions.said_sql(con)
     # Messages written specifically by this person (via an identity owned solely by them) inside shared groups.
     written_rows = con.execute(
-        """SELECT t.source, t.title, m.ts, m.text
+        f"""SELECT t.source, t.title, m.ts, {said} AS said
            FROM chat_messages m
            JOIN chat_threads t ON t.id = m.thread_id AND t.is_group = 1
            JOIN person_identities pi ON pi.identity_id = m.sender_id AND pi.person_id = ?
-           WHERE m.from_me = 0 AND m.text IS NOT NULL AND TRIM(m.text) != ''
+           WHERE m.from_me = 0 AND said IS NOT NULL AND TRIM(said) != ''
              AND (SELECT COUNT(DISTINCT person_id) FROM person_identities WHERE identity_id = m.sender_id) = 1
            ORDER BY m.ts ASC, m.id ASC""",
         (person_id,),

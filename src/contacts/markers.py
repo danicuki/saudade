@@ -14,6 +14,7 @@ ME = "EU"                   # the owner, in snippets, prompts and passage lines
 CONTACT = "CONTATO"         # the other person
 SUBJECT = "(assunto:"       # a message's subject, before its text
 PASSAGE = "P"               # passage codes in an answer: P1, P2...
+TRANSCRIBED = "[áudio transcrito]"   # before what was said in a voice message
 
 # "[2019-03-04 e-mail] EU: (assunto: Reunião) " at the start of a snippet (classify.snippets).
 SNIPPET_HEAD = re.compile(r"^\[[^\]]*\]\s*(EU|CONTATO):\s*(\(assunto:[^)]*\)\s*)?")

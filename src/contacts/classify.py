@@ -243,14 +243,16 @@ def snippets(con, person_id: int, snippet_chars: int | None = None) -> list[tupl
     # Chat messages are short: join each day's run by the same author into one snippet.
     # Each one-to-one chat counts for one person only (interactions.chat_pairs): a number
     # two people share does not hand one of them the other's conversation.
+    # What was said in a transcribed voice message counts like what was typed.
     run: list[str] = []
     key = None
+    said = interactions.said_sql(con)
     rows = con.execute(
         f"""
-        SELECT pr.source, m.ts, m.from_me, m.text
+        SELECT pr.source, m.ts, m.from_me, {said} AS said
         FROM ({interactions.chat_pairs(con, ":person_id")}) pr
         JOIN chat_messages m ON m.thread_id = pr.thread_id
-        WHERE pr.person_id = :person_id AND m.text IS NOT NULL
+        WHERE pr.person_id = :person_id AND said IS NOT NULL
         ORDER BY pr.thread_id, m.ts
         """,
         {"person_id": person_id},
