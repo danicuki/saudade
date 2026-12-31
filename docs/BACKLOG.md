@@ -134,25 +134,14 @@ The pilot of `docs/PERSONAL-MEMORY.md` is built (passages, word search, optional
 meaning, fixed tools, a short answering loop) and its index now follows every update. What it
 still lacks to be trusted on a real archive:
 
-- **Search by meaning is off until asked for, and its default model was trained on English.**
-  Without it a question finds only the messages that use its own words. Compare multilingual
-  embedding models on the owner's own questions (the index keeps several settings side by side
-  for this), choose a default, and offer the first build in plain words on the Ask screen with
-  the time it takes.
-- **No answer is ever marked right or wrong.** Add the owner's verdict to each answer on the
-  Ask screen (kept on the computer, like every word of theirs) and let `memory evaluate` run the
-  marked questions again, so every change to the search is measured on real questions and
-  prints only numbers.
 - **A second reading before the model answers.** The search hands the model its first eight
   passages as ranked by word and vector fusion. Reorder a wider set first (the local model's
   yes/no score in `evaluate.noul`, or a small reranking model) and measure the gain.
-- **A vector is thrown away when only the passage's header changed.** The header names the
-  people, so a person renamed or joined to another makes every passage of theirs lose its
-  vector. Measure how many passages an ordinary update redoes and, if many, give the embedding
-  a text that changes less. Once decoupled, an inline rename on **Profile** (`owner_name`,
-  which already clears `memoria._NAMES` immediately for structural and person-scoped queries)
-  can also refresh that one person's passage headers in `memoria.db` without invalidating
-  their vectors.
+- **Refresh a renamed person's passage headers on Profile.** Now that vector validity depends on
+  passage body (`body_hash`) rather than headers or chat speaker prefixes, an inline rename on
+  **Profile** (`owner_name`, which already clears `memoria._NAMES` immediately for structural and
+  person-scoped queries) can also refresh that one person's passage headers in `memoria.db` on the
+  spot without invalidating their vectors.
 - **A name the owner gave, in a campaign's greeting.** Drafts greet people by `people.name`, so
   a private nickname given on **Profile** would appear in a message to that person. Let the
   campaign choose between the given name and the name the sources give, and show which one a
