@@ -445,3 +445,82 @@ def test_command_is_registered():
 
     sub = argparse.ArgumentParser().add_subparsers(dest="cmd")
     assert interactions.register(sub) == ["interactions"]
+
+
+def test_transcribed_voice_messages_count_spoken_chars_once_without_duplicating():
+    """Voice messages weigh MEDIA_CHARS without a transcript (or without voice_transcripts),
+    add their transcript length (capped like text) when transcribed, and never duplicate a
+    message that has multiple media rows."""
+    con = sqlite3.connect(":memory:")
+    con.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.PEOPLE_SCHEMA + """
+        INSERT INTO people(id, uid, name) VALUES (1, 'pme00001', 'Eu'), (2, 'pana0001', 'Ana');
+        UPDATE people SET is_me = 1 WHERE id = 1;
+        INSERT INTO identities VALUES (1, 'phone', '+5511999990001');
+        INSERT INTO person_identities VALUES (2, 1);
+        INSERT INTO chat_threads(id, source, is_group) VALUES (1, 'whatsapp', 0);
+        INSERT INTO chat_members VALUES (1, 1);
+    """)
+    # Without voice_transcripts table at all (drop it to simulate an older schema): works as before.
+    con.execute("DROP TABLE IF EXISTS voice_transcripts")
+    con.execute(
+        "INSERT INTO chat_messages(id, thread_id, ts, sender_id, from_me, kind, text)"
+        " VALUES (10, 1, ?, 1, 0, 'voice', NULL), (11, 1, ?, NULL, 1, 'voice', NULL)",
+        (NOW - 4 * DAY, NOW - 3 * DAY),
+    )
+    con.execute("INSERT INTO chat_media(message_id, kind, sha256, seconds) VALUES (10, 'voice', 'a' || hex(zeroblob(31)), 25)")
+    interactions.build(con, quiet=True)
+    assert con.execute("SELECT chars FROM interactions ORDER BY ts").fetchall() == [(0,), (0,)]
+    assert [r[2] for r in con.execute(closeness.days_sql(con))] == [closeness.MEDIA_CHARS, closeness.MEDIA_CHARS]
+
+    # Now create voice_transcripts: empty / NULL transcripts still count as MEDIA_CHARS;
+    # a 300-char transcript adds 300 (+ MEDIA_CHARS in chars_sql).
+    from contacts import voice
+
+    voice.ensure_schema(con)
+    sha_300 = "1" * 64
+    sha_empty = "2" * 64
+    sha_other = "3" * 64
+    con.execute("UPDATE chat_media SET sha256 = ? WHERE message_id = 10", (sha_300,))
+    con.execute("INSERT INTO chat_media(message_id, kind, sha256, seconds) VALUES (11, 'voice', ?, 12)", (sha_empty,))
+    # Second media row on message 10 (different kind) must not duplicate message 10.
+    con.execute("INSERT INTO chat_media(message_id, kind, sha256, seconds) VALUES (10, 'photo', ?, NULL)", (sha_other,))
+    con.executemany(
+        "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, 'pt', 'test', 'tiny', 20, ?)",
+        [(sha_empty, "", NOW), (sha_other, "texto de foto nao conta", NOW)],
+    )
+    con.commit()
+    assert interactions.is_fresh(con) is True   # no non-empty voice transcript yet
+
+    con.execute(
+        "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, 'pt', 'test', 'tiny', 25, ?)",
+        (sha_300, "x" * 300, NOW),
+    )
+    con.commit()
+    assert interactions.is_fresh(con) is False
+    assert interactions.ensure(con) is True
+    assert con.execute("SELECT chars FROM interactions ORDER BY ts").fetchall() == [(300,), (0,)]
+    day_rows = sorted(con.execute(closeness.days_sql(con)), key=lambda r: r[1])
+    assert len(day_rows) == 2
+    assert [r[2] for r in day_rows] == [300 + closeness.MEDIA_CHARS, closeness.MEDIA_CHARS]
+
+    # Even if a custom/unconstrained chat_media table had two 'voice' rows on one message,
+    # their transcripts sum once without duplicating the message row.
+    con.executescript("""
+        DROP TABLE chat_media;
+        CREATE TABLE chat_media (message_id INTEGER, kind TEXT, sha256 TEXT, seconds INTEGER);
+    """)
+    sha_part2 = "4" * 64
+    con.executemany("INSERT INTO chat_media VALUES (?, 'voice', ?, 10)", [(10, sha_300), (10, sha_part2)])
+    con.execute(
+        "INSERT INTO voice_transcripts(sha256, text, language, engine, model, seconds, created_ts)"
+        " VALUES (?, ?, 'pt', 'test', 'tiny', 10, ?)",
+        (sha_part2, "y" * 120, NOW),
+    )
+    con.commit()
+    assert interactions.ensure(con) is True
+    assert con.execute("SELECT COUNT(*), SUM(chars) FROM interactions").fetchall() == [(2, 420)]
+    day_rows2 = sorted(con.execute(closeness.days_sql(con)), key=lambda r: r[1])
+    assert len(day_rows2) == 2
+    assert [r[2] for r in day_rows2] == [420 + closeness.MEDIA_CHARS, closeness.MEDIA_CHARS]

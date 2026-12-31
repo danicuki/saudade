@@ -165,12 +165,13 @@ JOIN message_flags f ON f.message_id = h.message_id
 WHERE m.ts IS NOT NULL
 UNION ALL"""
     has_mail = all(_has(con, table) for table in ("messages", "message_addresses", "addresses", "message_flags"))
+    chat_length, vt_join = interactions.voice_chars_sql(con, "m")
     return (email if has_mail else "") + f"""
 SELECT pr.person_id, date(m.ts, 'unixepoch'),
-       {chars_sql("COALESCE(LENGTH(m.text), 0)", "m.kind")},
+       {chars_sql(chat_length, "m.kind")},
        m.from_me
 FROM ({interactions.chat_pairs(con)}) pr
-JOIN chat_messages m ON m.thread_id = pr.thread_id
+JOIN chat_messages m ON m.thread_id = pr.thread_id{vt_join}
 WHERE m.ts IS NOT NULL
 """
 
