@@ -386,12 +386,13 @@ def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
     run: list[str] = []
     key = None
     run_ts = 0
+    said = interactions.said_sql(con)
     rows = con.execute(
         f"""
-        SELECT pr.source, m.ts, m.from_me, m.text
+        SELECT pr.source, m.ts, m.from_me, {said} AS said
         FROM ({interactions.chat_pairs(con, ":person_id")}) pr
         JOIN chat_messages m ON m.thread_id = pr.thread_id
-        WHERE pr.person_id = :person_id AND m.text IS NOT NULL
+        WHERE pr.person_id = :person_id AND said IS NOT NULL
         ORDER BY pr.thread_id, m.ts
         """,
         {"person_id": person_id},

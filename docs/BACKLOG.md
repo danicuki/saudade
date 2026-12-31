@@ -228,9 +228,9 @@ anonymous Whisper model download into `~/.cache/huggingface/hub` with `outbound_
   second engine that can use the graphics card of machines where this one cannot.
 - **The audio reader is held at an older version** (`av<19` in the `voice` extra) because the
   engine passes it an argument the newer one refuses. Drop the limit when the engine catches up.
-- **Stories, topics, and lists reading voice transcripts.** Feed `voice_transcripts` into
-  relationship stories (`story_notes` and `story`), topic units, and keyword list suggestions the
-  same way typed chat messages are read.
+- **Keyword lists and languages reading voice transcripts.** Stories, roles, and topics read
+  transcribed voice messages (`interactions.said_sql`); list suggestions by keyword (`lists.py`,
+  `people_query.py`) and the languages of each person (`languages.py`) still read typed text only.
 - **Audio files no message points to.** A file stays under `<sources>/voice/` after its message
   is gone (an archive re-imported without media, or an import that stops at the "incomplete
   download" check after storing some audio). Remove, at the end of an import that finished, the

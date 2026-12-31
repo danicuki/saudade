@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import time
 
-from . import db, i18n
+from . import db, i18n, markers
 
 VERSION = "4"            # bump when the rows or what is derived from them change, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
@@ -125,6 +125,23 @@ LEFT JOIN (
     GROUP BY cm.message_id
 ) _vt ON _vt.message_id = {msg_alias}.id"""
     return f"({base} + COALESCE(_vt.chars, 0))", join
+
+
+def said_sql(con, msg_alias: str = "m", mark: bool = True) -> str:
+    """SQL for what a chat message says: its typed text, and what was said in it when it is a
+    transcribed voice message. NULL when it says nothing. With `mark`, the spoken part comes after
+    `markers.TRANSCRIBED`, so whoever reads it knows a transcription can hold mistakes; topic
+    vectors leave it out, or voice messages would look alike whatever their subject.
+    A message without a transcription gives exactly its `text`, so nothing built from it changes."""
+    typed = f"{msg_alias}.text"
+    if not (_has(con, "chat_media") and _has(con, "voice_transcripts")):
+        return typed
+    spoken = ("(SELECT GROUP_CONCAT(TRIM(vt.text), ' ') FROM chat_media vm"
+              " JOIN voice_transcripts vt ON vt.sha256 = vm.sha256"
+              f" WHERE vm.message_id = {msg_alias}.id AND vm.kind = 'voice' AND TRIM(COALESCE(vt.text, '')) != '')")
+    before = f"'{markers.TRANSCRIBED} ' || " if mark else ""
+    return (f"CASE WHEN TRIM(COALESCE({typed}, '')) = '' THEN COALESCE({before}{spoken}, {typed})"
+            f" ELSE {typed} || COALESCE(' ' || {before}{spoken}, '') END")
 
 
 def chat_pairs(con, person: str | None = None) -> str:

@@ -242,6 +242,12 @@ or a voice message, a voice message whose length is now known). Signal Desktop a
 minimal normalized SQLite format (`contacts`, `groups`, `messages`, `meta.format`) — never the raw
 encrypted database or account keys.
 
+What was said is also read as text: `interactions.said_sql` gives a chat message's typed text plus the
+transcription of its voice message, and `classify.snippets` (roles, evidence, stories), the story reader's
+blocks, the topic units (`embed`, `topics`), and the group sample of a story all use it. Model prompts see it
+after `[áudio transcrito]` (`markers.TRANSCRIBED`); topic vectors leave that mark out. A person without
+transcriptions gets exactly the same text as before, so nothing kept by hash is computed again for them.
+
 **Lost accents** (`accents.py`, `contacts accents`): Google Takeout writes 8-bit Latin-1 mail with
 each accented letter already replaced by U+FFFD, so the letter is not in the file. After `ingest`
 and `import`, the words of intact mail and chats fill in each lost letter when one word clearly
@@ -1018,7 +1024,7 @@ edges by `uid`.
 | Relationship stories: prose writer (`story_writer_model`) | `gemma4:26b-a4b-it-q8_0` | multi-paragraph prose (80–450 words) from notes and structured profile sources; a larger model such as `muse-glimmer-1.5` writes fuller stories from the same notes, about five times slower |
 | Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
 | Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
-| Ask: semantic retrieval (pilot) | `nomic-embed-text:latest` | dedicated vectors in `data/memoria.db` with `search_document: ` / `search_query: ` prefixes |
+| Ask: semantic retrieval (pilot) | `embeddinggemma:300m` | dedicated vectors in `data/memoria.db`, with the prefixes the model was trained with (`memoria.VECTOR_PROMPTS`); other models can be built side by side (`contacts memory index --vectors`) |
 | Ask: passage reading and cited answers (pilot) | `gemma4:26b-a4b-it-q8_0` | structured JSON loop (search again, answer with citations, or not found), up to 3 steps |
 | Ask: query planner fallback (only when rules leave unused tokens or match no rule) | `gemma4:26b-a4b-it-q8_0` | schema-constrained JSON (`memoria.PLAN_SCHEMA`) seeing only the question, today's date, and filter menu; validated in code; 1–2 s |
 
