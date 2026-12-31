@@ -719,6 +719,9 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
             mem.execute("INSERT INTO passages_fts(passages_fts) VALUES ('optimize')")
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(int(time.time())),))
         mem.commit()
+        from . import sheets
+
+        sheets.sync_memoria(con, mem)
     except BaseException:
         if mem.in_transaction:
             mem.rollback()

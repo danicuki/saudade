@@ -5,6 +5,7 @@ Synthetic archive only (`*.example`), fake models only (`CONTACTS_NO_REAL_OLLAMA
 
 from __future__ import annotations
 
+import json
 import socket
 import sqlite3
 from datetime import datetime, timezone
@@ -391,3 +392,203 @@ def test_sheets_refuses_cloud_models_and_logs_remote_ollama_step(tmp_path, monke
         assert "Helena" not in what and "helena" not in what
     finally:
         ollama.reset_cache()
+
+
+# ------------------------------------------------------------------ Step 2 tests: note grounding in passages
+
+
+def test_note_grounding_links_passages_weighs_rare_words_more_and_marks_unbacked_notes(tmp_path, monkeypatch):
+    from contacts import backup, memoria
+
+    assert "sheet_notes" not in backup.OWNER_TABLES
+
+    db_path = tmp_path / "ground.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Make "reuniao" and "trabalho" frequent across the archive (12 filler emails with Person 3).
+    _add_contact(
+        con, 3, "pfiller03", "Lucas Comum", "lucas@inventario.example",
+        [(f"2018-02-{(i % 20) + 1:02d}", i % 2, f"Tivemos reuniao de trabalho sobre a agenda semanal {i}.") for i in range(12)],
+    )
+    # Person 2 (Marina) has two emails in April 2019 + one email in August 2020:
+    # - Email A (2019-04-05): shares common word "reuniao" + "trabalho"
+    # - Email B (2019-04-18): shares rare word "espeleologia" + "caverna"
+    # - Email C (2020-08-12): talks about "observatorio" and "telescopio"
+    _add_contact(
+        con, 2, "pmarina02", "Marina Dias", "marina@inventario.example",
+        [
+            ("2019-04-05", 0, "Oi! Depois da reuniao de trabalho falamos na sexta."),
+            ("2019-04-18", 0, "Voltei da expedição de espeleologia na caverna calcária ontem!"),
+            ("2020-08-12", 1, "Comprei o telescópio novo para visitarmos o observatório."),
+        ],
+    )
+    interactions.build(con, quiet=True)
+
+    # Reader writes 4 notes for Marina's single block (2019..2020 merged small closed years):
+    # 1) Monthly note mixing 1 common word ("trabalho") and 1 rare word ("espeleologia"): rare word must rank Email B first!
+    # 2) Year-only note ("- 2020: ..."): must search within the block's 2020 period and match Email C ("comprou" ~ "comprei", "telescopio", "observatorio")!
+    # 3) Hallucinated note in 2019-04 with 0 real overlap ("mudou-se para Tóquio para estudar robótica submarina"): must get `backed = 0`!
+    # 4) Hallucinated note with only 1 stray common word out of 5 ("fechou o trabalho de biotecnologia espacial em Berlim"): must get `backed = 0`!
+    def fake_reader(_m, _msgs, **_kw):
+        return "\n".join([
+            "- 2019-04: CONTATO contou sobre o trabalho de espeleologia na caverna.",
+            "- 2020: EU comprou o telescópio para irem ao observatório.",
+            "- 2019-04: CONTATO mudou-se para Tóquio para estudar robótica submarina.",
+            "- 2019-04: CONTATO abriu trabalho de biotecnologia espacial em Berlim.",
+        ])
+
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    # Map Marina's 3 email passages by content so we know their exact stable keys.
+    p_rows = mem.execute("SELECT key, body FROM passages").fetchall()
+    key_common = next(k for k, b in p_rows if "agenda semanal" not in b and "reuniao de trabalho falamos" in b)
+    key_rare = next(k for k, b in p_rows if "espeleologia" in b)
+    key_2020 = next(k for k, b in p_rows if "observatório" in b)
+
+    notes = mem.execute(
+        "SELECT when_date, text, block_hash, passage_keys, score, backed FROM sheet_notes WHERE uid = 'pmarina02' ORDER BY id"
+    ).fetchall()
+    assert len(notes) == 4
+
+    # Note 1: backed=1, rare-word passage `key_rare` ranks FIRST ahead of common-word `key_common`!
+    w1, t1, bh1, pk1_json, sc1, b1 = notes[0]
+    pk1 = json.loads(pk1_json)
+    assert w1 == "2019-04" and b1 == 1 and bh1
+    assert pk1[0] == key_rare and sc1 > 0
+
+    # Note 2 (year-only "- 2020: ..."): backed=1, matches 1st-person "Comprei" <-> 3rd-person "comprou" + nouns!
+    w2, _t2, _bh2, pk2_json, _sc2, b2 = notes[1]
+    assert w2 == "2020" and b2 == 1 and json.loads(pk2_json) == [key_2020]
+
+    # Notes 3 & 4 (hallucinated / insufficient proof): marked `backed = 0` ("sem prova"), `passage_keys == []`,
+    # and absent from `sheet_notes_fts`!
+    assert notes[2][5] == 0 and json.loads(notes[2][3]) == []
+    assert notes[3][5] == 0 and json.loads(notes[3][3]) == []
+    fts_hits = mem.execute("SELECT rowid FROM sheet_notes_fts WHERE sheet_notes_fts MATCH '\"toquio\" OR \"berlim\"'").fetchall()
+    assert fts_hits == []
+
+    mem.close()
+    con.close()
+
+
+def test_block_text_restricts_grounding_away_from_passages_outside_that_block(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "blk_restrict.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Two emails on different days of March 2020; force small `block_chars` so March 2020 splits into 2 blocks!
+    body_b1 = "Planejamos a travessia de veleiro pelo litoral norte com bussola nova. " * 20
+    body_b2 = "Comecamos a oficina de xilogravura na escola de artes com madeira nobre. " * 20
+    _add_contact(
+        con, 2, "pvera0002", "Vera Lins", "vera@inventario.example",
+        [
+            ("2020-03-04", 0, body_b1),
+            ("2020-03-22", 0, body_b2),
+        ],
+    )
+    interactions.build(con, quiet=True)
+
+    orig_prepare = story_notes.prepare_person
+    monkeypatch.setattr(
+        story_notes,
+        "prepare_person",
+        lambda c, pid, **kw: orig_prepare(c, pid, **{**kw, "block_chars": 1800, "small_year_chars": 100}),
+    )
+
+    prep = story_notes.prepare_person(con, 2, today="2026-12-30")
+    assert len(prep.blocks) == 2
+
+    # Suppose Block 2's reader mistakenly hallucinated a note echoing Block 1's topic ("veleiro pelo litoral norte")
+    # alongside its real note ("oficina de xilogravura"). Because Block 2's text does NOT contain `body_b1`,
+    # Block 2's notes MUST NOT be allowed to grab Block 1's passage as proof!
+    def fake_reader(_m, messages, **_kw):
+        prompt = messages[-1]["content"]
+        if "veleiro" in prompt:
+            return "- 2020-03: CONTATO planejou travessia de veleiro pelo litoral norte."
+        return "\n".join([
+            "- 2020-03: CONTATO iniciou oficina de xilogravura na escola de artes.",
+            "- 2020-03: CONTATO planejou travessia de veleiro pelo litoral norte.",
+        ])
+
+    story_notes.read_person_notes(con, 2, model=story.MODEL, lang="pt", today="2026-12-30", chat=fake_reader, prepared=prep)
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    bh_b1 = prep.blocks[0].digest(story.MODEL, "pt")
+    bh_b2 = prep.blocks[1].digest(story.MODEL, "pt")
+    b2_rows = mem.execute(
+        "SELECT text, passage_keys, backed FROM sheet_notes WHERE block_hash = ? ORDER BY id",
+        (bh_b2,),
+    ).fetchall()
+    assert len(b2_rows) == 2
+    # Real Block 2 note is backed by Block 2's xilogravura passage:
+    assert "xilogravura" in b2_rows[0][0] and b2_rows[0][2] == 1
+    # Note mentioning Block 1's topic inside Block 2 cannot steal Block 1's passage -> marked `backed = 0`!
+    assert "veleiro" in b2_rows[1][0] and b2_rows[1][2] == 0 and json.loads(b2_rows[1][1]) == []
+    # Meanwhile Block 1's own note IS backed by Block 1's passage:
+    b1_rows = mem.execute("SELECT backed, passage_keys FROM sheet_notes WHERE block_hash = ?", (bh_b1,)).fetchall()
+    assert len(b1_rows) == 1 and b1_rows[0][0] == 1 and len(json.loads(b1_rows[0][1])) == 1
+
+    mem.close()
+    con.close()
+
+
+def test_vector_similarity_grounds_paraphrased_note_when_search_vectors_exist(tmp_path, monkeypatch):
+    import numpy as np
+    from contacts import memoria
+
+    db_path = tmp_path / "vec_ground.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "praul0002", "Raul Serra", "raul@inventario.example",
+        [
+            ("2021-09-10", 0, "Comprei os bilhetes aéreos e reservei a hospedagem costeira ontem."),
+            ("2021-09-25", 1, "Precisamos revisar a planilha trimestral de impostos."),
+        ],
+    )
+    interactions.build(con, quiet=True)
+
+    # Paraphrased note uses completely different words ("passagens de avião e pousada no litoral") from the email!
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2021-09: CONTATO adquiriu passagens de avião e pousada no litoral.",
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+
+    # Without vectors, zero lexical overlap -> marked `backed = 0` ("sem prova").
+    row_no_vec = mem.execute("SELECT backed, passage_keys FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
+    assert row_no_vec[0] == 0 and json.loads(row_no_vec[1]) == []
+
+    # Semantic stub embedder maps travel synonyms to dimension 0 and tax words to dimension 1.
+    def semantic_embed(texts, _model, dim):
+        out = np.zeros((len(texts), dim), dtype=np.float32)
+        for idx, txt in enumerate(texts):
+            low = memoria.flat(txt)
+            if any(w in low for w in ("bilhetes", "aereos", "hospedagem", "costeira", "passagens", "aviao", "pousada", "litoral")):
+                out[idx, 0] = 1.0
+            elif any(w in low for w in ("planilha", "impostos", "trimestral")):
+                out[idx, 1] = 1.0
+            else:
+                out[idx, 2] = 1.0
+        return out
+
+    space = memoria.make_space("stub-sem", "doc: ", "q: ", 8)
+    memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, embedder=semantic_embed, space=space)
+    sheets.ensure_memoria(m)
+
+    travel_key = mem.execute("SELECT key FROM passages WHERE body LIKE '%bilhetes%'").fetchone()[0]
+    row_with_vec = mem.execute("SELECT backed, passage_keys, score FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
+    assert row_with_vec[0] == 1
+    assert json.loads(row_with_vec[1]) == [travel_key]
+
+    m.close()
+    con.close()
