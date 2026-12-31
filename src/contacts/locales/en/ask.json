@@ -92,6 +92,8 @@
   "Não há mensagens de texto com {name} no arquivo — apenas {calls} (por {channel}).": "There are no text messages with {name} in your archive — only {calls} (by {channel}).",
   "Não encontrei nada no seu arquivo que responda a isso.": "I found nothing in your archive that answers this.",
   "Não encontrei uma mensagem que sustente uma resposta.": "I found no message that supports an answer.",
+  "Resposta provável: confira nas mensagens citadas.": "Likely answer: check the messages it cites.",
+  "Estas são as mensagens mais próximas que achei; podem não responder à pergunta.": "These are the closest messages I found; they may not answer the question.",
   "Entendi “{said}” como {name}{others}.": "I took “{said}” to be {name}{others}.",
   "(há mais {n} com esse nome)|(há mais {n} com esse nome)": {
     "one": "(there is {n} more with that name)",

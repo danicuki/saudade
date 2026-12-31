@@ -432,6 +432,90 @@ def test_the_search_answers_politely_when_the_local_model_is_off_or_says_nonsens
         assert r["found"] is False and r["citations"] == [], reply
 
 
+RETREAT = "O que a Ana Souza disse sobre o retiro de meditação?"
+
+
+def _reads(messages) -> list[str]:
+    return re.findall(r"^\[(P\d+)\]", messages[-1]["content"], re.M)
+
+
+def test_the_cited_messages_decide_there_is_an_answer_not_the_label_the_model_gives_it(archive):
+    """In front of the right message the local model wrote the answer, cited it, and still said "not found"."""
+    m, _ = archive
+    reply = {"acao": "nao_encontrei", "consulta": "", "resposta": "Ela contou do retiro [P1].", "citacoes": ["P1"]}
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: reply)
+    assert r["found"] and len(r["citations"]) == 1 and r["answer"].startswith("Ela contou do retiro [1].")
+    assert [n["kind"] for n in r["notes"]] == ["likely"] and r["notes"][0]["text"] in r["answer"]
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: {**reply, "acao": "responder"})
+    assert r["found"] and r["notes"] == [] and r["answer"] == "Ela contou do retiro [1]."
+    # Nothing cited, or codes it was not shown: no answer, whatever it wrote.
+    for cites in ([], ["P99"], None):
+        r = memoria.ask(RETREAT, memoria=m, chat=lambda *a, cites=cites: {**reply, "citacoes": cites})
+        assert r["found"] is False and r["citations"] == [] and "contou" not in r["answer"]
+
+
+def test_ask_reads_the_next_messages_when_the_first_ones_do_not_answer(archive, monkeypatch):
+    m, _ = archive
+    monkeypatch.setattr(memoria, "TOP_K", 1)
+    ids = memoria.hybrid(m, RETREAT, ["retiro", "meditacao"], {}, 3, named=["ana", "souza"])
+    assert len(ids) == 3
+    seen, checked = [], []
+
+    def chat(model, messages, schema, answer_at=2):
+        seen.append(messages[-1]["content"])
+        assert _reads(messages) == ["P1"]                       # one batch at a time, never piled up
+        here = len(seen) == answer_at
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": f"Resposta {len(seen)} [P1]." if here else "",
+                "citacoes": ["P1"] if here else []}
+
+    r = memoria.ask(RETREAT, memoria=m, chat=chat)
+    assert r["found"] and r["answer"].startswith("Resposta 2 [1].") and len(seen) == 2 and len(set(seen)) == 2
+    assert len(r["consulted"]) == 2                             # all it read is listed
+    seen.clear()
+    r = memoria.ask(RETREAT, memoria=m, chat=lambda *a: chat(*a, answer_at=9))
+    assert r["found"] is False and len(seen) == memoria.READS   # and it stops
+
+    # A doubtful answer does not end the reading; the clearest one is kept.
+    def doubtful(model, messages, schema):
+        seen.append(messages[-1]["content"])
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": f"Resposta {len(seen)} [P1].", "citacoes": ["P1"]}
+
+    def check(scores):
+        def one(question, passages, model):
+            checked.append([p["key"] for p in passages])
+            return scores[len(checked) - 1]
+        return one
+
+    for scores, best, kind, turns in (([.1, .9], 2, "likely", 2), ([.2, .4, .3], 2, "closest", 3), ([.9], 1, "likely", 1)):
+        seen.clear(), checked.clear()
+        r = memoria.ask(RETREAT, memoria=m, chat=doubtful, check=check(scores))
+        assert r["found"] and r["answer"].startswith(f"Resposta {best} [1].") and len(seen) == turns, scores
+        assert [n["kind"] for n in r["notes"]] == [kind] and r["citations"][0]["key"] == checked[best - 1][0]
+
+
+def test_a_model_that_stops_halfway_keeps_the_answer_it_gave(archive, monkeypatch):
+    m, _ = archive
+    monkeypatch.setattr(memoria, "TOP_K", 1)
+    turns = []
+
+    def chat(model, messages, schema):
+        turns.append(1)
+        if len(turns) > 1:
+            raise OSError("off")
+        return {"acao": "nao_encontrei", "consulta": "", "resposta": "Ela contou [P1].", "citacoes": ["P1"]}
+
+    keys = []
+    r = memoria.ask(RETREAT, memoria=m, chat=chat, check=lambda q, ps, model: keys.append(ps[0]["key"]) or .1)
+    assert r["found"] and r["citations"][0]["key"] == keys[0] and [n["kind"] for n in r["notes"]] == ["closest"]
+    turns.clear()                                               # a check that fails only stops the reading
+
+    def broken(*a):
+        raise OSError("off")
+
+    r = memoria.ask(RETREAT, memoria=m, chat=chat, check=broken)
+    assert r["found"] and len(turns) == 1 and [n["kind"] for n in r["notes"]] == ["likely"]
+
+
 def test_the_meaning_search_falls_back_to_words_when_the_embedder_is_off(archive):
     import urllib.error
 

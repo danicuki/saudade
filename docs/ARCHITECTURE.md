@@ -1035,7 +1035,7 @@ edges by `uid`.
 | Short circle names (`contacts circles`; `--no-names` skips) | `gemma4:26b-a4b-it-q8_0` | text generation from group, list, company, and domain titles only |
 | Uncertain person-to-person relations (`contacts relations-model`) | `gemma4:26b-a4b-it-q8_0` | yes/no per relation type (`evaluate.noul`) on uncertain close pairs |
 | Ask: semantic retrieval (pilot) | `embeddinggemma:300m` | dedicated vectors in `data/memoria.db`, with the prefixes the model was trained with (`memoria.VECTOR_PROMPTS`); other models can be built side by side (`contacts memory index --vectors`) |
-| Ask: passage reading and cited answers (pilot) | `gemma4:26b-a4b-it-q8_0` | structured JSON loop (search again, answer with citations, or not found), up to 3 steps |
+| Ask: passage reading and cited answers (pilot) | `gemma4:26b-a4b-it-q8_0` | structured JSON loop over batches of 8 passages, up to 3 batches and 2 extra searches; cited passages decide there is an answer, and one yes/no question (`evaluate.noul`) says whether to read the next batch |
 | Ask: query planner fallback (only when rules leave unused tokens or match no rule) | `gemma4:26b-a4b-it-q8_0` | schema-constrained JSON (`memoria.PLAN_SCHEMA`) seeing only the question, today's date, and filter menu; validated in code; 1–2 s |
 
 Only one heavy GPU job runs at a time against the user's Ollama (`http://127.0.0.1:11434` by

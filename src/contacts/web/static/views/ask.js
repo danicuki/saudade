@@ -306,8 +306,8 @@ function mainText(r) {
 
 function notes(r) {
   if (!(r.notes || []).length) return "";
-  return html`<div class="ask-notes" style="display:grid;gap:6px;margin-top:8px">${r.notes.map((n) => n.kind === "model"
-    ? html`<p class="tag-note" data-note="model">${icon("help")} ${n.text}</p>`
+  return html`<div class="ask-notes" style="display:grid;gap:6px;margin-top:8px">${r.notes.map((n) => n.kind === "model" || n.kind === "likely"
+    ? html`<p class="tag-note" data-note="${n.kind}">${icon("help")} ${n.text}</p>`
     : html`<p class="flag-note" data-note="${n.kind}">${icon("alert")}<span>${n.text}</span></p>`)}</div>`;
 }
 
