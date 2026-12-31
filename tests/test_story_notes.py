@@ -3,6 +3,7 @@ and orphan cleanup (`story_notes.py`). Synthetic archive only; zero real model c
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 
@@ -245,3 +246,52 @@ def test_decade_parts_keep_every_note_and_their_hash_when_a_newer_block_arrives(
     after = story_notes._decade_parts(blocks, "pt")
     assert before[:-1] == after[:len(before) - 1]
     assert all(f"nota {m} " in "".join(p for p, _, _ in after) for m in range(1, 8))
+
+
+def test_a_note_says_which_messages_it_came_from_and_the_writer_never_sees_the_numbers():
+    con = _base_db()
+    _add_person(con, 2, "Zilda Fictícia", "zilda@example.com", [
+        ("2019-03-02", 0, "Comecei hoje na oficina de cerâmica da Vila Imaginária."),
+        ("2019-04-10", 1, "Que bom! Passo lá no sábado para ver o forno."),
+        ("2019-05-20", 0, "O forno quebrou e a feira de maio foi adiada."),
+    ])
+    prep = story_notes.prepare_person(con, 2, today="2026-11-20")
+    (block,) = prep.blocks
+    lines = block.text.split("\n")
+    assert len(block.stamps) == len(lines) == 3
+    assert list(block.stamps) == [_ts("2019-03-02"), _ts("2019-04-10"), _ts("2019-05-20")]
+    assert block.numbered.split("\n") == [f"#{n} {line}" for n, line in enumerate(lines, start=1)]
+    seen = []
+
+    def reader(model, messages, **_):
+        seen.append(messages[-1]["content"])
+        return "- 2019-03: CONTATO começou na oficina de cerâmica (#1)\n- 2019-05: o forno quebrou e a feira foi adiada (#3)."
+
+    text, _, hashes = story_notes.read_person_notes(con, 2, model="leitor", chat=reader, prepared=prep)
+    assert "#2 [2019-04-10" in seen[0] and "(#12, #15)" in seen[0]
+    assert "#" not in text and "feira foi adiada" in text
+    assert story_notes.cached_notes(con, prep, model="leitor") == text
+    # what is kept still points at the messages
+    (stored,) = con.execute("SELECT notes FROM story_notes WHERE block_hash IN (SELECT value FROM json_each(?))",
+                            (json.dumps(sorted(hashes)),)).fetchone()
+    assert [story_notes.split_refs(line)[1] for line in stored.split("\n")] == [[1], [3]]
+
+
+def test_the_numbers_at_the_end_of_a_note_are_read_in_the_ways_a_model_writes_them():
+    split = story_notes.split_refs
+    assert split("- 2019-04: EU viajei (#12, #15)") == ("- 2019-04: EU viajei", [12, 15])
+    assert split("- 2019-04: EU viajei (#12 e #15).") == ("- 2019-04: EU viajei", [12, 15])
+    assert split("- 2019-04: EU viajei [#7]") == ("- 2019-04: EU viajei", [7])
+    assert split("- 2019-04: EU viajei (#3-#5)") == ("- 2019-04: EU viajei", [3, 4, 5])
+    assert split("- 2019-04: EU viajei (#3) (#9)") == ("- 2019-04: EU viajei", [3, 9])
+    assert split("- 2019-04: EU viajei (#1-#400)")[1] == [1, 400]     # points at nothing in particular
+    for plain in ("- 2019-04: custou 30 (o dobro)", "- 2019-04: sala #4 do prédio", "- 2019-04: fim (2019)", ""):
+        assert split(plain) == (plain, [])
+
+
+def test_blocks_joined_across_years_keep_the_instant_of_every_line():
+    items = [(_ts(f"{year}-0{month}-01"), f"[{year}-0{month}-01 e-mail] EU: nota {year}-{month}")
+             for year in (2015, 2016, 2017) for month in (1, 2)]
+    (block,) = story_notes.cut_blocks(items, today="2026-11-20")
+    assert (block.first_year, block.last_year) == (2015, 2017)
+    assert list(block.stamps) == [ts for ts, _ in items]
