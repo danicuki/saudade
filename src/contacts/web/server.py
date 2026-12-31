@@ -87,7 +87,8 @@ class Jobs:
         return next((j for j in self.items.values() if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
-              *, total: int | None = None, stop_event: threading.Event | None = None) -> dict:
+              *, total: int | None = None, stop_event: threading.Event | None = None,
+              before_start=None, on_finish=None) -> dict:
         """Run `work(con, progress)` in a thread. Progress comes from progress(done, total)
         or, when given, from `poll(con) -> (done, total)`, called whenever the page asks."""
         with self.lock:
@@ -99,6 +100,8 @@ class Jobs:
                    "total": total, "started": time.time(), "finished": None, "error": None, "result": None,
                    "poll": poll, "meta": meta or {}, "_stop": ev}
             self.items[job["id"]] = job
+            if before_start is not None:
+                before_start(job)
 
         def progress(done: int, total: int | None = None, detail: str | None = None) -> None:
             job["done"] = done
@@ -135,6 +138,9 @@ class Jobs:
             finally:
                 job["finished"] = time.time()
                 con.close()
+                if on_finish is not None:
+                    with contextlib.suppress(Exception):
+                        on_finish(job)
 
         # The job speaks the language of the request that started it (threads do not inherit it).
         threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True,
