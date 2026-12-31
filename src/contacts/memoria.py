@@ -829,7 +829,7 @@ def ollama_embed(texts: list[str], model: str, dim: int) -> np.ndarray:
 
 
 def build_vectors(mem=None, space: str | None = None, limit: int | None = None, embedder=None,
-                  quiet: bool = False, progress=None) -> dict:
+                  quiet: bool = False, progress=None, con=None) -> dict:
     """Vectors for every passage that has none in this setting (or one made from another
     text), newest first, so an interrupted run already serves the recent years.
     `progress(done, total, detail)` hears each batch stored (a screen's job)."""
@@ -883,6 +883,19 @@ def build_vectors(mem=None, space: str | None = None, limit: int | None = None, 
                         mins=f"{(len(todo) - done) / rate / 60:.0f}",
                     ), flush=True)
                     next_report += 0.05
+    from . import sheets
+
+    own_con = False
+    sync_con = con
+    if sync_con is None and str(db.DB) != ":memory:" and Path(db.DB).is_file():
+        sync_con = db.connect()
+        own_con = True
+    if sync_con is not None:
+        try:
+            sheets.sync_memoria(sync_con, mem, embedder=embedder, space=space, use_gpu=True)
+        finally:
+            if own_con:
+                sync_con.close()
     if own:
         mem.close()
     return {"space": space, "missing": total, "done": done, "seconds": round(time.monotonic() - started, 1)}
@@ -903,7 +916,7 @@ def refresh(con=None, mem=None, vectors: bool = False, embedder=None, quiet: boo
         space = active_space(mem)
         if vectors and mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone():
             try:
-                out["vectors"] = build_vectors(mem, space, embedder=embedder, quiet=quiet)["done"]
+                out["vectors"] = build_vectors(mem, space, embedder=embedder, quiet=quiet, con=con)["done"]
             except (Exception, SystemExit) as exc:   # no Ollama, a model it lacks or refuses, a reply that is no vector
                 print(t("A busca por significado do Perguntar não foi atualizada ({error}): o modelo local não "
                         "respondeu. A busca por palavras está em dia.", error=type(exc).__name__), flush=True)

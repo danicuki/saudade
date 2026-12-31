@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS year_sheets (
 );
 """
 
+_ORIG_PREPARE_PERSON = story_notes.prepare_person
+
 MEMORIA_SCHEMA = """
 CREATE TABLE IF NOT EXISTS sheet_notes (
     id INTEGER PRIMARY KEY,
@@ -125,9 +127,22 @@ CREATE TABLE IF NOT EXISTS sheet_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_sheet_notes_uid ON sheet_notes(uid, sort_day);
 CREATE INDEX IF NOT EXISTS idx_sheet_notes_day ON sheet_notes(sort_day, backed);
+CREATE INDEX IF NOT EXISTS idx_sheet_notes_block ON sheet_notes(block_hash);
 CREATE VIRTUAL TABLE IF NOT EXISTS sheet_notes_fts USING fts5(
     text, content='sheet_notes', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
+CREATE TRIGGER IF NOT EXISTS sheet_notes_ai AFTER INSERT ON sheet_notes WHEN new.backed = 1 BEGIN
+    INSERT INTO sheet_notes_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS sheet_notes_ad AFTER DELETE ON sheet_notes WHEN old.backed = 1 BEGIN
+    INSERT INTO sheet_notes_fts(sheet_notes_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS sheet_notes_au AFTER UPDATE ON sheet_notes BEGIN
+    INSERT INTO sheet_notes_fts(sheet_notes_fts, rowid, text)
+        SELECT 'delete', old.id, old.text WHERE old.backed = 1;
+    INSERT INTO sheet_notes_fts(rowid, text)
+        SELECT new.id, new.text WHERE new.backed = 1;
+END;
 CREATE TABLE IF NOT EXISTS sheet_years (
     id INTEGER PRIMARY KEY,
     year INTEGER NOT NULL,
@@ -138,6 +153,27 @@ CREATE TABLE IF NOT EXISTS sheet_years (
     UNIQUE (year, lang, ord)
 );
 CREATE INDEX IF NOT EXISTS idx_sheet_years_year ON sheet_years(year, lang);
+CREATE TABLE IF NOT EXISTS sheet_person_state (
+    uid TEXT PRIMARY KEY,
+    con_fp TEXT NOT NULL,
+    passages_fp TEXT NOT NULL,
+    vec_fp TEXT NOT NULL,
+    block_slots TEXT NOT NULL     -- JSON [[bh_ml1, bh_ml2, ...], ...]
+);
+CREATE TABLE IF NOT EXISTS sheet_blocks (
+    block_hash TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    notes_hash TEXT NOT NULL,
+    passages_fp TEXT NOT NULL,
+    vec_stamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sheet_note_vectors (
+    space TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY (space, text_hash)
+) WITHOUT ROWID;
+CREATE VIRTUAL TABLE IF NOT EXISTS passages_vocab USING fts5vocab(passages_fts, 'row');
 """
 
 # ------------------------------------------------------------------ Year sheet prompts (pt, en, it, es)
@@ -380,7 +416,7 @@ def _person_lang(uid: str, out_lang: str, known_stories: dict, *, lang_forced: b
 
 
 def ensure_memoria_schema(mem: sqlite3.Connection) -> None:
-    mem.executescript(MEMORIA_SCHEMA)
+    db.ddl(mem, MEMORIA_SCHEMA)
 
 
 def _month_end(year: int, month: int) -> str:
@@ -628,71 +664,207 @@ def _ground_note(
 
         vec_ok = (vec_sim >= VEC_ONLY_MIN) or (n_matched >= 1 and vec_sim >= VEC_WITH_LEX_MIN)
         if lex_ok or vec_ok:
-            scored.append((raw_score, True, p["key"], p["ts"]))
+            scored.append((raw_score, p["key"], p["ts"]))
 
     if not scored:
         return [], round(best_raw, 4), False
 
-    scored.sort(key=lambda r: (-r[0], r[3], r[2]))
+    scored.sort(key=lambda r: (-r[0], r[2], r[1]))
     top_score = scored[0][0]
     floor = top_score * 0.55
-    chosen = [key for sc, _ok, key, _ts in scored if sc >= floor][:MAX_NOTE_PASSAGES]
+    chosen = [key for sc, key, _ts in scored if sc >= floor][:MAX_NOTE_PASSAGES]
     return chosen, round(top_score, 4), True
 
 
-def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection, space: str) -> str:
-    notes_part = "0:0"
+def _short_hash(*parts) -> str:
+    return hashlib.sha256("\x1f".join(str(p) for p in parts).encode()).hexdigest()[:16]
+
+
+def _compute_sheets_stamp(con: sqlite3.Connection, mem: sqlite3.Connection, space: str) -> tuple[str, bool]:
+    """Capture `(base_stamp, has_vecs_in_space)` using lightweight metadata/index reads BEFORE
+    sync reads note bodies or passages."""
+    notes_h = "0"
     if _has(con, "story_notes"):
-        cnt, mx = con.execute("SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM story_notes").fetchone()
-        notes_part = f"{cnt}:{mx}"
-    years_part = "0:0"
+        nh = hashlib.sha256()
+        for bh, mdl, lg, cat, nlen, head in con.execute(
+            "SELECT block_hash, model, lang, created_at, length(notes), substr(notes, 1, 80)"
+            " FROM story_notes ORDER BY block_hash"
+        ):
+            nh.update(f"{bh}|{mdl}|{lg}|{cat}|{nlen}|{head}\n".encode())
+        notes_h = nh.hexdigest()[:16]
+    years_h = "0"
     if _has(con, "year_sheets"):
-        ycnt, ymx = con.execute("SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM year_sheets").fetchone()
-        years_part = f"{ycnt}:{ymx}"
+        yh = hashlib.sha256()
+        for yr, lg, mdl, ih, cat in con.execute(
+            "SELECT year, lang, model, input_hash, created_at FROM year_sheets ORDER BY year, lang"
+        ):
+            yh.update(f"{yr}|{lg}|{mdl}|{ih}|{cat}\n".encode())
+        years_h = yh.hexdigest()[:16]
+    p_cnt = p_max = a_cnt = pi_cnt = 0
+    if _has(con, "people"):
+        p_cnt, p_max = con.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM people").fetchone()
+    if _has(con, "uid_alias"):
+        a_cnt = con.execute("SELECT COUNT(*) FROM uid_alias").fetchone()[0]
+    if _has(con, "person_identities"):
+        pi_cnt = con.execute("SELECT COUNT(*) FROM person_identities").fetchone()[0]
     idx_at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
+    m_cnt, m_max = mem.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM passages").fetchone()
     vec_v = mem.execute("SELECT value FROM meta WHERE key = 'vectors_version'").fetchone()
-    has_v = int(bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone()))
-    p_cnt = con.execute("SELECT COUNT(*) FROM people").fetchone()[0] if _has(con, "people") else 0
-    return (
-        f"{GROUNDING_VERSION}|{notes_part}|{years_part}|{p_cnt}|"
-        f"{idx_at[0] if idx_at else ''}|{space}:{has_v}:{vec_v[0] if vec_v else '0'}"
+    has_v = bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (space,)).fetchone())
+    prep_tag = 0 if story_notes.prepare_person is _ORIG_PREPARE_PERSON else id(story_notes.prepare_person)
+    stamp = (
+        f"{GROUNDING_VERSION}|{notes_h}|{years_h}|{p_cnt}:{p_max}:{a_cnt}:{pi_cnt}|"
+        f"{idx_at[0] if idx_at else ''}|{m_cnt}:{m_max}|"
+        f"{space}:{int(has_v)}:{vec_v[0] if vec_v else '0'}|{prep_tag}"
     )
+    return stamp, has_v
 
 
 def _project_year_sheets_to_memoria(con: sqlite3.Connection, mem: sqlite3.Connection) -> int:
     """Copy verified `year_sheets` sentences from `contacts.db` into `memoria.db`'s `sheet_years`,
-    keeping only passage keys that exist in `memoria.db`."""
+    checking only the cited passage keys via `passages.key`'s index."""
     mem.execute("DELETE FROM sheet_years")
     if not _has(con, "year_sheets"):
         return 0
     y_rows = con.execute("SELECT year, lang, sentences FROM year_sheets ORDER BY year ASC, lang ASC").fetchall()
     if not y_rows:
         return 0
-    live_keys = {k for (k,) in mem.execute("SELECT key FROM passages")}
-    if not live_keys:
-        return 0
-    inserts: list[tuple] = []
+    parsed_years: list[tuple[int, str, list[dict]]] = []
+    wanted_keys: set[str] = set()
     for yr, lg, sents_json in y_rows:
         try:
             sents = json.loads(sents_json or "[]")
         except ValueError:
             continue
+        items = [it for it in sents if isinstance(it, dict)]
+        if items:
+            parsed_years.append((int(yr), str(lg), items))
+            for it in items:
+                for k in it.get("passage_keys") or ():
+                    if k:
+                        wanted_keys.add(str(k))
+    if not wanted_keys:
+        return 0
+    live_keys: set[str] = set()
+    wanted_list = sorted(wanted_keys)
+    for start in range(0, len(wanted_list), 900):
+        chunk = wanted_list[start : start + 900]
+        live_keys.update(
+            k for (k,) in mem.execute(
+                "SELECT key FROM passages WHERE key IN (SELECT value FROM json_each(?))",
+                (json.dumps(chunk),),
+            )
+        )
+    if not live_keys:
+        return 0
+    inserts: list[tuple] = []
+    for yr, lg, items in parsed_years:
         ord_n = 0
-        for item in sents:
-            if not isinstance(item, dict):
-                continue
+        for item in items:
             txt = str(item.get("text") or "").strip()
-            pks = [str(k) for k in (item.get("passage_keys") or ()) if str(k) in live_keys]
-            pks = list(dict.fromkeys(pks))
+            pks = list(dict.fromkeys(str(k) for k in (item.get("passage_keys") or ()) if str(k) in live_keys))
             if txt and pks:
                 ord_n += 1
-                inserts.append((int(yr), str(lg), ord_n, txt, json.dumps(pks)))
+                inserts.append((yr, lg, ord_n, txt, json.dumps(pks)))
     if inserts:
         mem.executemany(
             "INSERT OR REPLACE INTO sheet_years(year, lang, ord, text, passage_keys) VALUES (?, ?, ?, ?, ?)",
             inserts,
         )
     return len(inserts)
+
+
+def _fill_vocab_freqs(
+    mem: sqlite3.Connection,
+    terms: list[str],
+    n_docs: int,
+    df_cache: dict[str, int],
+    stem_df_cache: dict[str, int],
+) -> None:
+    missing_t = [w for w in terms if w not in df_cache]
+    if missing_t:
+        for w in missing_t:
+            df_cache[w] = 0
+        for start in range(0, len(missing_t), 200):
+            batch = missing_t[start : start + 200]
+            for term, doc in mem.execute(
+                f"SELECT term, doc FROM passages_vocab WHERE term IN ({','.join('?' * len(batch))})",
+                batch,
+            ):
+                df_cache[str(term)] = int(doc)
+    for w in terms:
+        st = _note_stem(w) if len(w) >= 5 and not w.isdigit() else w
+        if st in stem_df_cache:
+            continue
+        if len(st) < 4 or st.isdigit():
+            stem_df_cache[st] = df_cache.get(st, 0)
+        else:
+            hi = st[:-1] + chr(ord(st[-1]) + 1)
+            row = mem.execute(
+                "SELECT COALESCE(SUM(doc), 0) FROM passages_vocab WHERE term >= ? AND term < ?",
+                (st, hi),
+            ).fetchone()
+            stem_df_cache[st] = min(n_docs, int(row[0] or 0))
+
+
+def _load_person_passages(mem: sqlite3.Connection, uids: list[str]) -> list[dict]:
+    from . import memoria
+
+    p_ids = [
+        int(pid)
+        for (pid,) in mem.execute(
+            f"SELECT DISTINCT passage_id FROM passage_people WHERE uid IN ({','.join('?' * len(uids))})"
+            " ORDER BY ts ASC, passage_id ASC",
+            uids,
+        )
+    ]
+    if not p_ids:
+        return []
+    out: list[dict] = []
+    for start in range(0, len(p_ids), 900):
+        chunk = p_ids[start : start + 900]
+        rows = {
+            int(pid): (key, kind, ts, ts_end, title, body)
+            for pid, key, kind, ts, ts_end, title, body in mem.execute(
+                f"SELECT id, key, kind, ts, ts_end, title, body FROM passages"
+                f" WHERE id IN ({','.join('?' * len(chunk))}) AND kind != 'group'",
+                chunk,
+            )
+        }
+        for pid in chunk:
+            row = rows.get(pid)
+            if row is None:
+                continue
+            key, kind, ts, ts_end, title, body = row
+            raw_msg = _strip_passage_speakers(kind, title, body)
+            flat_msg = memoria.flat(raw_msg)
+            all_words = re.findall(r"[a-z0-9]{3,}", flat_msg)
+            tok_set = set(all_words)
+            out.append({
+                "id": pid,
+                "key": key,
+                "ts": ts,
+                "start_day": datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d"),
+                "end_day": datetime.fromtimestamp(ts_end, timezone.utc).strftime("%Y-%m-%d"),
+                "block_words": [w for w in all_words if w not in ("audio", "transcrito")],
+                "tokens": tok_set,
+                "stems": {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in tok_set},
+            })
+    return out
+
+
+def _sync_counts(mem: sqlite3.Connection) -> dict[str, int]:
+    total_n, backed_n = mem.execute(
+        "SELECT COUNT(*), COALESCE(SUM(backed = 1), 0) FROM sheet_notes"
+    ).fetchone()
+    total_n, backed_n = int(total_n or 0), int(backed_n or 0)
+    years_n = int(mem.execute("SELECT COUNT(*) FROM sheet_years").fetchone()[0] or 0)
+    return {
+        "notes": total_n,
+        "backed": backed_n,
+        "unbacked": total_n - backed_n,
+        "year_sentences": years_n,
+    }
 
 
 def sync_memoria(
@@ -702,44 +874,54 @@ def sync_memoria(
     embedder=None,
     space: str | None = None,
     today: str | None = None,
+    use_gpu: bool = False,
 ) -> dict[str, int]:
-    """Rebuild `sheet_notes`, `sheet_notes_fts`, and `sheet_years` in `memoria.db` from
-    `story_notes`, `year_sheets`, and `passages` (+ `vectors` when present). Model-free by default."""
+    """Incrementally sync `sheet_notes`, `sheet_notes_fts`, and `sheet_years` in `memoria.db`
+    from `story_notes`, `year_sheets`, and `passages`, processing one person at a time and
+    only re-grounding new or changed blocks. Model-free unless `use_gpu=True`."""
+    import itertools
     from . import memoria
 
     ensure_memoria_schema(mem)
     eff_space = space or memoria.active_space(mem)
+    # Take the stamp BEFORE reading any notes, people, or passages.
+    base_stamp, has_vecs = _compute_sheets_stamp(con, mem, eff_space)
+    stored_row = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
+    stored_stamp = str(stored_row[0]) if stored_row else ""
+    if use_gpu and has_vecs:
+        if stored_stamp == f"{base_stamp}|gpu1":
+            return _sync_counts(mem)
+    elif stored_stamp in (f"{base_stamp}|gpu1", f"{base_stamp}|gpu0"):
+        return _sync_counts(mem)
 
-    stored_notes: dict[str, str] = {}
+    stored_notes: dict[str, tuple[str, str]] = {}
     model_langs: list[tuple[str, str]] = []
     if _has(con, "story_notes"):
-        rows = con.execute("SELECT block_hash, model, lang, notes FROM story_notes").fetchall()
         seen_ml: set[tuple[str, str]] = set()
-        for bh, mdl, lg, ntxt in rows:
+        for bh, mdl, lg, ntxt in con.execute("SELECT block_hash, model, lang, notes FROM story_notes"):
             if ntxt:
-                stored_notes[bh] = ntxt
-            if (mdl, lg) not in seen_ml:
-                seen_ml.add((mdl, lg))
-                model_langs.append((mdl, lg))
+                stored_notes[str(bh)] = (str(ntxt), _short_hash(ntxt))
+            pair = (str(mdl), str(lg))
+            if pair not in seen_ml:
+                seen_ml.add(pair)
+                model_langs.append(pair)
 
-    has_year_table = _has(con, "year_sheets") and bool(
+    has_year_rows = _has(con, "year_sheets") and bool(
         con.execute("SELECT 1 FROM year_sheets LIMIT 1").fetchone()
     )
-
-    if (not stored_notes or not _has(con, "people")) and not has_year_table:
-        has_existing = (
-            mem.execute("SELECT 1 FROM sheet_notes LIMIT 1").fetchone()
-            or mem.execute("SELECT 1 FROM sheet_years LIMIT 1").fetchone()
-        )
-        if has_existing:
-            mem.execute("BEGIN IMMEDIATE")
+    if (not stored_notes or not _has(con, "people")) and not has_year_rows:
+        mem.execute("BEGIN IMMEDIATE")
+        try:
             mem.execute("DELETE FROM sheet_notes")
-            mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('delete-all')")
+            mem.execute("DELETE FROM sheet_blocks")
+            mem.execute("DELETE FROM sheet_person_state")
             mem.execute("DELETE FROM sheet_years")
+            mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (f"{base_stamp}|gpu1",))
             mem.commit()
-        stamp = _compute_sheets_stamp(con, mem, eff_space)
-        mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
-        mem.commit()
+        except BaseException:
+            if mem.in_transaction:
+                mem.rollback()
+            raise
         return {"notes": 0, "backed": 0, "unbacked": 0, "year_sentences": 0}
 
     with contextlib.suppress(SystemExit):
@@ -749,196 +931,356 @@ def sync_memoria(
             model_langs.remove((pref_model, pref_lang))
             model_langs.insert(0, (pref_model, pref_lang))
 
-    p_rows = mem.execute(
-        "SELECT id, key, kind, ts, ts_end, title, body FROM passages WHERE kind != 'group'"
-    ).fetchall()
+    idx_at_r = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
+    m_cnt, m_max = mem.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM passages").fetchone()
+    vec_v_r = mem.execute("SELECT value FROM meta WHERE key = 'vectors_version'").fetchone()
+    mem_fp = f"{idx_at_r[0] if idx_at_r else ''}|{m_cnt}:{m_max}|{eff_space}:{int(has_vecs)}:{vec_v_r[0] if vec_v_r else '0'}"
+    prev_mem_fp_r = mem.execute("SELECT value FROM meta WHERE key = 'sheets_mem_fp'").fetchone()
+    mem_changed = (not prev_mem_fp_r) or (str(prev_mem_fp_r[0]) != mem_fp)
 
-    rows_to_insert: list[tuple] = []
-    backed_count = unbacked_count = 0
+    prev_person_state = {
+        str(u): (str(cfp), str(pfp), str(vfp), str(bs))
+        for u, cfp, pfp, vfp, bs in mem.execute(
+            "SELECT uid, con_fp, passages_fp, vec_fp, block_slots FROM sheet_person_state"
+        )
+    }
+    prev_blocks = {
+        str(bh): (str(u), str(nh), str(pfp), str(vs))
+        for bh, u, nh, pfp, vs in mem.execute(
+            "SELECT block_hash, uid, notes_hash, passages_fp, vec_stamp FROM sheet_blocks"
+        )
+    }
 
-    if p_rows and stored_notes and _has(con, "people"):
-        doc_freq: Counter[str] = Counter()
-        stem_freq: Counter[str] = Counter()
-        passages_by_id: dict[int, dict] = {}
-        for pid, key, kind, ts, ts_end, title, body in p_rows:
-            raw_msg = _strip_passage_speakers(kind, title, body)
-            flat_msg = memoria.flat(raw_msg)
-            all_words = re.findall(r"[a-z0-9]{3,}", flat_msg)
-            block_words = [w for w in all_words if w not in ("audio", "transcrito")]
-            tok_set = set(all_words)
-            st_set = {_note_stem(w) if len(w) >= 5 and not w.isdigit() else w for w in tok_set}
-            for w in tok_set:
-                doc_freq[w] += 1
-            for st in st_set:
-                stem_freq[st] += 1
-            s_day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
-            e_day = datetime.fromtimestamp(ts_end, timezone.utc).strftime("%Y-%m-%d")
-            passages_by_id[pid] = {
-                "id": pid,
-                "key": key,
-                "ts": ts,
-                "start_day": s_day,
-                "end_day": e_day,
-                "block_words": block_words,
-                "tokens": tok_set,
-                "stems": st_set,
-            }
-        n_docs = len(passages_by_id)
+    raw_uid_pfp: dict[str, tuple[str, str]] = {}
+    if mem_changed and m_cnt > 0:
+        cur = mem.execute(
+            "SELECT pp.uid, p.id, p.text_hash,"
+            " CASE WHEN v.passage_id IS NOT NULL THEN 1 ELSE 0 END"
+            " FROM passage_people pp"
+            " JOIN passages p ON p.id = pp.passage_id"
+            " LEFT JOIN vectors v ON v.space = ? AND v.passage_id = p.id AND v.text_hash = p.text_hash"
+            " WHERE p.kind != 'group'"
+            " ORDER BY pp.uid, p.id",
+            (eff_space,),
+        )
+        for raw_u, grp in itertools.groupby(cur, key=lambda r: r[0]):
+            ph = hashlib.sha256()
+            vh = hashlib.sha256()
+            for _u, pid, th, hv in grp:
+                ph.update(f"{pid}:{th}\n".encode())
+                if hv:
+                    vh.update(f"{pid}:{th}\n".encode())
+            raw_uid_pfp[str(raw_u)] = (ph.hexdigest()[:16], vh.hexdigest()[:16])
 
-        pp_by_uid: dict[str, list[int]] = {}
-        for u, passage_id in mem.execute("SELECT uid, passage_id FROM passage_people ORDER BY ts ASC, passage_id ASC"):
-            if passage_id in passages_by_id:
-                pp_by_uid.setdefault(u, []).append(passage_id)
+    all_active_bhs: set[str] = set()
+    live_uids: set[str] = set()
+    person_state_upserts: list[tuple[str, str, str, str, str]] = []
+    block_deletes: list[str] = []
+    block_inserts: dict[str, tuple[tuple[str, str, str, str, str], list[tuple]]] = {}
+    new_note_vecs: list[tuple[str, str, bytes]] = []
+    any_vec_pending = False
+    embed_failed = False
 
+    if m_cnt > 0 and stored_notes and _has(con, "people"):
         alias_by_live: dict[str, list[str]] = {}
         if _has(con, "uid_alias"):
-            for old_u, live_u in con.execute("SELECT old_uid, uid FROM uid_alias"):
-                alias_by_live.setdefault(live_u, []).append(old_u)
+            for old_u, live_u in con.execute("SELECT old_uid, uid FROM uid_alias ORDER BY old_uid"):
+                alias_by_live.setdefault(str(live_u), []).append(str(old_u))
 
-        vecs_by_pid: dict[int, np.ndarray] = {}
-        has_vecs = bool(mem.execute("SELECT 1 FROM vectors WHERE space = ? LIMIT 1", (eff_space,)).fetchone())
-        if has_vecs:
-            dim = memoria.parse_space(eff_space)[3]
-            for passage_id, blob in mem.execute(
-                "SELECT v.passage_id, v.vector FROM vectors v JOIN passages p ON p.id = v.passage_id"
-                " AND p.text_hash = v.text_hash WHERE v.space = ? AND p.kind != 'group'",
-                (eff_space,),
+        idents_by_pid: dict[int, list[int]] = {}
+        if _has(con, "person_identities"):
+            for pid, iid in con.execute("SELECT person_id, identity_id FROM person_identities ORDER BY person_id, identity_id"):
+                idents_by_pid.setdefault(int(pid), []).append(int(iid))
+
+        inter_by_pid: dict[int, tuple[int, int, int]] = {}
+        has_inter_rows = _has(con, "interactions") and bool(con.execute("SELECT 1 FROM interactions LIMIT 1").fetchone())
+        if has_inter_rows:
+            for pid, icnt, ichars, imax in con.execute(
+                "SELECT person_id, COUNT(*), COALESCE(SUM(chars), 0), COALESCE(MAX(ts), 0)"
+                " FROM interactions WHERE kind != 'call' GROUP BY person_id"
             ):
-                arr = np.frombuffer(blob, dtype=np.float16)
-                if len(arr) == dim:
-                    vecs_by_pid[int(passage_id)] = arr.astype(np.float32)
+                inter_by_pid[int(pid)] = (int(icnt), int(ichars), int(imax))
 
-        person_where = _person_only_sql(con)
-        if _has(con, "interactions"):
-            people_rows = con.execute(
-                f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where}"
-                " AND EXISTS (SELECT 1 FROM interactions i WHERE i.person_id = p.id AND i.kind != 'call')"
-                " ORDER BY p.id"
-            ).fetchall()
-        else:
-            people_rows = con.execute(
-                f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where} ORDER BY p.id"
-            ).fetchall()
+        person_where = story._person_only_sql(con)
+        inter_filter = (
+            " AND EXISTS (SELECT 1 FROM interactions i WHERE i.person_id = p.id AND i.kind != 'call')"
+            if has_inter_rows else ""
+        )
+        people_rows = con.execute(
+            f"SELECT p.id, p.uid, p.name FROM people p WHERE {person_where}{inter_filter} ORDER BY p.id"
+        ).fetchall()
 
         today_iso = today or date.today().isoformat()
-        pending_notes: list[tuple[str, set[str], str, ParsedNote, list[dict]]] = []
+        open_yr = today_iso[:4]
+        ml_key = ",".join(f"{m}:{l}" for m, l in model_langs)
+        custom_prep = 0 if story_notes.prepare_person is _ORIG_PREPARE_PERSON else id(story_notes.prepare_person)
+        has_any_cached_nvecs = has_vecs and bool(
+            mem.execute("SELECT 1 FROM sheet_note_vectors WHERE space = ? LIMIT 1", (eff_space,)).fetchone()
+        )
 
-        for person_id, uid, name in people_rows:
-            if not uid:
+        todo_people: list[tuple[int, str, str, list[str], str, str, story_notes.PreparedPerson | None, list[tuple[int, str]]]] = []
+
+        for person_id, raw_uid, name in people_rows:
+            if not raw_uid:
                 continue
+            uid = str(raw_uid)
+            pid = int(person_id)
+            live_uids.add(uid)
             uids = [uid, *alias_by_live.get(uid, ())]
-            p_ids = list(dict.fromkeys(pid for u in uids for pid in pp_by_uid.get(u, ())))
-            person_passages = [passages_by_id[pid] for pid in p_ids]
-            prep = story_notes.prepare_person(con, int(person_id), today=today_iso)
-            if not prep.blocks:
-                continue
-            matched_blocks: list[tuple[story_notes.Block, str, str]] = []
-            for blk in prep.blocks:
-                for mdl, lg in model_langs:
-                    bh = blk.digest(mdl, lg)
-                    if bh in stored_notes:
-                        matched_blocks.append((blk, bh, stored_notes[bh]))
-                        break
-            if not matched_blocks:
-                continue
+            prev_ps = prev_person_state.get(uid)
 
-            person_tokens = set(norm_name(name or "").split())
-            for blk, bh, notes_txt in matched_blocks:
-                parsed_lines = parse_note_lines(notes_txt, blk)
-                if not parsed_lines:
-                    continue
-                bf = _prepare_block_filter(blk)
-                block_passages = [p for p in person_passages if _passage_in_block(p, bf)]
-                for pnote in parsed_lines:
-                    pending_notes.append((uid, person_tokens, bh, pnote, block_passages))
-
-        note_vecs: list[np.ndarray] | None = None
-        if vecs_by_pid and pending_notes:
-            emb_fn = embedder or memoria.ollama_embed
-            v_model, _doc_p, query_p, v_dim = memoria.parse_space(eff_space)
-            try:
-                vecs_out: list[np.ndarray] = []
-                batch_size = 64
-                for start in range(0, len(pending_notes), batch_size):
-                    chunk_texts = [query_p + item[3].text for item in pending_notes[start : start + batch_size]]
-                    arr = emb_fn(chunk_texts, v_model, v_dim)
-                    vecs_out.extend(arr)
-                if len(vecs_out) == len(pending_notes):
-                    note_vecs = vecs_out
-            except (Exception, SystemExit):
-                note_vecs = None
-
-        for idx, (uid, person_tokens, bh, pnote, block_passages) in enumerate(pending_notes):
-            n_vec = note_vecs[idx] if note_vecs is not None else None
-            p_keys, score, is_backed = _ground_note(
-                pnote,
-                block_passages,
-                person_tokens,
-                n_docs=n_docs,
-                doc_freq=doc_freq,
-                stem_freq=stem_freq,
-                note_vec=n_vec,
-                vecs_by_pid=vecs_by_pid if note_vecs is not None else None,
-            )
-            if is_backed and p_keys:
-                backed_count += 1
-                backed_int = 1
+            if not mem_changed and prev_ps is not None:
+                p_fp, v_fp = prev_ps[1], prev_ps[2]
             else:
-                unbacked_count += 1
-                backed_int = 0
-                p_keys = []
-            rows_to_insert.append((
-                uid,
-                pnote.when_date,
-                pnote.sort_day,
-                pnote.end_day,
-                pnote.text,
-                bh,
-                json.dumps(p_keys),
-                score,
-                backed_int,
-            ))
+                p_parts = [raw_uid_pfp.get(u, ("0", "0")) for u in uids]
+                p_fp = _short_hash(*(x[0] for x in p_parts))
+                v_fp = _short_hash(*(x[1] for x in p_parts))
 
-    stamp = _compute_sheets_stamp(con, mem, eff_space)
+            con_fp = _short_hash(
+                pid, name or "", uids, idents_by_pid.get(pid, ()),
+                inter_by_pid.get(pid, ()) if has_inter_rows else p_fp,
+                open_yr, ml_key, custom_prep,
+            )
+
+            prep_cached: story_notes.PreparedPerson | None = None
+            if prev_ps is not None and prev_ps[0] == con_fp:
+                block_slots: list[list[str]] = json.loads(prev_ps[3])
+                if prev_ps[1] != p_fp or prev_ps[2] != v_fp:
+                    person_state_upserts.append((uid, con_fp, p_fp, v_fp, prev_ps[3]))
+            else:
+                prep_cached = story_notes.prepare_person(con, pid, today=today_iso)
+                block_slots = [[blk.digest(mdl, lg) for mdl, lg in model_langs] for blk in prep_cached.blocks]
+                person_state_upserts.append((uid, con_fp, p_fp, v_fp, json.dumps(block_slots)))
+
+            matched_slots: list[tuple[int, str]] = []
+            seen_person_bh: set[str] = set()
+            for slot_idx, slot_hashes in enumerate(block_slots):
+                bh = next((h for h in slot_hashes if h in stored_notes), None)
+                if bh is not None and bh not in seen_person_bh:
+                    seen_person_bh.add(bh)
+                    matched_slots.append((slot_idx, bh))
+                    all_active_bhs.add(bh)
+
+            if not matched_slots:
+                continue
+
+            want_vec_stamp = f"{eff_space}:{v_fp}" if has_vecs else ""
+            dirty_slots: list[tuple[int, str]] = []
+            for slot_idx, bh in matched_slots:
+                sb = prev_blocks.get(bh)
+                notes_h = stored_notes[bh][1]
+                if sb is not None and sb[0] == uid and sb[1] == notes_h and sb[2] == p_fp:
+                    if not has_vecs:
+                        continue
+                    if sb[3] == want_vec_stamp:
+                        continue
+                    if not use_gpu:
+                        if sb[3] != "" and prev_ps is not None and prev_ps[2] == v_fp:
+                            any_vec_pending = True
+                            continue
+                        if sb[3] == "" and not has_any_cached_nvecs:
+                            any_vec_pending = True
+                            continue
+                dirty_slots.append((slot_idx, bh))
+
+            if dirty_slots:
+                todo_people.append((pid, uid, name or "", uids, p_fp, v_fp, prep_cached, dirty_slots))
+
+        if todo_people:
+            n_docs = int(mem.execute("SELECT COUNT(*) FROM passages WHERE kind != 'group'").fetchone()[0] or 0)
+            df_cache: dict[str, int] = {}
+            stem_df_cache: dict[str, int] = {}
+            v_model, _doc_p, query_p, v_dim = memoria.parse_space(eff_space)
+            emb_fn = embedder or memoria.ollama_embed
+            cached_nvecs_mem: dict[str, np.ndarray] = {}
+
+            step_ctx = (
+                ollama.logged_step("memoria: vetores", con, lazy=True)
+                if (use_gpu and has_vecs)
+                else contextlib.nullcontext()
+            )
+            with step_ctx:
+                for pid, uid, name, uids, p_fp, v_fp, prep_cached, dirty_slots in todo_people:
+                    prep = prep_cached if prep_cached is not None else story_notes.prepare_person(con, pid, today=today_iso)
+                    if not prep.blocks:
+                        continue
+                    person_passages = _load_person_passages(mem, uids)
+                    person_vecs: dict[int, np.ndarray] = {}
+                    if has_vecs and person_passages:
+                        pp_ids = [p["id"] for p in person_passages]
+                        for s_i in range(0, len(pp_ids), 900):
+                            chunk_ids = pp_ids[s_i : s_i + 900]
+                            for passage_id, blob in mem.execute(
+                                f"SELECT v.passage_id, v.vector FROM vectors v"
+                                f" JOIN passages p ON p.id = v.passage_id AND p.text_hash = v.text_hash"
+                                f" WHERE v.space = ? AND v.passage_id IN ({','.join('?' * len(chunk_ids))})",
+                                (eff_space, *chunk_ids),
+                            ):
+                                arr = np.frombuffer(blob, dtype=np.float16)
+                                if len(arr) == v_dim:
+                                    person_vecs[int(passage_id)] = arr.astype(np.float32)
+
+                    person_tokens = set(norm_name(name).split())
+                    parsed_by_bh: list[tuple[str, list[ParsedNote], list[dict]]] = []
+                    needed_ths: dict[str, str] = {}
+                    for slot_idx, bh in dirty_slots:
+                        if slot_idx >= len(prep.blocks):
+                            continue
+                        blk = prep.blocks[slot_idx]
+                        parsed_lines = parse_note_lines(stored_notes[bh][0], blk)
+                        bf = _prepare_block_filter(blk)
+                        block_passages = [p for p in person_passages if _passage_in_block(p, bf)] if parsed_lines else []
+                        parsed_by_bh.append((bh, parsed_lines, block_passages))
+                        if has_vecs:
+                            for pnote in parsed_lines:
+                                nth = _short_hash(pnote.text)
+                                if nth not in cached_nvecs_mem:
+                                    needed_ths[nth] = pnote.text
+
+                    if has_vecs and needed_ths:
+                        th_list = list(needed_ths)
+                        for s_i in range(0, len(th_list), 900):
+                            ch_th = th_list[s_i : s_i + 900]
+                            for th_k, blob in mem.execute(
+                                f"SELECT text_hash, vector FROM sheet_note_vectors"
+                                f" WHERE space = ? AND text_hash IN ({','.join('?' * len(ch_th))})",
+                                (eff_space, *ch_th),
+                            ):
+                                arr = np.frombuffer(blob, dtype=np.float16)
+                                if len(arr) == v_dim:
+                                    cached_nvecs_mem[str(th_k)] = arr.astype(np.float32)
+
+                        missing_ths = [th_k for th_k in th_list if th_k not in cached_nvecs_mem]
+                        if missing_ths:
+                            if use_gpu and not embed_failed:
+                                ollama.mark_step_used()
+                                try:
+                                    for s_i in range(0, len(missing_ths), 64):
+                                        batch_th = missing_ths[s_i : s_i + 64]
+                                        batch_txt = [query_p + needed_ths[k] for k in batch_th]
+                                        vecs_arr = emb_fn(batch_txt, v_model, v_dim)
+                                        if len(vecs_arr) != len(batch_th):
+                                            raise ValueError("unexpected embedding batch length")
+                                        for k, v_row in zip(batch_th, vecs_arr):
+                                            v32 = np.asarray(v_row, dtype=np.float32)
+                                            cached_nvecs_mem[k] = v32
+                                            new_note_vecs.append((eff_space, k, v32.astype(np.float16).tobytes()))
+                                except (Exception, SystemExit):
+                                    embed_failed = True
+                                    any_vec_pending = True
+                            else:
+                                any_vec_pending = True
+
+                    want_vec_stamp = f"{eff_space}:{v_fp}" if has_vecs else ""
+                    for bh, parsed_lines, block_passages in parsed_by_bh:
+                        block_rows: list[tuple] = []
+                        all_block_vecs_ready = True
+                        new_backed_here = 0
+                        for pnote in parsed_lines:
+                            terms = _note_content_terms(pnote.text, person_tokens, pnote.when_date)
+                            if terms and n_docs > 0:
+                                _fill_vocab_freqs(mem, terms, n_docs, df_cache, stem_df_cache)
+                            n_vec = None
+                            if has_vecs:
+                                nth = _short_hash(pnote.text)
+                                n_vec = cached_nvecs_mem.get(nth)
+                                if n_vec is None:
+                                    all_block_vecs_ready = False
+                            p_keys, score, is_backed = _ground_note(
+                                pnote,
+                                block_passages,
+                                person_tokens,
+                                n_docs=max(1, n_docs),
+                                doc_freq=df_cache,
+                                stem_freq=stem_df_cache,
+                                note_vec=n_vec,
+                                vecs_by_pid=person_vecs if n_vec is not None else None,
+                            )
+                            if is_backed and p_keys:
+                                backed_int = 1
+                                new_backed_here += 1
+                            else:
+                                backed_int = 0
+                                p_keys = []
+                            block_rows.append((
+                                uid,
+                                pnote.when_date,
+                                pnote.sort_day,
+                                pnote.end_day,
+                                pnote.text,
+                                bh,
+                                json.dumps(p_keys),
+                                score,
+                                backed_int,
+                            ))
+
+                        if embed_failed and bh in prev_blocks:
+                            old_backed_here = int(
+                                mem.execute(
+                                    "SELECT COUNT(*) FROM sheet_notes WHERE block_hash = ? AND backed = 1", (bh,)
+                                ).fetchone()[0]
+                                or 0
+                            )
+                            if new_backed_here < old_backed_here:
+                                continue
+
+                        eff_vec_stamp = want_vec_stamp if (has_vecs and all_block_vecs_ready) else ""
+                        if has_vecs and not all_block_vecs_ready:
+                            any_vec_pending = True
+                        block_inserts[bh] = (
+                            (bh, uid, stored_notes[bh][1], p_fp, eff_vec_stamp),
+                            block_rows,
+                        )
+
+                    del person_passages, person_vecs
+
+    stale_bhs = [bh for bh in prev_blocks if bh not in all_active_bhs]
+    block_deletes.extend(stale_bhs)
+    stale_uids = [u for u in prev_person_state if u not in live_uids]
+
     mem.execute("BEGIN IMMEDIATE")
     try:
-        mem.execute("DELETE FROM sheet_notes")
-        if rows_to_insert:
+        if new_note_vecs:
             mem.executemany(
-                "INSERT INTO sheet_notes(uid, when_date, sort_day, end_day, text, block_hash, passage_keys, score, backed)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rows_to_insert,
+                "INSERT OR REPLACE INTO sheet_note_vectors(space, text_hash, vector) VALUES (?, ?, ?)",
+                new_note_vecs,
             )
-        mem.execute("INSERT INTO sheet_notes_fts(sheet_notes_fts) VALUES ('delete-all')")
-        mem.execute("INSERT INTO sheet_notes_fts(rowid, text) SELECT id, text FROM sheet_notes WHERE backed = 1")
-        n_year_sents = _project_year_sheets_to_memoria(con, mem)
-        mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
+        for bh in block_deletes:
+            mem.execute("DELETE FROM sheet_notes WHERE block_hash = ?", (bh,))
+            mem.execute("DELETE FROM sheet_blocks WHERE block_hash = ?", (bh,))
+        for bh, (sb_row, note_rows) in block_inserts.items():
+            mem.execute("DELETE FROM sheet_notes WHERE block_hash = ?", (bh,))
+            if note_rows:
+                mem.executemany(
+                    "INSERT INTO sheet_notes(uid, when_date, sort_day, end_day, text, block_hash, passage_keys, score, backed)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    note_rows,
+                )
+            mem.execute(
+                "INSERT OR REPLACE INTO sheet_blocks(block_hash, uid, notes_hash, passages_fp, vec_stamp)"
+                " VALUES (?, ?, ?, ?, ?)",
+                sb_row,
+            )
+        for u in stale_uids:
+            mem.execute("DELETE FROM sheet_person_state WHERE uid = ?", (u,))
+        if person_state_upserts:
+            mem.executemany(
+                "INSERT OR REPLACE INTO sheet_person_state(uid, con_fp, passages_fp, vec_fp, block_slots)"
+                " VALUES (?, ?, ?, ?, ?)",
+                person_state_upserts,
+            )
+        _project_year_sheets_to_memoria(con, mem)
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_mem_fp', ?)", (mem_fp,))
+        if not embed_failed:
+            gpu_suffix = "|gpu0" if (has_vecs and any_vec_pending) else "|gpu1"
+            mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (base_stamp + gpu_suffix,))
         mem.commit()
     except BaseException:
         if mem.in_transaction:
             mem.rollback()
         raise
 
-    return {
-        "notes": len(rows_to_insert),
-        "backed": backed_count,
-        "unbacked": unbacked_count,
-        "year_sentences": n_year_sents,
-    }
-
-
-def ensure_memoria(memoria_obj) -> None:
-    """Ensure `memoria_obj.mem`'s `sheet_notes` and `sheet_years` reflect current DB state."""
-    ensure_memoria_schema(memoria_obj.mem)
-    want = _compute_sheets_stamp(memoria_obj.con, memoria_obj.mem, memoria_obj.space)
-    row = memoria_obj.mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
-    if not row or row[0] != want:
-        sync_memoria(
-            memoria_obj.con,
-            memoria_obj.mem,
-            embedder=memoria_obj.embedder,
-            space=memoria_obj.space,
-        )
+    return _sync_counts(mem)
 
 
 # ------------------------------------------------------------------ Step 3: Year sheets ("O ano")
@@ -1366,11 +1708,13 @@ def write_year_sheets(
 
         if written > 0:
             eff_space = memoria.active_space(mem)
+            prev_row = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()
+            gpu_tail = "|gpu0" if (prev_row and str(prev_row[0]).endswith("|gpu0")) else "|gpu1"
+            stamp_before, _ = _compute_sheets_stamp(con, mem, eff_space)
             mem.execute("BEGIN IMMEDIATE")
             try:
                 _project_year_sheets_to_memoria(con, mem)
-                stamp = _compute_sheets_stamp(con, mem, eff_space)
-                mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp,))
+                mem.execute("INSERT OR REPLACE INTO meta VALUES ('sheets_stamp', ?)", (stamp_before + gpu_tail,))
                 mem.commit()
             except BaseException:
                 if mem.in_transaction:
@@ -1500,10 +1844,13 @@ def open_context(
     Returns `(False, {}, [])` immediately when the archive has no backed sheets."""
     from . import memoria
 
-    ensure_memoria(memoria_obj)
     mem = memoria_obj.mem
-    has_notes = bool(mem.execute("SELECT 1 FROM sheet_notes WHERE backed = 1 LIMIT 1").fetchone())
-    has_years = bool(mem.execute("SELECT 1 FROM sheet_years LIMIT 1").fetchone())
+    has_notes = _has(mem, "sheet_notes") and bool(
+        mem.execute("SELECT 1 FROM sheet_notes WHERE backed = 1 LIMIT 1").fetchone()
+    )
+    has_years = _has(mem, "sheet_years") and bool(
+        mem.execute("SELECT 1 FROM sheet_years LIMIT 1").fetchone()
+    )
     if not has_notes and not has_years:
         return False, {}, []
 
@@ -1699,10 +2046,12 @@ def extend_notes_for_search(
     max_total = WIDE_MAX_NOTES if notes_first else (POINT_MAX_NOTES + 2)
     if not q_terms or len(notes_shown) >= max_total:
         return
+    mem = memoria_obj.mem
+    if not _has(mem, "sheet_notes") or not _has(mem, "sheet_notes_fts"):
+        return
     fts_q = memoria.fts_match(q_terms)
     if not fts_q:
         return
-    mem = memoria_obj.mem
     have_ids = {it.get("id") for it in notes_shown.values() if it.get("id") is not None}
     n_where = ["sn.backed = 1"]
     n_args: list = [fts_q]
@@ -2143,16 +2492,16 @@ def read_sheets(
                 failed += int(y_res["failed"])
                 if y_res["stopped"]:
                     stopped_early = True
-            elif blocks_done > 0 and not _budget_expired():
+            elif blocks_done > 0 and not (should_stop is not None and should_stop()):
                 from . import memoria
 
                 if mem is not None:
-                    sync_memoria(con, mem, today=today_iso)
+                    sync_memoria(con, mem, today=today_iso, use_gpu=True)
                 elif memoria.path().exists():
                     with contextlib.suppress(sqlite3.Error):
                         m_con = memoria.connect()
                         try:
-                            sync_memoria(con, m_con, today=today_iso)
+                            sync_memoria(con, m_con, today=today_iso, use_gpu=True)
                         finally:
                             m_con.close()
 

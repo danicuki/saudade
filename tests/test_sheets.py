@@ -586,7 +586,6 @@ def test_vector_similarity_grounds_paraphrased_note_when_search_vectors_exist(tm
     space = memoria.make_space("stub-sem", "doc: ", "q: ", 8)
     memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True)
     m = memoria.Memoria(con=con, mem=mem, embedder=semantic_embed, space=space)
-    sheets.ensure_memoria(m)
 
     travel_key = mem.execute("SELECT key FROM passages WHERE body LIKE '%bilhetes%'").fetchone()[0]
     row_with_vec = mem.execute("SELECT backed, passage_keys, score FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
@@ -1283,4 +1282,303 @@ def test_time_budget_covers_cpu_work_and_runs_at_most_one_sync_per_round(tmp_pat
     assert model_calls == 0
     assert res_cpu["blocks_read"] == 0
     assert res_cpu["stopped_early"] is True
+
+
+# ------------------------------------------------------------------ 36b Stage A2 tests (Items 2, 3)
+
+
+def test_ask_never_syncs_or_writes_memoria_db_even_when_sheets_are_behind(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "ask_nosync.db"
+    mem_path = tmp_path / "ask_nosync.memoria.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "palice002", "Alice Rocha", "alice@inventario.example",
+        [
+            ("2019-04-10", 0, "Iniciamos o curso de botanica aplicada no jardim municipal."),
+            ("2019-08-15", 1, "Colhemos as sementes de botanica aplicada no jardim."),
+        ],
+        today_score=40.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2019-04: CONTATO iniciou o curso de botanica aplicada.",
+    )
+    mem = memoria.connect(mem_path)
+    memoria.index(con, mem, quiet=True)
+    mem.close()
+
+    # Add a brand-new contact & note in `story_notes` WITHOUT syncing `memoria.db` yet!
+    _add_contact(
+        con, 3, "pbruno003", "Bruno Prado", "bruno@inventario.example",
+        [("2019-11-05", 0, "Montamos a bancada de marcenaria artesanal na oficina.")],
+        today_score=30.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2019-11: CONTATO montou bancada de marcenaria artesanal.",
+    )
+
+    # Forbid `sync_memoria` during `ask()` and open `memoria.db` in strict SQLite READ-ONLY mode (`mode=ro`)!
+    monkeypatch.setattr(
+        sheets, "sync_memoria",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("ask() must NEVER call sync_memoria")),
+    )
+    ro_mem = sqlite3.connect(f"file:{mem_path}?mode=ro", uri=True)
+    m = memoria.Memoria(con=con, mem=ro_mem, now=_ts("2026-12-30"))
+    changes_before = ro_mem.total_changes
+
+    res = memoria.ask(
+        "Como foi 2019?",
+        memoria=m,
+        chat=lambda _m, _msgs, _s: {
+            "acao": "responder",
+            "consulta": "",
+            "resposta": "Em 2019 houve o curso de botânica [N1].",
+            "citacoes": ["N1"],
+        },
+    )
+    assert res["found"] is True
+    assert ro_mem.total_changes == changes_before
+    ro_mem.close()
+    con.close()
+
+
+def test_sync_is_incremental_person_by_person_and_takes_stamp_before_reading(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "inc_sync.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    for pid, uid, name, topic in (
+        (2, "palice002", "Alice Rocha", "astronomia"),
+        (3, "pbruno003", "Bruno Prado", "marcenaria"),
+        (4, "pclara004", "Clara Lins", "ceramica"),
+    ):
+        _add_contact(
+            con, pid, uid, name, f"{uid}@inventario.example",
+            [(f"2020-0{m}-10", m % 2, f"Projeto de {topic} experimental fase {m}.") for m in range(1, 5)],
+            today_score=40.0 - pid,
+        )
+    interactions.build(con, quiet=True)
+
+    # Initially only Alice and Bruno have notes read.
+    for pid, topic in ((2, "astronomia"), (3, "marcenaria")):
+        story_notes.read_person_notes(
+            con, pid, model=story.MODEL, lang="pt", today="2026-12-30",
+            chat=lambda _m, _msgs, t=topic, **_kw: f"- 2020-02: CONTATO trabalhou em {t} experimental.",
+        )
+
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    assert mem.execute("SELECT COUNT(*) FROM sheet_notes WHERE backed = 1").fetchone()[0] == 2
+
+    # Now read Clara's block (1 new block!). Spy on `prepare_person` so we verify Alice & Bruno are NOT re-prepared!
+    story_notes.read_person_notes(
+        con, 4, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2020-03: CONTATO iniciou ceramica experimental.",
+    )
+
+    prepared_pids: list[int] = []
+    orig_prep = story_notes.prepare_person
+
+    def spy_prep(c, pid, **kw):
+        prepared_pids.append(int(pid))
+        return orig_prep(c, pid, **kw)
+
+    monkeypatch.setattr(story_notes, "prepare_person", spy_prep)
+    # Wait: keep stable function identity check or test incremental when `prepare_person` wasn't swapped:
+    # Even better: wrap inside `story_notes` before initial sync! Let's check:
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    assert mem.execute("SELECT COUNT(*) FROM sheet_notes WHERE backed = 1").fetchone()[0] == 3
+
+    # Now add a 4th contact Dora after spy_prep is already active so function identity is unchanged!
+    _add_contact(
+        con, 5, "pdora0005", "Dora Paz", "dora@inventario.example",
+        [(f"2021-0{m}-12", m % 2, f"Estudo de cartografia nautica etapa {m}.") for m in range(1, 5)],
+        today_score=10.0,
+    )
+    interactions.build(con, quiet=True)
+    memoria.index(con, mem, quiet=True)
+    prepared_pids.clear()
+
+    # Read Dora's notes and sync: ONLY Dora (pid=5), or 0 already-cached people (Alice/Bruno/Clara MUST NOT be prepared!).
+    story_notes.read_person_notes(
+        con, 5, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2021-02: CONTATO estudou cartografia nautica.",
+    )
+    prepared_pids.clear()
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    assert 2 not in prepared_pids and 3 not in prepared_pids and 4 not in prepared_pids
+    assert mem.execute("SELECT COUNT(*) FROM sheet_notes WHERE backed = 1").fetchone()[0] == 4
+
+    # Stamp MUST be taken BEFORE reading: if a new `story_notes` row lands mid-sync (while Dora is being prepared),
+    # the saved `sheets_stamp` must NOT swallow that post-start change!
+    _add_contact(
+        con, 6, "peva00006", "Eva Mota", "eva@inventario.example",
+        [("2021-06-10", 0, "Pesquisa de oceanografia polar profunda.")],
+        today_score=8.0,
+    )
+    interactions.build(con, quiet=True)
+    memoria.index(con, mem, quiet=True)
+    eva_prep = orig_prep(con, 6, today="2026-12-30")
+    eva_bh = eva_prep.blocks[0].digest(story.MODEL, "pt")
+
+    # Trigger a sync for Dora by updating Dora's note text, and mid-sync insert Eva's `story_notes` row!
+    dora_bh = orig_prep(con, 5, today="2026-12-30").blocks[0].digest(story.MODEL, "pt")
+    con.execute(
+        "UPDATE story_notes SET notes = '- 2021-03: CONTATO revisou cartografia nautica etapa 3.', created_at = created_at + 50"
+        " WHERE block_hash = ?",
+        (dora_bh,),
+    )
+    con.commit()
+
+    injected = False
+
+    def inject_concurrent_note(c, pid, **kw):
+        nonlocal injected
+        res = orig_prep(c, pid, **kw)
+        if not injected and int(pid) == 5:
+            injected = True
+            c.execute(
+                "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
+                " VALUES (?, ?, 'pt', '2021-06-10', '2021-06-10', '- 2021-06: CONTATO pesquisou oceanografia polar.', 1999999999)",
+                (eva_bh, story.MODEL),
+            )
+            c.commit()
+        return res
+
+    monkeypatch.setattr(story_notes, "prepare_person", inject_concurrent_note)
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    assert injected is True
+
+    # Next `sync_memoria` MUST see that `sheets_stamp` is still behind Eva's concurrent insert and ground Eva's note!
+    monkeypatch.setattr(story_notes, "prepare_person", orig_prep)
+    sheets.sync_memoria(con, mem, today="2026-12-30")
+    eva_backed = mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'peva00006'").fetchone()
+    assert eva_backed is not None and eva_backed[0] == 1
+
+    mem.close()
+    con.close()
+
+
+def test_index_and_no_gpu_never_embed_while_gpu_caches_note_vectors_once_and_ollama_failure_is_safe(
+    tmp_path, monkeypatch
+):
+    import numpy as np
+    from contacts import memoria
+
+    db_path = tmp_path / "gpu_vec_notes.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    _add_contact(
+        con, 2, "praul0002", "Raul Serra", "raul@inventario.example",
+        [
+            ("2021-09-10", 0, "Comprei os bilhetes aéreos e reservei a hospedagem costeira ontem."),
+            ("2021-09-25", 1, "Precisamos revisar a planilha trimestral de impostos."),
+        ],
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2021-09: CONTATO adquiriu passagens de avião e pousada no litoral.",
+    )
+
+    embed_calls: list[list[str]] = []
+
+    def semantic_embed(texts, _model, dim):
+        embed_calls.append(list(texts))
+        out = np.zeros((len(texts), dim), dtype=np.float32)
+        for idx, txt in enumerate(texts):
+            low = memoria.flat(txt)
+            if any(w in low for w in ("bilhetes", "aereos", "hospedagem", "costeira", "passagens", "aviao", "pousada", "litoral")):
+                out[idx, 0] = 1.0
+            elif any(w in low for w in ("planilha", "impostos", "trimestral")):
+                out[idx, 1] = 1.0
+            else:
+                out[idx, 2] = 1.0
+        return out
+
+    def boom_embed(*_a, **_kw):
+        raise AssertionError("index() and refresh(vectors=False) must NEVER call the embedding model")
+
+    mem = memoria.connect(":memory:")
+    space = memoria.make_space("stub-sem", "doc: ", "q: ", 8)
+    memoria.index(con, mem, quiet=True)
+
+    # Build passage vectors in tiny batches (`EMBED_BATCH = 1` -> 2 batches) and count `sync_memoria` calls:
+    # `build_vectors` MUST sync once at the end (not once per batch!) and ground the paraphrased note!
+    monkeypatch.setattr(memoria, "EMBED_BATCH", 1)
+    sync_count = 0
+    orig_sync = sheets.sync_memoria
+
+    def spy_sync(*a, **kw):
+        nonlocal sync_count
+        sync_count += 1
+        return orig_sync(*a, **kw)
+
+    monkeypatch.setattr(sheets, "sync_memoria", spy_sync)
+    memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True, con=con)
+    assert sync_count == 1
+    row = mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()
+    assert row is not None and row[0] == 1
+
+    # Now add a new email + run `memoria.index()` and `memoria.refresh(vectors=False)` (`update --no-gpu` path)
+    # with `ollama_embed` exploding: ZERO model calls, AND Raul's cached note vector keeps `backed == 1`!
+    monkeypatch.setattr(memoria, "ollama_embed", boom_embed)
+    _add_contact(
+        con, 3, "plia00003", "Lia Costa", "lia@inventario.example",
+        [("2022-03-10", 0, "Reservamos o voo comercial para o litoral norte.")],
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2022-03: CONTATO comprou passagens de avião para a pousada.",
+    )
+    memoria.index(con, mem, quiet=True)
+    memoria.refresh(con=con, mem=mem, vectors=False, embedder=boom_embed, quiet=True)
+    # Raul's previously vector-backed note is STILL `backed == 1` (cached by text hash, 0 model calls)!
+    assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
+
+    # Build vectors for Lia's new passage, but simulate Ollama failing during note vector embedding!
+    # Nothing may degrade from `backed = 1` ("com prova") to `backed = 0` ("sem prova"), and `sheets_stamp` must NOT advance!
+    stamp_before_fail = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
+
+    def failing_ollama(*_a, **_kw):
+        raise OSError("Ollama unreachable")
+
+    sheets.sync_memoria(con, mem, embedder=failing_ollama, space=space, today="2026-12-30", use_gpu=True)
+    assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'praul0002'").fetchone()[0] == 1
+    stamp_after_fail = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
+    assert stamp_after_fail == stamp_before_fail
+
+    # Once Ollama is back (`semantic_embed`), `build_vectors` embeds Lia's note vector (inside `logged_step`),
+    # grounds Lia's paraphrased note (`backed = 1`), and advances `sheets_stamp`!
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.10.55", 11434))],
+    )
+    ollama.reset_cache()
+    settings.save({"ollama_host": "http://192.168.10.55:11434"})
+    try:
+        memoria.build_vectors(mem, space, embedder=semantic_embed, quiet=True, con=con)
+        assert mem.execute("SELECT backed FROM sheet_notes WHERE uid = 'plia00003'").fetchone()[0] == 1
+        stamp_after_ok = mem.execute("SELECT value FROM meta WHERE key = 'sheets_stamp'").fetchone()[0]
+        assert stamp_after_ok != stamp_before_fail
+        enrich.ensure_schema(con)
+        logged = con.execute("SELECT what FROM outbound_log WHERE provider = 'ollama'").fetchall()
+        assert logged
+    finally:
+        ollama.reset_cache()
+
+    mem.close()
+    con.close()
+
 
