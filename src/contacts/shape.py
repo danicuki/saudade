@@ -42,7 +42,7 @@ import time
 import unicodedata
 from typing import Callable
 
-from . import i18n
+from . import i18n, story_notes
 from .i18n import N_, t
 
 SHAPE_VERSION = 1
@@ -1564,7 +1564,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_sentence(sent)
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
-            for sent in _iter_long_sentences(ntxt):
+            for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
                 _add_sentence(sent)
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
@@ -2574,7 +2574,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
 
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
-            for sent in _iter_long_sentences(ntxt):
+            for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
                 if it := _emit("sub", sent):
                     yield it
 

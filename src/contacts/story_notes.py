@@ -5,6 +5,10 @@ reader model reads the full one-to-one correspondence in deterministic ~24,000-c
 chronological blocks that never cross into an open year (and only merge adjacent small
 closed years). Adding a new message therefore changes only the last block.
 
+The reader sees every line of a block numbered (`#12 [2019-04-02 whatsapp] CONTATO: ...`) and
+ends each note with the numbers it came from (`(#12, #15)`), so a note can be traced back to
+messages without guessing (`split_refs`, `Block.stamps`). The writer of the story never sees them.
+
 Each block's notes are stored in `story_notes` keyed purely by the SHA-256 of
 `(VERSION, model, lang, block_text)`. Merging, splitting, or renumbering people reuses
 every block already read without calling the model again. People above `PERSON_CAP_CHARS`
@@ -19,13 +23,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from . import classify, db, evidence, markers, topics
 
-VERSION = 1
+VERSION = 2                  # 2: each note ends with the numbers of the lines it came from
 MAX_ITEM_CHARS = 16_000      # uncut for normal messages; giant single emails/days are capped
 BLOCK_CHARS = 24_000         # target maximum characters per chronological reader block
 SMALL_YEAR_CHARS = 8_000     # adjacent closed years smaller than this may merge into one block
@@ -33,7 +38,7 @@ PERSON_CAP_CHARS = 300_000   # per-person character budget across the correspond
 YEAR_FLOOR_CHARS = 6_000     # minimum budget guaranteed to each active year above the cap
 MAX_NOTES_CHARS = 32_000     # above this, block notes are condensed by decade for the writer
 NOTE_CTX = 16384
-NOTE_PREDICT = 700
+NOTE_PREDICT = 900
 DECADE_PREDICT = 900
 CONDENSE_CHARS = 20_000      # notes condensed in one call; a longer decade goes in several parts
 
@@ -71,6 +76,7 @@ READER_PROMPT_PT = f"""Tire notas curtas e factuais deste bloco de mensagens ({{
 - Anote fatos concretos com data: como e onde se conheceram, projetos, trabalho e empresas, estudos, viagens, família citada, eventos, ajuda pedida ou oferecida, conflitos ou afastamentos e retomadas, planos e interesses em comum.
 - Diga sempre QUEM disse ou fez cada coisa ({markers.ME} ou {markers.CONTACT}) e cite pelo nome outras pessoas mencionadas no texto.
 - REGRAS: anote SÓ o que está escrito. Não deduza parentesco, namoro/casamento nem sociedade entre {markers.ME} e {markers.CONTACT} por palavras de carinho ("amor", "querida", "beijos", "saudades"), por sobrenome igual ou porque alguém falou do pai, cônjuge ou sócio de outra pessoa. Não copie e-mails, telefones nem endereços. Se o bloco só tiver cumprimentos ou combinações rápidas sem fatos relevantes, escreva uma única linha resumindo isso com o período.
+- PROVA: cada mensagem abaixo começa com um número (#1, #2...). Termine cada nota com o número da mensagem, ou das poucas mensagens, em que o fato está escrito, entre parênteses, como em "(#12)" ou "(#12, #15)". Não escreva nota de que você não saiba apontar a mensagem.
 
 MENSAGENS ({markers.ME} = dono do arquivo; {markers.CONTACT} = contato):
 {{block}}"""
@@ -79,6 +85,7 @@ _READER_PROMPT_EN = f"""Write short, factual notes from this message block ({{pe
 - Record concrete dated facts: how and where they met, projects, work and companies, studies, trips, family mentioned, events, help asked or offered, disagreements or breaks and resumptions, plans, and shared interests.
 - Always state WHO said or did each thing ({markers.ME} or {markers.CONTACT}) and name any other people mentioned in the text.
 - RULES: record ONLY what is explicitly written. Do not infer kinship, dating/marriage, or business partnership between {markers.ME} and {markers.CONTACT} from affectionate words ("love", "dear", "hugs", "kisses", "miss you"), shared surnames, or mentions of someone else's father, spouse, or business partner. Do not copy email addresses, phone numbers, or street addresses. If the block contains only greetings or quick scheduling with no relationship facts, write a single line noting that for the period.
+- PROOF: each message below starts with a number (#1, #2...). End every note with the number of the message, or of the few messages, where the fact is written, in parentheses, as in "(#12)" or "(#12, #15)". Do not write a note whose message you cannot point to.
 
 MESSAGES ({markers.ME} = archive owner; {markers.CONTACT} = contact):
 {{block}}"""
@@ -115,6 +122,12 @@ class Block:
     first_year: int
     last_year: int
     text: str
+    stamps: tuple[int, ...] = ()     # when each line of `text` happened (epoch seconds, 0: unknown)
+
+    @property
+    def numbered(self) -> str:
+        """The text the reader sees: line n starts with `#n`."""
+        return "\n".join(f"#{n} {line}" for n, line in enumerate(self.text.split("\n"), start=1))
 
     @property
     def period(self) -> str:
@@ -254,14 +267,15 @@ def cut_blocks(
     today_iso = (today or date.today().isoformat())[:10]
     open_year = int(today_iso[:4]) if today_iso[:4].isdigit() else date.today().year
 
-    by_year: dict[int, list[tuple[str, str]]] = {}
+    by_year: dict[int, list[tuple[int, str, str]]] = {}
     for ts, raw_text in items:
         if not raw_text:
             continue
+        raw_text = raw_text.replace("\n", " ")      # one item, one numbered line
         text = raw_text if len(raw_text) <= block_chars else raw_text[: max(1, block_chars - 1)] + "…"
         day = _item_day(ts, text)
         year = int(day[:4]) if len(day) >= 4 and day[:4].isdigit() else 0
-        by_year.setdefault(year, []).append((day, text))
+        by_year.setdefault(year, []).append((ts or 0, day, text))
 
     per_year: list[tuple[Block, bool]] = []
     for year in sorted(by_year):
@@ -269,8 +283,9 @@ def cut_blocks(
         year_blocks: list[Block] = []
         lines: list[str] = []
         days: list[str] = []
+        stamps: list[int] = []
         size = 0
-        for day, line in entries:
+        for ts, day, line in entries:
             extra = len(line) + (1 if lines else 0)
             if lines and size + extra > block_chars:
                 dated = [d for d in days if d]
@@ -280,10 +295,12 @@ def cut_blocks(
                     first_year=year,
                     last_year=year,
                     text="\n".join(lines),
+                    stamps=tuple(stamps),
                 ))
-                lines, days, size = [], [], 0
+                lines, days, stamps, size = [], [], [], 0
             lines.append(line)
             days.append(day)
+            stamps.append(ts)
             size += len(line) + (1 if len(lines) > 1 else 0)
         if lines:
             dated = [d for d in days if d]
@@ -293,6 +310,7 @@ def cut_blocks(
                 first_year=year,
                 last_year=year,
                 text="\n".join(lines),
+                stamps=tuple(stamps),
             ))
         mergeable = (
             0 < year < open_year
@@ -319,6 +337,7 @@ def cut_blocks(
                 first_year=prev.first_year,
                 last_year=blk.last_year,
                 text=prev.text + "\n" + blk.text,
+                stamps=prev.stamps + blk.stamps,
             )
         else:
             merged.append(blk)
@@ -415,6 +434,30 @@ def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
     return out
 
 
+# "(#12, #15)" at the end of a note; also "[#12]", "(#12-#15)", "(#12 e #15)".
+_REFS = re.compile(r"\s*[(\[]\s*(#\d+(?:\s*(?:,|;|-|–|e|and|y)?\s*#?\d+)*)\s*[)\]]\s*\.?\s*$")
+MAX_REF_SPAN = 8             # a range longer than this points at nothing in particular
+
+
+def split_refs(line: str) -> tuple[str, list[int]]:
+    """A note without the numbers of the lines it came from, and those numbers in order."""
+    numbers: list[int] = []
+    while found := _REFS.search(line):
+        inside = found.group(1)
+        got: list[int] = []
+        for a, b in re.findall(r"#?(\d+)(?:\s*[-–]\s*#?(\d+))?", inside):
+            first, last = int(a), int(b or a)
+            got += range(first, last + 1) if first <= last < first + MAX_REF_SPAN else {first, last}
+        numbers = got + numbers
+        line = line[:found.start()].rstrip()
+    return line, sorted(set(numbers))
+
+
+def without_refs(notes: str) -> str:
+    """Notes as the story's writer reads them: the numbers mean nothing outside their block."""
+    return "\n".join(split_refs(line)[0] for line in notes.split("\n"))
+
+
 def _clean_notes(text: str) -> str:
     lines = [" ".join(line.split()) for line in text.strip().splitlines() if line.strip()]
     return "\n".join(lines)
@@ -440,7 +483,7 @@ def cached_notes(con, prepared: PreparedPerson, *, model: str, lang: str = "pt")
     known = _stored_map(con, hashes)
     if any(h not in known for h in hashes):
         return None
-    return _format_sections([(b.period, known[h]) for b, h in zip(prepared.blocks, hashes)], lang=lang)
+    return _format_sections([(b.period, without_refs(known[h])) for b, h in zip(prepared.blocks, hashes)], lang=lang)
 
 
 def _format_sections(parts: list[tuple[str, str]], lang: str = "pt") -> str:
@@ -503,11 +546,11 @@ def read_person_notes(
     block_notes: list[tuple[Block, str]] = []
     for blk, h in zip(prep.blocks, hashes):
         if h in known:
-            block_notes.append((blk, known[h]))
+            block_notes.append((blk, without_refs(known[h])))
             continue
         messages = [
             {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
-            {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.text)},
+            {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.numbered)},
         ]
         note_text = _clean_notes(ask_chat(model, messages, num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
         con.execute(
@@ -517,7 +560,7 @@ def read_person_notes(
         )
         con.commit()
         known[h] = note_text
-        block_notes.append((blk, note_text))
+        block_notes.append((blk, without_refs(note_text)))
 
     formatted = _format_sections([(blk.period, txt) for blk, txt in block_notes], lang=eff_lang)
     if len(formatted) <= max_notes_chars or len(block_notes) <= 1:
@@ -588,7 +631,7 @@ def active_hashes_for(con, person_ids: list[int], *, model: str, langs_by_pid: d
                 by_decade: dict[int, list[tuple[Block, str]]] = {}
                 for blk, h in zip(prep.blocks, hashes):
                     dec = (blk.first_year // 10) * 10 if blk.first_year >= 1900 else 0
-                    by_decade.setdefault(dec, []).append((blk, known[h]))
+                    by_decade.setdefault(dec, []).append((blk, without_refs(known[h])))
                 for dec, entries in by_decade.items():
                     dec_label = str(dec) if dec else ("sem data" if eff_lang == "pt" else "undated")
                     keep.update(block_hash(model, eff_lang, part, kind=f"decade:{dec_label}")
