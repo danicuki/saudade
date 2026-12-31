@@ -391,19 +391,23 @@ function answer(r, jobId = "") {
 }
 
 export async function render(el, _args, ctx) {
+  const viewAc = new AbortController();
+  const { signal } = viewAc;
+  const stopView = () => viewAc.abort();
   const again = Boolean(ctx?.relocalize);
   const query = hashQuery();
   let uid = query.get("uid") || "";
   const [initialStatus, initialVerdicts] = await Promise.all([
-    api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => null),
-    api.get("/api/memory/verdicts").catch(() => ({ verdicts: [], counts: { total: 0, ok: 0, errado: 0 } })),
+    api.get("/api/memory/status", { ...(uid ? { uid } : {}), ollama: "0" }, { signal }).catch(() => null),
+    api.get("/api/memory/verdicts", null, { signal }).catch(() => ({ verdicts: [], counts: { total: 0, ok: 0, errado: 0 } })),
   ]);
+  if (signal.aborted) return stopView;
   let status = initialStatus;
   let marked = initialVerdicts?.verdicts || [];
   let markedCounts = initialVerdicts?.counts || { total: 0, ok: 0, errado: 0 };
   if (status && status.available === false) {
     mount(el, empty(t("Perguntar ainda não está disponível nesta base.")));
-    return;
+    return stopView;
   }
   let person = status?.person || null;
   if (uid && !person) uid = "";
@@ -437,9 +441,10 @@ export async function render(el, _args, ctx) {
   let lastJobId = "";
 
   async function refreshMarked() {
+    if (signal.aborted) return;
     const wasOpen = Boolean($("#ask-marked", el)?.open);
-    const data = await api.get("/api/memory/verdicts").catch(() => null);
-    if (!data) return;
+    const data = await api.get("/api/memory/verdicts", null, { signal }).catch(() => null);
+    if (!data || signal.aborted) return;
     marked = data.verdicts || [];
     markedCounts = data.counts || { total: 0, ok: 0, errado: 0 };
     const wrap = $("#ask-marked-wrap", el);
@@ -449,9 +454,11 @@ export async function render(el, _args, ctx) {
   // Waits for the job of a question and shows its answer (asked now, or before a change of language).
   async function follow(id, out) {
     const job = await waitJob(id, (j) => {
+      if (signal.aborted) return;
       const p = $("#ask-progress", el);
       if (p && j.status === "running") p.textContent = t(STEPS[Math.min(j.done || 0, STEPS.length - 1)]);
-    }, 500);
+    }, { every: 500, signal });
+    if (!job || signal.aborted) return;
     if (job.status !== "done" || !job.result) {
       const errMsg = job.error
         ? t("Não deu para responder agora ({error}). Se o modelo local estiver ocupado, tente de novo em alguns minutos.", { error: job.error })
@@ -499,7 +506,13 @@ export async function render(el, _args, ctx) {
   let indexing = false;
   let activeIndexJobId = null;
   let stoppingVectors = false;
-  const drawStatus = (opts) => { const sBox = $("#ask-status", el); if (sBox) mount(sBox, statusNote(status, opts)); };
+  let uiConfirm = { confirmVectors: false, confirmUpgrade: false };
+  const drawStatus = (opts = {}) => {
+    if (signal.aborted) return;
+    uiConfirm = { confirmVectors: Boolean(opts.confirmVectors), confirmUpgrade: Boolean(opts.confirmUpgrade) };
+    const sBox = $("#ask-status", el);
+    if (sBox) mount(sBox, statusNote(status, opts));
+  };
 
   async function followIndexJob(id, vectors) {
     indexing = true;
@@ -507,14 +520,16 @@ export async function render(el, _args, ctx) {
     stoppingVectors = false;
     try {
       const job = await waitJob(id, (j) => {
-        if (j.status !== "running") return;
+        if (signal.aborted || j.status !== "running") return;
         if (vectors || j.meta?.vectors) {
           drawStatus({ indexJob: j, stopping: stoppingVectors });
         } else if (j.detail) {
           drawStatus({ work: j.detail });
         }
-      }, 400);
-      status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => status);
+      }, { every: 400, signal });
+      if (!job || signal.aborted) return;
+      status = await api.get("/api/memory/status", uid ? { uid } : undefined, { signal }).catch(() => status);
+      if (signal.aborted) return;
       if (job.status !== "done") {
         toast(job.error ? t("O índice não ficou pronto: {error}", { error: job.error }) : t("O índice não ficou pronto."), "bad");
       } else if (!job.result?.passages) {
@@ -528,12 +543,12 @@ export async function render(el, _args, ctx) {
         toast(tn(job.result.passages, "Índice de busca pronto: {n} trecho.", "Índice de busca pronto: {n} trechos."));
       }
     } catch (err) {
-      toast(err.message, "bad");
+      if (!signal.aborted) toast(err.message, "bad");
     } finally {
       indexing = false;
       activeIndexJobId = null;
       stoppingVectors = false;
-      drawStatus();
+      if (!signal.aborted) drawStatus();
     }
   }
 
@@ -557,19 +572,21 @@ export async function render(el, _args, ctx) {
     indexing = true;
     try {
       const job = await waitJob(id, (j) => {
-        if (j.status === "running") drawStatus({ pullJob: j });
-      }, 400);
-      status = await api.get("/api/memory/status", uid ? { uid } : undefined).catch(() => status);
+        if (!signal.aborted && j.status === "running") drawStatus({ pullJob: j });
+      }, { every: 400, signal });
+      if (!job || signal.aborted) return;
+      status = await api.get("/api/memory/status", uid ? { uid } : undefined, { signal }).catch(() => status);
+      if (signal.aborted) return;
       if (job.status === "done") {
         toast(t("Modelo {model} baixado.", { model: modelName }));
       } else {
         toast(job.error || t("Não deu para baixar o modelo."), "bad");
       }
     } catch (err) {
-      toast(err.message, "bad");
+      if (!signal.aborted) toast(err.message, "bad");
     } finally {
       indexing = false;
-      drawStatus();
+      if (!signal.aborted) drawStatus();
     }
   }
 
@@ -731,13 +748,28 @@ export async function render(el, _args, ctx) {
     }
   });
 
-  // Re-attach to an already-running index or model-download job if the user navigated back to #/ask.
+  // Re-attach to an already-running index or model-download job if the user navigated back to #/ask;
+  // otherwise check Ollama asynchronously so the page is already drawn before Ollama responds.
   if (status?.job && status.job.status === "running") {
     if (status.job.meta?.kind === "ai_pull") {
       followPullJob(status.job.id, status.job.meta?.model || status.vector_model || "");
     } else if (status.job.meta?.kind === "memoria_index") {
       followIndexJob(status.job.id, Boolean(status.job.meta?.vectors));
     }
+  } else if (status?.indexed && !status.demo) {
+    api.get("/api/memory/status", uid ? { uid } : undefined, { signal }).then((full) => {
+      if (signal.aborted || !full || indexing) return;
+      status = full;
+      if (full.job && full.job.status === "running") {
+        if (full.job.meta?.kind === "ai_pull") {
+          followPullJob(full.job.id, full.job.meta?.model || full.vector_model || "");
+        } else if (full.job.meta?.kind === "memoria_index") {
+          followIndexJob(full.job.id, Boolean(full.job.meta?.vectors));
+        }
+      } else {
+        drawStatus(uiConfirm);
+      }
+    }).catch(() => {});
   }
 
   const kept = again && lastAsked?.uid === uid && lastAsked.question === box.value.trim() ? lastAsked : null;
@@ -749,4 +781,5 @@ export async function render(el, _args, ctx) {
     wait(async () => kept.job);
   } else if (query.get("go") === "1" && box.value.trim()) ask();
   else box.focus();
+  return stopView;
 }

@@ -484,3 +484,116 @@ def test_ask_legacy_vector_model_offers_switch_and_keeps_active_setting(app, mon
     assert set(used_models) == {memoria.VECTOR_MODEL}
     assert browser.run("fetch('/api/memory/status').then(r => r.json()).then(s => s.vector_space === s.default_vector_space)")
     assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+
+
+def test_ask_draws_before_slow_ollama_and_cancels_job_wait_on_leave(app, monkeypatch):
+    """Item 9B & Item 11:
+    - Ask draws immediately from local SQLite counts before Ollama answers, then updates when Ollama responds.
+    - Leaving #/ask while vector construction runs cancels waitJob polling for the left view, so returning
+      does not stack duplicate completion toasts (and finishing while on another screen fires zero Ask toasts).
+    """
+    import time
+
+    import numpy as np
+    from contacts import intake, memoria
+    from contacts.web import server
+
+    browser, _, _ = app
+    browser.run("window.__errors = []")
+    if not memoria.status()["indexed"]:
+        memoria.index(quiet=True)
+
+    mem = memoria.connect()
+    try:
+        mem.execute("DELETE FROM vectors")
+        mem.execute("DELETE FROM meta WHERE key = 'vector_space'")
+        mem.commit()
+    finally:
+        mem.close()
+
+    release_ollama = threading.Event()
+    ollama_entered = threading.Event()
+    release_embed = threading.Event()
+    embed_entered = threading.Event()
+    try:
+        # 1) Slow Ollama probe: Ask screen draws #ask-q and indexed passage counts BEFORE Ollama answers!
+        def slow_tags(*_a, **_kw):
+            ollama_entered.set()
+            release_ollama.wait(timeout=15)
+            return []  # vector model not installed -> [data-pull-vector-model] should appear once released
+
+        monkeypatch.setattr(intake, "_fetch_ollama_tags", slow_tags)
+        show(browser, "#/", "document.querySelector('#view .page')")
+        browser.run("location.hash = '#/ask'")
+        browser.wait(
+            "!document.querySelector('#view .loading') && document.querySelector('#ask-q') && document.querySelector('#ask-status').textContent.includes('indexado')",
+            timeout=3,
+        )
+        assert not release_ollama.is_set()
+        assert ollama_entered.wait(timeout=5)
+        release_ollama.set()
+        browser.wait("document.querySelector('#ask-status [data-pull-vector-model]')", timeout=10)
+
+        # 2) Start vector construction, leave #/ask and come back multiple times -> completion toast fires ONCE!
+        monkeypatch.setattr(
+            intake,
+            "_fetch_ollama_tags",
+            lambda *_a, **_kw: [{"name": memoria.VECTOR_MODEL, "size": 620_000_000}],
+        )
+
+        def gated_embed(texts, model, dim):
+            if not release_embed.is_set():
+                embed_entered.set()
+                release_embed.wait(timeout=30)
+            out = np.ones((len(texts), dim), dtype=np.float32)
+            return out / np.linalg.norm(out, axis=1, keepdims=True)
+
+        monkeypatch.setattr(memoria, "ollama_embed", gated_embed)
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/ask", "document.querySelector('#ask-status [data-index-vectors]')")
+
+        browser.run("""(() => {
+            window.__readyToasts = 0;
+            let toastEl = document.querySelector('#toast');
+            if (!toastEl) {
+                toastEl = document.createElement('div');
+                toastEl.id = 'toast';
+                toastEl.setAttribute('role', 'status');
+                document.body.append(toastEl);
+            }
+            if (window.__toastObs) window.__toastObs.disconnect();
+            window.__toastObs = new MutationObserver(() => {
+                if (toastEl.textContent.includes('Índice de busca pronto')) {
+                    window.__readyToasts += 1;
+                }
+            });
+            window.__toastObs.observe(toastEl, { childList: true });
+        })()""")
+
+        click(browser, "#ask-status [data-index-vectors]")
+        browser.wait("document.querySelector('#ask-status [data-index-vectors-go]')")
+        click(browser, "#ask-status [data-index-vectors-go]")
+        assert embed_entered.wait(timeout=30)
+        browser.wait("document.querySelector('#ask-status [data-stop-vectors]')", timeout=15)
+
+        # Leave and return twice while construction is running:
+        show(browser, "#/", "document.querySelector('#view .page h1')")
+        show(browser, "#/ask", "document.querySelector('#ask-status [data-stop-vectors]')")
+        show(browser, "#/", "document.querySelector('#view .page h1')")
+        show(browser, "#/ask", "document.querySelector('#ask-status [data-stop-vectors]')")
+
+        release_embed.set()
+        browser.wait(
+            "document.querySelector('#ask-status [data-index]') && document.querySelector('#ask-status').textContent.includes('busca por palavras e por significado')",
+            timeout=30,
+        )
+        time.sleep(0.5)
+        assert browser.run("window.__readyToasts") == 1
+        assert [e for e in browser.run("window.__errors") if "ResizeObserver" not in e] == []
+    finally:
+        release_ollama.set()
+        release_embed.set()
+        for _ in range(100):
+            if server.JOBS.any_running() is None:
+                break
+            time.sleep(0.05)

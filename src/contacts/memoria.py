@@ -874,8 +874,13 @@ def _size_mb(mem) -> float:
     return sum(Path(f"{where}{s}").stat().st_size for s in ("", "-wal") if Path(f"{where}{s}").exists()) / 1e6
 
 
+_STATUS_COUNTS: dict = {}
+_STATUS_LOCK = threading.Lock()
+
+
 def status(mem=None, space: str | None = None) -> dict:
-    """Counts only: is there an index, how big, vectors per setting, ready/missing, measured speed."""
+    """Counts only: is there an index, how big, vectors per setting, ready/missing, measured speed.
+    Passage and vector counts are cached by `(vectors_version, indexed_at)`."""
     own = mem is None
     default_space = make_space()
     default_model = parse_space(default_space)[0]
@@ -903,19 +908,57 @@ def status(mem=None, space: str | None = None) -> dict:
         }
     mem = mem or connect()
     try:
-        by_kind = dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind"))
-        vectors = dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))
-        at = mem.execute("SELECT value FROM meta WHERE key = 'indexed_at'").fetchone()
+        db_file = mem.execute("PRAGMA database_list").fetchone()[2]
+        where = db_file or f"mem{id(mem)}"
+        ino = Path(db_file).stat().st_ino if db_file and Path(db_file).exists() else 0
+        v_ver, idx_at = mem.execute(_VECTOR_STAMP_SQL).fetchone()
+        can_cache = v_ver is not None or idx_at is not None
+        stamp = (where, ino, v_ver, idx_at)
         chosen_space = space or active_space(mem)
         vector_model = parse_space(chosen_space)[0]
+
+        by_kind: dict[str, int] | None = None
+        vectors: dict[str, int] | None = None
+        ready_map: dict[str, int] = {}
+        if can_cache:
+            with _STATUS_LOCK:
+                if _STATUS_COUNTS.get("stamp") == stamp:
+                    by_kind = dict(_STATUS_COUNTS["by_kind"])
+                    vectors = dict(_STATUS_COUNTS["vectors"])
+                    ready_map = dict(_STATUS_COUNTS["ready"])
+
+        if by_kind is None or vectors is None:
+            by_kind = dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind"))
+            vectors = dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))
+
+        needed_spaces = [chosen_space]
+        if chosen_space != default_space:
+            needed_spaces.append(default_space)
+        for s in needed_spaces:
+            if s not in ready_map:
+                ready_map[s] = int(
+                    mem.execute(
+                        "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
+                        " AND v.space = ? AND v.text_hash = p.body_hash",
+                        (s,),
+                    ).fetchone()[0]
+                )
+
+        if can_cache:
+            with _STATUS_LOCK:
+                if _STATUS_COUNTS.get("stamp") == stamp:
+                    _STATUS_COUNTS["ready"].update(ready_map)
+                else:
+                    _STATUS_COUNTS.clear()
+                    _STATUS_COUNTS.update(
+                        stamp=stamp,
+                        by_kind=dict(by_kind),
+                        vectors=dict(vectors),
+                        ready=dict(ready_map),
+                    )
+
         total_passages = sum(by_kind.values())
-        ready = int(
-            mem.execute(
-                "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
-                " AND v.space = ? AND v.text_hash = p.body_hash",
-                (chosen_space,),
-            ).fetchone()[0]
-        )
+        ready = ready_map[chosen_space]
         missing = max(0, total_passages - ready)
         rate_row = mem.execute("SELECT value FROM meta WHERE key = 'vectors_rate'").fetchone()
         rate: float | None = None
@@ -933,20 +976,9 @@ def status(mem=None, space: str | None = None) -> dict:
             return None
 
         eta_seconds = _eta_for(missing)
-        if chosen_space == default_space:
-            default_ready = ready
-            default_missing = missing
-            default_eta = eta_seconds
-        else:
-            default_ready = int(
-                mem.execute(
-                    "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
-                    " AND v.space = ? AND v.text_hash = p.body_hash",
-                    (default_space,),
-                ).fetchone()[0]
-            )
-            default_missing = max(0, total_passages - default_ready)
-            default_eta = _eta_for(default_missing)
+        default_ready = ready if chosen_space == default_space else ready_map[default_space]
+        default_missing = max(0, total_passages - default_ready)
+        default_eta = eta_seconds if chosen_space == default_space else _eta_for(default_missing)
         return {
             "available": True,
             "indexed": bool(by_kind),
@@ -965,7 +997,7 @@ def status(mem=None, space: str | None = None) -> dict:
             "eta_seconds": eta_seconds,
             "default_eta_seconds": default_eta,
             "size_mb": round(_size_mb(mem)),
-            "indexed_at": _day(int(at[0])) if at else None,
+            "indexed_at": _day(int(idx_at)) if idx_at else None,
         }
     finally:
         if own:

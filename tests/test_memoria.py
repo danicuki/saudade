@@ -2147,3 +2147,157 @@ def test_vector_space_alignment_upgrade_atomicity_and_word_reindex_keeps_meaning
             srv.server_close()
     finally:
         db.DB, paths.DB = keep
+
+
+def test_status_caches_counts_by_vectors_version_and_indexed_at_and_skips_ollama_when_asked(archive, tmp_path_factory, monkeypatch):
+    """Item 9: memoria.status caches passage/vector counts by (vectors_version, indexed_at),
+    and GET /api/memory/status?ollama=0 skips probing Ollama so the screen draws immediately."""
+    import demo
+    import test_web
+    from contacts import intake, paths
+
+    m, _ = archive
+    con, mem = m.con, m.mem
+    space = memoria.make_space("stub-embed", "doc: ", "pergunta: ", 64)
+    total_p = mem.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    memoria.build_vectors(mem, space, embedder=stub_embed, quiet=True)
+
+    st1 = memoria.status(mem)
+    assert st1["passages"] == total_p and st1["vectors_ready"] == total_p
+
+    # Second call with unchanged (vectors_version, indexed_at) reuses cached counts without scanning passages/vectors.
+    traced: list[str] = []
+    mem.set_trace_callback(traced.append)
+    try:
+        st_cached = memoria.status(mem)
+    finally:
+        mem.set_trace_callback(None)
+    assert st_cached == st1
+    assert not any("COUNT(*)" in sql.upper() for sql in traced), traced
+
+    # Changing vectors bumps vectors_version -> status refreshes immediately.
+    first_pid = mem.execute("SELECT id FROM passages ORDER BY id LIMIT 1").fetchone()[0]
+    mem.execute("DELETE FROM vectors WHERE space = ? AND passage_id = ?", (space, first_pid))
+    mem.commit()
+    st2 = memoria.status(mem)
+    assert st2["vectors_ready"] == total_p - 1 and st2["vectors_missing"] == 1
+
+    # Adding a new message and re-indexing bumps indexed_at -> status refreshes immediately.
+    chat(con, 2, T(2026, 11, 20, 10, 0), 0, "Nova mensagem para conferir o cache de status do índice.")
+    con.commit()
+    memoria.index(con, mem, quiet=True)
+    st3 = memoria.status(mem)
+    assert st3["passages"] == total_p + 1
+
+    # HTTP route: ?ollama=0 never touches Ollama; default probes Ollama.
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("status-fast") / "demo.db", n_people=30, quiet=True)
+        memoria.index(quiet=True)
+        probe_calls = 0
+
+        def counted_tags(*_a, **_kw):
+            nonlocal probe_calls
+            probe_calls += 1
+            return []
+
+        monkeypatch.setattr(intake, "_fetch_ollama_tags", counted_tags)
+        srv, base = test_web.start_server()
+        try:
+            fast = test_web.get(base, "/api/memory/status?ollama=0")
+            assert probe_calls == 0
+            assert fast["indexed"] is True and fast["ollama_running"] is None
+            assert fast["vector_model_installed"] is None
+
+            full = test_web.get(base, "/api/memory/status")
+            assert probe_calls == 1
+            assert full["ollama_running"] is True and full["vector_model_installed"] is False
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        db.DB, paths.DB = keep
+
+
+def test_job_meta_born_with_all_keys_for_concurrent_reads(tmp_path_factory, monkeypatch):
+    """Item 10: Every job meta dict in memoria_api is born with its complete set of keys before
+    the worker thread starts, so concurrent /api/jobs/<id> polling never hits missing keys or dict-resize errors."""
+    import demo
+    import test_web
+    from contacts import paths
+    from contacts.web import server
+
+    keep = (db.DB, paths.DB)
+    try:
+        demo.generate(tmp_path_factory.mktemp("job-meta-keys") / "demo.db", n_people=30, quiet=True)
+        memoria.index(quiet=True)
+        con = db.connect()
+        person_name = con.execute(
+            "SELECT p.name FROM people p JOIN interactions i ON i.person_id = p.id WHERE p.is_me = 0"
+            " GROUP BY p.id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).fetchone()[0]
+        con.close()
+
+        monkeypatch.setattr(memoria, "ollama_embed", stub_embed)
+        born_keys: dict[str, set[str]] = {}
+
+        def wrap_start(jobs_obj):
+            orig = jobs_obj.start
+
+            def tracked(label, work, poll=None, meta=None, **kw):
+                initial = set(meta.keys()) if isinstance(meta, dict) else set()
+                user_before = kw.pop("before_start", None)
+
+                def _on_before(job):
+                    if user_before is not None:
+                        user_before(job)
+                    born_keys[job["id"]] = set(job["meta"].keys())
+                    # Even before before_start, meta was already passed with all keys:
+                    assert initial == born_keys[job["id"]]
+
+                return orig(label, work, poll=poll, meta=meta, before_start=_on_before, **kw)
+
+            monkeypatch.setattr(jobs_obj, "start", tracked)
+
+        wrap_start(server.JOBS)
+        wrap_start(server.ASK_JOBS)
+
+        srv, base = test_web.start_server()
+        stop_reader = threading.Event()
+        reader_errors: list[BaseException] = []
+
+        def hammer_public_jobs():
+            rcon = db.connect()
+            try:
+                while not stop_reader.is_set():
+                    for pool in (server.JOBS, server.ASK_JOBS):
+                        for j in list(pool.items.values()):
+                            server._public_job(rcon, j)
+                    time.sleep(0.001)
+            except BaseException as exc:  # pragma: no cover
+                reader_errors.append(exc)
+            finally:
+                rcon.close()
+
+        reader = threading.Thread(target=hammer_public_jobs, daemon=True)
+        reader.start()
+        try:
+            _, _, idx_s = test_web.call(base, "/api/memory/index", {"vectors": True})
+            idx_done = test_web.wait(base, idx_s["job"])
+            assert idx_done["status"] == "done"
+            raw_idx = server.JOBS.get(idx_s["job"])
+            assert set(raw_idx["meta"].keys()) == born_keys[idx_s["job"]]
+
+            _, _, ask_s = test_web.call(base, "/api/memory/ask", {"question": f"Quando conheci {person_name}?"})
+            ask_done = test_web.wait(base, ask_s["job"])
+            assert ask_done["status"] == "done"
+            raw_ask = server.JOBS.get(ask_s["job"]) or server.ASK_JOBS.get(ask_s["job"])
+            assert set(raw_ask["meta"].keys()) == born_keys[ask_s["job"]]
+        finally:
+            stop_reader.set()
+            reader.join(timeout=5)
+            srv.shutdown()
+            srv.server_close()
+        assert not reader_errors, reader_errors
+    finally:
+        db.DB, paths.DB = keep

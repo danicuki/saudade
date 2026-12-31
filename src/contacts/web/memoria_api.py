@@ -121,6 +121,12 @@ def get_status(con, query, body):
         out["vector_model_size"] = None
         out["default_vector_model_installed"] = True if is_idx else None
         out["default_vector_model_size"] = None
+    elif query.get("ollama") == "0":
+        out["ollama_running"] = None
+        out["vector_model_installed"] = None
+        out["vector_model_size"] = None
+        out["default_vector_model_installed"] = None
+        out["default_vector_model_size"] = None
     else:
         models_to_check = [m for m in dict.fromkeys((v_model, def_model)) if m]
         running_ok, found = _probe_vector_models(models_to_check) if models_to_check else (False, {})
@@ -258,7 +264,11 @@ def post_ask(con, query, body):
     running_fn = getattr(JOBS, "running", None)
     other_job = running_fn() if callable(running_fn) else None
     index_running = bool(other_job and (other_job.get("meta") or {}).get("kind") == "memoria_index")
-    job_meta: dict = {"kind": "memoria"}
+    job_meta: dict = {
+        "kind": "memoria",
+        "_job_id": None,
+        "_answer": None,
+    }
 
     def work(job_con, progress):
         cur_idx = running_fn() if callable(running_fn) else None
@@ -304,11 +314,14 @@ def post_ask(con, query, body):
         return res
 
     runner = ASK_JOBS if index_running else JOBS
-    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta)
-    if isinstance(job, dict) and isinstance(job.get("id"), str):
-        job_meta["_job_id"] = job["id"]
-        if isinstance(job_meta.get("_answer"), dict):
-            _remember_answer(job["id"], job_meta["_answer"])
+
+    def _seed_id(created: dict) -> None:
+        if isinstance(created.get("id"), str):
+            job_meta["_job_id"] = created["id"]
+
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, before_start=_seed_id)
+    if isinstance(job, dict) and isinstance(job.get("id"), str) and isinstance(job_meta.get("_answer"), dict):
+        _remember_answer(job["id"], job_meta["_answer"])
     return {"job": job["id"]}
 
 
