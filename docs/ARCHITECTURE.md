@@ -468,7 +468,10 @@ MoE reader can process the whole archive once while a denser writer crafts the p
    projects, trips, work, family mentions, who said what, and named third parties, without
    inferring kinship, romance, or partnership), stored in `story_notes` under the SHA-256 of
    `(VERSION, model, lang, block_text)` so merges, splits, and person renumberings reuse every
-   previously read block. Assembled notes exceeding 32,000 characters are condensed by decade
+   previously read block. The reader sees every message of the block numbered (`#12`) and ends each
+   note with the numbers it came from (`(#12, #15)`): `split_refs` reads them back and
+   `Block.stamps` says when each line happened, so a note can be traced to its messages. The
+   story's writer gets the notes without the numbers (`without_refs`). Assembled notes exceeding 32,000 characters are condensed by decade
    (also cached in `story_notes`). Orphaned notes are pruned only after a complete,
    failure-free pass.
 2. **All relationship sources & proportional prose (`story.py`)**: alongside the block notes,
