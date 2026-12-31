@@ -1847,4 +1847,223 @@ def test_sensitive_group_passages_are_filtered_out_before_choosing_year_snippets
     con.close()
 
 
+# ------------------------------------------------------------------ 36b Stage A4 tests (Items 4, 5, 11b, 12, 13)
+
+
+def test_wide_questions_use_lexicon_framing_in_four_languages_and_return_panorama(tmp_path, monkeypatch):
+    from contacts import lexicon, memoria
+
+    # Framing words must live in `lexicon` across all 4 languages, never a hardcoded set in `sheets.py`.
+    assert "question.framing" in lexicon.KEYS
+    for lg in ("pt", "en", "it", "es"):
+        assert len(lexicon.words("question.framing", (lg,))) >= 10
+    assert not hasattr(sheets, "_FRAMING_TERMS")
+
+    db_path = tmp_path / "wide_lex.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    _add_contact(
+        con, 2, "pines0002", "Inês Bastos", "ines@inventario.example",
+        [
+            ("2018-05-10", 0, "Começamos a oficina de cerâmica artesanal no bairro."),
+            ("2019-04-12", 0, "Iniciamos o curso de botânica no jardim municipal."),
+            ("2019-09-18", 1, "As mudas de botânica floresceram na primavera."),
+        ],
+        today_score=35.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda _m, msgs, **_kw: "\n".join(
+            line for dt, line in (
+                ("2018-05-10", "- 2018-05: CONTATO iniciou oficina de cerâmica artesanal."),
+                ("2019-04-12", "- 2019-04: CONTATO iniciou curso de botânica no jardim."),
+                ("2019-09-18", "- 2019-09: EU contou que mudas de botânica floresceram."),
+            ) if dt in msgs[-1]["content"]
+        ),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    for q in (
+        "Como minha vida mudou ao longo do tempo?",
+        "O que aconteceu de importante em 2019?",
+        "O que eu fiz em 2019?",
+        "What were the highlights of 2019?",
+        "Cosa è successo di importante nel 2019?",
+        "¿Qué pasó de importante en 2019?",
+    ):
+        plan = memoria.search_plan(m, q)
+        _notes_first, notes_shown, sheet_pids = sheets.open_context(m, q, plan, lang=memoria.language(q))
+        assert len(notes_shown) >= 2, f"Expected panorama notes for {q!r}, got 0"
+        assert len(sheet_pids) >= 1
+
+    m.close()
+    con.close()
+
+
+def test_named_person_guides_notes_instead_of_filtering_in_open_and_followup_search(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "named_notes.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Ana's own correspondence only talks about botany in 2018.
+    _add_contact(
+        con, 2, "pana00002", "Ana Prado", "ana@inventario.example",
+        [("2018-03-10", 0, "Estudamos botanica tropical na estufa.")],
+        today_score=45.0,
+    )
+    # Bruno's correspondence tells the owner about Ana's move to Lisbon and her architecture studio!
+    _add_contact(
+        con, 3, "pbruno003", "Bruno Lima", "bruno@inventario.example",
+        [
+            ("2021-05-14", 0, "A Ana Prado contou que abriu escritorio de arquitetura sustentável em Lisboa."),
+            ("2021-08-20", 0, "A Ana Prado ganhou premio de urbanismo bioclimatico em Lisboa."),
+        ],
+        today_score=30.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 2, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "- 2018-03: CONTATO estudou botanica tropical na estufa.",
+    )
+    story_notes.read_person_notes(
+        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: (
+            "- 2021-05: CONTATO contou que Ana Prado abriu escritorio de arquitetura sustentável em Lisboa.\n"
+            "- 2021-08: CONTATO disse que Ana Prado ganhou premio de urbanismo bioclimatico em Lisboa."
+        ),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    # 1. Name in question (`plan["named"]` non-empty): must NOT filter out Bruno's note about Ana!
+    q = "O que aconteceu com o escritório de arquitetura da Ana Prado?"
+    plan = memoria.search_plan(m, q)
+    assert plan["named"]
+    _nf, notes_shown, _pids = sheets.open_context(m, q, plan, "pt")
+    assert any("arquitetura" in it["line"] and "Bruno Lima" in it["line"] for it in notes_shown.values())
+
+    # Follow-up `buscar` turn (`extend_notes_for_search`) with `named=plan["named"]` must ALSO find Bruno's second note!
+    sheets.extend_notes_for_search(
+        m, ["urbanismo", "bioclimatico"], plan["filt"], "pt", notes_shown, named=plan["named"]
+    )
+    assert any("urbanismo" in it["line"] and "Bruno Lima" in it["line"] for it in notes_shown.values())
+
+    # 2. Pinned by explicit `uid` (`plan["named"]` empty): MUST strictly filter to Ana's `uid` only!
+    plan_uid = memoria.search_plan(m, "O que aconteceu com o escritório de arquitetura?", uid="pana00002")
+    assert plan_uid["named"] == []
+    _nf_u, notes_uid, _ = sheets.open_context(m, "O que aconteceu com o escritório de arquitetura?", plan_uid, "pt")
+    assert notes_uid == {}
+    notes_ext_uid: dict[str, dict] = {}
+    sheets.extend_notes_for_search(
+        m, ["urbanismo", "bioclimatico"], plan_uid["filt"], "pt", notes_ext_uid, named=plan_uid["named"]
+    )
+    assert notes_ext_uid == {}
+
+    m.close()
+    con.close()
+
+
+def test_decade_period_requires_no_following_year_and_no_preceding_number():
+    from contacts import memoria
+
+    now = _ts("2026-12-30")
+    # Valid decades:
+    p_dec = memoria.parse_period("Como foram os anos 2010?", now)
+    assert p_dec is not None and p_dec["start"] == memoria._ts(2010) and p_dec["end"] == memoria._ts(2020)
+    p_en = memoria.parse_period("What happened in the 2010s?", now)
+    assert p_en is not None and p_en["start"] == memoria._ts(2010) and p_en["end"] == memoria._ts(2020)
+
+    # NOT decades: another year follows ("os anos 2010 e 2011") or a number precedes ("plano de 30 anos 2020")!
+    p_two = memoria.parse_period("O que fiz nos anos 2010 e 2011?", now)
+    assert p_two is None or (p_two["end"] - p_two["start"]) < 5 * 365 * 86400
+
+    p_num = memoria.parse_period("Qual era o plano de 30 anos 2020?", now)
+    assert p_num is not None and p_num["start"] == memoria._ts(2020) and p_num["end"] == memoria._ts(2021)
+
+
+def test_year_with_subject_caps_note_passages_at_two_and_never_uses_panorama(tmp_path, monkeypatch):
+    from contacts import memoria
+
+    db_path = tmp_path / "year_subj.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+
+    # Contact 2 (no notes read): 8 emails in 2019 about "hidrologia" and 8 emails in 2019 about "criptografia".
+    _add_contact(
+        con, 2, "psearch02", "Carlos Busca", "carlos@inventario.example",
+        [(f"2019-0{(i % 8) + 1}-10", i % 2, f"Relatorio detalhado de hidrologia fluvial ponto {i}.") for i in range(8)]
+        + [(f"2019-0{(i % 8) + 1}-18", i % 2, f"Analise matematica de criptografia eliptica caso {i}.") for i in range(8)],
+        today_score=50.0,
+    )
+    # Contact 3 (with notes read!): 5 emails + 5 backed notes in 2019 about "hidrologia", plus 4 notes about "jardinagem".
+    _add_contact(
+        con, 3, "pnotes003", "Diana Notas", "diana@inventario.example",
+        [(f"2019-0{m}-05", m % 2, f"Medicao de campo sobre hidrologia costeira marco {m}.") for m in range(1, 6)]
+        + [(f"2019-0{m}-22", m % 2, f"Canteiro de jardinagem organica canteiro {m}.") for m in range(1, 5)],
+        today_score=10.0,
+    )
+    interactions.build(con, quiet=True)
+    story_notes.read_person_notes(
+        con, 3, model=story.MODEL, lang="pt", today="2026-12-30",
+        chat=lambda *_a, **_kw: "\n".join(
+            [f"- 2019-0{m}-05: CONTATO mediu hidrologia costeira marco {m}." for m in range(1, 6)]
+            + [f"- 2019-0{m}-22: CONTATO cuidou de jardinagem organica canteiro {m}." for m in range(1, 5)]
+        ),
+    )
+    mem = memoria.connect(":memory:")
+    memoria.index(con, mem, quiet=True)
+    m = memoria.Memoria(con=con, mem=mem, now=_ts("2026-12-30"))
+
+    # 1. Year + subject WITH matching notes ("hidrologia em 2019"):
+    #    Make sure Carlos's 8 search emails rank top 8 in `hybrid` (e.g. "hidrologia fluvial em 2019"),
+    #    while notes match "hidrologia" -> at most 2 of the 8 shown passages may come from Diana's notes!
+    seen_p: list[str] = []
+    memoria.ask(
+        "O que falamos sobre hidrologia fluvial em 2019?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            seen_p.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Hidrologia [P1].", "citacoes": ["P1"]}
+        ),
+    )
+    prompt_1 = seen_p[0]
+    trechos_part = prompt_1.split("TRECHOS")[1].split("NOTAS")[0]
+    diana_passages_shown = trechos_part.count("Diana Notas")
+    carlos_passages_shown = trechos_part.count("Carlos Busca")
+    assert diana_passages_shown <= 2
+    assert carlos_passages_shown >= 6
+
+    # 2. Year + subject WITHOUT matching notes ("criptografia em 2019"):
+    #    Panorama stays strictly for questions WITHOUT a subject -> ZERO jardinagem/hidrologia notes shown!
+    seen_p.clear()
+    memoria.ask(
+        "O que falamos sobre criptografia em 2019?",
+        memoria=m,
+        chat=lambda _m, msgs, _s: (
+            seen_p.append(msgs[-1]["content"])
+            or {"acao": "responder", "consulta": "", "resposta": "Criptografia [P1].", "citacoes": ["P1"]}
+        ),
+    )
+    assert "NOTAS" not in seen_p[0]
+    assert "jardinagem" not in seen_p[0]
+
+    m.close()
+    con.close()
+
+
+def test_sheets_code_size_stays_under_1500_lines_without_dead_code():
+    src_path = Path(sheets.__file__)
+    n_lines = len(src_path.read_text(encoding="utf-8").splitlines())
+    assert n_lines < 1500, f"sheets.py has {n_lines} lines (target < 1500)"
+    assert "mode" not in sheets.ParsedNote.__dataclass_fields__
+    assert not hasattr(sheets, "classify")
+
+
+
 

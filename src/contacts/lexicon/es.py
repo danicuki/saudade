@@ -192,6 +192,12 @@ TABLES = {
         "mar": 3, "abr": 4, "may": 5, "jun": 6, "jul": 7, "ago": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11,
         "dic": 12,
     },
+    "question.framing": """
+        que como cual cuales cuanto en el la lo del los las un una unos unas con por para sin sobre entre hasta desde
+        mi mis nuestro nuestra nuestros nuestras fue fueron era eran he hemos ha han
+        cambio cambiaron evolucion evoluciono relacion amistad historia resumen panorama trayectoria etapas
+        vida tiempo anos ano paso pasaron ocurrio sucedio hice hicimos hecho importante importantes
+        destacado destacados principal principales momento momentos todo general""",
     # --- a local model's yes or no
     "model.yes": ["sí", "si"],
     "model.no": ["no"],

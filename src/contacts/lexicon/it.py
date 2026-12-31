@@ -190,6 +190,12 @@ TABLES = {
         "settembre": 9, "ottobre": 10, "novembre": 11, "dicembre": 12, "gen": 1, "feb": 2, "mar": 3, "apr": 4,
         "mag": 5, "giu": 6, "lug": 7, "ago": 8, "set": 9, "ott": 10, "nov": 11, "dic": 12,
     },
+    "question.framing": """
+        cosa che come quale quali quanto nel nella negli nello del della degli dello dei dal dalla dagli
+        di da in su tra fra con per mio mia miei mie nostro nostra nostri nostre sono stato stata stati erano era
+        ho abbiamo cambiato cambiata cambiamento evoluto evoluzione rapporto relazione amicizia storia riassunto
+        panorama vita tempo anni anno successo accaduto fatto fatti importante importanti principale principali
+        momento momenti tutto""",
     # --- a local model's yes or no
     "model.yes": ["sì", "si"],
     "model.no": ["no"],

@@ -125,6 +125,7 @@ KEYS: dict[str, Key] = {
     "search.stopwords": Key("words", "question", "words that say nothing in a search (on top of question.not_names)"),
     "question.subject_verbs": Key("words", "question", "verbs that make the word left in a people question its subject (did, practise, mention)"),
     "question.mention_verbs": Key("words", "question", "words around a subject in \"people who did / mentioned X\": X is the subject"),
+    "question.framing": Key("words", "question", "framing words of wide overview or relationship questions ('importante', 'mudou', 'highlights')"),
     "channel.words": Key("map", "question", "how a channel is called -> its code"),
     # --- reading a local model's answer (evaluate.noul): the model may answer in any language
     "model.yes": Key("words", "all", "'yes' as a model's first token; a trailing '*' also takes longer tokens"),

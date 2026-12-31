@@ -1214,11 +1214,14 @@ def parse_period(question: str, now: int) -> dict | None:
     if m := re.search(r"\b(?:ha|hace)\s+(\d{1,2})\s+anos?\b|\b(\d{1,2})\s+(?:years?\s+ago|ann[oi]\s+fa)\b", q):
         year = today.year - int(m.group(1) or m.group(2))
         return out(_ts(year), _ts(year + 1), m)
-    if m := re.search(
+    for m in re.finditer(
             r"\b(?:na\s+|da\s+|a\s+)?(?:decada\s+de|anos|anni)\s+((?:19|20)\d0)\b"
-            r"|\b(?:in\s+the\s+|during\s+the\s+|the\s+)?((?:19|20)\d0)s\b", q):
-        dec = int(m.group(1) or m.group(2))
-        return out(_ts(dec), _ts(dec + 10), m)
+            r"(?!\s*(?:[,;/]|e|ou|a|ate|y|o|al|ed|and|or|to|-|–)\s*(?:19|20)\d\d\b)"
+            r"|\b(?:in\s+the\s+|during\s+the\s+|the\s+)?((?:19|20)\d0)s\b"
+            r"(?!\s*(?:[,;/]|and|or|to|-|–)\s*(?:19|20)\d\ds?\b)", q):
+        if not re.search(r"\d\s*$", q[:m.start()]):
+            dec = int(m.group(1) or m.group(2))
+            return out(_ts(dec), _ts(dec + 10), m)
     # A year alone only after a preposition or at the end of a clause: "2000 reais" is no year.
     if m := re.search(rf"\b(?:em|no|de|do|durante|ano|in|during|of|year|en|nel|nell)\s+{_Y}\b"
                       rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))", q):
@@ -2470,7 +2473,9 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 q_terms = query_terms(query, set(match["tokens"]) if match else set())
                 show(hybrid(memoria, query, q_terms, filt, named=plan["named"]))
                 if notes_shown:
-                    sheets.extend_notes_for_search(memoria, q_terms, filt, lang, notes_shown, notes_first=notes_first)
+                    sheets.extend_notes_for_search(
+                        memoria, q_terms, filt, lang, notes_shown, notes_first=notes_first, named=plan["named"]
+                    )
                 continue
             if action == "responder":
                 tried_answer = True
