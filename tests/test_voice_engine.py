@@ -428,6 +428,14 @@ def test_installer_voice_guard_in_release_workflow_spec_and_check_app(monkeypatc
     monkeypatch.setitem(sys.modules, "PyInstaller", fake_pyi)
     monkeypatch.setitem(sys.modules, "PyInstaller.utils", fake_pyi_utils)
     monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", fake_hooks)
+    # On Windows the recipe also builds the version resource of the program.
+    fake_win32 = types.ModuleType("PyInstaller.utils.win32")
+    fake_versioninfo = types.ModuleType("PyInstaller.utils.win32.versioninfo")
+    for name in ("FixedFileInfo", "StringFileInfo", "StringStruct", "StringTable",
+                 "VarFileInfo", "VarStruct", "VSVersionInfo"):
+        setattr(fake_versioninfo, name, lambda *a, **kw: SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.win32", fake_win32)
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.win32.versioninfo", fake_versioninfo)
 
     real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
