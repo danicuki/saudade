@@ -2074,11 +2074,6 @@ def used_ollama_models() -> dict[str, list[str]]:
             cmds = models_map.setdefault(m, [])
             if cmd not in cmds:
                 cmds.append(cmd)
-    from . import memoria
-
-    for m_ask in (memoria.VECTOR_MODEL, memoria.ANSWER_MODEL):
-        if m_ask and "cloud" not in m_ask.lower() and m_ask not in models_map:
-            models_map[m_ask] = ["memoria"]
     return {m: cmds for m, cmds in models_map.items() if "cloud" not in m.lower()}
 
 
@@ -2297,7 +2292,17 @@ def validate_pull_model(raw_model) -> str:
             t("Modelo '{model}' roda fora desta máquina; recusado.", model=model),
             code="cloud_model",
         )
+    from . import memoria
+
     allowed = set(used_ollama_models())
+    for m_ask in (memoria.VECTOR_MODEL, memoria.ANSWER_MODEL):
+        if m_ask and "cloud" not in m_ask.lower():
+            allowed.add(m_ask)
+    with contextlib.suppress(Exception):
+        if memoria.path().is_file():
+            cur_v = memoria.status().get("vector_model")
+            if isinstance(cur_v, str) and cur_v and "cloud" not in cur_v.lower():
+                allowed.add(cur_v)
     if model not in allowed:
         raise IntakeError(
             t("O modelo '{model}' não faz parte da lista usada pelo Saudade.", model=model),
