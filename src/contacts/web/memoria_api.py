@@ -314,14 +314,11 @@ def post_ask(con, query, body):
         return res
 
     runner = ASK_JOBS if index_running else JOBS
-
-    def _seed_id(created: dict) -> None:
-        if isinstance(created.get("id"), str):
-            job_meta["_job_id"] = created["id"]
-
-    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, before_start=_seed_id)
-    if isinstance(job, dict) and isinstance(job.get("id"), str) and isinstance(job_meta.get("_answer"), dict):
-        _remember_answer(job["id"], job_meta["_answer"])
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta)
+    if isinstance(job, dict) and isinstance(job.get("id"), str):
+        job_meta["_job_id"] = job["id"]
+        if isinstance(job_meta.get("_answer"), dict):
+            _remember_answer(job["id"], job_meta["_answer"])
     return {"job": job["id"]}
 
 
