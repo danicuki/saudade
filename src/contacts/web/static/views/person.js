@@ -138,7 +138,7 @@ function header(d, isDrawer = false, genderOpen = false, placeEdit = null, nameE
         ${d.uid ? html`<p class="ties-link"><a href="#/ties?p=${d.uid}">${icon("ties")}${t("ver laços")}</a> <span class="muted small">${t("com quem esta pessoa aparece junto no seu arquivo")}</span></p>` : ""}
       </div>
       <div class="figures">
-        <span class="k" title="${t("todo o contato, cada dia valendo metade a cada 2 anos")}">${t("hoje")}</span><span class="k" title="${t("os 2 anos com mais contato, na mesma escala")}">${t("auge")}</span><span class="k">${t("desde")}</span><span class="k">${t("último contato")}</span>
+        <span class="k" title="${t("conversa dos dois lados vale inteiro; dia sem resposta vale menos; mensagem longa não vale mais que uma média")}">${t("hoje")}</span><span class="k" title="${t("os 2 anos de conversa mais presente, com a mesma regra de resposta e limite por mensagem")}">${t("auge")}</span><span class="k">${t("desde")}</span><span class="k">${t("último contato")}</span>
         <span class="v">${c ? score(c.today) : "–"}</span>
         <span class="v">${c ? score(c.peak) : "–"} ${c?.peak_from ? html`<small>${c.peak_from.slice(0, 4)}–${(c.peak_to || "").slice(0, 4)}</small>` : ""}</span>
         <span class="v">${c?.first_day ? c.first_day.slice(0, 4) : "–"}</span>

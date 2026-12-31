@@ -1069,6 +1069,12 @@ def test_preferences_compact_search_changed_filter_and_apply_button(app, monkeyp
     # Sticky section index opens and jumps to a collapsed group
     click(browser, '[data-jump="circulos"]')
     assert browser.run("document.querySelector('#grupo-circulos').open") is True
+    assert browser.run("""({
+        out: document.querySelector('[data-key="closeness_one_way_out_pct"]')?.value,
+        inn: document.querySelector('[data-key="closeness_one_way_in_pct"]')?.value,
+        days: document.querySelector('[data-key="closeness_reply_days"]')?.value,
+        cap: document.querySelector('[data-key="closeness_message_cap_words"]')?.value,
+    })""") == {"out": "70", "inn": "25", "days": "7", "cap": "100"}
 
     # Live search filters across sections and hides non-matching groups
     browser.run("""(() => { const s = document.querySelector('#set-search'); s.value = 'circulo';

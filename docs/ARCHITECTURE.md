@@ -151,9 +151,10 @@ macOS prompt never appears just because a card opened): it counts first, shows h
 messages there are and their size, and copies audio only when the person then chooses to.
 
 **Voice messages** (`voice.py`, `voice_engine.py`, `contacts voice`) are stored as first-class
-`chat_messages` rows with `kind = 'voice'` (counted identically to `media` by `interactions`, `closeness`,
-`kinds.known_where`, `people_query`, and `memoria.owed_replies`, so closeness scores and known
-layers stay invariant) alongside a recomputable metadata row in
+`chat_messages` rows with `kind = 'voice'` (counted identically to `media` by `kinds.known_where`,
+`people_query`, and `memoria.owed_replies`; in `interactions` and `closeness`, untranscribed voice
+messages weigh like `media`, whereas non-empty transcriptions in `voice_transcripts` count by their
+spoken character length under the per-message cap) alongside a recomputable metadata row in
 `chat_media(message_id, kind, sha256, ext, mime, bytes, seconds)`. When a source archive carries
 the readable audio file — WhatsApp `ChatStorage.sqlite` (`ZMESSAGETYPE = 3`, `ZMOVIEDURATION`,
 `ZMEDIALOCALPATH` jailed inside `Message/`) and exported `.zip` chats (`PTT-*`, `AUD-*`,
@@ -428,8 +429,8 @@ database and accessible via `scope=all`, text search (`q`), an explicit `layer` 
 
 | Component | Module | Output |
 |---|---|---|
-| Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref)` — email, chats, calls; derived with it: `interaction_channels` (per person and channel), `interaction_years` (per person and UTC year: days, messages, calls, first and last contact) and an index by month-day (`substr(day, 6)`) |
-| Closeness today / at peak | `closeness.py` | `closeness` |
+| Unified contact stream | `interactions.py` | `interactions(person_id, ts, day, channel, direction, chars, thread_ref, kind)` — email, chats, calls (including spoken character length from `voice_transcripts` for transcribed voice messages); derived with it: `interaction_channels` (per person and channel), `interaction_years` (per person and UTC year: days, messages, calls, first and last contact) and an index by month-day (`substr(day, 6)`) |
+| Closeness today / at peak (model-free, 0–100: each message capped at `closeness_message_cap_words` so long messages weigh no more than medium ones; two-way days or days answered within `closeness_reply_days` count in full while unanswered owner-only or person-only days weigh `closeness_one_way_out_pct` / `closeness_one_way_in_pct`; `today` fades with `closeness_half_life_months` and silence, balanced by recent age-discounted share, while `peak` scores the heaviest two-year window with lifetime balance; `closeness.yearly` evaluates each year-end strictly from history up to that day) | `closeness.py` | `closeness` |
 | Main conversation language (daily votes; last 3 years win when sufficient; sure with three or more days of text, or with one or two agreeing days of real text; likely with one or two agreeing days of little text, or when only all the short days together say it; the profile, the People filter and Ask say a likely answer as likely, drafts and groups use a sure one) | `languages.py` | `person_language(person_id, lang, share, n_words, …)`, rebuilt alongside people |
 | Person's gender (`f` / `m` or not identified; Step 1, no model: combines the embedded public first-name census/registry table in `src/contacts/namedata/` — built by `tools/build_names_data.py`, see [NAME_SOURCES.md](NAME_SOURCES.md) — resolved across countries by `person_language`, phone/card country, `default_region`, and `data_languages`, the name-ending fallback strictly for names absent from the table, first-person gendered self-reference in `messages.body_new` and chats, the owner's 1-to-1 greetings, card honorifics/suffixes, and gendered kinship; companies and the owner never receive a row; sure vs. likely, cached by identity signature in `person_gender_cache`, and emptied when `estimate_gender` is off) | `gender.py` | `person_gender(person_id, gender, sure, confidence, source, n_sources)` (+ user overrides in `owner_gender`), rebuilt alongside people |
 | Person's place (country, region, city, and coordinates; Step 1, offline and no model: matches free-text places and offline `phonenumbers.geocoder` prefixes against embedded GeoNames CC BY 4.0 cities/regions/countries and Natural Earth 1:110m shapes in `src/contacts/placedata/` — built by `tools/build_places_data.py`, see [PLACE_SOURCES.md](PLACE_SOURCES.md) — combining address-book/X/ICQ cards, LinkedIn `contact_info.jsonl` `location`, GitHub/Gravatar `location`, and phone numbers; phones and lone ICQ cards stay likely on their own (an ICQ card backed only by a phone of the same country stays likely too; a phone of the same city or region confirms it), agreeing sources raise certainty, two phones from different countries with nothing else stay undecided, and companies and the owner never receive a row; `since_year` and `until_year` stay `NULL` for Step 2) | `places.py` | `person_place(person_id, country, region, city, lat, lon, source, confidence, n_sources, since_year, until_year)`, `person_place_evidence` (+ user overrides in `owner_place`), rebuilt alongside people |
@@ -1209,9 +1210,16 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `people_list_everyone` | `false` | Companies, lists, and names: In the people list, also show contacts who never exchanged direct messages with you (opening `#/people` on everyone by default instead of `scope=known`). | immediately |
 | `mailing_list_domains` | `[]` | Companies, lists, and names: Extra domains that only host mailing lists and groups (added to built-ins like `googlegroups.com`). | `contacts identify` |
 | `academic_domains` | `[]` | Companies, lists, and names: University domain prefixes (e.g., `"myuni."` for `myuni.edu`, alongside built-in `.edu`, `.ac`, and `"univ"`), so university contacts are not guessed as coworkers. | `contacts update` |
-| `closeness_close` | `20` | Closeness and circles: Today's closeness threshold for "Close". | restart web UI (`uv run contacts web`) |
-| `closeness_present` | `8` | Closeness and circles: Today's closeness threshold for "Present" (must be below `closeness_close`). | restart web UI (`uv run contacts web`) |
-| `closeness_past_peak` | `12` | Closeness and circles: Peak closeness threshold for "Were close once" among people below "Present" today. | restart web UI (`uv run contacts web`) |
+| `closeness_close` | `20` | Closeness and circles: Today's closeness threshold for "Close". | immediately |
+| `closeness_present` | `8` | Closeness and circles: Today's closeness threshold for "Present" (must be below `closeness_close`). | immediately |
+| `closeness_past_peak` | `12` | Closeness and circles: Peak closeness threshold for "Were close once" among people below "Present" today. | immediately |
+| `closeness_half_life_months` | `12` | Closeness and circles: Months until a day of contact loses half its weight in today's closeness. | `contacts circles` |
+| `closeness_silence_after_months` | `12` | Closeness and circles: Months without contact tolerated before today's closeness starts dropping faster. | `contacts circles` |
+| `closeness_silence_half_months` | `6` | Closeness and circles: Months for today's closeness to halve during a long silence. | `contacts circles` |
+| `closeness_one_way_out_pct` | `70` | Closeness and circles: Weight (%) of a day when only you wrote and the person did not write within `closeness_reply_days`. | `contacts circles` |
+| `closeness_one_way_in_pct` | `25` | Closeness and circles: Weight (%) of a day when only the other person wrote and you did not reply within `closeness_reply_days`. | `contacts circles` |
+| `closeness_reply_days` | `7` | Closeness and circles: Days before or after within which a message from the other side makes a one-sided day count in full. | `contacts circles` |
+| `closeness_message_cap_words` | `100` | Closeness and circles: Maximum words counted per message (long messages weigh the same as medium ones). | `contacts circles` |
 | `circle_min_members` | `8` | Closeness and circles: Minimum core members required to form a circle. | `contacts circles` |
 | `ollama_host` | `""` | Local AI: Address of Ollama on another machine of yours on a private network (e.g., `http://my-server:11434`). Blank uses Ollama on this computer (`http://127.0.0.1:11434`). Public internet addresses and non-`http` URLs are rejected; remote steps log to `outbound_log`. | immediate (next model step) |
 | `story_people` | `300` | Stories: Number of top-ranked people (today or peak) who receive a written relationship story (anyone who already has a story continues to be updated). | `contacts story` |

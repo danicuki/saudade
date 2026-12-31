@@ -26,7 +26,7 @@ import time
 
 from . import db, i18n
 
-VERSION = "3"            # bump when the rows or what is derived from them change, so the stream is redone
+VERSION = "4"            # bump when the rows or what is derived from them change, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
 FUTURE_SLACK = 2 * 86400  # clocks and time zones; anything beyond is a broken date too
 
@@ -37,9 +37,9 @@ SCHEMA = [
         day TEXT NOT NULL,            -- YYYY-MM-DD (UTC)
         channel TEXT NOT NULL,        -- email | whatsapp | signal | telegram | linkedin | facebook | ...
         direction TEXT NOT NULL,      -- in (they wrote or called) | out (the owner did)
-        chars INTEGER NOT NULL,       -- length of what was newly written (0 for calls and media)
+        chars INTEGER NOT NULL,       -- length of what was newly written or transcribed (0 for calls and untranscribed media)
         thread_ref TEXT,              -- 'email:<gmail thread>' or 'chat:<chat_threads.id>'
-        kind TEXT NOT NULL            -- text | media | sticker | call | contact | deleted | other
+        kind TEXT NOT NULL            -- text | voice | media | sticker | call | contact | deleted | other
     )""",
     # Per person and channel, so the people list and the reach ranking need no scan.
     """CREATE TABLE interaction_channels (
@@ -101,11 +101,30 @@ INSERT INTO interactions
 WITH pairs AS ({pairs})
 SELECT pr.person_id, m.ts, date(m.ts, 'unixepoch'), pr.source,
        CASE WHEN m.from_me THEN 'out' ELSE 'in' END,
-       COALESCE(LENGTH(m.text), 0), 'chat:' || pr.thread_id, m.kind
+       {length}, 'chat:' || pr.thread_id, m.kind
 FROM pairs pr
-JOIN chat_messages m ON m.thread_id = pr.thread_id
+JOIN chat_messages m ON m.thread_id = pr.thread_id{vt_join}
 WHERE m.ts BETWEEN :min_ts AND :max_ts
 """
+
+
+def voice_chars_sql(con, msg_alias: str = "m") -> tuple[str, str]:
+    """(length_expr, join_sql) for a chat message's written or transcribed character length.
+    Voice transcriptions (`voice_transcripts.text`, non-empty, linked via `chat_media.sha256`
+    with `kind = 'voice'`) are summed once per message so multiple media rows never duplicate
+    the message. Without either table or without a transcription, falls back to `m.text`."""
+    base = f"COALESCE(LENGTH({msg_alias}.text), 0)"
+    if not (_has(con, "chat_media") and _has(con, "voice_transcripts")):
+        return base, ""
+    join = f"""
+LEFT JOIN (
+    SELECT cm.message_id, SUM(LENGTH(vt.text)) AS chars
+    FROM chat_media cm
+    JOIN voice_transcripts vt ON vt.sha256 = cm.sha256
+    WHERE cm.kind = 'voice' AND vt.text IS NOT NULL AND vt.text != ''
+    GROUP BY cm.message_id
+) _vt ON _vt.message_id = {msg_alias}.id"""
+    return f"({base} + COALESCE(_vt.chars, 0))", join
 
 
 def chat_pairs(con, person: str | None = None) -> str:
@@ -181,6 +200,14 @@ def fingerprint(con) -> str:
         parts += con.execute("SELECT COUNT(*), MAX(id) FROM messages").fetchone()
     if _has(con, "message_flags"):  # redone by `identify`, which is always followed by a people rebuild
         parts += con.execute("SELECT COUNT(*) FROM message_flags").fetchone()
+    if _has(con, "chat_media") and _has(con, "voice_transcripts"):
+        parts += con.execute(
+            "SELECT COUNT(*), TOTAL(LENGTH(vt.text))"
+            " FROM chat_media cm JOIN voice_transcripts vt ON vt.sha256 = cm.sha256"
+            " WHERE cm.kind = 'voice' AND vt.text IS NOT NULL AND vt.text != ''"
+        ).fetchone()
+    else:
+        parts += (0, 0.0)
     return "|".join(str(p) for p in parts)
 
 
@@ -212,7 +239,8 @@ def build(con, quiet: bool = False) -> dict[str, int]:
         params = {"min_ts": MIN_TS, "max_ts": int(time.time()) + FUTURE_SLACK}
         if all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
             con.execute(EMAIL_SQL, params)
-        con.execute(CHAT_SQL.format(pairs=chat_pairs(con)), params)
+        chat_len, vt_join = voice_chars_sql(con, "m")
+        con.execute(CHAT_SQL.format(pairs=chat_pairs(con), length=chat_len, vt_join=vt_join), params)
         con.execute("CREATE INDEX idx_interactions_person ON interactions(person_id, ts)")
         derive(con)
         db.set_meta(con, "interactions_fingerprint", fingerprint(con))

@@ -569,7 +569,7 @@ def _main_base() -> bool:
 
 def run_step(con, key: str, on_progress=None, should_stop=None) -> None:
     """Execute one update step synchronously. Monkeypatched in tests for heavy/GPU steps."""
-    from .. import circles, cli, closeness, extract, ingest, intake, orgs, ties
+    from .. import circles, cli, closeness, extract, ingest, intake, interactions, orgs, ties
 
     if demo_mode.active():
         if key in ("extrair", "indexar", "importar"):
@@ -653,6 +653,8 @@ def run_step(con, key: str, on_progress=None, should_stop=None) -> None:
     elif key == "circulos":
         if con is not None and "people" not in data.tables(con):
             raise SystemExit(circles.no_people_message())
+        if con is not None and {"person_identities", "chat_threads", "chat_messages"} <= data.tables(con):
+            interactions.ensure(con)
         closeness.build(con)   # the circles stand on closeness, whose rule is in the same preferences
         circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
     elif key == "lacos":

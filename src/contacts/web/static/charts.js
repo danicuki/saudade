@@ -48,7 +48,7 @@ function smoothCurvePath(pts) {
 }
 
 /** What the closeness line is, and how it differs from the "auge" band (title of its legend; a msgid). */
-export const CURVE_HELP = N_("A mesma conta do “hoje”, no fim de cada ano: todo o contato até ali, cada dia valendo metade a cada 2 anos. O último ponto é o “hoje”. O auge conta só os 2 anos com mais contato, por isso a linha pode passar dele.");
+export const CURVE_HELP = N_("A mesma conta do “hoje”, no fim de cada ano: conversa dos dois lados vale inteiro, dia sem resposta vale menos e mensagem longa não vale mais que uma média. O último ponto é o “hoje”. O auge olha só os 2 anos com mais contato, por isso a linha pode passar dele.");
 
 /**
  * Contacts per year, stacked by channel, with an optional closeness curve (0-100) overlaid.

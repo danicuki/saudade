@@ -575,10 +575,10 @@ def test_the_language_detection_words_are_the_same():
 # smaller demo has too few relatives to notice a missing kin word). A deliberate change of what
 # the rules read changes these: check the change, then update them.
 GOLDEN = {
-    "people": "18eaade2be8c9c6a", "identities": "77c5d42a2366ad13", "person_org": "baf623de74a2cc85",
-    "person_language": "9f74bd08da7c52a5", "person_language_likely": "1d287c7a983e8d30",
-    "relations": "7421c4a89f635fe4", "roles": "100e7423c3553d87",
-    "message_flags": "7ac0b4a181034f10", "closeness": "1b6a87a578fb41eb",
+    "people": "9da56b26f3dfc640", "identities": "77c5d42a2366ad13", "person_org": "eb3ecca4e59fe419",
+    "person_language": "5e47f164995eebbc", "person_language_likely": "1d287c7a983e8d30",
+    "relations": "af61b6783a70f03c", "roles": "e21104de9d75c293",
+    "message_flags": "7ac0b4a181034f10", "closeness": "807a0963297969e4",
 }
 FROZEN = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
 

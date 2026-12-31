@@ -33,6 +33,8 @@ def test_without_a_file_every_setting_is_its_default():
     assert values["voice_model"] == "auto" and values["voice_auto"] is False
     assert values["story_reader_model"] == values["story_writer_model"] == settings.DEFAULT_STORY_MODEL
     assert (closeness.CLOSE, closeness.PRESENT, closeness.PAST_PEAK) == (20, 8, 12)
+    assert values["closeness_one_way_out_pct"] == 70 and values["closeness_one_way_in_pct"] == 25
+    assert values["closeness_reply_days"] == 7 and values["closeness_message_cap_words"] == 100
     assert settings.problems() == []
 
 
@@ -454,6 +456,32 @@ def test_closeness_circles_and_academic_domains_apply_live_without_restart():
     assert roles_estimate.ACADEMIC.search("minhafacul.example")
 
 
+def test_closeness_direction_and_cap_preferences_bounds_and_apply():
+    for key, default, low, high in (
+        ("closeness_one_way_out_pct", 70, 0, 100),
+        ("closeness_one_way_in_pct", 25, 0, 100),
+        ("closeness_reply_days", 7, 0, 60),
+        ("closeness_message_cap_words", 100, 20, 1000),
+    ):
+        spec = settings.BY_KEY[key]
+        assert (spec.group, spec.kind, spec.default, spec.low, spec.high, spec.apply) == (
+            "circulos", "int", default, low, high, "contacts circulos",
+        )
+        assert settings.validate(key, low) == low
+        assert settings.validate(key, high) == high
+        with pytest.raises(ValueError):
+            settings.validate(key, low - 1)
+        with pytest.raises(ValueError):
+            settings.validate(key, high + 1)
+
+        settings.save({key: default})
+        new_val = low if default != low else high
+        saved = settings_api.post_settings(None, {}, {"values": {key: new_val}})
+        assert saved["changed"] == [key]
+        assert saved["apply"] == ["contacts circulos"]
+        assert [st["step"] for st in saved["apply_steps"]] == ["circulos"]
+
+
 def test_settings_and_closeness_labels_translate_to_english(monkeypatch):
     from contacts import i18n
     from contacts.web import updates_api
@@ -471,6 +499,10 @@ def test_settings_and_closeness_labels_translate_to_english(monkeypatch):
         assert described["people_list_everyone"]["label"] == (
             "In the people list, also show contacts who never exchanged direct messages with you"
         )
+        assert described["closeness_one_way_out_pct"]["label"] == "Weight of a day when only you wrote, with no reply (%)"
+        assert described["closeness_one_way_in_pct"]["label"] == "Weight of a day when only they wrote, with no reply (%)"
+        assert described["closeness_reply_days"]["label"] == "Days to count as an answered exchange"
+        assert described["closeness_message_cap_words"]["label"] == "Word cap counted per message"
 
         with pytest.raises(ValueError, match=r"^unknown setting: nope$"):
             settings.validate("nope", 1)
