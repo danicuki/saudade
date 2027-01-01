@@ -35,8 +35,7 @@ Console output prints aggregate counts only, never personal names, handles, or t
 
 from __future__ import annotations
 
-import json
-import posixpath
+import functools
 import re
 import time
 import unicodedata
@@ -56,15 +55,6 @@ DOWNLOAD_DAYS = fb.DOWNLOAD_DAYS
 PART_OVERLAP = fb.PART_OVERLAP
 
 # --- text, usernames, dates ------------------------------------------------------------
-
-# Meta's JSON exporter writes UTF-8 bytes decoded as Latin-1 ("Jo\u00c3\u00a3o",
-# "Reagiu com \u00e2\u009d\u00a4\u00ef\u00b8\u008f", "\u00f0\u009f\u0098\u0080").
-_LATIN1_UTF8_RE = re.compile(
-    r"[\u00c2-\u00df][\u0080-\u00bf]"
-    r"|[\u00e0-\u00ef][\u0080-\u00bf]{2}"
-    r"|[\u00f0-\u00f4][\u0080-\u00bf]{3}"
-    r"|â€"
-)
 
 _HANDLE_RE = re.compile(r"^[a-z0-9._]{1,30}$")
 _HREF_USER_RE = re.compile(
@@ -90,19 +80,7 @@ def _sources_dir() -> Path:
     return SOURCES if SOURCES != _DEFAULT_SOURCES else paths.SOURCES
 
 
-def fix_text(text: str | None) -> str:
-    """Repair Meta's UTF-8-as-Latin-1 mojibake while leaving valid Unicode untouched."""
-    if not text:
-        return ""
-    out = fb.fix_text(text)
-    if not _LATIN1_UTF8_RE.search(out):
-        return out
-    for codec in ("latin-1", "cp1252"):
-        try:
-            return out.encode(codec).decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            continue
-    return out
+fix_text = fb.fix_json_text   # Instagram's JSON comes damaged as Facebook's does
 
 
 def clean_key(label: str | None) -> str:
@@ -112,6 +90,7 @@ def clean_key(label: str | None) -> str:
     return " ".join(s.split()).strip(" :")
 
 
+@functools.lru_cache(maxsize=65536)   # asked several times for each message, of few distinct names
 def is_placeholder(name: str | None) -> bool:
     key = fb.fb_key(fix_text(name or ""))
     if not key or key in PLACEHOLDERS:
@@ -120,6 +99,7 @@ def is_placeholder(name: str | None) -> bool:
     return compact in ("instagramuser", "usuariodoinstagram", "facebookuser", "deletedaccount", "contaexcluida")
 
 
+@functools.lru_cache(maxsize=65536)
 def clean_username(raw: str | None) -> str | None:
     """Canonical lowercase Instagram handle (without `@`), or `None` if not a valid handle."""
     text = fix_text(raw or "").strip()
@@ -407,17 +387,10 @@ def media_only_summary(member_names) -> dict | None:
 
 def find_export(folder: Path | None = None) -> list[Path]:
     """Newest download's `.zip` files in `sources/instagram/`, newest first; `[]` if none."""
-    base = folder if folder is not None else (_sources_dir() / "instagram")
-    if not base.is_dir():
-        return []
-    zips = sorted(base.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not zips:
-        return []
-    newest = zips[0].stat().st_mtime
-    return [p for p in zips if p.stat().st_mtime >= newest - DOWNLOAD_DAYS * 86400]
+    return fb.find_export(folder if folder is not None else _sources_dir() / "instagram")
 
 
-class Export:
+class Export(fb.Export):
     """Logical union of one or more `.zip` parts of a single Instagram download."""
 
     def __init__(self, paths_in: Path | list[Path]):
@@ -428,6 +401,7 @@ class Export:
         # canonical_path -> list[(ZipFile, raw_member_name)] (newest first; most files have 1,
         # while multi-part downloads keep distinct canonical paths across zips).
         self._where: dict[str, tuple[zipfile.ZipFile, str]] = {}
+        self._by_low: dict[str, tuple[int, str]] | None = None
         raw_names: list[str] = []
         try:
             for zp in zip_paths:
@@ -464,90 +438,26 @@ class Export:
         self.media_only = None if self.layouts else media_only_summary(raw_names)
         self.tz = self._timezone()
 
-    def close(self) -> None:
-        while self.zips:
-            z = self.zips.pop()
-            try:
-                z.close()
-            except OSError:
-                pass
-
-    def __enter__(self) -> Export:
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        self.close()
+    def _any_case(self, *paths_in: str) -> tuple[zipfile.ZipFile, str] | None:
+        """The first file with one of these paths, capitals aside."""
+        if self._by_low is None:
+            self._by_low = {}
+            for at, name in enumerate(self._where):
+                self._by_low.setdefault(name.lower(), (at, name))
+        found = [self._by_low[low] for p in paths_in if (low := p.lower()) in self._by_low]
+        return self._where[min(found)[1]] if found else None
 
     def read_bytes(self, cpath: str) -> bytes | None:
-        hit = self._where.get(cpath)
-        if hit is None:
-            # Case-insensitive lookup fallback
-            low = cpath.lower()
-            hit = next((v for k, v in self._where.items() if k.lower() == low), None)
+        hit = self._where.get(cpath) or self._any_case(cpath)
         return hit[0].read(hit[1]) if hit is not None else None
 
-    def read_json(self, cpath: str):
-        raw = self.read_bytes(cpath)
-        if raw is None:
-            return None
-        return json.loads(raw.decode("utf-8-sig"))
-
-    def page(self, cpath: str) -> fb.Node | None:
-        raw = self.read_bytes(cpath)
-        return fb.parse_html(raw) if raw is not None else None
-
-    def store_voice_uri(
-        self, uri: str | None, page_cpath: str | None, sources_dir: Path
-    ) -> tuple[str, str, str, int] | None:
-        """Resolve an audio `uri` (from JSON `audio_files` or HTML `<audio src>`) inside the export zips."""
-        if not isinstance(uri, str) or not uri.strip() or "\x00" in uri:
-            return None
-        raw = uri.strip().split("?", 1)[0].split("#", 1)[0].replace("\\", "/")
-        if raw.startswith(("http://", "https://", "data:")):
-            return None
-        ext = voice.ext_for(name=raw)
-        if ext is None:
-            return None
-        norm = posixpath.normpath(raw).lstrip("/")
-        if not norm or norm == "." or norm.startswith("../"):
-            return None
-
-        candidates: list[str] = []
+    def _voice_places(self, norm: str) -> list[str]:
+        folder = "your_instagram_activity/"
         canon = canonical_member_path(norm)
-        if canon:
-            candidates.append(canon)
-        if norm not in candidates:
-            candidates.append(norm)
-        if norm.startswith("your_instagram_activity/"):
-            stripped = norm.removeprefix("your_instagram_activity/")
-            if stripped and stripped not in candidates:
-                candidates.append(stripped)
-        else:
-            pref = f"your_instagram_activity/{norm}"
-            if pref not in candidates:
-                candidates.append(pref)
-        if page_cpath:
-            rel_to_page = posixpath.normpath(posixpath.join(posixpath.dirname(page_cpath), raw)).lstrip("/")
-            if rel_to_page and not rel_to_page.startswith("../") and rel_to_page not in candidates:
-                candidates.append(rel_to_page)
+        return [*([canon] if canon else []), norm, norm.removeprefix(folder) if norm.startswith(folder) else folder + norm]
 
-        hit: tuple[zipfile.ZipFile, str] | None = None
-        for cand in candidates:
-            hit = self._where.get(cand)
-            if hit is not None:
-                break
-        if hit is None:
-            low_cands = {c.lower() for c in candidates}
-            hit = next((v for k, v in self._where.items() if k.lower() in low_cands), None)
-        if hit is None:
-            return None
-
-        z, raw_member = hit
-        try:
-            info = z.getinfo(raw_member)
-        except KeyError:
-            return None
-        return voice.try_store_member(z, info, ext, sources_dir=sources_dir)
+    def _voice_elsewhere(self, _norm: str, candidates: list[str]) -> tuple[zipfile.ZipFile, str] | None:
+        return self._any_case(*candidates)
 
     def _timezone(self):
         root = self.page("logged_information/location/timezone.html")
@@ -1201,33 +1111,12 @@ def _classify_json_message_with_voice(
     if m.get("is_unsent"):
         return "deleted", None, 0, n_reactions, None
 
-    text = fix_text(m.get("content") or "").strip()
-    share = m.get("share") if isinstance(m.get("share"), dict) else {}
-    share_link = fix_text(share.get("link") or "").strip() or None
-    audio_list = m.get("audio_files") if isinstance(m.get("audio_files"), list) else []
-    voice_uri = next(
-        (
-            str(a.get("uri")).strip()
-            for a in audio_list
-            if isinstance(a, dict) and isinstance(a.get("uri"), str) and a.get("uri").strip()
-        ),
-        None,
-    )
-    n_att = sum(
-        len(m.get(k) or ())
-        for k in ("photos", "videos", "audio_files", "gifs", "files")
-        if isinstance(m.get(k), list)
-    )
+    text, share_link, audio, voice_uri, n_att, lasted = fb.json_message_parts(m)
     has_sticker = bool(m.get("sticker"))
 
-    if "call_duration" in m and m.get("call_duration") is not None:
-        try:
-            dur = int(m.get("call_duration") or 0)
-        except (TypeError, ValueError):
-            dur = 0
-        if dur > 0 and not (text and (_IG_MISSED_CALL_RE.match(text) or fb._MISSED.match(text))):
-            return "call", None, 0, n_reactions, None
-        return "other", None, 0, n_reactions, None
+    if lasted is not None:
+        missed = text and (_IG_MISSED_CALL_RE.match(text) or fb._MISSED.match(text))
+        return ("call" if lasted and not missed else "other"), None, 0, n_reactions, None
 
     if text and len(text) < 300:
         if _IG_REACTION_RE.match(text) or fb._SYSTEM.match(text) or _IG_GROUP_SYSTEM_RE.match(text):
@@ -1239,7 +1128,7 @@ def _classify_json_message_with_voice(
         if _IG_CALL_END_RE.match(text) or fb._CALL.match(text):
             return "call", None, 0, n_reactions, None
         if _IG_SENT_MEDIA_RE.match(text) or fb._SENT.match(text):
-            if audio_list or voice_uri is not None or (
+            if audio or (
                 n_att == 0 and not share_link and not has_sticker and (_IG_SENT_VOICE_RE.match(text) or fb._SENT_VOICE.match(text))
             ):
                 return "voice", None, max(n_att, 1), n_reactions, voice_uri
@@ -1249,7 +1138,7 @@ def _classify_json_message_with_voice(
         return "text", text, n_att, n_reactions, None
     if has_sticker:
         return "sticker", None, max(n_att, 1), n_reactions, None
-    if audio_list or voice_uri is not None:
+    if audio:
         return "voice", None, max(n_att, 1), n_reactions, voice_uri
     if n_att:
         return "media", None, n_att, n_reactions, None
@@ -1320,17 +1209,18 @@ def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> 
     return res[:4] if res is not None else None
 
 
-def _participant_keys(raw_name: str) -> set[str]:
+@functools.lru_cache(maxsize=65536)
+def _participant_keys(raw_name: str) -> frozenset[str]:
     """Normalized keys by which a participant string might match the archive owner."""
     out: set[str] = set()
     cleaned = fix_text(raw_name).strip()
     if not cleaned or is_placeholder(cleaned):
-        return out
+        return frozenset()
     if fk := fb.fb_key(cleaned):
         out.add(fk)
     if u := clean_username(cleaned):
         out.add(u)
-    return out
+    return frozenset(out)
 
 
 def _infer_owner_keys_from_raw_threads(raw_threads: list[dict]) -> set[str]:
@@ -1445,22 +1335,14 @@ def parse_raw_threads(
             json_files[m["thread"]].append((int(m["n"]), name))
 
     for ext_id, pages in sorted(json_files.items()):
-        title = ""
-        participants: list[str] = []
-        seen_p: set[str] = set()
+        title, people = "", {}
         raw_msgs: list[tuple] = []
         seen_msg_keys: set[tuple] = set()
         for _n, fname in sorted(pages):
             data = export.read_json(fname)
             if not isinstance(data, dict):
                 continue
-            if not title and data.get("title"):
-                title = fix_text(str(data["title"])).strip()
-            for p in data.get("participants") or ():
-                pname = fix_text(str(p.get("name") if isinstance(p, dict) else p or "")).strip()
-                if pname and pname not in seen_p:
-                    seen_p.add(pname)
-                    participants.append(pname)
+            title = fb.json_thread_head(data, title, people)
             page_msgs = data.get("messages") or ()
             # Meta orders messages newest-first within each `message_N.json`.
             for m_obj in reversed(page_msgs) if isinstance(page_msgs, list) else ():
@@ -1483,7 +1365,7 @@ def parse_raw_threads(
         raw_threads.append({
             "ext_id": ext_id,
             "title": title,
-            "participants": participants,
+            "participants": list(people),
             "is_group_hint": False,
             "by_handle": False,
             "raw_messages": raw_msgs,

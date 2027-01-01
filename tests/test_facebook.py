@@ -386,6 +386,54 @@ def test_unreadable_zip_keeps_previous_import(con, tmp_path, monkeypatch):
     assert fb.owner_facts() == ""  # the model prompt goes on without the profile, not with an error
 
 
+def test_a_json_export_reads_emojis_and_curly_quotes(tmp_path):
+    """Facebook's JSON writes every letter outside plain English damaged, an emoji alone too."""
+    import json
+
+    def sent(who, minute, **what):
+        damaged = {k: v.encode().decode("latin-1") if isinstance(v, str) else v for k, v in what.items()}
+        return {"sender_name": who.encode().decode("latin-1"), "timestamp_ms": 1_500_000_000_000 + minute * 60_000, **damaged}
+
+    path = tmp_path / "facebook.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("personal_information/profile_information/profile_information.json",
+                   json.dumps({"profile_v2": {"name": {"full_name": "Dono Exemplo"}}}))
+        z.writestr("your_facebook_activity/messages/inbox/ana_1/message_1.json", json.dumps({
+            "participants": [{"name": "Ana Souza"}, {"name": "Dono Exemplo"}], "title": "Ana Souza",
+            "messages": [sent("Ana Souza", 3, content="it’s “ok”"), sent("Dono Exemplo", 2, content="não"),
+                         sent("Ana Souza", 1, content="😀"), sent("Ana Souza", 0, call_duration=30)]}))
+        z.writestr("your_facebook_activity/messages/inbox/turma_2/message_1.json", json.dumps({
+            "participants": [{"name": "Ana Souza"}, {"name": "Beto Lima"}, {"name": "Dono Exemplo"}], "title": "Turma 🎉".encode().decode("latin-1"),
+            "messages": [sent("Caio Prado", 2, content="oi"), sent("Facebook user", 1, content="tchau")]}))
+    with fb.Export(path) as export:
+        threads, _counts = fb.parse_threads(export, export.owner())
+    (ana, group) = threads
+    assert [(m[1], m[2], m[3], m[4]) for m in ana["messages"]] == [
+        ("Ana Souza", 0, "call", None), ("Ana Souza", 0, "text", "😀"), (None, 1, "text", "não"),
+        ("Ana Souza", 0, "text", "it’s “ok”")]
+    assert (ana["is_group"], ana["members"]) == (0, ["Ana Souza"])
+    assert (group["title"], group["is_group"], group["members"]) == ("Turma 🎉", 1, ["Ana Souza", "Beto Lima", "Caio Prado"])
+    assert [m[1] for m in group["messages"]] == [None, "Caio Prado"]
+
+
+def test_zips_are_closed_when_a_part_does_not_open_and_after_reading_the_profile(tmp_path, monkeypatch):
+    """Windows cannot replace or delete a zip the program left open."""
+    opened = []
+
+    class Watched(zipfile.ZipFile):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            opened.append(self)
+
+    whole = build_zip(tmp_path / "whole.zip")
+    monkeypatch.setattr(fb.zipfile, "ZipFile", Watched)
+    assert "Cidade Inventada" in fb.owner_facts(whole)
+    (tmp_path / "part.zip").write_bytes(b"PK\x03\x04 still downloading")
+    with pytest.raises(zipfile.BadZipFile):
+        fb.Export([whole, tmp_path / "part.zip"])
+    assert len(opened) == 2 and all(z.fp is None for z in opened)
+
+
 def test_interrupted_reimport_keeps_the_previous_import(tmp_path, monkeypatch):
     """A re-import is one transaction: Ctrl-C or an error halfway leaves the previous rows."""
     monkeypatch.setattr(sources, "_config", lambda: {})
