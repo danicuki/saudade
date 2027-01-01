@@ -1177,7 +1177,7 @@ def test_merged_pairs_leave_out_all_four_org_cases_and_count_them(tmp_path):
     kept = resolve.merged_pairs_for_review(con, limit=20)
     assert [it["uid"] for it in kept] == ["u6", "u7", "u8"]
     assert resolve.merged_pairs_count(con) == 3
-    assert resolve.merged_orgs_count(con) == 5
+    assert resolve.merged_counts(con)[1] == 5
 
     org_items = resolve.merged_pairs_for_review(con, limit=20, only_orgs=True)
     assert {it["uid"] for it in org_items} == {"u1", "u2", "u3", "u4", "u5"}

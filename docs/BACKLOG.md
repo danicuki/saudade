@@ -105,6 +105,16 @@ wave 3.
   right about 85% of the time, even when the judge is very sure (relatives who share a rare
   full name). Let the calibration (`resolve_calib`) veto it, or send pairs where the
   calibration is low back to the queue, and measure how many merges that reopens first.
+- **Two scans of the phones in signatures** (`people.py`, `identity.py`) and two almost equal
+  `_person_signatures` (`gender.py`, `languages.py`): one of each is enough.
+- **Mail texts corrected later** (`ingest.recut_bodies`, `accents.py`, `accents_ai.py`) leave no mark
+  that the cache of phones in signatures sees, so a phone may stay unread until the next import.
+- **Languages are worked out again once a day,** because the mark of their cache holds the day. The
+  mail is no longer read for it, the chats are.
+- **A batch of decisions on duplicates** (`actions.decide_matches`) is saved pair by pair; decide
+  whether an interrupted batch should leave nothing (`resolve.decide(..., commit=False)`).
+- **A place found online under the former id of a person who was joined to another** is not read
+  (`places.py`), so it may disappear after the join. Reading it changes places already stored.
 
 ### Campaigns stream (`campaigns.py`, `web/campaigns_api.py`, `views/share.js`)
 

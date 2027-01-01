@@ -371,6 +371,11 @@ from them. An importer that starts reading something new from the database must 
   per full ingest. Incremental relay ingests (`ingest.ingest_incremental` +
   `identity.identify_incremental`) keep existing message and address IDs intact and update
   `message_flags`, `address_stats`, `signature_phones`, and `meta.identified_at` in place.
+- What joining people asks of the mail (who signs with which name, who writes from which
+  addresses, which contacts a text mentions, the languages and the gender it speaks of) is kept in
+  small `mail_*` tables (`mailfacts.py`), so that a text is read once and not at every step.
+  Triggers on the mail tables forget what changed. Without them the same questions go to the mail
+  itself and give the same answers, only slower.
 - `match_candidates` holds pairs of people who *might* be the same person, with evidence details
   and the local judge's probability; **Review** shows uncertain pairs to the user (people only:
   any pair with a company on either side is excluded from review and counts).

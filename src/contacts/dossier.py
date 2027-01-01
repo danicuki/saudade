@@ -347,7 +347,9 @@ def _optional(con, sql: str, args=()) -> list:
 
 
 def _free_mail(domain: str) -> bool:
-    return domain in FREE_MAIL or any(domain.endswith("." + d) for d in FREE_MAIL)
+    while domain and domain not in FREE_MAIL:   # the domain, then each one it is under
+        domain = domain.partition(".")[2]
+    return bool(domain)
 
 
 def _birthday(raw: str | None) -> str | None:

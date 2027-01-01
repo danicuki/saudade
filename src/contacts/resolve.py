@@ -2262,15 +2262,9 @@ def merged_counts(con, evidence: tuple[str, ...] = REVIEWABLE) -> tuple[dict[str
     return bands, with_org
 
 
-def merged_pairs_count(con, evidence: tuple[str, ...] = REVIEWABLE, *, only_orgs: bool = False) -> int:
+def merged_pairs_count(con, evidence: tuple[str, ...] = REVIEWABLE) -> int:
     """How many links `merged_pairs_for_review` would list (cheap: no sides are described)."""
-    bands, with_org = merged_counts(con, evidence)
-    return with_org if only_orgs else sum(bands.values())
-
-
-def merged_orgs_count(con, evidence: tuple[str, ...] = REVIEWABLE) -> int:
-    """How many unruled links in `person_merges` were left out because one side is an organisation."""
-    return merged_counts(con, evidence)[1]
+    return sum(merged_counts(con, evidence)[0].values())
 
 
 def merged_pairs_for_review(con, limit: int = 50, evidence: tuple[str, ...] = REVIEWABLE, *,
