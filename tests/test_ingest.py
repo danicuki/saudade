@@ -118,3 +118,13 @@ def test_ingest_does_not_turn_off_durability(setup, monkeypatch):
     (setup / "all-mail.mbox").write_bytes(mbox(2))
     ingest.ingest(workers=1)
     assert seen == [("wal", 1)]  # 1 = NORMAL (0 would be OFF)
+
+
+def test_a_message_with_half_an_emoji_does_not_stop_the_ingest(setup):
+    broken = mbox(3).replace(b"Subject: assunto 1\n", b"Subject: =?utf-8?q?assunto?= \\ud83d\n")
+    ingest.MBOX.write_bytes(broken)
+    ingest.ingest(workers=1)
+    con = sqlite3.connect(db.DB)
+    assert [s for (s,) in con.execute("SELECT subject FROM messages ORDER BY id")] == [
+        "assunto 0", "assunto \ufffd", "assunto 2"]
+    con.close()

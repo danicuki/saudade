@@ -20,6 +20,7 @@ from . import db, i18n, markers, voice
 from .i18n import N_, t
 from .paths import SOURCES
 from .phones import normalize_phone
+from .text import json_lines
 from .vcard import parse_vcards
 
 
@@ -1439,19 +1440,6 @@ def import_linkedin(con) -> bool | None:
     return True
 
 
-def _jsonl(path) -> list[dict]:
-    out = []
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue  # a line cut by a crash mid-write
-            if isinstance(row, dict):
-                out.append(row)
-    return out
-
-
 def _linkedin_recent(con, folder, cards: dict, person, rows: list) -> Counter:
     """What a daily visit to LinkedIn saw since the export (sources/linkedin/recentes/): new
     connections (connections.jsonl: slug, name, headline, connected_on) and the last message of
@@ -1460,7 +1448,7 @@ def _linkedin_recent(con, folder, cards: dict, person, rows: list) -> Counter:
     has stays as the export says; a message the export has (the same conversation, direction and
     second, give or take one) counts once. The visits themselves are the owner's own tool."""
     counts: Counter[str] = Counter()
-    for r in _jsonl(folder / "connections.jsonl"):
+    for r in json_lines(folder / "connections.jsonl"):
         slug = r.get("slug")
         if not slug or slug in cards:
             continue
@@ -1472,7 +1460,7 @@ def _linkedin_recent(con, folder, cards: dict, person, rows: list) -> Counter:
     members_of = set(con.execute(
         "SELECT thread_id, identity_id FROM chat_members WHERE thread_id IN (SELECT id FROM chat_threads WHERE source = 'linkedin')"))
     have = Counter((r[0], r[1], r[3]) for r in rows if r[1] is not None)
-    for r in sorted(_jsonl(folder / "messages.jsonl"), key=lambda r: r.get("at") or 0):
+    for r in sorted(json_lines(folder / "messages.jsonl"), key=lambda r: r.get("at") or 0):
         conv, at = r.get("conversation"), r.get("at")
         members = [m for m in r.get("members") or [] if isinstance(m, dict) and m.get("slug")]
         if not conv or not isinstance(at, (int, float)) or not members:
@@ -1519,7 +1507,7 @@ def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
     counts: Counter[str] = Counter()
     by_slug: dict[str, dict[str, str]] = {}
     loc_by_slug: dict[str, str] = {}
-    for r in _jsonl(folder / "contact_info.jsonl"):
+    for r in json_lines(folder / "contact_info.jsonl"):
         slug = r.get("slug")
         slug = slug.strip().lower() if isinstance(slug, str) else ""
         if slug not in cards:

@@ -1,7 +1,7 @@
 """Parsing tests on synthetic messages only. No real mail is ever used here."""
 
 from contacts.mbox import decode_words, parse_addresses, parse_message, scan_boundaries
-from contacts.text import html_to_text, smart_decode, strip_quotes
+from contacts.text import html_to_text, json_lines, smart_decode, strip_quotes
 
 SEP = b"From 1638457295838578593@xxx Thu Dec 02 15:01:35 +0000 2021\n"
 
@@ -70,6 +70,33 @@ def test_garbage_addresses_are_dropped():
 
 def test_decode_words_mixed():
     assert decode_words("Re: =?utf-8?b?w6FndWE=?= fria") == "Re: água fria"
+
+
+def test_half_an_emoji_in_a_header_or_body_never_reaches_the_database():
+    """Broken mailers leave half of an emoji (a lone surrogate). SQLite refuses such a text, and
+    one message of theirs used to stop the whole `contacts ingest`."""
+    subject = parse_message(msg(b"Subject: =?utf-8?q?oi?= \\ud83d tudo\nFrom: =?utf-7?q?Ana_+2D0-?= <ana@um.example>"))
+    assert subject["subject"] == "oi \ufffd tudo" and subject["addrs"] == [("from", "Ana \ufffd", "ana@um.example")]
+    body = parse_message(msg(b"Content-Type: text/plain; charset=utf-7", b"+2D0- oi\n"))["body"]
+    assert body == "\ufffd oi"
+    assert decode_words("=?utf-8?q?oi?= \\ud83d\\ude00") == "oi \U0001f600"   # both halves: the emoji
+
+
+def test_a_huge_part_cut_inside_a_letter_still_reads_as_utf8():
+    from contacts.mbox import MAX_PART_BYTES
+
+    for lead in ("", "a"):
+        raw = msg(b"Content-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit",
+                  (lead + "é" * (MAX_PART_BYTES // 2 + 10)).encode())
+        assert parse_message(raw)["body"][:5] == (lead + "ééééé")[:5]
+
+
+def test_json_lines_keeps_odd_line_marks_and_mends_cut_emojis(tmp_path):
+    path = tmp_path / "x.jsonl"
+    assert json_lines(path) == []
+    path.write_bytes('{"text": "um\u2028dois"}\r\n{"text": "fim \\ud83d", "l": ["\\ud83d\\ude00"]}\n[1]\n{"text": "cor'.encode()
+                     + b"\xc3")
+    assert json_lines(path) == [{"text": "um\u2028dois"}, {"text": "fim \ufffd", "l": ["\U0001f600"]}]
 
 
 def test_smart_decode_wrong_declared_charset():

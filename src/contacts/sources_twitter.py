@@ -68,6 +68,7 @@ from datetime import datetime, timezone
 
 from . import db, i18n
 from .paths import SOURCES
+from .text import json_lines
 
 FILES = {  # archive file -> what it holds
     "account": "account", "tweets": "tweets", "tweet": "tweets", "deleted-tweets": "deleted",
@@ -177,16 +178,7 @@ def display_name(raw: str | None) -> str:
 def load_profiles(folder) -> dict[str, dict]:
     """Public profiles by account id (recentes/profiles.jsonl), the last reading of each."""
     out: dict[str, dict] = {}
-    path = folder / "profiles.jsonl"
-    if not path.is_file():
-        return out
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue   # a line cut short by an interrupted collector
-        if not isinstance(row, dict):
-            continue
+    for row in json_lines(folder / "profiles.jsonl"):
         account, handle = _account(row.get("id")), str(row.get("handle") or "").strip().lstrip("@")
         if account and re.fullmatch(r"\w{1,15}", handle):
             out[account] = {"handle": handle, **{k: " ".join(str(row.get(k) or "").split())
