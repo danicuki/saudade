@@ -15,6 +15,7 @@ its words or dates. The rest can be made again at any time.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -134,8 +135,9 @@ def _flat(text) -> str:
     return flat(str(text or ""))
 
 
-def _words(text) -> list[str]:
-    return re.findall(r"[^\W_]{2,}", _flat(text))
+@functools.lru_cache(maxsize=10000)      # joining a long life compares every pair of facts
+def _words(text) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]{2,}", _flat(text)))
 
 
 def _clean(text) -> str:
@@ -247,7 +249,7 @@ def _gap(a: dict, b: dict) -> int:
 
 def _same(a: dict, b: dict, gap: int) -> bool:
     """May two facts of one kind be one, told `gap` days apart?"""
-    x, y = set(_name_of(a["kind"], a["what"], a["place"]).split()), set(_name_of(b["kind"], b["what"], b["place"]).split())
+    x, y = (set(_words(f["place"] if f["kind"] in (HOME, TRIP) else f["what"])) for f in (a, b))
     if not x or not y:
         return False
     inside = x <= y or y <= x

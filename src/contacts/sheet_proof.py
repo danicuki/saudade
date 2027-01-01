@@ -111,14 +111,19 @@ def _parse_block_lines(blk: story_notes.Block) -> list[tuple[str, str, str, int]
     return out
 
 
+@functools.lru_cache(maxsize=None)
+def _small_words() -> dict[str, frozenset[str]]:
+    lists = [lexicon.by_language(key, lexicon.LANGS)
+             for key in ("detect.words", "search.stopwords", "question.framing", "kin.connector")]
+    return {lg: frozenset().union(*(words.get(lg, ()) for words in lists)) for lg in lexicon.LANGS}
+
+
 def _detect_line_lang(text: str, fallback: str) -> str:
     """The language whose small words a line has most of; `fallback` unless another one clearly wins."""
     from . import memoria
 
     said = {*re.findall(r"[^\W\d_]+", text.lower()), *re.findall(r"[a-z0-9']+", memoria.flat(text))}
-    lists = [lexicon.by_language(key, lexicon.LANGS)
-             for key in ("detect.words", "search.stopwords", "question.framing", "kin.connector")]
-    scores = {lg: len(said & frozenset().union(*(words.get(lg, ()) for words in lists))) for lg in lexicon.LANGS}
+    scores = {lg: len(said & words) for lg, words in _small_words().items()}
     fb = fallback if fallback in lexicon.LANGS else "pt"
     best = max(lexicon.LANGS, key=lambda lg: (scores[lg], lg == fb))
     return best if scores[best] > scores[fb] else fb
@@ -226,6 +231,7 @@ def _prove_note(
     return list(dict.fromkeys(k for rank in itertools.zip_longest(*per_line) for k in rank if k))
 
 
+@functools.lru_cache(maxsize=100_000)       # a proof reads every word of the messages a note may come from
 def _note_stem(token: str) -> str:
     from . import memoria
 
