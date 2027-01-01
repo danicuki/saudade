@@ -200,3 +200,69 @@ def test_the_log_of_a_large_write_gives_its_space_back(tmp_path, monkeypatch):
         for con in (idle, job, page):
             con.close()
         db.invalidate_init_cache()
+
+
+@pytest.fixture
+def small_log(tmp_path, monkeypatch):
+    """A base of its own whose log counts as large from 1 MB on, and a large write for it."""
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    monkeypatch.setattr(db, "WAL_KEPT_BYTES", 2**20)
+    monkeypatch.setattr(db, "WAL_HELD_BYTES", 2 * 2**20)
+    monkeypatch.setattr(db, "WAL_TRY_MS", 50)
+    db.invalidate_init_cache()
+
+    def large_write(con):
+        con.execute("CREATE TABLE IF NOT EXISTS big (body TEXT)")
+        con.executemany("INSERT INTO big VALUES (?)", (("x" * 4000,) for _ in range(2500)))
+        con.commit()
+
+    yield tmp_path / "contacts.db-wal", large_write
+    db.invalidate_init_cache()
+
+
+def test_an_update_empties_the_log_unless_another_program_is_reading(small_log, capsys):
+    from contacts import pipeline
+
+    log, large_write = small_log
+    job, other = db.connect(), db.connect()
+    try:
+        large_write(job)
+        reading = other.execute("SELECT body FROM big")
+        reading.fetchone()                       # a read left open, as by a job that hangs
+        large_write(job)
+        began = time.monotonic()
+        pipeline.shrink_log(job)
+        assert time.monotonic() - began < 5      # it gives up: an update never waits for a reader
+        assert log.stat().st_size > 2 * 2**20
+        said = capsys.readouterr().out
+        assert "outro programa" in said and "MB" in said
+        assert job.execute("PRAGMA busy_timeout").fetchone()[0] == 300_000
+
+        reading.close()
+        pipeline.shrink_log(job)
+        assert log.stat().st_size == 0 and capsys.readouterr().out == ""
+        assert other.execute("SELECT COUNT(*) FROM big").fetchone()[0] == 5000
+    finally:
+        job.close()
+        other.close()
+
+
+def test_a_job_of_the_page_empties_the_log_when_it_ends(small_log):
+    """What it had not committed is not kept, as before."""
+    log, large_write = small_log
+    page = db.connect(web=True)                  # open all along: the last one to close removes the file
+
+    def work(con, progress):
+        large_write(con)
+        con.execute("INSERT INTO big VALUES ('not committed')")
+
+    try:
+        _wait(server.JOBS.start("trabalho inventado", work)["id"])
+        for _ in range(200):
+            if log.stat().st_size == 0:
+                break
+            time.sleep(0.01)
+        assert log.stat().st_size == 0
+        assert page.execute("SELECT COUNT(*) FROM big").fetchone()[0] == 2500
+    finally:
+        page.close()

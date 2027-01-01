@@ -141,6 +141,11 @@ class Jobs:
             finally:
                 job["finished"] = time.time()
                 if con is not None:
+                    with contextlib.suppress(Exception):
+                        from .. import pipeline
+
+                        con.rollback()   # what the job did not commit is not kept, as when closing
+                        pipeline.shrink_log(con, data.log)
                     con.close()
                 if on_finish is not None:
                     with contextlib.suppress(Exception):

@@ -533,6 +533,7 @@
   "{n} trechos…": "{n} passages…",
   "A busca por significado do Perguntar não foi atualizada ({error}): o modelo local não respondeu. A busca por palavras está em dia.": "Ask's search by meaning was not updated ({error}): the local model did not answer. The search by words is up to date.",
   "O índice de busca do Perguntar não foi atualizado ({error}). Atualize-o pela tela Perguntar.": "Ask's search index was not updated ({error}). Update it on the Ask screen.",
+  "O registro de mudanças da base ocupa {mb} MB e não pôde ser esvaziado: outro programa está lendo a base há muito tempo. Feche-o para recuperar o espaço.": "The base's change log takes {mb} MB and could not be emptied: another program has been reading the base for a long time. Close it to get the space back.",
   "índice de busca do Perguntar": "Ask's search index",
   "Trechos: {passages} (e-mails {email}, conversas {chat}, grupos {group}); novos {new}, refeitos {changed}, com dados novos {moved}, apagados {gone}. Índice: {mb} MB, em {secs} s.": "Passages: {passages} (emails {email}, chats {chat}, groups {group}); new {new}, rebuilt {changed}, metadata updated {moved}, deleted {gone}. Index: {mb} MB, in {secs} s.",
   "Vetores ({model}): {total} trechos sem vetor neste modelo; {todo} agora.": "Vectors ({model}): {total} passages without a vector in this model; {todo} now.",

@@ -19,6 +19,8 @@ WEB_WAIT = 120  # seconds a web request waits for a write lock held by a job
 # The write-ahead log grows to the size of the largest transaction (an ingest, a rebuild) and
 # SQLite then keeps that space: this is how much of it is left on the disk afterwards.
 WAL_KEPT_BYTES = 64 * 2**20
+WAL_HELD_BYTES = 500 * 2**20   # still this large after an update: another program is reading, and holds it
+WAL_TRY_MS = 1000              # how long shrink_log waits for a reader or a writer before giving up
 
 RAW_TABLES = ("messages", "addresses", "message_addresses", "message_labels", "attachments")
 STAGED = "_new"  # suffix of the raw tables while `contacts ingest` fills them (see stage_raw)
@@ -425,6 +427,32 @@ def stage_raw(con: sqlite3.Connection) -> None:
     con.commit()
 
 
+def shrink_log(con: sqlite3.Connection) -> int:
+    """At the end of a long write: copy the write-ahead log into the base and empty its file.
+    Returns the bytes still in it. Gives up quietly when another program is reading or writing
+    (one that keeps a read open stops every checkpoint, and the file only grows)."""
+    path = next((file for _, name, file in con.execute("PRAGMA database_list") if name == "main"), "")
+    log = Path(f"{path}-wal")
+
+    def size() -> int:
+        try:
+            return log.stat().st_size if path else 0
+        except OSError:
+            return 0
+
+    if size() <= WAL_KEPT_BYTES or con.in_transaction:
+        return size()
+    wait = con.execute("PRAGMA busy_timeout").fetchone()[0]
+    try:
+        con.execute(f"PRAGMA busy_timeout={WAL_TRY_MS}")
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        con.execute(f"PRAGMA busy_timeout={wait}")
+    return size()
+
+
 def analyze(con: sqlite3.Connection) -> None:
     """Fresh planner statistics. A table dropped and made again loses its own, and without
     them SQLite can pick a plan that walks every message once per address (minutes instead of
@@ -444,7 +472,9 @@ def swap_raw(con: sqlite3.Connection, **meta) -> None:
     for table in RAW_TABLES:
         con.execute(f"ALTER TABLE {table}{STAGED} RENAME TO {table}")
     ddl(con, RAW_INDEXES)
-    analyze(con)
+    con.execute("PRAGMA analysis_limit = 0")   # as `analyze`, for the new tables only: the rest kept theirs
+    for table in RAW_TABLES:
+        con.execute(f"ANALYZE {table}")
     for key, value in meta.items():
         set_meta(con, key, value)
     con.commit()
