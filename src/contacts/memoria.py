@@ -2005,8 +2005,6 @@ _TEXT_KEYS = {
 TEXT = {code: people_query._TranslatedMap(_TEXT_KEYS, code) for code in ("pt", "en")}
 MONTH_PT = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
             "novembro", "dezembro"]
-MONTH_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-            "November", "December"]
 
 
 def say_date(day: str | None, lang: str | None = None) -> str:

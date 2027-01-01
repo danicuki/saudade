@@ -39,7 +39,6 @@ EVENT_DAYS = 200             # notes of one wedding or birth
 LOOSE_DAYS = 366             # "engineer" and "engineer at Vela Norte": one job only when told this close together
 MAX_WORDS = 12
 
-KIND_LABELS = {WORK: N_("Trabalho"), STUDY: N_("Estudos"), HOME: N_("Onde morou"), TRIP: N_("Viagens"), FAMILY: N_("Família")}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS note_facts (
