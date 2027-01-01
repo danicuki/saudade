@@ -421,12 +421,26 @@ def stage_raw(con: sqlite3.Connection) -> None:
     con.commit()
 
 
-def analyze(con: sqlite3.Connection) -> None:
+def analyze(con: sqlite3.Connection, tables: tuple[str, ...] | None = None) -> None:
     """Fresh planner statistics. A table dropped and made again loses its own, and without
     them SQLite can pick a plan that walks every message once per address (minutes instead of
-    a second). The whole tables, not a sample: a sample misled the planner on a real archive."""
+    a second). The whole tables, not a sample: a sample misled the planner on a real archive.
+    With `tables` (the ones just made again), only those, and any other that has no statistics
+    or has more than doubled since they were taken."""
     con.execute("PRAGMA analysis_limit = 0")
-    con.execute("ANALYZE")
+    if tables is None or not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").fetchone():
+        con.execute("ANALYZE")
+        return
+    known = dict(con.execute("SELECT tbl, MAX(CAST(stat AS INTEGER)) FROM sqlite_stat1 GROUP BY tbl"))
+    for name, sql in con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                                 " AND sql NOT LIKE 'CREATE VIRTUAL%'").fetchall():
+        if name not in tables and name in known:
+            rowid = "WITHOUT ROWID" not in sql.upper()
+            if rowid and (con.execute(f'SELECT MAX(rowid) FROM "{name}"').fetchone()[0] or 0) <= 2 * known[name]:
+                continue
+            if con.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] <= 2 * known[name]:
+                continue
+        con.execute(f'ANALYZE "{name}"')
 
 
 def swap_raw(con: sqlite3.Connection, **meta) -> None:

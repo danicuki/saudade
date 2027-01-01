@@ -60,12 +60,12 @@ import contextlib
 import difflib
 import json
 import re
-import unicodedata
 from datetime import date, datetime, timezone
 
 from . import closeness, i18n, interactions, kinds, lexicon, settings, surface
 from .closeness import circle
 from .i18n import N_, NX_, fmt_num, label, msg, msgn, render, t, tn
+from .text import plain as _plain
 
 MAX_LIMIT = 500
 DEFAULT_LIMIT = 100
@@ -117,17 +117,6 @@ NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_langua
 
 def _has(con, table: str) -> bool:
     return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
-
-
-def _plain(text: str | None) -> str:
-    """Accent-free lowercase, as FTS5 sees words. Called on whole conversations: the accents are
-    removed one kind at a time, not letter by letter in Python."""
-    text = text or ""
-    if not text.isascii():
-        text = unicodedata.normalize("NFKD", text)
-        for mark in [c for c in set(text) if unicodedata.combining(c)]:
-            text = text.replace(mark, "")
-    return text.lower()
 
 
 def _int(value, low: int, high: int) -> int | None:

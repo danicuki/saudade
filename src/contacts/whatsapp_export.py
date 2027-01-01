@@ -17,7 +17,6 @@ import json
 import os
 import re
 import secrets
-import unicodedata
 import zipfile
 from collections import Counter
 from datetime import datetime
@@ -26,6 +25,7 @@ from typing import Iterable
 
 from . import settings, voice
 from .phones import normalize_phone
+from .text import plain
 
 # Unicode bidi / zero-width marks WhatsApp inserts around timestamps, names, and media markers.
 _BIDI_RE = re.compile(r"[\ufeff\u200e\u200f\u202a-\u202e\u2066-\u2069]")
@@ -161,9 +161,7 @@ def wa_key(name: str | None) -> str:
     """Normalized name key matching `sources_facebook.fb_key`: lowercase, accent-free,
     dots and commas treated as spaces, bidi marks removed, whitespace collapsed."""
     cleaned = strip_bidi(name or "").replace("\u00a0", " ").replace("\u202f", " ")
-    s = unicodedata.normalize("NFKD", cleaned)
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    return " ".join(re.sub(r"[.,]", " ", s).split())
+    return " ".join(re.sub(r"[.,]", " ", plain(cleaned)).split())
 
 
 def split_tilde(sender: str) -> tuple[str, bool]:

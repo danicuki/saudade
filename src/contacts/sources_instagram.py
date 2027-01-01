@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import functools
 import re
-import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -46,6 +45,7 @@ from zoneinfo import ZoneInfo
 
 from . import db, i18n, paths, sources_facebook as fb, voice
 from .phones import normalize_phone
+from .text import plain
 
 _DEFAULT_SOURCES = paths.SOURCES
 SOURCES = paths.SOURCES
@@ -84,9 +84,7 @@ fix_text = fb.fix_json_text   # Instagram's JSON comes damaged as Facebook's doe
 
 def clean_key(label: str | None) -> str:
     """Accent-free lowercase key for matching localized Meta field labels."""
-    s = unicodedata.normalize("NFKD", fix_text(label or ""))
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    return " ".join(s.split()).strip(" :")
+    return " ".join(plain(fix_text(label or "")).split()).strip(" :")
 
 
 @functools.lru_cache(maxsize=65536)   # asked several times for each message, of few distinct names

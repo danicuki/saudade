@@ -296,6 +296,7 @@
   "Este provedor {sends}": "This provider {sends}",
   "{provider}: {todo} pessoas a consultar ({inputs} {unit}), {fresh} em dia, {empty} sem {unit}.": "{provider}: {todo} people to query ({inputs} {unit}), {fresh} up to date, {empty} without {unit}.",
   "O provedor pediu para esperar mais do que o razoável; rode de novo mais tarde (continua de onde parou).": "The provider asked to wait longer than reasonable; run again later (resumes where it stopped).",
+  "Este provedor foi desligado nas Preferências: a consulta parou aqui.": "This provider was turned off in Preferences: the lookup stopped here.",
   "{done} de {todo}": "{done} of {todo}",
   "Pronto: {found} com dados públicos, {none} sem nada, {failed} falhas; {requests} requisições, todas em outbound_log.": "Done: {found} with public data, {none} with nothing, {failed} failures; {requests} requests, all logged in outbound_log.",
   "{people} pessoas com dados · {sent} requisições registradas ({recent} nos últimos 30 dias)": "{people} people with data · {sent} logged requests ({recent} in the last 30 days)",

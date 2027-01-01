@@ -27,7 +27,6 @@ import hashlib
 import json
 import re
 import time
-import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +35,7 @@ import phonenumbers
 
 from . import db, i18n, interactions, kinds, languages, lexicon, relations, settings
 from .i18n import N_, t
-from .identity import norm_name
+from .text import plain
 
 VERSION = "1"
 
@@ -184,8 +183,7 @@ def _plain(text: str) -> str:
     text = (text or "").replace("ß", "ss").replace("ẞ", "ss")
     for pat, repl in _DOTTED_TITLES:
         text = pat.sub(repl, text)
-    s = unicodedata.normalize("NFKD", text)
-    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return plain(text)
 
 
 def load_names(path: Path | None = None) -> dict[str, dict[str, tuple[int, int]]]:
@@ -632,6 +630,14 @@ def _scan_messages(
     counts: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
     qparams = {**params, "only": json.dumps(sorted(only))} if only is not None else params
 
+    def add_self(pid: int, found: tuple[bool, bool, bool, bool]) -> None:
+        if any(found):
+            counts[pid][:4] = (n + hit for n, hit in zip(counts[pid], found))
+
+    def add_greeting(pid: int, g: str | None) -> None:
+        if g in (FEMALE, MALE):
+            counts[pid][4 if g == FEMALE else 5] += 1
+
     if all(_has(con, tbl) for tbl in ("messages", "message_addresses", "addresses", "message_flags", "identities")):
         mail_sql = MAIL_SCAN_SQL
         if only is not None:
@@ -654,20 +660,7 @@ def _scan_messages(
                     cached_res = ("s", _scan_self_text(body, rules, is_mail=True))
             if not cached_res:
                 continue
-            if cached_res[0] == "g":
-                g = cached_res[1]
-                if g == FEMALE:
-                    counts[pid][4] += 1
-                elif g == MALE:
-                    counts[pid][5] += 1
-            else:
-                fs, fw, ms, mw = cached_res[1]
-                if fs or fw or ms or mw:
-                    row = counts[pid]
-                    row[0] += int(fs)
-                    row[1] += int(fw)
-                    row[2] += int(ms)
-                    row[3] += int(mw)
+            (add_greeting if cached_res[0] == "g" else add_self)(pid, cached_res[1])
 
     if _has(con, "chat_messages") and _has(con, "chat_threads") and _has(con, "chat_members"):
         chat_1to1 = (
@@ -680,27 +673,20 @@ def _scan_messages(
         if only is not None:
             chat_1to1 += " AND pr.person_id IN (SELECT value FROM json_each(:only))"
         short_self: dict[str, tuple[bool, bool, bool, bool]] = {}
+
+        def scan_chat(text: str) -> tuple[bool, bool, bool, bool]:
+            """Short messages ("obrigada") come again and again: each is read once."""
+            if (res := short_self.get(text)) is None:
+                res = _scan_self_text(text, rules, is_mail=False)
+                if len(text) <= 48 and len(short_self) < 100_000:
+                    short_self[text] = res
+            return res
+
         for pid, from_me, text in con.execute(chat_1to1, qparams):
             if from_me:
-                g = _scan_greeting_text(text, rules)
-                if g == FEMALE:
-                    counts[pid][4] += 1
-                elif g == MALE:
-                    counts[pid][5] += 1
+                add_greeting(pid, _scan_greeting_text(text, rules))
             else:
-                short = len(text) <= 48
-                res = short_self.get(text) if short else None
-                if res is None:
-                    res = _scan_self_text(text, rules, is_mail=False)
-                    if short and len(short_self) < 100_000:
-                        short_self[text] = res
-                fs, fw, ms, mw = res
-                if fs or fw or ms or mw:
-                    row = counts[pid]
-                    row[0] += int(fs)
-                    row[1] += int(fw)
-                    row[2] += int(ms)
-                    row[3] += int(mw)
+                add_self(pid, scan_chat(text))
 
         # Group messages written by an exclusive identity of the person (self-reference only).
         exclusive_sender: dict[int, int] = {}
@@ -720,22 +706,8 @@ def _scan_messages(
                 "   AND m.ts BETWEEN :min_ts AND :max_ts"
             )
             for sid, text in con.execute(grp_sql, params):
-                pid = exclusive_sender.get(sid)
-                if pid is None:
-                    continue
-                short = len(text) <= 48
-                res = short_self.get(text) if short else None
-                if res is None:
-                    res = _scan_self_text(text, rules, is_mail=False)
-                    if short and len(short_self) < 100_000:
-                        short_self[text] = res
-                fs, fw, ms, mw = res
-                if fs or fw or ms or mw:
-                    row = counts[pid]
-                    row[0] += int(fs)
-                    row[1] += int(fw)
-                    row[2] += int(ms)
-                    row[3] += int(mw)
+                if (pid := exclusive_sender.get(sid)) is not None:
+                    add_self(pid, scan_chat(text))
 
     return dict(counts)
 

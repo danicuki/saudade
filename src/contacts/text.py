@@ -6,6 +6,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import unicodedata
 from html.parser import HTMLParser
 
 # Declared charsets lie often in old mail. Treat Latin-1 as its Windows superset
@@ -27,6 +28,18 @@ _ALIASES = {
 # lost a letter (Google Takeout does), never three letters of that encoding.
 _LOST = b"\xef\xbf\xbd"
 _WIDE = ("utf", "ucs", "iso-2022", "iso2022", "hz", "gb", "big5", "euc", "shift", "sjis", "cp932", "cp936", "cp949", "cp950")
+
+
+def plain(text: str | None) -> str:
+    """Lowercase and without accents, as FTS5 sees words. Every name and every message read goes
+    through here: plain English letters have nothing to drop and take the short way, and the
+    accents leave one kind at a time, not letter by letter in Python."""
+    text = text or ""
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        for mark in [c for c in set(text) if unicodedata.combining(c)]:
+            text = text.replace(mark, "")
+    return text.lower()
 
 
 def smart_decode(data: bytes, charset: str | None = None) -> str:

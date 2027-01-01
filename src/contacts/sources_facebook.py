@@ -40,7 +40,6 @@ import functools
 import json
 import posixpath
 import re
-import unicodedata
 import zipfile
 from collections import Counter
 from datetime import datetime, timezone
@@ -51,6 +50,7 @@ from zoneinfo import ZoneInfo
 from . import db, i18n, voice
 from .paths import SOURCES
 from .phones import normalize_phone
+from .text import plain
 
 # --- a minimal DOM over html.parser ---------------------------------------------------
 
@@ -169,9 +169,7 @@ def fix_json_text(text: str | None) -> str:
 def fb_key(name: str) -> str:
     """Display name -> identity value: lowercase, no accents, dots and commas as spaces,
     whitespace collapsed."""
-    s = unicodedata.normalize("NFKD", name)
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    return " ".join(re.sub(r"[.,]", " ", s).split())
+    return " ".join(re.sub(r"[.,]", " ", plain(name)).split())
 
 
 # Names Facebook shows instead of a person (deleted or unknown accounts, system senders).

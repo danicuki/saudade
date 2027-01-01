@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import db, i18n, paths, surface
 from .i18n import N_, t
+from .text import plain
 
 _CONFIG_AT_IMPORT = paths.CONFIG
 CONFIG = _CONFIG_AT_IMPORT
@@ -65,10 +65,6 @@ def _relay_domains() -> tuple[str, ...]:
     return _RELAY_DOMAINS + tuple(settings.get("relay_domains"))
 
 
-def is_relay(domain: str) -> bool:
-    return any(domain == d or domain.endswith("." + d) for d in _relay_domains())
-
-
 def machine_local(langs: tuple[str, ...] | None = None) -> re.Pattern:
     """A program's local part, in these languages (default: the archive's)."""
     from . import lexicon
@@ -76,24 +72,37 @@ def machine_local(langs: tuple[str, ...] | None = None) -> re.Pattern:
     return lexicon.compile(MACHINE_LOCAL, langs if langs is not None else lexicon.langs("archive"))
 
 
+def machine_test():
+    """`is_machine` for a loop over many addresses: the languages and the user's domains are
+    read once."""
+    program, lists, relays = machine_local(), _list_domains(), _relay_domains()
+    under = tuple("." + d for d in relays)
+
+    def test(email: str) -> bool:
+        local, _, domain = email.partition("@")
+        return bool(
+            domain in relays or domain.endswith(under)
+            or program.search(local)
+            or "=" in local
+            or _HEXISH.search(local)
+            or _PLUS_TOKEN.search(local.lower())
+            or len(local) > 48
+            or domain.endswith(lists)
+            or domain.startswith(("lists.", "listas.", "liste.", "list.", "bounce.", "bounces."))
+        )
+
+    return test
+
+
 def is_machine(email: str) -> bool:
-    local, _, domain = email.partition("@")
-    return bool(
-        is_relay(domain) or
-        machine_local().search(local)
-        or "=" in local
-        or _HEXISH.search(local)
-        or _PLUS_TOKEN.search(local.lower())
-        or len(local) > 48
-        or domain.endswith(_list_domains())
-        or domain.startswith(("lists.", "listas.", "liste.", "list.", "bounce.", "bounces."))
-    )
+    return machine_test()(email)
+
+
+_LETTERS = re.compile(r"[a-z]+")
 
 
 def norm_name(name: str) -> str:
-    s = unicodedata.normalize("NFKD", name)
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    return " ".join(re.findall(r"[a-z]+", s))
+    return " ".join(_LETTERS.findall(plain(name)))
 
 
 def load_seeds() -> list[str]:
@@ -207,17 +216,104 @@ def _find_me(con) -> None:
         as_anyone[email] += n
         if name and norm_name(name) in owner_names:
             as_owner[email] += n
+    machine = machine_test()
     candidates = [
         (email, n)
         for email, n in as_owner.items()
-        if email not in known and n >= 2 and n >= 0.8 * as_anyone[email] and not is_machine(email)
+        if email not in known and n >= 2 and n >= 0.8 * as_anyone[email] and not machine(email)
     ]
     con.executemany("INSERT INTO me(email, source, n_sent) VALUES (?, 'name', ?)", candidates)
     con.commit()
 
 
+# The two rules, each written once: what a message's flags are, and what is counted of an
+# address. `_derive` works out the whole mailbox; `identify_incremental` only what changed
+# ({target}: a join that keeps the messages or addresses in question).
+_LABEL_FLAGS = """
+    SELECT ml.message_id, MAX(lk.kind = 'sent') AS is_sent, MAX(lk.kind = 'draft') AS is_draft,
+           MAX(lk.kind = 'spam') AS is_spam, MAX(lk.kind = 'trash') AS is_trash, MAX(lk.kind = 'chat') AS is_chat
+    FROM message_labels ml {target} JOIN label_kinds lk ON lk.label = ml.label
+    WHERE lk.kind IS NOT NULL GROUP BY ml.message_id"""
+_SENT_BY_ME = """
+    SELECT DISTINCT a.message_id FROM message_addresses a {target}
+    WHERE a.role = 'from' AND a.address_id IN (SELECT address_id FROM me_ids)"""
+_RECIPIENTS = """
+    SELECT a.message_id, COUNT(DISTINCT a.address_id) AS n FROM message_addresses a {target}
+    WHERE a.role IN ('to', 'cc', 'bcc') AND a.address_id NOT IN (SELECT address_id FROM me_ids)
+    GROUP BY a.message_id"""
+_FLAGS = """
+    SELECT m.id AS message_id,
+           (fm.message_id IS NOT NULL) AS from_me,
+           COALESCE(lab.is_sent, 0) AS is_sent,
+           COALESCE(lab.is_draft, 0) AS is_draft,
+           COALESCE(lab.is_spam, 0) AS is_spam,
+           COALESCE(lab.is_trash, 0) AS is_trash,
+           COALESCE(lab.is_chat, 0) AS is_chat,
+           COALESCE(m.has_unsub = 1 OR m.list_id IS NOT NULL OR m.auto_submitted = 1
+                    OR m.precedence IN ('bulk', 'junk', 'list'), 0) AS is_bulk,
+           COALESCE(rcpt.n, 0) AS n_rcpt
+    FROM messages m {target}
+    LEFT JOIN from_me fm ON fm.message_id = m.id
+    LEFT JOIN lab ON lab.message_id = m.id
+    LEFT JOIN rcpt ON rcpt.message_id = m.id"""
+_STATS = """
+    WITH {with_}inbound AS (
+        SELECT a.address_id,
+               COUNT(DISTINCT a.message_id) AS n_in,
+               COUNT(DISTINCT CASE WHEN f.is_bulk = 0 THEN a.message_id END) AS n_in_personal,
+               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
+        FROM message_addresses a {target}
+        JOIN message_flags f ON f.message_id = a.message_id
+        JOIN messages m ON m.id = a.message_id
+        WHERE a.role = 'from' AND f.from_me = 0 AND f.is_spam = 0
+        GROUP BY a.address_id
+    ), outbound AS (
+        SELECT a.address_id,
+               COUNT(DISTINCT a.message_id) AS n_out,
+               COUNT(DISTINCT CASE WHEN f.n_rcpt <= 5 THEN a.message_id END) AS n_out_small,
+               COUNT(DISTINCT CASE WHEN f.n_rcpt = 1 THEN a.message_id END) AS n_out_direct,
+               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
+        FROM message_addresses a {target}
+        JOIN message_flags f ON f.message_id = a.message_id
+        JOIN messages m ON m.id = a.message_id
+        WHERE a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.is_spam = 0 AND f.is_draft = 0
+        GROUP BY a.address_id
+    )
+    SELECT ad.id AS address_id,
+           COALESCE(i.n_in, 0) AS n_in,
+           COALESCE(i.n_in_personal, 0) AS n_in_personal,
+           COALESCE(o.n_out, 0) AS n_out,
+           COALESCE(o.n_out_small, 0) AS n_out_small,
+           COALESCE(o.n_out_direct, 0) AS n_out_direct,
+           MIN(COALESCE(i.first_ts, o.first_ts), COALESCE(o.first_ts, i.first_ts)) AS first_ts,
+           MAX(COALESCE(i.last_ts, o.last_ts), COALESCE(o.last_ts, i.last_ts)) AS last_ts,
+           (ad.id IN (SELECT address_id FROM machines)) AS is_machine
+    FROM addresses ad {only}
+    LEFT JOIN inbound i ON i.address_id = ad.id
+    LEFT JOIN outbound o ON o.address_id = ad.id"""
+
+
 def _derive(con) -> None:
-    con.executescript(
+    """Flags of every message and counts of every address, replaced in one transaction: a screen
+    open meanwhile reads the old tables or the new ones, never a mailbox without them."""
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+    try:
+        _replace_derived(con)
+        # Both are new: without statistics the people rebuild crawls.
+        db.analyze(con, ("message_flags", "address_stats"))
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    from . import text_index
+
+    text_index.sync_if_present(con, chat=False, email=True)
+
+
+def _replace_derived(con) -> None:
+    db.ddl(
+        con,
         f"""
         DROP TABLE IF EXISTS temp.me_ids;
         CREATE TEMP TABLE me_ids AS
@@ -226,89 +322,35 @@ def _derive(con) -> None:
 
         DROP TABLE IF EXISTS temp.from_me;
         CREATE TEMP TABLE from_me (message_id INTEGER PRIMARY KEY);
-        INSERT INTO from_me SELECT DISTINCT message_id FROM message_addresses
-            WHERE role = 'from' AND address_id IN (SELECT address_id FROM me_ids);
+        INSERT INTO from_me {_SENT_BY_ME.format(target="")};
 
         DROP TABLE IF EXISTS temp.lab;
         CREATE TEMP TABLE lab (message_id INTEGER PRIMARY KEY, is_sent, is_draft, is_spam, is_trash, is_chat);
-        INSERT INTO lab
-            SELECT ml.message_id, MAX(lk.kind = 'sent'), MAX(lk.kind = 'draft'), MAX(lk.kind = 'spam'),
-                   MAX(lk.kind = 'trash'), MAX(lk.kind = 'chat')
-            FROM message_labels ml JOIN label_kinds lk ON lk.label = ml.label
-            WHERE lk.kind IS NOT NULL GROUP BY ml.message_id;
+        INSERT INTO lab {_LABEL_FLAGS.format(target="")};
 
         DROP TABLE IF EXISTS temp.rcpt;
         CREATE TEMP TABLE rcpt (message_id INTEGER PRIMARY KEY, n INTEGER);
-        INSERT INTO rcpt
-            SELECT message_id, COUNT(DISTINCT address_id) FROM message_addresses
-            WHERE role IN ('to', 'cc', 'bcc') AND address_id NOT IN (SELECT address_id FROM me_ids)
-            GROUP BY message_id;
+        INSERT INTO rcpt {_RECIPIENTS.format(target="")};
 
         DROP TABLE IF EXISTS message_flags;
-        CREATE TABLE message_flags AS
-            SELECT m.id AS message_id,
-                   (fm.message_id IS NOT NULL) AS from_me,
-                   COALESCE(lab.is_sent, 0) AS is_sent,
-                   COALESCE(lab.is_draft, 0) AS is_draft,
-                   COALESCE(lab.is_spam, 0) AS is_spam,
-                   COALESCE(lab.is_trash, 0) AS is_trash,
-                   COALESCE(lab.is_chat, 0) AS is_chat,
-                   COALESCE(m.has_unsub = 1 OR m.list_id IS NOT NULL OR m.auto_submitted = 1
-                            OR m.precedence IN ('bulk', 'junk', 'list'), 0) AS is_bulk,
-                   COALESCE(rcpt.n, 0) AS n_rcpt
-            FROM messages m
-            LEFT JOIN from_me fm ON fm.message_id = m.id
-            LEFT JOIN lab ON lab.message_id = m.id
-            LEFT JOIN rcpt ON rcpt.message_id = m.id;
+        CREATE TABLE message_flags AS {_FLAGS.format(target="")};
         CREATE UNIQUE INDEX idx_flags_message ON message_flags(message_id);
         """
     )
 
     con.execute("DROP TABLE IF EXISTS temp.machines")
     con.execute("CREATE TEMP TABLE machines (address_id INTEGER PRIMARY KEY)")
+    machine = machine_test()
     con.executemany(
         "INSERT INTO machines VALUES (?)",
-        [(i,) for i, email in con.execute("SELECT id, email FROM addresses") if is_machine(email)],
+        [(i,) for i, email in con.execute("SELECT id, email FROM addresses") if machine(email)],
     )
 
-    con.executescript(
-        """
+    db.ddl(
+        con,
+        f"""
         DROP TABLE IF EXISTS address_stats;
-        CREATE TABLE address_stats AS
-        WITH inbound AS (
-            SELECT a.address_id,
-                   COUNT(DISTINCT a.message_id) AS n_in,
-                   COUNT(DISTINCT CASE WHEN f.is_bulk = 0 THEN a.message_id END) AS n_in_personal,
-                   MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
-            FROM message_addresses a
-            JOIN message_flags f ON f.message_id = a.message_id
-            JOIN messages m ON m.id = a.message_id
-            WHERE a.role = 'from' AND f.from_me = 0 AND f.is_spam = 0
-            GROUP BY a.address_id
-        ), outbound AS (
-            SELECT a.address_id,
-                   COUNT(DISTINCT a.message_id) AS n_out,
-                   COUNT(DISTINCT CASE WHEN f.n_rcpt <= 5 THEN a.message_id END) AS n_out_small,
-                   COUNT(DISTINCT CASE WHEN f.n_rcpt = 1 THEN a.message_id END) AS n_out_direct,
-                   MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
-            FROM message_addresses a
-            JOIN message_flags f ON f.message_id = a.message_id
-            JOIN messages m ON m.id = a.message_id
-            WHERE a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.is_spam = 0 AND f.is_draft = 0
-            GROUP BY a.address_id
-        )
-        SELECT ad.id AS address_id,
-               COALESCE(i.n_in, 0) AS n_in,
-               COALESCE(i.n_in_personal, 0) AS n_in_personal,
-               COALESCE(o.n_out, 0) AS n_out,
-               COALESCE(o.n_out_small, 0) AS n_out_small,
-               COALESCE(o.n_out_direct, 0) AS n_out_direct,
-               MIN(COALESCE(i.first_ts, o.first_ts), COALESCE(o.first_ts, i.first_ts)) AS first_ts,
-               MAX(COALESCE(i.last_ts, o.last_ts), COALESCE(o.last_ts, i.last_ts)) AS last_ts,
-               (ad.id IN (SELECT address_id FROM machines)) AS is_machine
-        FROM addresses ad
-        LEFT JOIN inbound i ON i.address_id = ad.id
-        LEFT JOIN outbound o ON o.address_id = ad.id
+        CREATE TABLE address_stats AS {_STATS.format(with_="", target="", only="")}
         WHERE ad.id NOT IN (SELECT address_id FROM me_ids);
         CREATE UNIQUE INDEX idx_stats_address ON address_stats(address_id);
         """
@@ -318,11 +360,6 @@ def _derive(con) -> None:
     ingested = db.get_meta(con, "ingested_at")
     if ingested is not None:
         db.set_meta(con, "identified_at", ingested)
-    db.analyze(con)   # message_flags is new: without statistics the people rebuild crawls
-    con.commit()
-    from . import text_index
-
-    text_index.sync_if_present(con, chat=False, email=True)
 
 
 _DERIVED_SCHEMA = """
@@ -537,57 +574,15 @@ def identify_incremental(
                     "DELETE FROM message_flags WHERE message_id IN (SELECT value FROM json_each(?))",
                     (mids_json,),
                 )
+                within = "JOIN target t ON t.message_id = {}.message_id"
                 con.execute(
-                    """
-                    WITH target AS (
-                        SELECT value AS message_id FROM json_each(:mids)
-                    ),
-                    me_ids AS (
-                        SELECT value AS address_id FROM json_each(:mine)
-                    ),
-                    from_me AS (
-                        SELECT DISTINCT a.message_id
-                        FROM message_addresses a
-                        JOIN target t ON t.message_id = a.message_id
-                        WHERE a.role = 'from' AND a.address_id IN (SELECT address_id FROM me_ids)
-                    ),
-                    lab AS (
-                        SELECT ml.message_id,
-                               MAX(lk.kind = 'sent') AS is_sent,
-                               MAX(lk.kind = 'draft') AS is_draft,
-                               MAX(lk.kind = 'spam') AS is_spam,
-                               MAX(lk.kind = 'trash') AS is_trash,
-                               MAX(lk.kind = 'chat') AS is_chat
-                        FROM message_labels ml
-                        JOIN target t ON t.message_id = ml.message_id
-                        JOIN label_kinds lk ON lk.label = ml.label
-                        WHERE lk.kind IS NOT NULL
-                        GROUP BY ml.message_id
-                    ),
-                    rcpt AS (
-                        SELECT a.message_id, COUNT(DISTINCT a.address_id) AS n
-                        FROM message_addresses a
-                        JOIN target t ON t.message_id = a.message_id
-                        WHERE a.role IN ('to', 'cc', 'bcc')
-                          AND a.address_id NOT IN (SELECT address_id FROM me_ids)
-                        GROUP BY a.message_id
-                    )
-                    INSERT INTO message_flags
-                    SELECT m.id AS message_id,
-                           (fm.message_id IS NOT NULL) AS from_me,
-                           COALESCE(lab.is_sent, 0) AS is_sent,
-                           COALESCE(lab.is_draft, 0) AS is_draft,
-                           COALESCE(lab.is_spam, 0) AS is_spam,
-                           COALESCE(lab.is_trash, 0) AS is_trash,
-                           COALESCE(lab.is_chat, 0) AS is_chat,
-                           COALESCE(m.has_unsub = 1 OR m.list_id IS NOT NULL OR m.auto_submitted = 1
-                                    OR m.precedence IN ('bulk', 'junk', 'list'), 0) AS is_bulk,
-                           COALESCE(rcpt.n, 0) AS n_rcpt
-                    FROM messages m
-                    JOIN target t ON t.message_id = m.id
-                    LEFT JOIN from_me fm ON fm.message_id = m.id
-                    LEFT JOIN lab ON lab.message_id = m.id
-                    LEFT JOIN rcpt ON rcpt.message_id = m.id
+                    f"""
+                    WITH target AS (SELECT value AS message_id FROM json_each(:mids)),
+                    me_ids AS (SELECT value AS address_id FROM json_each(:mine)),
+                    from_me AS ({_SENT_BY_ME.format(target=within.format("a"))}),
+                    lab AS ({_LABEL_FLAGS.format(target=within.format("ml"))}),
+                    rcpt AS ({_RECIPIENTS.format(target=within.format("a"))})
+                    INSERT INTO message_flags {_FLAGS.format(target="JOIN target t ON t.message_id = m.id")}
                     """,
                     {"mids": mids_json, "mine": mine_json},
                 )
@@ -619,62 +614,21 @@ def identify_incremental(
             non_mine_aids = sorted(target_aids - curr_mine)
             if non_mine_aids:
                 aids_json = json.dumps(non_mine_aids)
+                machine = machine_test()
                 machines = [
                     aid
                     for aid, em in con.execute(
                         "SELECT id, email FROM addresses WHERE id IN (SELECT value FROM json_each(?))",
                         (aids_json,),
                     )
-                    if is_machine(em)
+                    if machine(em)
                 ]
+                given = ("target_ad AS (SELECT value AS address_id FROM json_each(:aids)),"
+                         " machines AS (SELECT value AS address_id FROM json_each(:machines)), ")
                 con.execute(
-                    """
-                    WITH target_ad AS (
-                        SELECT value AS address_id FROM json_each(:aids)
-                    ),
-                    mach AS (
-                        SELECT value AS address_id FROM json_each(:machines)
-                    ),
-                    inbound AS (
-                        SELECT a.address_id,
-                               COUNT(DISTINCT a.message_id) AS n_in,
-                               COUNT(DISTINCT CASE WHEN f.is_bulk = 0 THEN a.message_id END) AS n_in_personal,
-                               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
-                        FROM message_addresses a
-                        JOIN target_ad t ON t.address_id = a.address_id
-                        JOIN message_flags f ON f.message_id = a.message_id
-                        JOIN messages m ON m.id = a.message_id
-                        WHERE a.role = 'from' AND f.from_me = 0 AND f.is_spam = 0
-                        GROUP BY a.address_id
-                    ),
-                    outbound AS (
-                        SELECT a.address_id,
-                               COUNT(DISTINCT a.message_id) AS n_out,
-                               COUNT(DISTINCT CASE WHEN f.n_rcpt <= 5 THEN a.message_id END) AS n_out_small,
-                               COUNT(DISTINCT CASE WHEN f.n_rcpt = 1 THEN a.message_id END) AS n_out_direct,
-                               MIN(m.ts) AS first_ts, MAX(m.ts) AS last_ts
-                        FROM message_addresses a
-                        JOIN target_ad t ON t.address_id = a.address_id
-                        JOIN message_flags f ON f.message_id = a.message_id
-                        JOIN messages m ON m.id = a.message_id
-                        WHERE a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.is_spam = 0 AND f.is_draft = 0
-                        GROUP BY a.address_id
-                    )
-                    INSERT INTO address_stats
-                    SELECT ad.id AS address_id,
-                           COALESCE(i.n_in, 0) AS n_in,
-                           COALESCE(i.n_in_personal, 0) AS n_in_personal,
-                           COALESCE(o.n_out, 0) AS n_out,
-                           COALESCE(o.n_out_small, 0) AS n_out_small,
-                           COALESCE(o.n_out_direct, 0) AS n_out_direct,
-                           MIN(COALESCE(i.first_ts, o.first_ts), COALESCE(o.first_ts, i.first_ts)) AS first_ts,
-                           MAX(COALESCE(i.last_ts, o.last_ts), COALESCE(o.last_ts, i.last_ts)) AS last_ts,
-                           (ad.id IN (SELECT address_id FROM mach)) AS is_machine
-                    FROM addresses ad
-                    JOIN target_ad t ON t.address_id = ad.id
-                    LEFT JOIN inbound i ON i.address_id = ad.id
-                    LEFT JOIN outbound o ON o.address_id = ad.id
-                    """,
+                    "INSERT INTO address_stats " + _STATS.format(
+                        with_=given, target="JOIN target_ad t ON t.address_id = a.address_id",
+                        only="JOIN target_ad t ON t.address_id = ad.id"),
                     {"aids": aids_json, "machines": json.dumps(machines)},
                 )
 

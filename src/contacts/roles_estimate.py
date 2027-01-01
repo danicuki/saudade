@@ -41,7 +41,7 @@ from datetime import date, datetime, timezone
 
 import numpy as np
 
-from . import db, i18n, kinds, lexicon, settings, tags
+from . import db, i18n, kinds, lexicon, mailfacts, settings, tags
 from .evaluate import EVIDENCE_QUESTIONS
 from .identity import norm_name
 
@@ -253,7 +253,7 @@ def owner_workplaces(con, positions=None, now_year: int | None = None) -> dict[s
         for domain, first, last in con.execute(
                 "SELECT ad.domain, MIN(m.ts), MAX(m.ts) FROM me JOIN addresses ad ON ad.email = me.email"
                 " JOIN message_addresses a ON a.address_id = ad.id AND a.role = 'from'"
-                " JOIN messages m ON m.id = a.message_id WHERE me.confirmed = 1 AND m.ts > 0 GROUP BY ad.domain"):
+                f" JOIN {mailfacts.lines(con)} m ON m.id = a.message_id WHERE me.confirmed = 1 AND m.ts > 0 GROUP BY ad.domain"):
             keep(domain, _year(first), _year(last), "seu endereço")
     if positions is None:
         from . import owner

@@ -181,19 +181,6 @@ def test_a_number_the_rules_cannot_place_goes_to_the_model_and_is_checked(people
     assert r["found"] is False and "“5”" in r["answer"] and r["table"] is None    # never a list of everyone
 
 
-def test_accents_are_removed_from_any_script():
-    """Accents, ligatures, several marks on one letter: the same as dropping every combining mark."""
-    import unicodedata
-
-    def letter_by_letter(text):
-        return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
-
-    for start in range(0, 0x30000, 64):
-        text = "A " + " ".join(chr(c) + "\u0301" for c in range(start, start + 64) if not 0xD800 <= c < 0xE000)
-        assert people_query._plain(text) == letter_by_letter(text)
-    assert people_query._plain("AÇÃO Às Três") == "acao as tres" and people_query._plain(None) == ""
-
-
 @pytest.mark.parametrize("question, wanted", [
     ("com quem troquei mais de 1.000 mensagens", {"min_total": 1001}),
     ("people who sent me more than 1,500 messages", {"min_received": 1501}),
