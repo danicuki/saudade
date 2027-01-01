@@ -52,7 +52,7 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
-from . import closeness, db, i18n, kinds, lexicon, roles_estimate, tags
+from . import closeness, db, i18n, kinds, lexicon, mailfacts, roles_estimate, tags
 from .identity import norm_name
 from .roles_estimate import COMPANY_NOISE, domain_key, org_tokens, owner_surnames
 
@@ -443,11 +443,11 @@ def _mail(con, cand: Candidates) -> None:
         return
     con.execute("DROP TABLE IF EXISTS temp.rel_mail")
     con.execute(
-        """CREATE TEMP TABLE rel_mail AS
+        f"""CREATE TEMP TABLE rel_mail AS
            SELECT DISTINCT a.message_id, COALESCE(m.gm_thrid, 'm' || m.id) AS thread, m.ts, pi.person_id
            FROM message_flags f
            JOIN message_addresses a ON a.message_id = f.message_id AND a.role IN ('from', 'to', 'cc')
-           JOIN messages m ON m.id = f.message_id
+           JOIN {mailfacts.lines(con)} m ON m.id = f.message_id
            JOIN addresses ad ON ad.id = a.address_id
            JOIN identities i ON i.kind = 'email' AND i.value = ad.email
            JOIN person_identities pi ON pi.identity_id = i.id

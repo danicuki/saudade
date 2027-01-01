@@ -317,7 +317,8 @@ def _derive(con) -> None:
         con.execute("BEGIN IMMEDIATE")
     try:
         _replace_derived(con)
-        db.analyze(con)   # message_flags is new: without statistics the people rebuild crawls
+        # Both are new: without statistics the people rebuild crawls.
+        db.analyze(con, ("message_flags", "address_stats"))
         con.commit()
     except BaseException:
         con.rollback()

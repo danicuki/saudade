@@ -1118,3 +1118,27 @@ def test_same_person_on_a_number_two_entries_share_joins_them_even_when_names_do
     con = box.build()
     assert box.person(q) == box.person(z) == box.person(shared)
     assert actions.pending_decisions(con, box.person(q))["pending_join"] == []
+
+
+def test_statistics_are_taken_again_only_where_the_tables_changed():
+    con = sqlite3.connect(":memory:")
+    con.executescript("CREATE TABLE made (a); CREATE TABLE same (a); CREATE TABLE grown (a); CREATE TABLE late (a);"
+                      "CREATE TABLE keyed (a PRIMARY KEY) WITHOUT ROWID;")
+
+    def fill(table: str, n: int) -> None:
+        con.execute(f"INSERT INTO {table} WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n})"
+                    f" SELECT x + (SELECT COUNT(*) FROM {table}) FROM c")
+
+    def known() -> dict[str, int]:
+        return {name: int(stat.split()[0]) for name, stat in con.execute("SELECT tbl, stat FROM sqlite_stat1")}
+
+    for table in ("made", "same", "grown", "keyed"):
+        fill(table, 10)
+    db.analyze(con, ("made",))             # no statistics at all yet: every table
+    assert known() == {"made": 10, "same": 10, "grown": 10, "keyed": 10}
+    for table, n in (("made", 1), ("same", 5), ("grown", 30), ("keyed", 2), ("late", 3)):
+        fill(table, n)
+    db.analyze(con, ("made",))
+    assert known() == {"made": 11, "same": 10, "grown": 40, "keyed": 10, "late": 3}
+    db.analyze(con)
+    assert known() == {"made": 11, "same": 15, "grown": 40, "keyed": 12, "late": 3}

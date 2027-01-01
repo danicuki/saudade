@@ -64,7 +64,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 
-from . import closeness, db, i18n, lexicon, settings, surface
+from . import closeness, db, i18n, lexicon, mailfacts, settings, surface
 from .i18n import N_, t
 
 
@@ -300,6 +300,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
             "SELECT ad.id, MIN(pi.person_id) FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
             " JOIN person_identities pi ON pi.identity_id = i.id GROUP BY ad.id") if p not in out}
         lists = dict(con.execute("SELECT address_id, email FROM email_lists")) if _has(con, "email_lists") else {}
+        lines = mailfacts.lines(con)
 
         # E-mail lists: whoever wrote to them or was copied with them.
         members = defaultdict(set)
@@ -315,7 +316,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
         for list_id, year, n in con.execute(
                 "SELECT l.address_id, CAST(strftime('%Y', m.ts, 'unixepoch') AS INTEGER), COUNT(DISTINCT m.id)"
                 " FROM email_lists l JOIN message_addresses a ON a.address_id = l.address_id"
-                " JOIN messages m ON m.id = a.message_id WHERE m.ts > 0 GROUP BY 1, 2") if lists else ():
+                f" JOIN {lines} m ON m.id = a.message_id WHERE m.ts > 0 GROUP BY 1, 2") if lists else ():
             years[list_id][year] = n
         own = dict(con.execute(
             "SELECT l.address_id, COUNT(DISTINCT a.message_id) FROM email_lists l"
@@ -332,7 +333,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
         by_thread: defaultdict[str, set] = defaultdict(set)
         for thread, address_id in con.execute(
                 f"SELECT COALESCE(m.gm_thrid, 'm' || m.id), a.address_id FROM message_flags f"
-                f" JOIN messages m ON m.id = f.message_id"
+                f" JOIN {lines} m ON m.id = f.message_id"
                 f" JOIN message_addresses a ON a.message_id = f.message_id AND a.role IN ('from', 'to', 'cc')"
                 f" WHERE f.is_bulk = 0 AND f.is_spam = 0 AND f.is_draft = 0 AND f.n_rcpt <= {THREAD_MAX}"):
             if address_id not in lists and (pid := person_of_address.get(address_id)) is not None:

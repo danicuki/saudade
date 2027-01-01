@@ -54,12 +54,13 @@ from itertools import combinations
 
 import phonenumbers
 
-from . import db, i18n, kinds, lexicon
+from . import db, i18n, kinds, lexicon, mailfacts
 from .i18n import N_, fmt_num, fmt_pct
 from .identity import machine_test, norm_name
 from .people import (_PHONE_TEXT, EXCLUSIVE_KINDS, STALE_MAIL, Exclusive, _list_key, chat_spans, email_communities,
                      mail_is_stale, own_text, person_name, rarity_class, signature_phones, stale_mail_message,
                      via_reply_names)
+from .text import reply_header
 
 MODEL = "qwen3.8:latest"
 VERSION = 2           # bump when the judge's question or dossier changes, so pairs are judged again
@@ -92,7 +93,7 @@ LIKELY_DIFFERENT = 0.05  # judge below this, names not agreeing: shown last, as 
 JUDGE_WEIGHT = 0.5    # the judge's log-odds count half: it reads the names the prior already weighed
 MAX_BLOCK = 80        # a first+last name carried by more people than this is too common to compare
 MAX_GROUP = 60        # bigger group chats say nothing about who knows whom
-MAX_PARTIES = 8       # same for emails with more people than this
+MAX_PARTIES = mailfacts.BIG_THREAD  # same for emails with more people than this
 TOP_FIRST = 3         # a first-name-only profile is compared with at most this many full names
 MAX_COMMUNITY = 2000        # groups or lists larger than this are audiences, not communities
 CONTEXT_MIN_SHARED = 3      # people already merged across a chat group and a mail list/thread to link them
@@ -351,9 +352,8 @@ def load(con) -> dict[int, Person]:
         "SELECT ad.id, pi.person_id FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
         " JOIN person_identities pi ON pi.identity_id = i.id"))
     shown: Counter[int] = Counter()
-    for address_id, name, _n in con.execute(
-        "SELECT address_id, name, COUNT(*) AS n FROM message_addresses WHERE name IS NOT NULL AND name != ''"
-        " GROUP BY address_id, name ORDER BY address_id, n DESC"
+    for address_id, name, *_ in mailfacts.rows(
+        con, "mail_names", "WHERE name != '' ORDER BY address_id, n DESC"
     ):
         pid = address_person.get(address_id)
         if pid is not None and shown[address_id] < 3:  # the three names an address is shown with most
@@ -399,23 +399,11 @@ def load(con) -> dict[int, Person]:
     ):
         people[pid].sources.add(source)
 
-    def flush(parties: set[int]) -> None:
+    for (addresses,) in mailfacts.rows(con, "mail_parties"):
+        parties = {address_person.get(int(a)) for a in addresses.split(",")} - me - {None}
         if 2 <= len(parties) <= MAX_PARTIES:
             for pid in parties:
                 people[pid].contacts |= parties - {pid}
-
-    current, parties = None, set()
-    for message_id, address_id in con.execute(
-        "SELECT a.message_id, a.address_id FROM message_addresses a JOIN message_flags f ON f.message_id = a.message_id"
-        " WHERE f.is_spam = 0 AND f.is_bulk = 0 ORDER BY a.message_id"
-    ):
-        if message_id != current:
-            flush(parties)
-            current, parties = message_id, set()
-        pid = address_person.get(address_id)
-        if pid is not None and pid not in me:
-            parties.add(pid)
-    flush(parties)
     return people
 
 
@@ -485,9 +473,7 @@ def communities(con, people: dict[int, Person] | None = None) -> tuple[list[set[
         ):
             if pid in people and pid not in excluded and email not in bad_emails:
                 person_of_addr[aid] = pid
-        list_addr_comms, thread_addr_comms, _, _ = email_communities(
-            con, max_parties=MAX_PARTIES, with_names=False
-        )
+        list_addr_comms, thread_addr_comms, _, _ = email_communities(con, with_names=False)
         for addr_set in list_addr_comms:
             p_set = {person_of_addr[aid] for aid in addr_set if aid in person_of_addr}
             if 2 <= len(p_set) <= MAX_COMMUNITY:
@@ -512,6 +498,32 @@ def _region_default() -> str:
     return settings.get("default_region")
 
 
+_MAIL_WORTH_READING = ("m.body LIKE '%@%' OR m.body LIKE '%icq%' OR m.body LIKE '%twitter.com/%'"
+                       " OR m.body LIKE '%x.com/%' OR m.body LIKE '%linkedin.com/in/%'")
+
+
+def _contacts_in(text: str) -> dict[str, list[str]]:
+    """The e-mail addresses and ICQ numbers written in a text, in order."""
+    out = {}
+    if "@" in text and (found := [m.lower().strip(".") for m in _EMAIL_TEXT.findall(text)]):
+        out["email"] = list(dict.fromkeys(found))
+    if "icq" in text.lower() and (found := [re.sub(r"\D", "", m) for m in _ICQ_TEXT.findall(text)]):
+        out["icq"] = list(dict.fromkeys(found))
+    return out
+
+
+def _links_in(text: str) -> dict[str, list[str]]:
+    """The X and LinkedIn profiles a text links to, in order."""
+    return {how: list(dict.fromkeys(map(str.lower, found)))
+            for how, rule in (("x", _X_LINK), ("linkedin", _LINKEDIN_LINK)) if (found := rule.findall(text))}
+
+
+def _told_in_mail(body: str | None) -> dict[str, list[str]] | None:
+    """What the sender's own part of a mail says of contacts, and the profiles it is signed with."""
+    own = own_text(body or "")
+    return (_contacts_in(own) | _links_in(own[-SIGNATURE_TAIL:])) or None
+
+
 def mentions(con) -> Counter:
     """(writer identity, written identity, 'chat'|'email'|'link'|'profile') -> times: emails, phone and
     ICQ numbers that someone other than the owner wrote in a one-to-one chat or in their own email
@@ -529,20 +541,17 @@ def mentions(con) -> Counter:
     region = _region_default()
     found: Counter = Counter()
 
-    def links(text: str) -> set[int]:
-        return ({handles[h] for h in map(str.lower, _X_LINK.findall(text)) if h in handles}
-                | {slugs[v] for v in map(str.lower, _LINKEDIN_LINK.findall(text)) if v in slugs})
+    def links(said: dict) -> set[int]:
+        return ({handles[h] for h in said.get("x", ()) if h in handles}
+                | {slugs[v] for v in said.get("linkedin", ()) if v in slugs})
 
-    def scan(text: str, with_phones: bool = True) -> set[int]:
+    def contacts(said: dict, text: str = "") -> set[int]:
         out = set()
-        if "@" in text:
-            out |= {emails[v] for v in (m.lower().strip(".") for m in _EMAIL_TEXT.findall(text)) if v in emails}
-        if icqs and "icq" in text.lower():
-            out |= {icqs[v] for v in (re.sub(r"\D", "", m) for m in _ICQ_TEXT.findall(text)) if v in icqs}
-        if with_phones:
-            for raw in _PHONE_TEXT.findall(text):
-                if (phone := normalize_phone(raw, region)) and phone in phones:
-                    out.add(phones[phone])
+        out |= {emails[v] for v in said.get("email", ()) if v in emails}
+        out |= {icqs[v] for v in said.get("icq", ()) if v in icqs}
+        for raw in _PHONE_TEXT.findall(text):
+            if (phone := normalize_phone(raw, region)) and phone in phones:
+                out.add(phones[phone])
         return out
 
     for writer, text in con.execute(
@@ -554,45 +563,30 @@ def mentions(con) -> Counter:
           AND (m.text LIKE '%@%' OR m.text GLOB '*[0-9][0-9][0-9][0-9]*')
         """
     ):
-        for iid in scan(text):
+        for iid in contacts(_contacts_in(text), text):
             found[(writer, iid, "chat")] += 1
 
     address_ident = dict(con.execute(
         "SELECT ad.id, i.id FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"))
-    for address_id, body in con.execute(
-        """
-        SELECT a.address_id, m.body FROM messages m
-        JOIN message_flags f ON f.message_id = m.id
-        JOIN message_addresses a ON a.message_id = m.id AND a.role = 'from'
-        WHERE f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 AND (m.body LIKE '%@%' OR m.body LIKE '%icq%'
-          OR m.body LIKE '%twitter.com/%' OR m.body LIKE '%x.com/%' OR m.body LIKE '%linkedin.com/in/%')
-        """
-    ):
+    rules = (_EMAIL_TEXT, _ICQ_TEXT, _X_LINK, _LINKEDIN_LINK, reply_header())
+    rule = "|".join((str(SIGNATURE_TAIL), *(r.pattern for r in rules)))
+    for address_id, said in mailfacts.told(con, _told_in_mail, _MAIL_WORTH_READING, rule):
         writer = address_ident.get(address_id)
         if writer is not None:
-            own = own_text(body or "")
-            for iid in scan(own, with_phones=False):  # phones: people.py's signature scan
+            for iid in contacts(said):  # phones: people.py's signature scan
                 found[(writer, iid, "email")] += 1
-            for iid in links(own[-SIGNATURE_TAIL:]):
+            for iid in links(said):
                 found[(writer, iid, "link")] += 1
     if _has(con, "twitter_profiles"):
         for writer, bio, website in con.execute("SELECT identity_id, bio, website FROM twitter_profiles"):
             text = f"{bio or ''} {website or ''}"
-            for iid in scan(text) | links(text):
+            for iid in contacts(_contacts_in(text), text) | links(_links_in(text)):
                 if iid != writer:
                     found[(writer, iid, "profile")] += 1
     # Reply-To: someone whose mails all say "answer me at this other address" wrote their own
     # contact in the header. Only personal mail, and only addresses a single sender points to
     # (a list or a shared support address gathers many senders).
-    reply_rows = con.execute(
-        """
-        SELECT f.address_id, r.address_id, COUNT(*) FROM message_addresses f
-        JOIN message_addresses r ON r.message_id = f.message_id AND r.role = 'reply_to'
-        JOIN message_flags fl ON fl.message_id = f.message_id
-        WHERE f.role = 'from' AND r.address_id != f.address_id
-          AND fl.from_me = 0 AND fl.is_bulk = 0 AND fl.is_spam = 0
-        GROUP BY 1, 2
-        """).fetchall()
+    reply_rows = mailfacts.rows(con, "mail_replies", "ORDER BY from_id, reply_id").fetchall()
     senders: Counter = Counter(r for _, r, _ in reply_rows)
     for from_id, reply_id, n in reply_rows:
         writer, iid = address_ident.get(from_id), address_ident.get(reply_id)
@@ -1219,8 +1213,11 @@ def generate(con) -> Counter:
     """Find candidates in the current people and store them. Owner verdicts are kept;
     pending pairs not found again are dropped. Returns aggregate counts."""
     ensure_schema(con)
+    mailfacts.refresh(con)
+    written = mentions(con)
+    con.commit()   # what was read of the mail is kept, and nothing is held while the pairs are weighed
     people = load(con)
-    matcher = Matcher(people, mentions(con), communities(con, people))
+    matcher = Matcher(people, written, communities(con, people))
     matcher.generate()
 
     person_of: dict[int, int] = {}
