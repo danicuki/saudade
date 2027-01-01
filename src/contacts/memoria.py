@@ -375,17 +375,15 @@ def connect(where: Path | str | None = None) -> sqlite3.Connection:
 
 
 def _local_model(model: str) -> None:
-    if "cloud" in (model or "").lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
+    ollama.check_local(model or "")
 
 
 # --- text helpers --------------------------------------------------------------------
 
 
-def flat(text: str) -> str:
-    """Accent-free lowercase, as FTS5 sees words."""
-    text = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+flat = people_query._plain
 
 
 def _digest(*parts) -> str:
@@ -784,11 +782,11 @@ def index(con=None, mem=None, quiet: bool = False, progress=None, today: str | N
         con.execute("BEGIN")    # one consistent snapshot while `contacts atualizar` may be writing
     try:
         who = Who(con)
+        mem.execute("BEGIN IMMEDIATE")      # before reading what is stored: another update may be finishing
         stored = {key: (pid, th, bh, mh) for key, pid, th, bh, mh in
                   mem.execute("SELECT key, id, text_hash, body_hash, meta_hash FROM passages")}
         produced: set[str] = set()
         counts: Counter[str] = Counter()
-        mem.execute("BEGIN IMMEDIATE")
         for p in itertools.chain(email_passages(con, who), chat_passages(con, who)):
             key = p["key"]
             if key in produced:     # two exports of one chat: the second copy gets its own key
@@ -2004,8 +2002,6 @@ _TEXT_KEYS = {
 TEXT = {code: people_query._TranslatedMap(_TEXT_KEYS, code) for code in ("pt", "en")}
 MONTH_PT = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
             "novembro", "dezembro"]
-MONTH_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-            "November", "December"]
 
 
 def say_date(day: str | None, lang: str | None = None) -> str:
@@ -3745,7 +3741,7 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
             (run_at, str(item.get("id") or n), question, result["answer"], int(result["found"]),
              None if correct is None else int(correct),
              json.dumps([c["key"] for c in result["citations"]]), result["seconds"]))
-    memoria.mem.commit()
+        memoria.mem.commit()    # before the next question: a model answer never waits inside a write
     pct = lambda a, b: f"{100 * tally[a] / tally[b]:.0f}%" if tally[b] else "–"   # noqa: E731
     out(t(
         "(c) Suas perguntas: {total} no arquivo, {ran} rodadas "

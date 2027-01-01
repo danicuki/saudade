@@ -138,8 +138,7 @@ UPSERT = (
 
 
 def embed(limit: int | None = None) -> None:
-    if "cloud" in MODEL.lower():
-        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=MODEL))
+    ollama.check_local(MODEL)
     con = db.connect()
     con.executescript(SCHEMA)
     ensure_space(con)

@@ -181,6 +181,34 @@ def test_a_number_the_rules_cannot_place_goes_to_the_model_and_is_checked(people
     assert r["found"] is False and "“5”" in r["answer"] and r["table"] is None    # never a list of everyone
 
 
+def test_accents_are_removed_from_any_script():
+    """Accents, ligatures, several marks on one letter: the same as dropping every combining mark."""
+    import unicodedata
+
+    def letter_by_letter(text):
+        return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
+
+    for start in range(0, 0x30000, 64):
+        text = "A " + " ".join(chr(c) + "\u0301" for c in range(start, start + 64) if not 0xD800 <= c < 0xE000)
+        assert people_query._plain(text) == letter_by_letter(text)
+    assert people_query._plain("AÇÃO Às Três") == "acao as tres" and people_query._plain(None) == ""
+
+
+@pytest.mark.parametrize("question, wanted", [
+    ("com quem troquei mais de 1.000 mensagens", {"min_total": 1001}),
+    ("people who sent me more than 1,500 messages", {"min_received": 1501}),
+    ("quem me mandou mais de mil mensagens", {"min_received": 1001}),
+    ("quem me mandou pelo menos 2 mil mensagens", {"min_received": 2000}),
+    ("people I sent at least two thousand messages to", {"min_sent": 2000}),
+    ("quem me escreveu entre 1.000 e 2.000 mensagens", {"min_received": 1000, "max_received": 2000}),
+])
+def test_a_number_written_with_thousands_is_one_number(question, wanted):
+    """"mais de 1.000" was read as more than 1, and the answer listed almost everyone."""
+    read = people_query.parse(question, NOW)
+    assert {k: v for k, v in read["filters"].items() if k in people_query.COUNT_KEYS and v is not None} == wanted
+    assert read["leftover"] == [] and read["unused"] == []
+
+
 def test_filters_are_typed_and_bounded():
     f = people_query.normalize({"min_sent": "4", "max_sent": True, "limit": 10_000, "channel": "DROP TABLE",
                                 "order": "random()", "circle": "proximos", "role": "amigo; --", "has_email": "yes",
@@ -329,6 +357,25 @@ def test_people_who_did_a_subject_are_those_who_mentioned_it(people):
     assert "que citaram “vipassana” nas conversas com você" in r["answer"]
     assert people_query.mentioners(people.con, ["retiro", "silencio"]) == {3: 1}
     assert people_query.mentioners(people.con, ["nada disso"]) == {}
+
+
+def test_a_subject_finds_a_circles_members_as_they_are_now_and_no_hidden_circle(people):
+    """`contacts people` renumbers everybody before the circles are built again: a circle's members
+    are found by uid. A circle the owner hid says nothing any more."""
+    from contacts import circles
+
+    con = people.con
+    circles.ensure_overrides(con)
+    con.executescript("""
+        DROP TABLE IF EXISTS circles; DROP TABLE IF EXISTS circle_members;
+        CREATE TABLE circles (id INTEGER PRIMARY KEY, key TEXT, name TEXT, auto_name TEXT, model_name TEXT);
+        CREATE TABLE circle_members (circle_id INTEGER, person_id INTEGER, uid TEXT, core INTEGER);
+        INSERT INTO circles VALUES (1, 'k1', 'Escalada Sul', 'x', NULL), (2, 'k2', 'Escalada Velha', 'y', NULL);
+        INSERT INTO circle_members VALUES (1, 4, 'pana000001', 1), (1, 9, 'pgil000001', 0), (2, 8, 'pfabio0001', 1);
+        INSERT INTO circle_overrides(key, hidden) VALUES ('k2', 1);
+    """)
+    assert people_query.subject_circles(con, ["escalada"]) == ({2}, 1)      # Ana, who is person 2 now
+    assert people_query.circle_people(con, "Escalada Sul") == {2}
 
 
 def test_gender_filter_in_people_query_leaves_channels_and_planner_unchanged(people):
