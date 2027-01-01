@@ -62,7 +62,7 @@ POST /api/phone/pair      (no token)
 
 ```
 Authorization: Bearer <token>
-X-Contacts-Lang: en | pt                (the app's language; optional)
+X-Contatos-Lang: en | pt                (the app's language; optional)
 ```
 
 - The routes, queries, bodies and answers are the ones of the web page (`src/contacts/web/`), so every
