@@ -259,19 +259,22 @@ export async function mountDemoCard(host, signal, { allowDisguised = true } = {}
     }
   }
 
+  async function switchTo(base) {
+    busy = true;
+    draw();
+    try {
+      await switchBase(base, { onStatus: (msg) => { statusText = msg; draw(); } });
+    } catch (err) {
+      statusText = "";
+      busy = false;
+      draw();
+      toast(err.message, "bad");
+    }
+  }
+
   host.addEventListener("click", async (e) => {
     if (e.target.closest("[data-demo-card-return]")) {
-      busy = true;
-      draw();
-      try {
-        await switchBase("real", { onStatus: (msg) => { statusText = msg; draw(); } });
-      } catch (err) {
-        statusText = "";
-        busy = false;
-        draw();
-        toast(err.message, "bad");
-      }
-      return;
+      return switchTo("real");
     }
     if (e.target.closest("[data-demo-reveal-shape]")) {
       try {
@@ -288,16 +291,7 @@ export async function mountDemoCard(host, signal, { allowDisguised = true } = {}
     if (sampleBtn) {
       const action = sampleBtn.dataset.demoSample;
       if (action === "open" && info.built?.kind === "sample") {
-        busy = true;
-        draw();
-        try {
-          await switchBase("demo", { onStatus: (msg) => { statusText = msg; draw(); } });
-        } catch (err) {
-          statusText = "";
-          busy = false;
-          draw();
-          toast(err.message, "bad");
-        }
+        await switchTo("demo");
       } else {
         await runBuildAndSwitch("sample");
       }
@@ -307,16 +301,7 @@ export async function mountDemoCard(host, signal, { allowDisguised = true } = {}
     if (disgBtn) {
       const action = disgBtn.dataset.demoDisguised;
       if (action === "open" && info.built?.kind === "disguised") {
-        busy = true;
-        draw();
-        try {
-          await switchBase("demo", { onStatus: (msg) => { statusText = msg; draw(); } });
-        } catch (err) {
-          statusText = "";
-          busy = false;
-          draw();
-          toast(err.message, "bad");
-        }
+        await switchTo("demo");
       } else {
         await runBuildAndSwitch("disguised");
       }

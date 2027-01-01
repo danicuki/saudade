@@ -3,9 +3,9 @@
 // organisations that hold the same people (circles.py). A big one is split into sub-circles (its
 // groups, its teams). The owner renames or hides each one; that is kept.
 import { attachCircleYearsChart, circleYearsChart } from "../charts.js";
-import { $, $$, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, runLangRewrite, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
-import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
-import { avatar, batchBarHtml, batchToastLabel, closeRoleMenu, handleQuickDnc, openRoleMenu, rowActionsHtml } from "./people.js";
+import { $, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, runLangRewrite, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
+import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, plainPersonLink, refreshDrawerNav } from "../drawer.js";
+import { avatar, batchBarHtml, personRows, rowActionsHtml } from "./people.js";
 import { copyEmails, downloadCsv } from "./ask.js";
 
 const KIND = {
@@ -288,13 +288,13 @@ async function renderOne(el, key, ctx) {
     throw err;
   }
   if (c.available === false) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
+  if (!el.isConnected) return;   // left meanwhile: title and side panel belong to the next screen
   let editing = false;
   let all = false;
   let selectedYear = null;
   let showQuiet = false;
   let chartCleanup = null;
-  const selected = new Set();
-  let lastCheckedIdx = null;
+  const picks = personRows(el, { list: () => visibleMembers(), act: applyCircleBatch, allBox: "#circle-check-all", bar: "#circle-batch-wrap", circle: c.key });
   document.title = pageTitle(nameOf(c));
 
   function memberSets() {
@@ -309,46 +309,6 @@ async function renderOne(el, key, ctx) {
   }
 
   const visibleMembers = () => memberSets().shown;
-
-  function drawBatchBar() {
-    const wrap = $("#circle-batch-wrap", el);
-    if (wrap) mount(wrap, batchBarHtml(selected.size, { circle: true }));
-  }
-
-  function syncChecks() {
-    const list = visibleMembers();
-    const allBox = $("#circle-check-all", el);
-    for (const box of $$("input.row-check", el)) {
-      const on = selected.has(box.dataset.check);
-      box.checked = on;
-      box.closest("tr")?.classList.toggle("row-selected", on);
-    }
-    if (allBox) {
-      allBox.checked = list.length > 0 && list.every((r) => selected.has(r.uid));
-      allBox.indeterminate = !allBox.checked && list.some((r) => selected.has(r.uid));
-    }
-    drawBatchBar();
-  }
-
-  function toggleRowSelection(uid, checked, shiftKey) {
-    const list = visibleMembers();
-    const idx = list.findIndex((r) => r.uid === uid);
-    if (idx < 0) return;
-    if (shiftKey && lastCheckedIdx != null) {
-      const a = Math.min(lastCheckedIdx, idx);
-      const b = Math.max(lastCheckedIdx, idx);
-      for (let i = a; i <= b; i++) {
-        if (checked) selected.add(list[i].uid);
-        else selected.delete(list[i].uid);
-      }
-    } else if (checked) {
-      selected.add(uid);
-    } else {
-      selected.delete(uid);
-    }
-    lastCheckedIdx = idx;
-    syncChecks();
-  }
 
   async function applyCircleBatch(uids, payload) {
     if (!uids.length) return;
@@ -378,28 +338,9 @@ async function renderOne(el, key, ctx) {
       const freshEmails = await api.get(`/api/circles/${key}/emails`).catch(() => null);
       if (freshEmails?.emails) c.emails = freshEmails.emails;
       else if (gone.size) c.emails = (c.emails || []).filter((m) => !gone.has(m.uid));
-      selected.clear();
-      lastCheckedIdx = null;
+      picks.clear();
       draw();
-      const keepY = window.scrollY;
-      const stillShut = payload.action === "dnc" && !payload.value && r.updated.length === 1 && r.updated[0].shut;
-      const label = stillShut
-        ? t("Sua marca foi retirada, mas continua como não contatar ({reason})", { reason: r.updated[0].shut_reason || t("bloqueado num app") })
-        : batchToastLabel(payload, r.count);
-      toast(label, "", r.undo?.length ? {
-        label: t("Desfazer"),
-        run: async () => {
-          try {
-            await api.post("/api/people/batch-undo", { undo: r.undo });
-            Object.assign(c, await api.get(`/api/circles/${key}`));
-            draw();
-            window.scrollTo(0, keepY);
-            toast(t("Desfeito"));
-          } catch (err) {
-            toast(err.message, "bad");
-          }
-        },
-      } : null);
+      picks.say(payload, r, async () => { Object.assign(c, await api.get(`/api/circles/${key}`)); draw(); });
     } catch (err) {
       toast(err.message, "bad");
     }
@@ -413,7 +354,6 @@ async function renderOne(el, key, ctx) {
   function draw() {
     if (chartCleanup) { chartCleanup(); chartCleanup = null; }
     const { filtered, active, quiet, mainShown, shown } = memberSets();
-    const allChecked = shown.length > 0 && shown.every((m) => selected.has(m.uid));
     const from = c.name_kind ? kindLabel(c.name_kind) : null;
     const chart = circleYearsChart(c.years, { selectedYear });
     const emails = c.emails || [];
@@ -470,8 +410,8 @@ async function renderOne(el, key, ctx) {
           </div>
           ${emailsBar}
           ${shown.length ? html`<div class="table-wrap"><table class="data">
-            <thead><tr><th class="col-check"><input type="checkbox" id="circle-check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas")}"></th><th>${t("Pessoa")}</th><th title="${t("conversa dos dois lados vale inteiro; dia sem resposta vale menos; mensagem longa não vale mais que uma média")}">${t("Hoje")}</th><th title="${t("os 2 anos de conversa mais presente, com a mesma regra de resposta e limite por mensagem")}">${t("Auge")}</th><th>${t("Último contato")}</th></tr></thead>
-            <tbody>${shown.map((m) => memberRow(m, selected.has(m.uid)))}</tbody></table></div>
+            <thead><tr><th class="col-check"><input type="checkbox" id="circle-check-all" ${picks.allPicked() ? "checked" : ""} aria-label="${t("Selecionar todas")}"></th><th>${t("Pessoa")}</th><th title="${t("conversa dos dois lados vale inteiro; dia sem resposta vale menos; mensagem longa não vale mais que uma média")}">${t("Hoje")}</th><th title="${t("os 2 anos de conversa mais presente, com a mesma regra de resposta e limite por mensagem")}">${t("Auge")}</th><th>${t("Último contato")}</th></tr></thead>
+            <tbody>${shown.map((m) => memberRow(m, picks.picked.has(m.uid)))}</tbody></table></div>
             ${active.length > mainShown.length ? html`<div class="pager"><span>${t("{shown} de {total}", { shown: num(mainShown.length), total: num(active.length) })}</span>
               <button class="btn sm" type="button" id="circle-all">${t("mostrar todas")}</button></div>` : ""}
             ${quietBtn}`
@@ -482,7 +422,7 @@ async function renderOne(el, key, ctx) {
         </section>
         <div class="stack">${subsCard(c)}${sourcesCard(c)}${nearbyCard(c)}${takenOutCard(c)}</div>
       </div>
-      <div id="circle-batch-wrap">${batchBarHtml(selected.size, { circle: true })}</div>
+      <div id="circle-batch-wrap">${batchBarHtml(picks.picked.size, { circle: true })}</div>
     </div>`);
     if (chart) {
       const wrap = $("#circle-years", el);
@@ -491,8 +431,7 @@ async function renderOne(el, key, ctx) {
           selectedYear = selectedYear === year ? null : year;
           all = false;
           showQuiet = false;
-          selected.clear();
-          lastCheckedIdx = null;
+          picks.clear();
           draw();
         });
       }
@@ -517,7 +456,7 @@ async function renderOne(el, key, ctx) {
       c.members.splice(idx, 1);
       c.size = Math.max(0, (c.size || 1) - 1);
       c.emails = (c.emails || []).filter((m) => m.uid !== det.uid);
-      selected.delete(det.uid);
+      picks.picked.delete(det.uid);
       draw();
       return;
     }
@@ -563,7 +502,7 @@ async function renderOne(el, key, ctx) {
     if (e.target.closest("[data-rename-cancel]")) { editing = false; return draw(); }
     if (e.target.closest("#circle-all")) { all = true; return draw(); }
     if (e.target.closest("#circle-toggle-quiet")) { showQuiet = !showQuiet; return draw(); }
-    if (e.target.closest("#circle-clear-year")) { selectedYear = null; selected.clear(); lastCheckedIdx = null; return draw(); }
+    if (e.target.closest("#circle-clear-year")) { selectedYear = null; picks.clear(); return draw(); }
     if (e.target.closest("#circle-hide")) {
       try {
         Object.assign(c, await save(c.key, { hidden: !c.hidden }));
@@ -571,87 +510,7 @@ async function renderOne(el, key, ctx) {
       } catch (err) { toast(err.message, "bad"); }
       return;
     }
-    const checkAll = e.target.closest("#circle-check-all");
-    if (checkAll) {
-      if (checkAll.checked) visibleMembers().forEach((m) => selected.add(m.uid));
-      else selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
-    const rowCheck = e.target.closest("input.row-check");
-    if (rowCheck) {
-      toggleRowSelection(rowCheck.dataset.check, rowCheck.checked, e.shiftKey);
-      return;
-    }
-    const checkCell = e.target.closest("td.col-check");
-    if (checkCell) {
-      const box = $("input.row-check", checkCell);
-      if (box) {
-        box.checked = !box.checked;
-        toggleRowSelection(box.dataset.check, box.checked, e.shiftKey);
-      }
-      return;
-    }
-
-    // Quick row actions
-    const qRole = e.target.closest("[data-quick-role]");
-    if (qRole) {
-      e.stopPropagation();
-      const uid = qRole.dataset.quickRole;
-      const item = c.members.find((m) => m.uid === uid);
-      openRoleMenu(qRole, item?.main_role || null, (picked) => applyCircleBatch([uid], { action: "role", value: picked }));
-      return;
-    }
-    const qDnc = e.target.closest("[data-quick-dnc]");
-    if (qDnc) {
-      e.stopPropagation();
-      const uid = qDnc.dataset.quickDnc;
-      const item = c.members.find((m) => m.uid === uid);
-      handleQuickDnc(item, (val) => applyCircleBatch([uid], { action: "dnc", value: val }));
-      return;
-    }
-    const qKind = e.target.closest("[data-quick-kind]");
-    if (qKind) {
-      e.stopPropagation();
-      applyCircleBatch([qKind.dataset.uidAct], { action: "kind", value: qKind.dataset.quickKind });
-      return;
-    }
-    const qRemove = e.target.closest("[data-quick-remove]");
-    if (qRemove) {
-      e.stopPropagation();
-      applyCircleBatch([qRemove.dataset.quickRemove], { action: "circle_remove", circle_key: c.key });
-      return;
-    }
-
-    // Batch actions
-    const bRole = e.target.closest("[data-batch-role]");
-    if (bRole) {
-      e.stopPropagation();
-      const uids = [...selected];
-      openRoleMenu(bRole, null, (picked) => applyCircleBatch(uids, { action: "role", value: picked }));
-      return;
-    }
-    const bDnc = e.target.closest("[data-batch-dnc]");
-    if (bDnc) {
-      applyCircleBatch([...selected], { action: "dnc", value: bDnc.dataset.batchDnc === "1" });
-      return;
-    }
-    const bKind = e.target.closest("[data-batch-kind]");
-    if (bKind) {
-      applyCircleBatch([...selected], { action: "kind", value: bKind.dataset.batchKind });
-      return;
-    }
-    if (e.target.closest("[data-batch-circle-remove]")) {
-      applyCircleBatch([...selected], { action: "circle_remove", circle_key: c.key });
-      return;
-    }
-    if (e.target.closest("[data-batch-clear]")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
+    if (picks.click(e)) return;
 
     const said = e.target.closest("[data-uid-member]");
     if (said) {
@@ -665,37 +524,19 @@ async function renderOne(el, key, ctx) {
       } catch (err) { toast(err.message, "bad"); }
       return;
     }
-    const personLink = e.target.closest('a[href^="#/p/"]');
-    if (personLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-      const m = personLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
-      if (m) { e.preventDefault(); openDrawer(m[1]); return; }
-    }
-    const tr = e.target.closest("tr[data-uid]");
-    if (tr && !e.target.closest("a, button, input, select")) {
-      if (e.shiftKey) {
-        e.preventDefault();
-        window.getSelection?.()?.removeAllRanges();
-        toggleRowSelection(tr.dataset.uid, !selected.has(tr.dataset.uid), true);
-        return;
-      }
-      openDrawer(tr.dataset.uid);
-    }
+    const linked = plainPersonLink(e);
+    if (linked) e.preventDefault();
+    const uid = linked || picks.row(e);
+    if (uid) openDrawer(uid);
   });
   el.addEventListener("keydown", (e) => { if (e.key === "Escape" && editing) { editing = false; draw(); } });
-  const onDocKey = (e) => {
-    if (e.key === "Escape" && selected.size && !activeDrawerUid() && !document.querySelector(".role-popover")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-    }
-  };
-  document.addEventListener("keydown", onDocKey);
   el.addEventListener("submit", async (e) => {
     const form = e.target.closest("[data-rename-form]");
     if (!form) return;
     e.preventDefault();
     try {
       Object.assign(c, await save(c.key, { name: form.elements.name.value }));
+      if (!el.isConnected) return;
       editing = false;
       document.title = pageTitle(nameOf(c));
       draw();
@@ -703,9 +544,8 @@ async function renderOne(el, key, ctx) {
   });
   return () => {
     if (chartCleanup) { chartCleanup(); chartCleanup = null; }
-    closeRoleMenu();
+    picks.stop();
     unbindDrawer();
-    document.removeEventListener("keydown", onDocKey);
     window.removeEventListener("person-changed", onPersonChanged);
     document.title = BRAND;
   };

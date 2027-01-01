@@ -5,7 +5,7 @@
 import { personAvatar } from "../context.js";
 import {
   $, $$, api, bindPager, CHANNEL_LABEL, currentTag, date, debounce, empty, formatVoiceDuration,
-  hashQuery, html, icon, monthYear, mount, N_, num, pagerHtml, setHashQuery, t, tHtml, tn, toast,
+  hashQuery, html, icon, latestOnly, monthYear, mount, N_, num, pagerHtml, remount, setHashQuery, t, tHtml, tn, toast,
   vocab, voiceSampleLabel,
 } from "../lib.js";
 import { mountVoiceCard } from "./voice_card.js";
@@ -645,8 +645,9 @@ export async function render(el) {
   const viewAc = new AbortController();
   let voiceStripMounted = false;
   let voiceStripCtl = null;
-  let personSearchSeq = 0;
+  const newestPeople = latestOnly(el);
   let drawnList = null;   // the threadsData on screen, to keep the list's scroll while it is the same
+  let drawnThread = null; // the currentThread in the reader, for the same reason
   let shownAt = "";       // the address's moment the open conversation was loaded at, if any
 
   const isDesktop = () => window.matchMedia(DESKTOP_MQ).matches;
@@ -701,11 +702,10 @@ export async function render(el) {
     const card = $("#msg-filters-card", el);
     const body = $("#msg-filters-body", el);
     if (!slot || !card || !body) return;
-    const focusedId = document.activeElement?.id;
-    const selStart = document.activeElement?.selectionStart;
-    const selEnd = document.activeElement?.selectionEnd;
+    const people = $("#msg-person-results", body);
     card.classList.toggle("mobile-collapse", Boolean(state.conversa));
-    mount(body, filtersInnerHtml(state, threadsData));
+    remount(body, filtersInnerHtml(state, threadsData));
+    if (people && $("#msg-person-q", body)?.value) $("#msg-person-results", body).replaceWith(people);
     if (state.voz) {
       if (voiceStrip) voiceStrip.style.display = "contents";
       if (!voiceStripMounted && voiceStrip) {
@@ -722,13 +722,6 @@ export async function render(el) {
       if (openDlg?.open) openDlg.close();
       voiceStrip.style.display = "none";
     }
-    if (focusedId && (focusedId === "msg-q" || focusedId === "msg-de" || focusedId === "msg-ate")) {
-      const input = $(`#${focusedId}`, body);
-      if (input) {
-        input.focus({ preventScroll: true });
-        try { if (selStart != null) input.setSelectionRange(selStart, selEnd); } catch { /* ignore */ }
-      }
-    }
   }
 
   function drawList() {
@@ -736,7 +729,7 @@ export async function render(el) {
     if (!pane) return;
     const sameList = drawnList === threadsData;
     const scrolled = $(".msg-thr-list", pane)?.scrollTop || 0;
-    mount(pane, threadListPaneHtml(threadsData, openThreadId));
+    remount(pane, threadListPaneHtml(threadsData, openThreadId));
     hydrateThreadListText(pane, threadsData, state.q);
     drawnList = threadsData;
     const list = $(".msg-thr-list", pane);
@@ -754,6 +747,9 @@ export async function render(el) {
   function drawReader({ scrollMode = "none", scrollMsgId = null } = {}) {
     const pane = $("#msg-reader-pane", el);
     if (!pane) return;
+    const sameThread = currentThread && drawnThread === currentThread;
+    const scrolled = $("#msg-stream", pane)?.scrollTop || 0;
+    drawnThread = currentThread;
     mount(pane, readerPaneHtml(currentThread, {
       loadingThread,
       errThread,
@@ -785,8 +781,8 @@ export async function render(el) {
     }
     if (scrollMode === "bottom") {
       stream.scrollTop = stream.scrollHeight;
-    } else if (scrollMode === "top") {
-      stream.scrollTop = 0;
+    } else if (scrollMode === "none" && sameThread) {
+      stream.scrollTop = scrolled;
     }
   }
 
@@ -903,18 +899,11 @@ export async function render(el) {
 
       const desiredThread = state.conversa
         || (isDesktop() && res.threads?.length ? res.threads[0].id : "");
-      if (desiredThread) {
-        await loadThread(desiredThread, atMoment(desiredThread));
-      } else {
-        openThreadId = "";
-        currentThread = null;
-        loadingThread = false;
-        errThread = "";
-        drawList();
-        drawReader();
-      }
+      await loadThread(desiredThread, atMoment(desiredThread));
     } catch (err) {
       if (!alive || ac.signal.aborted) return;
+      threadAc?.abort();   // a conversation still on its way belongs to the list that is gone
+      loadingThread = false;
       threadsData = { total: 0, total_messages: 0, page: 1, size: PAGE_SIZE, facets: {}, threads: [] };
       updateSubtitle();
       drawFilters();
@@ -945,25 +934,19 @@ export async function render(el) {
 
   // Person autocomplete using /api/people + /api/people/mini
   const searchPeople = debounce(async (term) => {
-    const seq = ++personSearchSeq;
-    const box = $("#msg-person-results", el);
-    if (!box) return;
-    const trimmed = term.trim();
-    if (!trimmed) {
-      mount(box, "");
-      return;
-    }
+    const show = (content) => { const box = $("#msg-person-results", el); if (box) mount(box, content); };
+    const q = term.trim();
     try {
-      const found = await api.get("/api/people", { q: trimmed, size: 8 });
-      const rows = found.rows || [];
-      const uids = rows.map((r) => r.uid);
-      const minis = uids.length ? (await api.get("/api/people/mini", { uids: uids.join(",") })).people : [];
-      if (!alive || seq !== personSearchSeq) return;
-      const byUid = Object.fromEntries((minis || []).map((m) => [m.uid, m]));
-      const target = $("#msg-person-results", el);
-      if (target) mount(target, personSuggestionsHtml(rows.map((r) => ({ ...r, mini: byUid[r.uid] }))));
+      const found = await newestPeople(q ? api.get("/api/people", { q, size: 8 }) : { rows: [] });
+      if (!found) return;
+      const uids = (found.rows || []).map((r) => r.uid);
+      if (!uids.length) return show(q ? personSuggestionsHtml([]) : "");
+      const minis = await newestPeople(api.get("/api/people/mini", { uids: uids.join(",") }));
+      if (!minis) return;
+      const byUid = Object.fromEntries((minis.people || []).map((m) => [m.uid, m]));
+      show(personSuggestionsHtml(found.rows.map((r) => ({ ...r, mini: byUid[r.uid] }))));
     } catch {
-      if (alive && seq === personSearchSeq && $("#msg-person-results", el)) mount($("#msg-person-results", el), "");
+      show("");
     }
   }, 200);
 

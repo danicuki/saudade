@@ -3,8 +3,8 @@
 // shown, to keep or undo; (4) quality: how many of the system's answers the owner marked;
 // (5) how two people close to the owner relate to each other, where the system is in doubt.
 import {
-  $, ago, api, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, empty, hashQuery, html, icon, monthYear, mount, N_, num, pct,
-  renderMsg, ROLE_LABEL, ROLES, score, SCREEN_LABEL, setBadge, SOURCE_LABEL, t, tempChip, tHtml, tn, toast, tx, unavailable, vocab,
+  $, ago, api, CHANNEL_LABEL, copyText, date, empty, hashQuery, html, icon, latestOnly, monthYear, mount, N_, num, pct,
+  renderMsg, ROLE_LABEL, ROLES, score, SCREEN_LABEL, screenKey, setBadge, SOURCE_LABEL, t, tempChip, tHtml, tn, toast, tx, unavailable, vocab,
 } from "../lib.js";
 import { personAvatar, profileLinks, reviewGlance, workLines } from "../context.js";
 import { avatar } from "./people.js";
@@ -118,7 +118,7 @@ function setWaiting(root, n) {
   if (bar && n != null && !bar.querySelector("#apply-decisions").disabled) bar.outerHTML = applyBar(n).toString();
 }
 
-async function matches(body) {
+async function matches(body, uncertain) {
   const par = hashQuery().get("pair") || "";
   let data = await api.get("/api/review/matches", { limit: 40, ...(par ? { pair: par } : {}) });
   if (data.available === false) return mount(body, unavailable(t("A revisão de duplicatas")));
@@ -133,12 +133,13 @@ async function matches(body) {
   let stalePairs = false;
   let likelyData = null;
   let likelyChoice = new Map(); // candidate id -> "same" | "diff" | "skip"
+  const newestMode = latestOnly(body);
+  let reading = false;   // the way of reviewing just chosen is still being read: no pair on screen
 
   const setTabCount = (n) => {
     if (n == null) return;
-    setBadge("review", n);
-    const cnt = $(".tabs a.active .count");
-    if (cnt) cnt.textContent = num(n);
+    setBadge("review", n + (uncertain || 0));
+    setCount(body, n);
   };
 
   function modeBar() {
@@ -418,10 +419,12 @@ async function matches(body) {
     </div>`);
   }
 
-  async function loadLikely() {
-    likelyData = await api.get("/api/review/likely", { limit: 30 });
-    likelyChoice = new Map(likelyData.items.map((it) => [it.id, it.start === "diff" ? "diff" : "same"]));
+  const readLikely = () => api.get("/api/review/likely", { limit: 30 });
+  function takeLikely(got) {
+    likelyData = got;
+    likelyChoice = new Map(got.items.map((it) => [it.id, it.start === "diff" ? "diff" : "same"]));
   }
+  const loadLikely = async () => takeLikely(await readLikely());
 
   async function decideLikely() {
     if (busy || !likelyData) return;
@@ -458,28 +461,43 @@ async function matches(body) {
     return showPair();
   }
 
+  /** What a way of reviewing still has to read before it can be drawn: what to say meanwhile,
+   *  the request, and what to do with the answer. Null when it is all here. */
+  function missing(what) {
+    if (what === "estrelas" && !starsData) {
+      return [t("Carregando perfis de um nome só…"), () => api.get("/api/review/stars", { limit: 30 }),
+        (got) => { starsData = got; si = 0; starPicked.clear(); }];
+    }
+    if (what === "homonimos" && !homData) {
+      return [t("Carregando grupos de homônimos…"), () => api.get("/api/review/homonyms", { limit: 30 }),
+        (got) => { homData = got; hi = 0; initPiles(got.items[0]); }];
+    }
+    if (what === "lote" && !likelyData) return [t("Carregando os pares em lote…"), readLikely, takeLikely];
+    if (what === "pares" && stalePairs) {
+      return [t("Atualizando pares…"), () => api.get("/api/review/matches", { limit: 40 }),
+        (got) => { data = got; i = 0; stalePairs = false; }];
+    }
+    return null;
+  }
+
   async function switchMode(next) {
     if (busy) return;
+    const before = mode;
     mode = next;
-    if (mode === "estrelas" && !starsData) {
-      mount(body, html`<div class="loading">${t("Carregando perfis de um nome só…")}</div>`);
-      starsData = await api.get("/api/review/stars", { limit: 30 });
-      si = 0;
-      starPicked.clear();
-    } else if (mode === "homonimos" && !homData) {
-      mount(body, html`<div class="loading">${t("Carregando grupos de homônimos…")}</div>`);
-      homData = await api.get("/api/review/homonyms", { limit: 30 });
-      hi = 0;
-      initPiles(homData.items[0]);
-    } else if (mode === "lote" && !likelyData) {
-      mount(body, html`<div class="loading">${t("Carregando os pares em lote…")}</div>`);
-      await loadLikely();
-    } else if (mode === "pares" && stalePairs) {
-      mount(body, html`<div class="loading">${t("Atualizando pares…")}</div>`);
-      data = await api.get("/api/review/matches", { limit: 40 });
-      i = 0;
-      stalePairs = false;
+    const [message, ask, take] = missing(next) || [];
+    reading = Boolean(ask);
+    if (ask) mount(body, html`<div class="loading">${message}</div>`);
+    try {
+      const got = await newestMode(ask ? ask() : data);   // one chosen before and still on its way is dropped
+      if (!got) return;
+      take?.(got);
+    } catch (err) {
+      mode = before;   // back to what can be reviewed
+      reading = false;
+      show();
+      throw err;
     }
+    reading = false;
     show();
   }
 
@@ -673,13 +691,11 @@ async function matches(body) {
     if (e.target.closest("[data-likely-save]")) return decideLikely();
   });
   const keys = (e) => {
-    if (mode !== "pares") return;
-    if ((e.target instanceof Element && e.target.closest("input, textarea, select")) || !data.items[i]) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-    const key = e.key.toLowerCase();  // "S" with Shift or Caps Lock works too
+    if (mode !== "pares" || reading || !data.items[i]) return;
+    const key = screenKey(e);
     if (key === "s") decide(true);
     else if (key === "d") decide(false);
-    else if (e.key === "ArrowRight") skip();
+    else if (key === "arrowright") skip();
   };
   document.addEventListener("keydown", keys);
   if (mode !== "pares") await switchMode(mode);
@@ -763,16 +779,12 @@ const MERGED_BAND = vocab({
 async function merged(body, total) {
   let evidence = "";   // "" = every kind of person merge, closest first; "org" = left-out company merges
   let orgsLeft = 0;
-  const setCount = (n) => {
-    const count = $(".tabs a.active .count");
-    if (count && n != null) count.textContent = num(n);
-  };
-  let asked = 0;   // answers can arrive out of order: only the latest request draws the list
+  const newest = latestOnly(body);
   async function load() {
-    const mine = ++asked;
-    const [data, pending] = await Promise.all([api.get("/api/review/merged", { limit: 40, evidence }),
-      api.get("/api/decisions/pending").catch(() => ({ waiting: null }))]);
-    if (mine !== asked) return;
+    const got = await newest(Promise.all([api.get("/api/review/merged", { limit: 40, evidence }),
+      api.get("/api/decisions/pending").catch(() => ({ waiting: null }))]));
+    if (!got) return;
+    const [data, pending] = got;
     if (data.available === false) return mount(body, unavailable(t("A revisão de junções fracas")));
     const bands = Object.entries(data.bands || {});
     orgsLeft = data.orgs_left_out || 0;
@@ -794,7 +806,7 @@ async function merged(body, total) {
   async function undoMerged(pairs) {
     try {
       await api.post("/api/review/undo", { pairs });
-      setCount((await api.get("/api/review/counts")).merged);   // load() below counts the waiting ones again
+      setCount(body, (await api.get("/api/review/counts")).merged);   // load() below counts the waiting ones again
       toast(t("Desfeito: a junção voltou para revisão"));
       await load();
     } catch (err) {
@@ -815,7 +827,7 @@ async function merged(body, total) {
     try {
       const r = await api.post(`/api/review/merged/${b.dataset.merged}`, { same: b.dataset.same === "1" });
       card.remove();
-      setCount(r.merged);
+      setCount(body, r.merged);
       setWaiting(body, r.waiting);
       if (evidence === "org" && orgsLeft > 0) {
         orgsLeft -= 1;
@@ -831,7 +843,7 @@ async function merged(body, total) {
       toast(err.message, "bad");
     }
   });
-  setCount(total);
+  setCount(body, total);
   await load();
 }
 
@@ -854,8 +866,10 @@ function relationCard(it, choices) {
   </section>`;
 }
 
-async function relations(body) {
-  const [queue, logic] = await Promise.all([api.get("/api/review/relations", { limit: 30 }),
+const RELATIONS = 30;   // pairs in doubt on one page
+
+async function relations(body, asked) {
+  const [queue, logic] = await Promise.all([asked || api.get("/api/review/relations", { limit: RELATIONS }),
     api.get("/api/relations/deductions", { limit: 40 }).catch(() => ({ available: false, items: [], conflicts: [] }))]);
   if (queue.available === false) return mount(body, unavailable(t("A revisão de relações entre pessoas")));
   const choices = queue.choices;
@@ -1090,16 +1104,22 @@ async function roles(body) {
   });
 }
 
+/** The number on the tab this body belongs to (never on another tab opened meanwhile). */
+function setCount(body, n) {
+  const count = $(".tabs a.active .count", body.closest(".page"));
+  if (count && n != null) count.textContent = num(n);
+}
+
 export async function render(el, [tab]) {
   tab = tab || "duplicates";
-  const counts = await api.get("/api/review/counts");
+  // The relations tab only where the server has them (an older server answers 404).
+  const [counts, queue] = await Promise.all([api.get("/api/review/counts"),
+    api.get("/api/review/relations", { limit: tab === "relations" ? RELATIONS : 1 }).catch(() => null)]);
   const pending = counts.matches;
   const uncertain = counts.roles;
   const joined = counts.merged;  // null: the module that lists weak merges is not there
   setBadge("review", (pending || 0) + uncertain);
-  // The relations tab only where the server has them (an older server answers 404).
-  const related = await api.get("/api/review/relations", { limit: 1 }).then((r) => (r.available === false ? null : r.total))
-    .catch(() => null);
+  const related = !queue || queue.available === false ? null : queue.total;
   mount(el, html`<div class="page">
     <div class="page-head"><div><h1>${t("Revisar")}</h1><p class="sub">${tHtml("Decisões que só você pode tomar. Cada uma fica guardada na hora e sobrevive a qualquer reprocessamento; as de identidade passam a valer quando você as aplica (<b>Aplicar minhas decisões agora</b>).")}</p></div></div>
     <nav class="tabs">
@@ -1113,5 +1133,5 @@ export async function render(el, [tab]) {
   </div>`);
   const body = $("#body", el);
   return tab === "roles" ? roles(body) : tab === "merged" ? merged(body, joined) : tab === "quality" ? quality(body)
-    : tab === "relations" ? relations(body) : matches(body);
+    : tab === "relations" ? relations(body, queue) : matches(body, uncertain);
 }

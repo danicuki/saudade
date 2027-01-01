@@ -264,6 +264,13 @@ export function refreshDrawerNav() {
   }
 }
 
+/** The person of the link just clicked (inside `within`), when a plain click is to open the side
+ *  panel; null for anything else, and with Ctrl, Shift... (a new tab, as the browser does). */
+export function plainPersonLink(e, within = "") {
+  const link = e.ctrlKey || e.metaKey || e.shiftKey || e.altKey ? null : e.target.closest(`${within} a[href^="#/p/"]`);
+  return link?.getAttribute("href").match(/^#\/p\/([\w-]+)$/)?.[1] || null;
+}
+
 /** Currently open person uid in the drawer, or null. */
 export function activeDrawerUid() {
   return activeUid;
