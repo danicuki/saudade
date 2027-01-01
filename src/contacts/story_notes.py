@@ -24,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
@@ -481,6 +483,46 @@ def _fit(text: str, limit: int) -> str:
     return text[:head].rstrip() + "\n[…]\n" + text[-(limit - head - 5):].lstrip()
 
 
+def block_messages(blk: Block, lang: str) -> list[dict]:
+    return [
+        {"role": "system", "content": READER_SYSTEM_BY_LANG[lang]},
+        {"role": "user", "content": READER_PROMPT_BY_LANG[lang].format(period=blk.period, block=blk.numbered)},
+    ]
+
+
+class ReadAhead:
+    """A `chat` that asks for the next blocks while the one before is still being answered, for a
+    model server that answers several requests at once. Its threads only talk to the model: who reads
+    the notes still takes the answers one by one, in their order, and alone touches the database.
+    `upcoming` gives the messages of the blocks to come, in the order they will be asked for."""
+
+    def __init__(self, ask, at_once: int, upcoming) -> None:
+        self._ask, self._at_once, self._upcoming = ask, at_once, upcoming
+        self.waiting: dict[str, Future] = {}        # by the text asked about, in order
+
+    def _start(self, model: str, messages: list[dict], options: dict) -> None:
+        if messages[-1]["content"] in self.waiting:
+            return
+        answer = self.waiting[messages[-1]["content"]] = Future()
+
+        def work() -> None:
+            try:
+                answer.set_result(self._ask(model, messages, **options))
+            except BaseException as exc:            # raised again where the answer is read
+                answer.set_exception(exc)
+
+        threading.Thread(target=work, daemon=True).start()      # daemon: a stopped run does not wait for the model
+
+    def __call__(self, model: str, messages: list[dict], **options) -> str:
+        text = messages[-1]["content"]
+        while self.waiting and next(iter(self.waiting)) != text:
+            self.waiting.pop(next(iter(self.waiting)))          # of a person who failed: nobody will read it
+        self._start(model, messages, options)
+        while len(self.waiting) < self._at_once and (coming := next(self._upcoming, None)) is not None:
+            self._start(model, coming, options)
+        return self.waiting.pop(text).result()
+
+
 def read_person_notes(
     con,
     person_id: int,
@@ -526,11 +568,7 @@ def read_person_notes(
             stopped = True
             break
         t0 = time.monotonic()
-        messages = [
-            {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
-            {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.numbered)},
-        ]
-        note_text = _clean_notes(ask_chat(model, messages, num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
+        note_text = _clean_notes(ask_chat(model, block_messages(blk, eff_lang), num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
         con.execute(
             "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",

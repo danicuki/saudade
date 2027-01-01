@@ -1177,7 +1177,9 @@ def read_sheets(
         spent_blocks, stopped_early, completed_pids, failed_pids = 0.0, False, set(), set()
         hashes_by_pid: dict[int, list[str]] = {}
         _should_halt = lambda: should_stop is not None and bool(should_stop())  # noqa: E731
-        _block_expired = lambda: _should_halt() or (block_deadline is not None and time.monotonic() >= block_deadline)  # noqa: E731
+        _time_over = lambda: block_deadline is not None and time.monotonic() >= block_deadline  # noqa: E731
+        # Blocks the model is already reading are still taken: nothing new is asked after the time.
+        _block_expired = lambda: _should_halt() or (_time_over() and not (ahead and ahead.waiting))  # noqa: E731
         _total_expired = lambda: _should_halt() or (deadline is not None and time.monotonic() >= deadline)  # noqa: E731
 
         def _record_block(elapsed: float) -> None:
@@ -1188,32 +1190,62 @@ def read_sheets(
                 db.set_meta(con, "sheet_block_seconds", round(max(0.01, spent_blocks / blocks_done), 2))
                 con.commit()
 
+        turn, cut = 0, {}       # whose turn it is; people cut into blocks and not done yet
+
+        def _cut(pid: int, uid: str) -> tuple[story_notes.PreparedPerson, str]:
+            if pid not in cut:
+                eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
+                prep = story_notes.prepare_person(con, pid, today=today_iso)
+                hashes_by_pid[pid] = _block_hashes(prep, r_model, eff_lang)
+                cut[pid] = prep, eff_lang
+            return cut[pid]
+
+        def _upcoming():
+            """The messages of the blocks to read, from whose turn it is on."""
+            given: set[str] = set()
+            for n, (pid, uid) in enumerate(people):
+                if n < turn:
+                    continue
+                prep, eff_lang = _cut(pid, uid)
+                given.update(story_notes._stored_map(con, hashes_by_pid[pid]))
+                unread = {h: b for b in prep.blocks if (h := b.digest(r_model, eff_lang)) not in given}
+                if not unread:
+                    cut.pop(pid)
+                for digest, blk in unread.items():
+                    if n < turn:            # this person failed
+                        break
+                    if _time_over() or _should_halt() or (limit is not None and blocks_done + len(ahead.waiting) >= limit):
+                        return
+                    given.add(digest)
+                    yield story_notes.block_messages(blk, eff_lang)
+
+        at_once = int(settings.get("model_requests_at_once"))
+        ahead = story_notes.ReadAhead(chat or topics.chat, at_once, _upcoming()) if at_once > 1 else None
+
         with ollama.logged_step("fichas", con, lazy=True):
-            for pid, uid in people:
+            for turn, (pid, uid) in enumerate(people):
                 if _block_expired() or (limit is not None and blocks_done >= limit):
                     stopped_early = True
                     break
-                eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
-                prep = story_notes.prepare_person(con, pid, today=today_iso)
+                cut.pop(people[turn - 1][0] if turn else None, None)
+                if pid not in hashes_by_pid:
+                    _cut(pid, uid)
                 if _block_expired():
                     stopped_early = True
                     break
-                hashes = hashes_by_pid[pid] = _block_hashes(prep, r_model, eff_lang)
-                if not prep.blocks:
+                hashes = hashes_by_pid[pid]
+                if (missing_here := len(hashes) - len(story_notes._stored_map(con, hashes))) == 0:
                     completed_pids.add(int(pid))
                     continue
-                known_map = story_notes._stored_map(con, hashes)
-                if (missing_here := len(hashes) - sum(1 for h in hashes if h in known_map)) == 0:
-                    completed_pids.add(int(pid))
-                    continue
+                prep, eff_lang = _cut(pid, uid)
                 rem_limit = (limit - blocks_done) if limit is not None else None
                 before_person = blocks_done
                 ollama.mark_step_used()
                 try:
                     story_notes.read_person_notes(
-                        con, pid, model=r_model, lang=eff_lang, today=today_iso, chat=chat,
+                        con, pid, model=r_model, lang=eff_lang, today=today_iso, chat=ahead or chat,
                         prepared=prep, condense=False, max_new_blocks=rem_limit,
-                        deadline=block_deadline, should_stop=should_stop, on_block=_record_block,
+                        should_stop=_block_expired, on_block=_record_block,
                     )
                 except SystemExit:
                     raise

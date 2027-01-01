@@ -326,6 +326,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("sheets_budget_minutes", "int", 20, "historias", N_("Minutos por atualização para ler fichas"),
             N_("Quanto tempo cada atualização completa pode gastar lendo blocos novos e fichas anuais para o Perguntar. O que faltar fica para a próxima atualização."),
             low=1, high=720),
+    Setting("model_requests_at_once", "int", 1, "historias", N_("Pedidos ao modelo ao mesmo tempo"),
+            N_("Quantos blocos de conversa ler ao mesmo tempo nas fichas do Perguntar. Aumente só se o seu Ollama responde a vários pedidos juntos (OLLAMA_NUM_PARALLEL acima de 1); cada um ocupa mais memória."),
+            low=1, high=4),
     # --- voice
     Setting("voice_model", "choice", "auto", "voz", N_("Modelo local de transcrição de voz"),
             N_("Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. "

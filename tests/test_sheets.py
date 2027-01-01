@@ -5,9 +5,12 @@ Synthetic archive only (`*.example`), fake models only (`CONTACTS_NO_REAL_OLLAMA
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import sqlite3
+import threading
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -233,6 +236,85 @@ def test_the_counts_after_a_run_do_not_cut_everybody_again(tmp_path, monkeypatch
         assert cut.count(2) <= 2 and cut.count(3) <= 2       # once to read, once to see which notes are still of use
         fresh = sheets.sheets_status(con, today="2026-12-30")
         assert (fresh["cached_blocks"], fresh["missing_blocks"]) == (out["cached_blocks"], out["missing_blocks"])
+    con.close()
+
+
+def _three_people_of_three_years(db_path):
+    con = _build_base(db_path)
+    for pid, uid, name in ((2, "pdora0002", "Dora Mello"), (3, "pbento003", "Bento Rocha"), (4, "pcaio0004", "Caio Prates")):
+        _add_contact(con, pid, uid, name, f"{uid}@inventario.example",
+                     [(f"{yr}-{(m % 12) + 1:02d}-{(m % 20) + 1:02d}", m % 2, f"Mensagem {m} de {name} em {yr}: " + f"conteudo_{yr} " * 45)
+                      for yr in (2017, 2019, 2021) for m in range(1, 22)], today_score=50.0 - pid)
+    interactions.build(con, quiet=True)
+    return con
+
+
+class _Server:
+    """A model server that answers several requests at once, the first ones last."""
+
+    def __init__(self, fail=None):
+        self.fail, self.lock, self.calls, self.now, self.most = fail, threading.Lock(), [], 0, 0
+
+    def __call__(self, model, messages, **options):
+        text = messages[-1]["content"]
+        with self.lock:
+            self.calls.append(text)
+            turn = len(self.calls)
+            self.now += 1
+            self.most = max(self.most, self.now)
+        time.sleep(0.03 if turn % 2 else 0.005)
+        with self.lock:
+            self.now -= 1
+        if self.fail and self.fail in text:
+            raise OSError("no answer")
+        return f"- 2019-01: Nota sobre {hashlib.sha256(text.encode()).hexdigest()[:8]}."
+
+
+def test_several_blocks_at_once_give_the_same_notes_in_the_same_order(tmp_path, monkeypatch):
+    """`model_requests_at_once` above 1: the same calls, notes, hashes and order; a person who fails
+    does not stop the others; `limit` reads exactly that many."""
+    rows, calls = {}, {}
+    for at_once in (1, 3):
+        settings.save({"model_requests_at_once": at_once})
+        db_path = tmp_path / f"at{at_once}.db"
+        monkeypatch.setattr(db, "DB", db_path)
+        con = _three_people_of_three_years(db_path)
+        server = _Server()
+        out = sheets.read_sheets(con, limit=2, chat=server, write_years=False, today="2026-12-30", quiet=True)
+        assert out["blocks_read"] == 2 and len(server.calls) == 2 and out["stopped_early"]
+        bad = _Server(fail="de Bento Rocha em 2019")
+        out = sheets.read_sheets(con, chat=bad, write_years=False, today="2026-12-30", quiet=True)
+        assert out["failed"] == 1 and out["missing_blocks"] == 2      # Dora and Caio are read; Bento stops at 2019
+        out = sheets.read_sheets(con, chat=server, write_years=False, today="2026-12-30", quiet=True)
+        assert out["missing_blocks"] == 0 and (server.most > 1) == (at_once > 1)
+        got = con.execute("SELECT block_hash, model, lang, first_day, last_day, notes FROM story_notes ORDER BY rowid").fetchall()
+        rows[at_once], calls[at_once] = got, sorted(server.calls)
+        con.close()
+    assert len(rows[1]) == 9 and rows[3] == rows[1] and calls[3] == calls[1]
+
+
+def test_blocks_the_model_is_reading_when_the_time_ends_are_kept(tmp_path, monkeypatch):
+    settings.save({"model_requests_at_once": 3})
+    db_path = tmp_path / "time.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con, server, clock = _three_people_of_three_years(db_path), _Server(), [100.0]
+    monkeypatch.setattr(sheets.time, "monotonic", lambda: clock[0])
+
+    together = threading.Barrier(3)
+
+    def slow(*args, **options):
+        together.wait(timeout=20)
+        answer = server(*args, **options)
+        clock[0] += 400.0
+        return answer
+
+    out = sheets.read_sheets(con, minutes=5, chat=slow, write_years=False, today="2026-12-30", quiet=True)
+    assert out["stopped_early"] and out["blocks_read"] == len(server.calls) == 3
+    # Stop is stop: what the model is still writing is left behind.
+    clock[0], asked = 100.0, []
+    out = sheets.read_sheets(con, chat=lambda *a, **k: asked.append(1) or server(*a, **k), should_stop=lambda: bool(asked),
+                             write_years=False, today="2026-12-30", quiet=True)
+    assert out["stopped_early"] and out["blocks_read"] == 1
     con.close()
 
 
