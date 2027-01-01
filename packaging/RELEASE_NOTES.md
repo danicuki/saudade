@@ -1,5 +1,17 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.8**
+
+- **Ask finds people by what their messages say.** "Who has done a silent retreat?" now gives the people, each with the line that shows it, checked one by one by the local model. Period, channel, place and role in the question hold for the messages too, and people who only mentioned the subject are listed apart.
+- **Research in depth.** Under an answer there is a button that searches the same question in many ways, for a few minutes, and joins what it finds. Every sentence points at its messages, you see the searches it made, you can stop it and keep what it has, and you can open other pages while it works.
+- **Whole years and whole relationships.** "What was 2009 like?" and "how did my friendship with Ana change?" are told from dated notes the local model takes from your conversations, and each note points at the messages behind it. The notes are read a little at each update, closest people first.
+- **A life line on each profile.** Jobs, studies, homes, trips and family events, with dates and the messages that show them. Mark one right or wrong, correct it, or add your own. "When did Ana change jobs?" is answered from it at once.
+- **Say whether an answer is right.** Each answer has right and wrong buttons, and a place to write what it should have said. Your marked questions are kept on this computer, and can be asked again later to see whether Ask got better.
+- **Ask finds more, and says less often that it found nothing.** A name in a question now guides the search instead of closing it, so what others told about someone is found too. Search by meaning uses a model that reads many languages, and is turned on with a button.
+- **Closeness looks at who answers.** Conversation in both directions counts for more than messages in one direction, and one very long message no longer weighs as much as many days of talk. Preferences has a setting for each part of the rule.
+- **Voice messages count everywhere.** Stories, roles, topics and closeness read the text of transcribed voice messages.
+- **Fixes:** an update that finds the database in use tries again instead of stopping, and the questions about each person's roles take a third less time.
+
 **New in 0.1.7**
 
 - **Voice messages become text you can search.** Sources has a voice card: one button transcribes the audio of your voice messages on this computer, with progress and a stop button, and it picks up where it left off. The text shows under each voice message, is found by the search in Messages, and Ask reads it too. Nothing is sent anywhere: the transcription engine now comes inside the app, and it runs on the processor, so a large archive takes hours.
