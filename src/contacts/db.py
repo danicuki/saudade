@@ -458,10 +458,13 @@ def reset(con: sqlite3.Connection, tables: tuple[str, ...], schema: str) -> None
 
 
 def identity_id(con: sqlite3.Connection, kind: str, value: str) -> int:
-    con.execute("INSERT OR IGNORE INTO identities(kind, value) VALUES (?, ?)", (kind, value))
-    return con.execute(
-        "SELECT id FROM identities WHERE kind = ? AND value = ?", (kind, value)
-    ).fetchone()[0]
+    """The number of an identity, made if it is new. Nearly every one is there already, and
+    reading it asks for no write lock."""
+    asked = "SELECT id FROM identities WHERE kind = ? AND value = ?", (kind, value)
+    if (row := con.execute(*asked).fetchone()) is None:
+        con.execute("INSERT OR IGNORE INTO identities(kind, value) VALUES (?, ?)", (kind, value))
+        row = con.execute(*asked).fetchone()
+    return row[0]
 
 
 def ddl(con: sqlite3.Connection, script: str) -> None:
