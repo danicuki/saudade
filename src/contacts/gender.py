@@ -37,7 +37,7 @@ from . import db, i18n, interactions, kinds, languages, lexicon, mailfacts, rela
 from .i18n import N_, t
 from .identity import plain
 
-VERSION = "1"
+VERSION = "1"            # bump when the rows change meaning or a text is read otherwise, so the table is redone
 
 FEMALE, MALE, NONE = "f", "m", "none"
 GENDERS = (FEMALE, MALE)
@@ -640,7 +640,8 @@ def _scan_messages(
 
     def mails(reader: int, which: str, tell):
         """(person, what `tell` read) once per mail; each text is read once (mailfacts.told)."""
-        texts = (rules.patterns, languages.MACHINE_SUBJECT.pattern, languages.NOTICE_STEMS, footer().pattern)
+        texts = (rules.patterns, _PASSIVE_OBRIGAD.pattern, _ADJ_GRAT.pattern, _GRAT_1P.pattern, footer().pattern,
+                 languages.MACHINE_SUBJECT.pattern, languages.NOTICE_STEMS, languages.NOTICE_CUES)
         seen: set[tuple[int, int]] = set()
         for pid, mid, found in mailfacts.told(
                 con, reader, lambda subject, body: None if languages.MACHINE_SUBJECT.search(subject or "") else tell(body),
