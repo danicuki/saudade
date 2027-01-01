@@ -145,6 +145,21 @@ def test_the_message_is_inside_the_period_and_the_channel_and_meeting_someone_is
     assert listed(m, "Quem fala de jazz nas conversas?", {"channel": "conversas"}, ["jazz"], jazz) is None
 
 
+def test_a_rare_verb_is_not_the_subject(base):
+    for n in range(20, 32):
+        _add_contact(base.con, n, f"pfut{n:05d}", f"Pessoa Inventada {n}", f"f{n}@inventario.example", [(f"2018-02-{n - 10:02d}", 0, "O futebol de domingo foi bom.")])
+    m = add(base, 9, "Eva Sales", [("2015-02-01", 0, "Adoro o sofá novo.")])
+    r = listed(m, "Liste quem adora futebol", {}, ["adora", "futebol"], lambda *_a: 0.0)
+    assert len(r["mentioned"]) == 12 and "Eva Sales" not in [p["name"] for p in r["mentioned"]]
+    assert subject_people._telling(m, ["adora"]) == ["adora"]       # with no other word, the verb is all there is
+
+
+def test_a_word_the_closest_people_list_cannot_use_is_not_a_subject(base):
+    add(base, 9, "Eva Sales", [("2015-02-01", 0, "Sinceramente, gostei.")])
+    m = now(base)
+    assert listed(m, "Quem são as pessoas mais próximas de mim, sinceramente?", {}, ["sinceramente"], lambda *_a: 0.0, ["order", "superlative"]) is None
+
+
 def test_someone_with_hundreds_of_messages_does_not_push_the_others_out(base, monkeypatch):
     monkeypatch.setattr(subject_people, "MAX_PEOPLE", 3)
     add(base, 9, "Eva Sales", [(f"20{10 + n // 250:02d}-{n % 12 + 1:02d}-{n % 28 + 1:02d}", 0, f"Jazz número {n}: que jazz bom, jazz demais.") for n in range(320)])
