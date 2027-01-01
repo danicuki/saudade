@@ -534,7 +534,7 @@ BOUNDS = {"min_sent": "c.sent >= ?", "max_sent": "c.sent <= ?", "min_received": 
           "first_after": "c.first_ts >= ?", "first_before": "c.first_ts IS NOT NULL AND c.first_ts < ?"}
 
 
-def find(con, filters: dict | None = None) -> dict:
+def find(con, filters: dict | None = None, uids: list[str] | None = None) -> dict:
     """The fixed tool: people matching typed filters (see the module docstring) ->
     {"filters", "total", "rows": [{uid, name, email, email_status, sent, received, last, first,
     today, circle, dnc}], "flagged", "missing"} with at most `limit` rows, in the asked order.
@@ -542,7 +542,8 @@ def find(con, filters: dict | None = None) -> dict:
     "missing" lists the filters that could not be applied (their data was never computed):
     the answer must say so, never drop the filter in silence. A period or a channel with no
     count is someone with a message there (min_total 1, in the returned filters, so the answer
-    says it). `archive_end`, when nobody matched a window that reaches past the last message
+    says it). `uids` keeps only those people, in that order and with no limit (`subject_people`).
+    `archive_end`, when nobody matched a window that reaches past the last message
     imported, is the day of that message: the owner learns why the list is empty."""
     f = normalize(filters)
     missing = []
@@ -683,19 +684,23 @@ def find(con, filters: dict | None = None) -> dict:
         # Who mentioned it most first, then the circles' members; else the order asked (stable sort).
         rows = sorted((r for r in rows if r[0] in mentioned or r[0] in in_circles),
                       key=lambda r: (-mentioned.get(r[0], 0), r[0] not in in_circles))
-    best = _best_emails(con, [r[0] for r in rows] if f["has_email"] else [r[0] for r in rows[:f["limit"] * 2]])
+    limit = f["limit"]
+    if uids is not None:
+        place = {uid: n for n, uid in enumerate(uids)}
+        rows, limit = sorted((r for r in rows if r[1] in place), key=lambda r: place[r[1]]), max(1, len(uids))
+    best = _best_emails(con, [r[0] for r in rows] if f["has_email"] else [r[0] for r in rows[:limit * 2]])
     if f["has_email"]:
         rows = [r for r in rows if best.get(r[0])]
     total, out, flagged, at = len(rows), [], 0, 0
-    while len(out) < f["limit"] and at < len(rows):
-        window = rows[at:at + f["limit"] - len(out) + 20]
+    while len(out) < limit and at < len(rows):
+        window = rows[at:at + limit - len(out) + 20]
         at += len(window)
         excluded = _excluded(con, {r[0] for r in window})
         no_email_yet = [r[0] for r in window if r[0] not in best]
         if no_email_yet:
             best.update(_best_emails(con, no_email_yet))
         for pid, uid, name, sent, received, first_ts, last_ts, today, peak in window:
-            if len(out) >= f["limit"]:
+            if len(out) >= limit:
                 break
             reason = excluded.get(pid)
             found = best.get(pid)

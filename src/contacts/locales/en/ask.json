@@ -409,5 +409,13 @@
   "Não deu para baixar o modelo.": "Could not download the model.",
   "Correção guardada": "Correction saved",
   "Marcada como certa": "Marked as right",
-  "Marcada como errada": "Marked as wrong"
+  "Marcada como errada": "Marked as wrong",
+  "conferindo {n} de {total} pessoas…": "checking {n} of {total} people…",
+  "{n} pessoa, com a mensagem que mostra por quê:|{n} pessoas, cada uma com a mensagem que mostra por quê:": {"one": "{n} person, with the message that shows why:", "other": "{n} people, each with the message that shows why:"},
+  "O modelo local está desligado ou ocupado, então não conferi ninguém. Estas pessoas escreveram sobre o assunto:": "The local model is off or busy, so I checked nobody. These people wrote about the subject:",
+  "Não achei ninguém com uma mensagem que mostre isso. Estas pessoas só escreveram sobre o assunto:": "I found nobody with a message that shows it. These people only wrote about the subject:",
+  "O modelo local parou a meio: faltou conferir algumas pessoas.": "The local model stopped halfway: some people were not checked.",
+  "Conferi as {asked} pessoas mais perto do assunto; ficou {n} por conferir.|Conferi as {asked} pessoas mais perto do assunto; ficaram {n} por conferir.": {"one": "I checked the {asked} people closest to the subject; {n} was left unchecked.", "other": "I checked the {asked} people closest to the subject; {n} were left unchecked."},
+  "ver a mensagem inteira": "see the whole message",
+  "{n} pessoa só escreveu sobre o assunto|{n} pessoas só escreveram sobre o assunto": {"one": "{n} person only wrote about the subject", "other": "{n} people only wrote about the subject"}
 }

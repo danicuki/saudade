@@ -233,13 +233,27 @@ function passage(c) {
   const where = c.kind === "group"
     ? html` · ${t("grupo “{title}”", { title: c.title || t("sem nome") })}`
     : c.title ? html` · ${c.title}` : "";
-  return html`<article class="cite">
+  return html`<article class="cite" id="cite-${c.n}">
     <div class="cite-head"><span class="cite-num">[${c.n}]</span><span>${date(c.date)}${c.end && c.end !== c.date ? ` – ${date(c.end)}` : ""}</span>
       <span class="src">${CHANNEL_LABEL[c.channel] || c.channel}</span><span class="muted">${where}</span>
       ${(c.people || []).slice(0, 6).map((p) => html`<a href="#/p/${p.uid}">${p.name || p.uid}</a>`)}</div>
     <pre class="cite-text">${c.text}</pre>
     <span class="muted small" title="${t("chave estável deste trecho")}">${c.key}</span>
   </article>`;
+}
+
+// People found by a subject ("who knows about wine"): each with the words that show it and the
+// number of the passage below; whoever only wrote about the subject is named apart, closed.
+function bySubject(r) {
+  const proved = r.people || [];
+  const others = r.mentioned || [];
+  return html`${proved.length ? html`<ul class="list-plain" id="ask-proved" style="margin-top:8px">${proved.map((p) => html`<li class="ask-proved">
+      <a href="#/p/${p.uid}"><strong>${p.name || p.uid}</strong></a>
+      <span class="meta"><button type="button" class="cite-num ask-to-cite" data-cite="${p.cite}" title="${t("ver a mensagem inteira")}">[${p.cite}]</button> ${p.detail || ""}</span>
+      <q>${p.quote || ""}</q></li>`)}</ul>` : ""}
+    ${others.length ? html`<details class="how-it-works ask-mentioned" id="ask-mentioned" ${proved.length ? "" : "open"}>
+      <summary>${tn(r.data?.mentioned || others.length, "{n} pessoa só escreveu sobre o assunto", "{n} pessoas só escreveram sobre o assunto")}</summary>
+      <p class="small">${others.map((p, i) => html`${i ? ", " : ""}<a href="#/p/${p.uid}">${p.name || p.uid}</a>`)}${(r.data?.mentioned || 0) > others.length ? "…" : ""}</p></details>` : ""}`;
 }
 
 // The CSV of a list (name, e-mail): the same people the copy takes, with an e-mail and not flagged.
@@ -372,7 +386,7 @@ function answer(r, jobId = "") {
       <p class="answer">${mainText(r)}</p>
       ${r.needs_index ? html`<p style="margin-top:8px"><button class="btn sm" type="button" data-index>${icon("refresh")}${t("Montar o índice de busca")}</button></p>` : ""}
       ${notes(r)}
-      ${people.length ? html`<ul class="list-plain" id="ask-list" style="margin-top:8px">${people.map((p) => html`<li>
+      ${r.data?.intent === "subject_people" ? bySubject(r) : people.length ? html`<ul class="list-plain" id="ask-list" style="margin-top:8px">${people.map((p) => html`<li>
         <a href="#/p/${p.uid}">${p.lead ? html`<strong>${p.name || p.uid}</strong>` : p.name || p.uid}</a>
         <span class="meta" style="white-space:normal;text-align:right">${p.detail || ""}</span></li>`)}</ul>` : ""}
       ${r.person?.note ? html`<p class="tag-note" style="margin-top:8px">${r.person.note}
@@ -456,7 +470,7 @@ export async function render(el, _args, ctx) {
     const job = await waitJob(id, (j) => {
       if (signal.aborted) return;
       const p = $("#ask-progress", el);
-      if (p && j.status === "running") p.textContent = t(STEPS[Math.min(j.done || 0, STEPS.length - 1)]);
+      if (p && j.status === "running") p.textContent = j.detail || t(STEPS[Math.min(j.done || 0, STEPS.length - 1)]);
     }, { every: 500, signal });
     if (!job || signal.aborted) return;
     if (job.status !== "done" || !job.result) {
@@ -729,6 +743,11 @@ export async function render(el, _args, ctx) {
         mount($("#ask-person-wrap", el), personChip(person));
         ask();
       }
+      return;
+    }
+    const toCite = e.target.closest("[data-cite]");
+    if (toCite) {
+      $(`#cite-${toCite.dataset.cite}`, el)?.scrollIntoView({ block: "center" });
       return;
     }
     const copy = e.target.closest("[data-copy]");
