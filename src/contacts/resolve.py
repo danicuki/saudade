@@ -41,6 +41,7 @@ next `contacts people`.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -55,7 +56,7 @@ import phonenumbers
 
 from . import db, i18n, kinds, lexicon
 from .i18n import N_, fmt_num, fmt_pct
-from .identity import is_machine, norm_name
+from .identity import machine_test, norm_name
 from .people import (_PHONE_TEXT, EXCLUSIVE_KINDS, STALE_MAIL, Exclusive, _list_key, chat_spans, email_communities,
                      mail_is_stale, own_text, person_name, rarity_class, signature_phones, stale_mail_message,
                      via_reply_names)
@@ -439,30 +440,23 @@ def communities(con, people: dict[int, Person] | None = None) -> tuple[list[set[
                 excluded.add(pid)
 
     if _has(con, "person_cards") and _has(con, "cards"):
-        extra_biz = orgs._extra("org_name_words")
-        biz_cache: dict[str, bool] = {}
+        is_business = functools.lru_cache(maxsize=None)(orgs.business_test())
         for pid, c_name in con.execute(
             "SELECT pc.person_id, c.name FROM person_cards pc JOIN cards c ON c.id = pc.card_id"
             " WHERE c.name IS NOT NULL AND c.name != ''"
         ):
             if pid in excluded or decided.get(pid) == (kinds.PESSOA, kinds.OWNER):
                 continue
-            hit = biz_cache.get(c_name)
-            if hit is None:
-                hit = orgs.business_name(c_name, extra_biz)
-                biz_cache[c_name] = hit
-            if hit:
+            if is_business(c_name):
                 excluded.add(pid)
 
-    extra_desk = orgs._extra("org_desk_addresses")
-    desk_re = orgs._builtin(orgs.GENERIC_LOCAL)
+    desk, machine = orgs.desk_test(), machine_test()
     bad_email_idents: set[int] = set()
     bad_emails: set[str] = set()
     if _has(con, "identities"):
         for iid, val in con.execute("SELECT id, value FROM identities WHERE kind = 'email'"):
             if val:
-                local = val.partition("@")[0]
-                if desk_re.search(local) or (extra_desk and extra_desk.match(local)) or is_machine(val):
+                if desk(val.partition("@")[0]) or machine(val):
                     bad_email_idents.add(iid)
                     bad_emails.add(val)
     for pid, p in people.items():
@@ -808,10 +802,10 @@ class Matcher:
         from . import orgs
 
         holders: defaultdict[tuple[str, str], set[int]] = defaultdict(set)
-        extra_desk = orgs._extra("org_desk_addresses")
+        desk = orgs.desk_test()
         for pid, p in self.people.items():
             for local in p.locals:
-                if len(flat(local)) >= HANDLE_MIN and not orgs.desk_address(local, extra_desk):
+                if len(flat(local)) >= HANDLE_MIN and not desk(local):
                     holders[("email", flat(local))].add(pid)
             for slug in p.slugs:
                 holders[("linkedin", slug)].add(pid)
@@ -1288,8 +1282,10 @@ def generate(con) -> Counter:
                     staged[n][7] = "pending"
     for old, a, b, ia, ib, f, prior, status in staged:
         if old:
-            con.execute("UPDATE match_candidates SET uid_a = ?, uid_b = ?, features = ?, prior = ?, status = ?"
-                        " WHERE id = ?", (people[a].uid, people[b].uid, json.dumps(f), prior, status, old[0]))
+            # An answer the owner gave since the candidates were read (`old`) stays.
+            con.execute("UPDATE match_candidates SET uid_a = ?, uid_b = ?, features = ?, prior = ?,"
+                        " status = CASE WHEN status = ? THEN ? ELSE status END WHERE id = ?",
+                        (people[a].uid, people[b].uid, json.dumps(f), prior, old[3], status, old[0]))
             kept.add(old[0])
         else:
             cur = con.execute(
@@ -1471,10 +1467,12 @@ class Guard:
 # --- the owner decides ----------------------------------------------------------------------
 
 
-def decide(con, candidate_id: int | None, same: bool, idents: tuple[int, int] | None = None) -> None:
+def decide(con, candidate_id: int | None, same: bool, idents: tuple[int, int] | None = None, *,
+           commit: bool = True) -> None:
     """Record the owner's verdict, by identity (durable), and on the candidate. The page sends
     the two identities too: `contacts matches` renumbers candidates while a page is open, and
-    the owner's word must land on the pair he saw, whatever its number now."""
+    the owner's word must land on the pair he saw, whatever its number now. With `commit`
+    False the caller commits: an answer about many pairs is kept whole or not at all."""
     row = con.execute("SELECT ident_a, ident_b FROM match_candidates WHERE id = ?", (candidate_id,)).fetchone() \
         if candidate_id is not None else None
     if idents and all(isinstance(i, int) for i in idents) and idents[0] != idents[1]:
@@ -1500,24 +1498,19 @@ def decide(con, candidate_id: int | None, same: bool, idents: tuple[int, int] | 
             " JOIN person_identities x ON x.identity_id = c.ident_a JOIN person_identities y ON y.identity_id = c.ident_b"
             " WHERE (x.person_id = ? AND y.person_id = ?) OR (x.person_id = ? AND y.person_id = ?))",
             ("confirmed" if same else "rejected", int(time.time()), side[a], side[b], side[b], side[a]))
-    con.commit()
+    if commit:
+        con.commit()
 
 
 def _decided_people(con) -> set[frozenset]:
     """The pairs of people (this build) the owner already answered about, through any of
     their identities."""
-    person = {}
-    out = set()
     if not _has(con, "person_identities"):
-        return out
-    for a, b in con.execute("SELECT a, b FROM link_decisions"):
-        for iid in (a, b):
-            if iid not in person:
-                row = con.execute("SELECT MIN(person_id) FROM person_identities WHERE identity_id = ?", (iid,)).fetchone()
-                person[iid] = row[0] if row else None
-        if person[a] is not None and person[b] is not None and person[a] != person[b]:
-            out.add(frozenset((person[a], person[b])))
-    return out
+        return set()
+    person = "(SELECT MIN(person_id) FROM person_identities WHERE identity_id = {})"
+    return {frozenset((a, b)) for a, b in con.execute(
+        f"SELECT {person.format('d.a')}, {person.format('d.b')} FROM link_decisions d")
+        if a is not None and b is not None and a != b}
 
 
 def _include_distant(include_distant: bool | None) -> bool:
@@ -1552,7 +1545,10 @@ def _queue_items(con, statuses: tuple[str, ...] = ("pending",),
     if _has(con, "person_identities") and _has(con, "people"):
         for iid, pid, uid, name, kind in con.execute(
             "SELECT pi.identity_id, p.id, p.uid, p.name, p.kind FROM person_identities pi"
-            " JOIN people p ON p.id = pi.person_id ORDER BY pi.identity_id, p.id"
+            " JOIN people p ON p.id = pi.person_id WHERE pi.identity_id IN"
+            f" (SELECT ident_a FROM match_candidates WHERE status IN ({marks})"
+            f" UNION SELECT ident_b FROM match_candidates WHERE status IN ({marks}))"
+            " ORDER BY pi.identity_id, p.id", (*statuses, *statuses)
         ):
             holder.setdefault(iid, (pid, uid, name, kind))
     rows = con.execute(
@@ -1565,6 +1561,9 @@ def _queue_items(con, statuses: tuple[str, ...] = ("pending",),
             continue
         if ra[3] != kinds.PESSOA or rb[3] != kinds.PESSOA:
             continue   # an organisation on either side: not a question about people
+        weight = max(near.get(ra[0], 0.0), near.get(rb[0], 0.0))
+        if skip_distant and weight <= 0:
+            continue   # neither side has any closeness: excluded by default
         f = json.loads(features)
         cal_entry = cal.get(cid)
         p_cal = cal_entry[0] if cal_entry else None
@@ -1578,10 +1577,6 @@ def _queue_items(con, statuses: tuple[str, ...] = ("pending",),
         )
         if unlikely and p_judge is not None and p_cal is None:
             p = min(p, p_judge * 2)  # the judge and the names against one rule: show it as unlikely
-        na, nb = near.get(ra[0], 0.0), near.get(rb[0], 0.0)
-        weight = max(na, nb)
-        if skip_distant and weight <= 0:
-            continue   # neither side has any closeness: excluded by default
         out.append({
             "id": cid, "status": status, "prior": prior, "p_judge": p_judge, "p_calibrated": p_cal,
             "calib_band": cal_band, "calib_reason": cal_reason, "model": model, "p": p,
@@ -1659,15 +1654,12 @@ def star_questions(con, limit: int = 30, include_distant: bool | None = None) ->
     if not items:
         return []
     near = _closeness_map(con)
-    word_count: dict[int, int] = {}
-    if _has(con, "people"):
-        for pid, name in con.execute("SELECT id, name FROM people"):
-            word_count[pid] = len(tokens(name)[0])
+    word_count = {side["person_id"]: len(tokens(side["name"])[0]) for c in items for side in (c["a"], c["b"])}
 
     stars: defaultdict[int, list[tuple[dict, dict, dict]]] = defaultdict(list)
     for c in items:
         pa, pb = c["a"]["person_id"], c["b"]["person_id"]
-        wa, wb = word_count.get(pa, 0), word_count.get(pb, 0)
+        wa, wb = word_count[pa], word_count[pb]
         is_first = c["features"].get("relation") == "first_only"
         if not (is_first or (wa == 1) != (wb == 1)):
             continue
@@ -1774,7 +1766,7 @@ def decide_star(con, pairs: list[tuple[int, int]],
             continue
         written.add(key)
         same = (a in chosen_set) or (b in chosen_set)
-        decide(con, None, same, (a, b))
+        decide(con, None, same, (a, b), commit=False)
         if same:
             confirmed += 1
         else:
@@ -1784,9 +1776,25 @@ def decide_star(con, pairs: list[tuple[int, int]],
         if key in written:
             continue
         written.add(key)
-        decide(con, None, True, (c1, c2))
+        decide(con, None, True, (c1, c2), commit=False)
         confirmed += 1
+    con.commit()
     return {"confirmed": confirmed, "rejected": rejected, "decided": len(written)}
+
+
+def _joined(pairs) -> dict[int, int]:
+    """Each node of `pairs` -> the node standing for the group the pairs join it to."""
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in pairs:
+        parent[find(b)] = find(a)
+    return {x: find(x) for x in list(parent)}
 
 
 def homonym_groups(con, limit: int = 30, include_distant: bool | None = None) -> list[dict]:
@@ -1798,22 +1806,10 @@ def homonym_groups(con, limit: int = 30, include_distant: bool | None = None) ->
     if not items:
         return []
     near = _closeness_map(con)
-    full_key: dict[int, tuple[str, ...]] = {}
-    if _has(con, "people"):
-        for pid, name in con.execute("SELECT id, name FROM people"):
-            words, _ = tokens(name)
-            if len(words) >= 2:
-                full_key[pid] = words
+    full_key = {side["person_id"]: words for c in items for side in (c["a"], c["b"])
+                if len(words := tokens(side["name"])[0]) >= 2}
 
     edges: list[dict] = []
-    parent: dict[int, int] = {}
-
-    def find(x: int) -> int:
-        while parent.get(x, x) != x:
-            parent[x] = parent.get(parent[x], parent[x])
-            x = parent[x]
-        return x
-
     for c in items:
         if c["features"].get("relation") != "same":
             continue
@@ -1822,14 +1818,12 @@ def homonym_groups(con, limit: int = 30, include_distant: bool | None = None) ->
         if ka is not None and kb is not None and ka != kb:
             continue
         edges.append(c)
-        ra, rb = find(pa), find(pb)
-        if ra != rb:
-            parent[rb] = ra
 
+    group = _joined((c["a"]["person_id"], c["b"]["person_id"]) for c in edges)
     comp_edges: defaultdict[int, list[dict]] = defaultdict(list)
     comp_profiles: defaultdict[int, dict[int, dict]] = defaultdict(dict)
     for c in edges:
-        r = find(c["a"]["person_id"])
+        r = group[c["a"]["person_id"]]
         comp_edges[r].append(c)
         for side in (c["a"], c["b"]):
             comp_profiles[r].setdefault(side["person_id"], dict(side))
@@ -1898,10 +1892,10 @@ def decide_homonyms(con, piles: list[list[int]]) -> dict:
                 for b in clean_piles[j]:
                     diff_pairs.append((min(a, b), max(a, b)))
 
-    for a, b in same_pairs:
-        decide(con, None, True, (a, b))
-    for a, b in diff_pairs:
-        decide(con, None, False, (a, b))
+    for same, pairs in ((True, same_pairs), (False, diff_pairs)):
+        for pair in pairs:
+            decide(con, None, same, pair, commit=False)
+    con.commit()
     return {"same_pairs": len(same_pairs), "diff_pairs": len(diff_pairs),
             "decided": len(same_pairs) + len(diff_pairs)}
 
@@ -2140,8 +2134,7 @@ def _org_side_sets(con, pids: set[int], ids: set[int]):
     } if _has(con, "owner_kind") else set()
     biz_card_pairs: set[tuple[int, int]] = set()
     if _has(con, "cards") and _has(con, "card_identities") and _has(con, "person_cards") and pids:
-        extra_biz = orgs._extra("org_name_words")
-        biz_cache: dict[str, bool] = {}
+        is_business = functools.lru_cache(maxsize=None)(orgs.business_test())
         packed_pids = json.dumps(sorted(pids))
         for c_pid, c_iid, c_name in con.execute(
             "SELECT pc.person_id, ci.identity_id, c.name FROM person_cards pc"
@@ -2151,22 +2144,17 @@ def _org_side_sets(con, pids: set[int], ids: set[int]):
             " AND c.name IS NOT NULL AND c.name != ''",
             (packed_pids, packed_ids),
         ):
-            hit = biz_cache.get(c_name)
-            if hit is None:
-                hit = orgs.business_name(c_name, extra_biz)
-                biz_cache[c_name] = hit
-            if hit:
+            if is_business(c_name):
                 biz_card_pairs.add((c_pid, c_iid))
     desk_or_machine_ids: set[int] = set()
     if _has(con, "identities"):
-        extra_desk = orgs._extra("org_desk_addresses")
+        desk, machine = orgs.desk_test(), machine_test()
         for iid, kind, val in con.execute(
             "SELECT id, kind, value FROM identities WHERE id IN (SELECT value FROM json_each(?))",
             (packed_ids,),
         ):
             if kind == "email" and val:
-                local = val.partition("@")[0]
-                if orgs.desk_address(local, extra_desk) or is_machine(val):
+                if desk(val.partition("@")[0]) or machine(val):
                     desk_or_machine_ids.add(iid)
 
     def side_is_org(pid: int, side_ids: set[int]) -> bool:
@@ -3086,8 +3074,11 @@ def judge(model: str = MODEL, limit: int = 100, con=None) -> Counter:
             continue
         if pending:
             status = "auto" if auto_ok(f, prior, p) else "pending"
-        con.execute("UPDATE match_candidates SET p_judge = ?, model = ?, input_hash = ?, status = ? WHERE id = ?",
-                    (p, model, digest, status, cid))
+        # The owner may have answered this very pair while the model was reading it: his word stays.
+        con.execute("UPDATE match_candidates SET p_judge = ?, model = ?, input_hash = ?,"
+                    " status = CASE WHEN ? AND status = 'pending' THEN ? ELSE status END"
+                    " WHERE id = ? AND ident_a = ? AND ident_b = ?",
+                    (p, model, digest, pending, status, cid, ia, ib))
         con.commit()
         counts["judged"] += 1
         counts["decided"] += not pending
@@ -3398,22 +3389,11 @@ def queue_xray(con, include_distant: bool | None = None) -> dict:
     }
 
     # Homonym groups: connected components of >= 3 people sharing the same full name in pending pairs.
-    parent: dict[int, int] = {}
-
-    def find(x: int) -> int:
-        while parent.get(x, x) != x:
-            parent[x] = parent.get(parent[x], parent[x])
-            x = parent[x]
-        return x
-
-    for a, b in same_name_edges:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
+    group = _joined(same_name_edges)
     comp_nodes: defaultdict[int, set[int]] = defaultdict(set)
     comp_edges: Counter[int] = Counter()
     for a, b in same_name_edges:
-        r = find(a)
+        r = group[a]
         comp_nodes[r].update((a, b))
         comp_edges[r] += 1
     big_comps = [r for r, nodes in comp_nodes.items() if len(nodes) >= 3]

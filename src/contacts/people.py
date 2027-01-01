@@ -618,11 +618,7 @@ def via_reply_names(
                         list_addrs.add(aid)
     not_person_iids, yes_person_iids = _owner_identity_verdicts(con)
     email_iid = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'email'")) if "identities" in tables else {}
-    extra_biz = orgs._extra("org_name_words")
-    biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
-
-    def is_org_name(n: str) -> bool:
-        return bool(biz_re.search(n) or (extra_biz and extra_biz.search(n)) or orgs.domain_name(n))
+    is_org_name = orgs.org_like_test()
 
     via_rows: defaultdict[int, list[tuple[str, int, str | None]]] = defaultdict(list)
     for mid, f_aid, f_name, r_aid, r_name in con.execute(
@@ -683,7 +679,7 @@ def email_communities(
     Excludes mailing-list addresses, machine and desk addresses, organisations, and the owner;
     rewritten 'X via Group' list headers map to the message's Reply-To when it is a person."""
     from . import orgs
-    from .identity import _HEXISH, _PLUS_TOKEN, _list_domains, _relay_domains, machine_local
+    from .identity import machine_test
 
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not {"messages", "message_addresses", "addresses", "message_flags"} <= tables:
@@ -739,11 +735,7 @@ def email_communities(
                 list_addrs.add(aid)
         list_addrs -= me_addrs
 
-    mach_re = machine_local()
-    relay_doms = _relay_domains()
-    list_doms = _list_domains()
-    desk_re = orgs._builtin(orgs.GENERIC_LOCAL)
-    extra_desk = orgs._extra("org_desk_addresses")
+    machine, desk = machine_test(), orgs.desk_test()
     stat_mach = (
         {aid for (aid,) in con.execute("SELECT address_id FROM address_stats WHERE is_machine = 1")}
         if "address_stats" in tables else set()
@@ -765,19 +757,7 @@ def email_communities(
         if iid not in yes_person_iids:
             if iid in org_iids or aid in stat_mach:
                 continue
-            local, _, domain = email.partition("@")
-            if (
-                desk_re.search(local)
-                or (extra_desk and extra_desk.match(local))
-                or any(domain == d or domain.endswith("." + d) for d in relay_doms)
-                or mach_re.search(local)
-                or "=" in local
-                or _HEXISH.search(local)
-                or _PLUS_TOKEN.search(local.lower())
-                or len(local) > 48
-                or domain.endswith(list_doms)
-                or domain.startswith(("lists.", "listas.", "liste.", "list.", "bounce.", "bounces."))
-            ):
+            if desk(email.partition("@")[0]) or machine(email):
                 continue
         allowed.add(aid)
 
@@ -886,8 +866,7 @@ def email_communities(
                     if aid in all_comm_addrs and (pn := person_name(name)):
                         if aid not in raw_names or (n_from, n) > raw_names[aid][1:]:
                             raw_names[aid] = (pn, n_from, n)
-            extra_biz = orgs._extra("org_name_words")
-            biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
+            is_org_name = orgs.org_like_test()
             org_addrs: set[int] = set()
             for aid in all_comm_addrs:
                 direct = raw_names.get(aid)
@@ -902,9 +881,7 @@ def email_communities(
                     chosen = ""
                 if chosen:
                     iid = email_iid.get(email_of.get(aid, ""))
-                    if iid not in yes_person_iids and (
-                        biz_re.search(chosen) or (extra_biz and extra_biz.search(chosen)) or orgs.domain_name(chosen)
-                    ):
+                    if iid not in yes_person_iids and is_org_name(chosen):
                         org_addrs.add(aid)
                         continue
                     addr_names[aid] = chosen
@@ -1059,11 +1036,7 @@ def _admit_community_addresses(
         {r[0] for r in con.execute("SELECT anchor FROM person_org WHERE p >= ?", (orgs.THRESHOLD,))}
         if "person_org" in tables else set()
     )
-    extra_biz = orgs._extra("org_name_words")
-    biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
-
-    def is_org_name(n: str) -> bool:
-        return bool(biz_re.search(n) or (extra_biz and extra_biz.search(n)) or orgs.domain_name(n))
+    is_org_name = orgs.org_like_test()
 
     comp_nodes: defaultdict = defaultdict(list)
     for node in pre_groups.parent:
@@ -1741,7 +1714,9 @@ def build_people() -> None:
     # A company's name ("Atendimento Exemplo.com.br") joins only addresses on one domain:
     # someone else writing under it (an impersonator, a reseller) is not the company, and a
     # contact saved under a company's name is not its mailbox.
-    from .orgs import org_like_name
+    from .orgs import org_like_test
+
+    is_org_name = org_like_test()
     from .whatsapp_export import wa_key
 
     # A WhatsApp phone chat export without ContactsV2.sqlite writes the sender's name straight
@@ -1754,11 +1729,11 @@ def build_people() -> None:
     if agenda:
         agenda_by_wa_key: defaultdict[str, list[int]] = defaultdict(list)
         for cid in agenda:
-            if cid not in owner_cards and cards.get(cid) and not org_like_name(cards[cid]):
+            if cid not in owner_cards and cards.get(cid) and not is_org_name(cards[cid]):
                 if wk := wa_key(cards[cid]):
                     agenda_by_wa_key[wk].append(cid)
         for cid, name in cards.items():
-            if cid in agenda or cid in owner_cards or not name or org_like_name(name):
+            if cid in agenda or cid in owner_cards or not name or is_org_name(name):
                 continue
             c_iids = node_idents(("c", cid))
             if not any(ident.get(i, ("", ""))[0] == "whatsapp" and ident[i][1].startswith("name:") for i in c_iids):
@@ -1779,11 +1754,11 @@ def build_people() -> None:
     by_name: defaultdict[str, list] = defaultdict(list)
     for aid, (name, *_rest) in best_name.items():
         if key := name_key(name):
-            if org_like_name(name):
+            if is_org_name(name):
                 key += "\0" + email_of[aid].rsplit("@", 1)[-1]
             by_name[key].append(("a", aid))
     for cid, name in cards.items():
-        if cid not in ambiguous_wa_cids and (key := name_key(name)) and not org_like_name(name):
+        if cid not in ambiguous_wa_cids and (key := name_key(name)) and not is_org_name(name):
             by_name[key].append(("c", cid))
     named: defaultdict = defaultdict(set)  # root -> its full names, as resolve tokenises them
     name_tokens = {key: resolve.tokens(key.split("\0")[0])[0] for key in by_name}
@@ -1841,7 +1816,7 @@ def build_people() -> None:
             kinds[root].add("me")
             continue
         if ((key := name_key(raw)) and len(key.split()[0]) > 1 and len(key.split()[-1]) > 1  # "Ana S." says too little
-                and not org_like_name(raw)):   # a company's name bridges no phone to anyone's e-mail
+                and not is_org_name(raw)):   # a company's name bridges no phone to anyone's e-mail
             names[root].add(frozenset(key.split()))
             names[root].add(("ends", key.split()[0], key.split()[-1]))
     by_ends: defaultdict = defaultdict(list)

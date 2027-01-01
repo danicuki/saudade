@@ -1954,3 +1954,104 @@ def test_the_judge_reads_what_surrounds_each_side_the_same_before_and_after_a_me
     b.con.execute("UPDATE person_identities SET person_id = 70 WHERE person_id = 71")  # the owner joins them
     assert resolve.pair_state(b.con, a, z, {}, Names(b.con)) == before
     b.con.close()
+
+
+def _pair_base(path, n_others: int = 1):
+    """One person with a phone and `n_others` people with an e-mail, each pair pending."""
+    con = sqlite3.connect(path)
+    con.executescript(db.CURATED_SCHEMA + db.PEOPLE_SCHEMA + db.CARD_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA + db.RAW_SCHEMA
+                      + "CREATE TABLE message_flags (message_id INTEGER PRIMARY KEY, from_me, is_sent, is_draft,"
+                        " is_spam, is_trash, is_chat, is_bulk, n_rcpt);")
+    resolve.ensure_schema(con)
+    for n in range(n_others + 1):
+        iid = db.identity_id(con, "email" if n else "phone", f"lia{n}@ex.example" if n else "+551133330001")
+        con.execute("INSERT INTO people(id, uid, name, is_me) VALUES (?, ?, ?, 0)", (n + 1, f"u{n + 1}", f"Lia Prates {n}"))
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (n + 1, iid))
+        if n:
+            con.execute("INSERT INTO match_candidates(ident_a, ident_b, features, prior, status)"
+                        " VALUES (1, ?, '{}', 0.7, 'pending')", (iid,))
+    con.commit()
+    return con
+
+
+def test_an_answer_given_while_the_model_reads_the_pair_is_not_undone_by_it(tmp_path, monkeypatch):
+    from contacts import evaluate
+
+    path = tmp_path / "late.db"
+    con = _pair_base(path)
+
+    def slow_model(model, state, question, ctx):
+        web = sqlite3.connect(path)          # the owner answers on the screen meanwhile
+        resolve.decide(web, 1, False, (1, 2))
+        web.close()
+        return 0.97
+
+    monkeypatch.setattr(evaluate, "noul", slow_model)
+    assert resolve.judge(model="stub", limit=5, con=con)["judged"] == 1
+    status, p = con.execute("SELECT status, p_judge FROM match_candidates").fetchone()
+    assert status == "rejected" and p == 0.97     # the model's reading is kept, his word stays
+    con.close()
+
+
+def test_an_answer_given_while_candidates_are_searched_is_not_undone(tmp_path, monkeypatch):
+    path = tmp_path / "search.db"
+    con = _pair_base(path)
+    con.execute("DELETE FROM match_candidates")
+    con.execute("UPDATE people SET name = 'Lia Prates'")
+    con.executemany("INSERT INTO cards(id, origin, source, name) VALUES (?, 'agenda', 'x', 'Lia Prates')", [(1,), (2,)])
+    con.executemany("INSERT INTO card_identities(card_id, identity_id) VALUES (?, ?)", [(1, 1), (2, 2)])
+    con.executemany("INSERT INTO person_cards VALUES (?, ?)", [(1, 1), (2, 2)])
+    con.commit()
+    resolve.generate(con)
+    assert con.execute("SELECT COUNT(*) FROM match_candidates").fetchone() == (1,)
+    weigh = resolve.Matcher.features
+
+    def slow_weigh(self, *args):
+        web = sqlite3.connect(path)          # the owner answers on the screen meanwhile
+        cid = web.execute("SELECT id FROM match_candidates").fetchone()[0]
+        resolve.decide(web, cid, False, (1, 2))
+        web.close()
+        return weigh(self, *args)
+
+    monkeypatch.setattr(resolve.Matcher, "features", slow_weigh)
+    con.execute("UPDATE match_candidates SET status = 'pending'")
+    con.commit()
+    resolve.generate(con)
+    assert con.execute("SELECT status FROM match_candidates").fetchone() == ("rejected",)
+    con.close()
+
+
+def test_an_answer_about_many_pairs_is_kept_whole_or_not_at_all(tmp_path, monkeypatch):
+    path = tmp_path / "whole.db"
+    con = _pair_base(path, n_others=3)
+    real, calls = resolve.decide, []
+
+    def breaks_at_the_third(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(resolve, "decide", breaks_at_the_third)
+    for answer in (lambda: resolve.decide_star(con, [(1, 2), (1, 3), (1, 4)], 2),
+                   lambda: resolve.decide_homonyms(con, [[1, 2], [3, 4]])):
+        calls.clear()
+        with pytest.raises(sqlite3.OperationalError):
+            answer()
+        other = sqlite3.connect(path)
+        assert other.execute("SELECT COUNT(*) FROM link_decisions").fetchone() == (0,)
+        other.close()
+        con.rollback()
+    con.close()
+
+
+def test_the_queue_reads_only_the_names_of_the_people_in_it(tmp_path, monkeypatch):
+    con = _pair_base(tmp_path / "names.db", n_others=3)
+    con.executemany("INSERT INTO people(id, uid, name, is_me) VALUES (?, ?, 'Outra Pessoa', 0)",
+                    [(n, f"u{n}") for n in range(10, 200)])
+    read, real = [], resolve.tokens
+    monkeypatch.setattr(resolve, "tokens", lambda raw: read.append(raw) or real(raw))
+    resolve.star_questions(con)
+    resolve.homonym_groups(con)
+    assert read and "Outra Pessoa" not in read
+    con.close()

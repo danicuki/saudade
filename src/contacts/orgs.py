@@ -89,9 +89,6 @@ def relay_address(name: str | None, domains: list[str]) -> bool:
         for d in domains)
 
 
-_UNSET = object()
-
-
 def _extra(key: str) -> re.Pattern | None:
     """The user's own words for a rule (settings `org_name_words`, `org_desk_addresses`)."""
     words = [re.escape(w) for w in settings.get(key)]
@@ -104,16 +101,26 @@ def _builtin(template: str) -> re.Pattern:
     return lexicon.compile(template, lexicon.langs("archive"), re.I)
 
 
-def business_name(name: str | None, extra=_UNSET) -> bool:
+def business_test():
+    """`business_name` for a loop over many names: the languages and the user's words are read once."""
+    builtin, extra = _builtin(BUSINESS_WORDS), _extra("org_name_words")
+    return lambda name: bool(builtin.search(name or "") or (extra and extra.search(name or "")))
+
+
+def business_name(name: str | None) -> bool:
     """A business word in the name: the built-in list plus the user's `org_name_words`."""
-    pat = _extra("org_name_words") if extra is _UNSET else extra
-    return bool(_builtin(BUSINESS_WORDS).search(name or "") or (pat and pat.search(name or "")))
+    return business_test()(name)
 
 
-def desk_address(local: str | None, extra=_UNSET) -> bool:
+def desk_test():
+    """`desk_address` for a loop over many addresses (see `business_test`)."""
+    builtin, extra = _builtin(GENERIC_LOCAL), _extra("org_desk_addresses")
+    return lambda local: bool(builtin.search(local or "") or (extra and extra.match(local or "")))
+
+
+def desk_address(local: str | None) -> bool:
     """A desk address (contato@, vendas@...): the built-in list plus `org_desk_addresses`."""
-    pat = _extra("org_desk_addresses") if extra is _UNSET else extra
-    return bool(_builtin(GENERIC_LOCAL).search(local or "") or (pat and pat.match(local or "")))
+    return desk_test()(local)
 
 
 # A name that is a web address ("Exemplo.com.br", "www.loja.example"): a shop or a site.
@@ -130,32 +137,34 @@ def domain_name(name: str | None) -> bool:
     return bool(name) and "@" not in name and bool(DOMAIN_NAME.match(name))
 
 
-def brand_name(name: str | None, emails: list[str], per_domain: dict[str, int]) -> bool:
+def brand_name(name: str | None, emails: list[str], per_domain: dict[str, int], is_program) -> bool:
     """The name is just the brand of the domain its addresses are on ("Exemplo" writing from
     pedidos@exemplo.com.br), and the domain is a company's: not free mail, and several
     addresses on it in the base, or this one a desk or program address. A person's own
     domain ("ana@anasouza.example", "Ana") holds one address: still a person."""
     from .dossier import _free_mail
-    from .identity import is_machine, norm_name
+    from .identity import norm_name
 
     words = norm_name(name or "").split()
     if not words or not emails:
         return False
     labels: set[str] = set()
     for email in emails:
-        local, _, domain = email.partition("@")
+        domain = email.partition("@")[2]
         if not domain or _free_mail(domain):
             return False
-        if per_domain.get(domain, 0) < 2 and not (desk_address(local) or is_machine(email)):
+        if per_domain.get(domain, 0) < 2 and not is_program(email):
             return False
         labels.update(domain.split(".")[:-1])
     return (all(w in labels or w in _BRAND_EXTRA for w in words)
             and any(w in labels and len(w) >= 3 for w in words))
 
 
-def org_like_name(name: str | None) -> bool:
-    """A business word in the name, or the name is a web address: not a person's name."""
-    return business_name(name) or domain_name(name)
+def org_like_test():
+    """A test for names (see `business_test`): a business word in it, or the whole name is a web
+    address. Not a person's name."""
+    business = business_test()
+    return lambda name: business(name) or domain_name(name)
 
 
 def _owner_decided(con) -> set[int]:
@@ -197,8 +206,13 @@ def name_rules(con) -> int:
         kinds_by[pid].add(kind)
         if kind == "email" and value:
             emails_by[pid].append(value)
-    extra_biz = _extra("org_name_words")
-    extra_desk = _extra("org_desk_addresses")
+    from .identity import machine_test
+
+    is_business, is_desk, machine = business_test(), desk_test(), machine_test()
+
+    def is_program(email: str) -> bool:
+        return is_desk(email.partition("@")[0]) or machine(email)
+
     per_domain: dict[str, int] = defaultdict(int)   # addresses on each domain, in the whole base
     for (value,) in con.execute("SELECT value FROM identities WHERE kind = 'email'"):
         per_domain[value.partition("@")[2]] += 1
@@ -212,10 +226,10 @@ def name_rules(con) -> int:
         emails = emails_by.get(pid, [])
         locals_ = [e.split("@")[0] for e in emails]
         kinds = kinds_by.get(pid, set())
-        by_name = (business_name(name, extra_biz) or domain_name(name)
-                   or (kinds <= {"email"} and brand_name(name, emails, per_domain)))
+        by_name = (is_business(name) or domain_name(name)
+                   or (kinds <= {"email"} and brand_name(name, emails, per_domain, is_program)))
         by_desk = bool(locals_) and kinds <= {"email"} and (
-            all(desk_address(l, extra_desk) for l in locals_) or relay_address(name, [e.split("@")[-1] for e in emails]))
+            all(is_desk(l) for l in locals_) or relay_address(name, [e.split("@")[-1] for e in emails]))
         if by_name or by_desk:
             rows.append((anchor, RULE_P, "regra:nome" if by_name else "regra:e-mail", now))
     con.executemany("INSERT OR REPLACE INTO person_org(anchor, p, model, created_at) VALUES (?, ?, ?, ?)", rows)
@@ -253,13 +267,13 @@ def person_name_guard(con, min_count: int | None = None) -> int:
         if toks:
             firsts[toks[0]] = firsts.get(toks[0], 0) + 1
     common = {w for w, n in firsts.items() if n >= min_count and len(w) >= 3}
-    extra_biz = _extra("org_name_words")
+    is_business = business_test()
     stale = []
     for anchor, name in con.execute(
             f"SELECT g.anchor, {p_name_expr} FROM person_org g LEFT JOIN person_identities pi ON pi.identity_id = g.anchor"
             " LEFT JOIN people p ON p.id = pi.person_id WHERE g.model = 'regra:nome de pessoa'"):
         toks = _plain(name).split()
-        if not (len(toks) >= 2 and toks[0] in common and not business_name(name, extra_biz)):
+        if not (len(toks) >= 2 and toks[0] in common and not is_business(name)):
             stale.append((anchor,))
     if stale:
         con.executemany("DELETE FROM person_org WHERE anchor = ?", stale)
@@ -268,7 +282,7 @@ def person_name_guard(con, min_count: int | None = None) -> int:
             f"SELECT g.anchor, {p_name_expr}, g.p FROM person_org g JOIN person_identities pi ON pi.identity_id = g.anchor"
             " JOIN people p ON p.id = pi.person_id WHERE g.p >= ?", (THRESHOLD,)):
         toks = _plain(name).split()
-        if len(toks) >= 2 and toks[0] in common and not business_name(name, extra_biz):
+        if len(toks) >= 2 and toks[0] in common and not is_business(name):
             changed.append((0.2, "regra:nome de pessoa", anchor))
     con.executemany("UPDATE person_org SET p = ?, model = ? WHERE anchor = ?", changed)
     con.commit()
