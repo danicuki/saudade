@@ -3,10 +3,11 @@ asking the mail tables themselves. Every name, address and number here is made u
 
 import random
 import sqlite3
+from datetime import date
 
 import pytest
 
-from contacts import closeness, db, identity, interactions, mailfacts, people, resolve
+from contacts import closeness, db, identity, interactions, kinds, mailfacts, people, resolve, settings
 from test_interactions import synthetic_db
 
 NAMES = ["Ana Souza", "Beto Lima", "Carla Dias via Grupo Teste", "Dora Reis via Grupo Teste", "Davi (via Planilhas)",
@@ -163,6 +164,34 @@ def test_closeness_from_the_stream_is_closeness_from_the_messages():
     con.set_trace_callback(None)
     assert any("FROM interactions UNION ALL" in sql for sql in used)
     assert asked and _ranking(con) == asked and sorted(closeness._day_sums(con)) == whole
+    assert closeness.is_current(con)
     # A text cut again after the stream was built: the messages are read, not the stream.
     con.execute("UPDATE messages SET body_new = 'curto' WHERE id = 1")
-    assert sorted(closeness._day_sums(con)) != whole
+    assert not closeness.is_current(con) and sorted(closeness._day_sums(con)) != whole
+
+
+STANDS_ON = {
+    "the day": lambda con, monkeypatch: None,
+    "an organisation": lambda con, _m: con.execute("INSERT INTO owner_kind VALUES (4, 'organizacao', 9)"),
+    "a name": lambda con, _m: con.execute("UPDATE people SET name = 'Lima' WHERE id = 3"),
+    "a chat message": lambda con, _m: con.execute("INSERT INTO chat_messages(thread_id, ts, from_me, kind, text)"
+                                                  " SELECT thread_id, ts, 1, 'text', 'oi' FROM chat_messages LIMIT 1"),
+    "a preference": lambda con, m: m.setattr(settings, "values", lambda _v=settings.values: _v() | {"closeness_reply_days": 3}),
+}
+
+
+@pytest.mark.parametrize("what", STANDS_ON)
+def test_the_ranking_is_current_until_something_it_stands_on_changes(monkeypatch, what):
+    con = synthetic_db()
+    identity._derive(con)
+    kinds.ensure_schema(con)
+    con.execute("UPDATE people SET n_out = 1, n_in_personal = 1 WHERE is_me = 0")
+    mailfacts.refresh(con)
+    con.commit()
+    interactions.build(con, quiet=True)
+    today = date(2026, 11, 20)
+    assert not closeness.is_current(con, today)
+    closeness.build(con, today)
+    assert closeness.is_current(con, today)
+    STANDS_ON[what](con, monkeypatch)
+    assert not closeness.is_current(con, date(2026, 11, 21) if what == "the day" else today)

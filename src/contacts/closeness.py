@@ -16,6 +16,7 @@ relationship today, while the busiest two-year period is kept apart as "peak".
 from __future__ import annotations
 
 import functools
+import hashlib
 import math
 from collections import defaultdict
 from datetime import date, datetime, timezone
@@ -33,6 +34,8 @@ BROADCAST_CAP_CHARS = 1800   # about 300 words a message, when judging who only 
 ONE_SIDED = 0.05             # below this share it is a broadcast, not a relationship: left out
 CALL_CHARS = 180             # a call (no text) weighs as much as a short note
 MEDIA_CHARS = 30             # a photo, untranscribed audio or sticker as a few words
+# Messages both ways, by email or in a one-to-one chat (people aliased as p).
+TWO_WAY = "((p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1))"
 
 
 def message_cap_chars() -> int:
@@ -195,21 +198,47 @@ WHERE {dated}
 """
 
 
+def _stream_until(con) -> int | None:
+    """The latest date the interaction stream holds, when it is of these people and messages;
+    None when it is not (a changed mail removes `interactions_until`)."""
+    until = db.get_meta(con, "interactions_until") if mailfacts.facts_ready(con) else None
+    return int(until) if until and interactions.is_fresh(con) else None
+
+
 def _day_sums(con):
     """(person_id, day, from_me, chars, whole), summed over the messages of each day, as
-    `days_sql` gives them, and the sum of `whole`. Read from the interaction stream when it is
-    of these people and messages (a changed mail removes `interactions_until`): it holds the
-    same rows but for the broken dates in the future, added here."""
+    `days_sql` gives them, and the sum of `whole`. Read from the interaction stream when it can
+    be: it holds the same rows but for the broken dates in the future, added here. Only people
+    with messages both ways: nobody else is ranked."""
     source = _messages_sql(con)
-    until = db.get_meta(con, "interactions_until") if mailfacts.facts_ready(con) else None
-    if until and interactions.is_fresh(con):
+    if (until := _stream_until(con)) is not None:
         source = (f"SELECT person_id, day, {chars_sql('chars', 'kind')} AS chars, direction = 'out' AS from_me,"
                   f" {chars_sql('chars', 'kind', BROADCAST_CAP_CHARS)} AS whole FROM interactions")
-        if any(con.execute(f"SELECT 1 FROM {table} WHERE ts > ? LIMIT 1", (int(until),)).fetchone()
+        if any(con.execute(f"SELECT 1 FROM {table} WHERE ts > ? LIMIT 1", (until,)).fetchone()
                for table in ("messages", "chat_messages")):
-            source += " UNION ALL " + _messages_sql(con, after=int(until))
+            source += " UNION ALL " + _messages_sql(con, after=until)
     return con.execute(f"SELECT person_id, day, from_me, SUM(chars), SUM(whole) FROM ({source})"
-                       " WHERE day >= '1990-01-01' GROUP BY 1, 2, 3")
+                       f" WHERE day >= '1990-01-01' AND person_id IN (SELECT id FROM people p WHERE is_me = 0 AND {TWO_WAY})"
+                       " GROUP BY 1, 2, 3")
+
+
+def _stamp(con, today: date) -> str | None:
+    """What the ranking stands on, in a few letters: messages, people, who is an organisation,
+    preferences and the day. None when the stream is not of these messages."""
+    if (until := _stream_until(con)) is None:
+        return None
+    from . import kinds
+
+    rules = sorted(item for item in settings.values().items() if item[0].startswith("closeness_"))
+    people = con.execute(f"SELECT id, is_me, name, {TWO_WAY} FROM people p ORDER BY id").fetchall()
+    parts = (interactions.fingerprint(con), until, today.isoformat(), rules, people, sorted(kinds.decide_all(con).items()))
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def is_current(con, today: date | None = None) -> bool:
+    """Would `build` store the ranking that is already there?"""
+    stamp = _stamp(con, today or datetime.now(timezone.utc).date())
+    return stamp is not None and _has(con, "closeness") and db.get_meta(con, "closeness_stamp") == stamp
 
 
 def person_days(con, person_id: int) -> tuple[dict[int, list[int]], list[int]]:
@@ -365,9 +394,6 @@ def build(con=None, today: date | None = None) -> None:
         days[person_id][ordinal(day)][side] += chars
         written[person_id][side] += chars
         whole[person_id][side] += whole_chars
-    me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
-    two_way = {r[0] for r in con.execute(
-        "SELECT id FROM people p WHERE (p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1)")}
     # The ranking is of people: organisations (the owner's word first, then the model and the
     # name rules; see kinds.py) leave it. The decision is stored here, for every screen.
     from . import kinds
@@ -391,7 +417,7 @@ def build(con=None, today: date | None = None) -> None:
     full_swing = steady()
     raw = {}
     for person_id, by_day in days.items():
-        if person_id in me or person_id not in two_way or person_id in not_people:
+        if person_id in not_people:
             continue
         ordinals, weights = _weights(by_day, now)
         if not ordinals:
@@ -416,6 +442,7 @@ def build(con=None, today: date | None = None) -> None:
     # The scale and the day it was taken on, for the yearly series of each dossier (`yearly`).
     db.set_meta(con, "closeness_reference", repr(reference))
     db.set_meta(con, "closeness_built_on", today.isoformat())
+    db.set_meta(con, "closeness_stamp", _stamp(con, today) or "")
     con.executemany(
         "INSERT INTO closeness VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [

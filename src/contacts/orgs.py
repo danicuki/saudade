@@ -333,7 +333,8 @@ def find_orgs(limit: int | None = 800, model: str = MODEL) -> None:
             n=i18n.fmt_num(person_name_guard(con))))
     from . import closeness
 
-    closeness.build(con)
+    if not closeness.is_current(con):   # nobody became an organisation, nor stopped being one
+        closeness.build(con)
     db.set_meta(con, "orgs_built_at", int(time.time()))
     con.commit()
     con.close()
