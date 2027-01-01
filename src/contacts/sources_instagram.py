@@ -609,7 +609,6 @@ _COMMENT_META_KEYS = _COMMENT_OWNER_KEYS | frozenset({
 _ACCOUNT_ROW_KEYS = _PROFILE_USERNAME_KEYS | _COMMENT_OWNER_KEYS   # a row whose value is an account
 
 
-
 def _extract_string_list_entries(payload, *, wrapper_domain: str = "",
                                  unknown_keys: _KeyNames | None = None) -> list[tuple[str, int | None]]:
     """Extract `(username, ts)` pairs from Meta's `[{title, string_list_data: [{href, value, timestamp}]}]`."""
@@ -900,7 +899,6 @@ _CONTACT_IGNORE_KEYS = frozenset({
     "imported time", "time of first import", "hora da importacao", "data de importacao",
     "timestamp", "user_id",
 })
-_KNOWN_CONTACT_KEYS = _CONTACT_FIRST_KEYS | _CONTACT_LAST_KEYS | _CONTACT_INFO_KEYS | _CONTACT_IGNORE_KEYS
 
 
 def _contact_value_identities(raw_val: str, region: str) -> list[tuple[str, str, str, str]]:
@@ -1146,12 +1144,6 @@ def _classify_json_message_with_voice(
     return "other", None, 0, n_reactions, None
 
 
-def _classify_json_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
-    """Classify one Layout A JSON message object -> `(kind, text, n_att, n_reactions)` or `None`."""
-    res = _classify_json_message_with_voice(m, unknown_keys)
-    return res[:4] if res is not None else None
-
-
 def _classify_legacy_message_with_voice(
     m: dict, unknown_keys: _KeyNames | None = None
 ) -> tuple[str, str | None, int, int, str | None] | None:
@@ -1200,12 +1192,6 @@ def _classify_legacy_message_with_voice(
     if has_media or share_url or m.get("story_share"):
         return "media", (share_url if share_url and share_url.startswith(("http://", "https://")) else None), 1, n_reactions, None
     return "other", None, 0, n_reactions, None
-
-
-def _classify_legacy_message(m: dict, unknown_keys: _KeyNames | None = None) -> tuple[str, str | None, int, int] | None:
-    """Classify one Layout B (`messages.json`) message object -> `(kind, text, n_att, n_reactions)` or `None`."""
-    res = _classify_legacy_message_with_voice(m, unknown_keys)
-    return res[:4] if res is not None else None
 
 
 @functools.lru_cache(maxsize=65536)

@@ -128,9 +128,6 @@ MESSAGE_COLUMNS = (
     "id gm_msgid gm_thrid message_id in_reply_to ts tz_min internal_ts subject list_id has_unsub "
     "precedence auto_submitted body body_new body_kind n_att size mbox_offset mbox_length mbox_file parse_error"
 ).split()
-_INSERT_MESSAGE = (
-    f"INSERT INTO messages{db.STAGED} ({', '.join(MESSAGE_COLUMNS)}) VALUES ({', '.join('?' * len(MESSAGE_COLUMNS))})"
-)
 
 
 def _archive_langs(langs: tuple[str, ...] | None = None) -> tuple[str, ...]:

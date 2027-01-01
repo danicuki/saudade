@@ -613,7 +613,6 @@ def write_zip(path: Path, files: dict[str, str | bytes]) -> Path:
 
 @pytest.fixture
 def con(monkeypatch):
-    monkeypatch.setattr(sources, "_config", lambda: {})
     c = sqlite3.connect(":memory:")
     c.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA)
     yield c
@@ -781,7 +780,6 @@ def test_owner_fallback_without_profile_file(con, tmp_path):
 
 
 def test_reimport_idempotent_multi_zip_missing_part_and_corrupt_atomicity(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sources, "_config", lambda: {})
     src_dir = tmp_path / "sources"
     monkeypatch.setattr(ig, "SOURCES", src_dir)
     db_path = tmp_path / "contacts.db"
@@ -1080,7 +1078,6 @@ def test_a_download_with_media_only_is_told_apart_and_counted():
 
 
 def test_a_media_only_part_changes_nothing_alone_and_adds_nothing_beside_the_data_part(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sources, "_config", lambda: {})
     src_dir = tmp_path / "sources"
     monkeypatch.setattr(ig, "SOURCES", src_dir)
     con = sqlite3.connect(tmp_path / "contacts.db")

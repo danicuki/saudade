@@ -930,6 +930,23 @@ def transcribe_pending(
     return out
 
 
+def _print_progress(done_n: int, total_n: int, started: float) -> None:
+    """A line now and then: each file of a short list, one in twenty of a long one."""
+    step = 1 if total_n <= 20 else max(10, total_n // 20)
+    if done_n == total_n or done_n % step == 0:
+        print("  " + t("{done} de {total} áudios processados ({secs} s)…",
+                       done=i18n.fmt_num(done_n), total=i18n.fmt_num(total_n),
+                       secs=i18n.fmt_num(time.monotonic() - started, 1)), flush=True)
+
+
+def _print_done(engine: str, model: str, res: dict) -> None:
+    print(t("Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
+            "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
+            engine=engine, model=model, done=i18n.fmt_num(res["done"]), empty=i18n.fmt_num(res["empty"]),
+            failed=i18n.fmt_num(res["failed"]), pending=i18n.fmt_num(res["pending"]),
+            audio_s=i18n.fmt_num(res["audio_seconds"]), run_s=i18n.fmt_num(res["run_seconds"], 1)), flush=True)
+
+
 def auto_transcribe(
     con: sqlite3.Connection | None = None,
     *,
@@ -1017,18 +1034,7 @@ def auto_transcribe(
             if progress is not None:
                 progress(done_n, total_n)
             if not quiet:
-                step = 1 if total_n <= 20 else max(10, total_n // 20)
-                if done_n == total_n or done_n % step == 0:
-                    print(
-                        "  "
-                        + t(
-                            "{done} de {total} áudios processados ({secs} s)…",
-                            done=i18n.fmt_num(done_n),
-                            total=i18n.fmt_num(total_n),
-                            secs=i18n.fmt_num(time.monotonic() - started, 1),
-                        ),
-                        flush=True,
-                    )
+                _print_progress(done_n, total_n, started)
 
         if not quiet:
             label = t("mensagens de voz novas (voice_auto)")
@@ -1052,21 +1058,7 @@ def auto_transcribe(
                 res["budget_reached"] = True
                 res["why"] = "time_budget"
         if not quiet:
-            print(
-                t(
-                    "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
-                    "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
-                    engine=st["engine"],
-                    model=st["model"],
-                    done=i18n.fmt_num(res["done"]),
-                    empty=i18n.fmt_num(res["empty"]),
-                    failed=i18n.fmt_num(res["failed"]),
-                    pending=i18n.fmt_num(res["pending"]),
-                    audio_s=i18n.fmt_num(res["audio_seconds"]),
-                    run_s=i18n.fmt_num(res["run_seconds"], 1),
-                ),
-                flush=True,
-            )
+            _print_done(st["engine"], st["model"], res)
             if res.get("why") == "time_budget":
                 print(
                     t(
@@ -1273,18 +1265,7 @@ def run(args, *, engine: Any = None) -> dict:
         started = time.monotonic()
 
         def on_progress(done_n: int, total_n: int) -> None:
-            step = 1 if total_n <= 20 else max(10, total_n // 20)
-            if done_n == total_n or done_n % step == 0:
-                print(
-                    "  "
-                    + t(
-                        "{done} de {total} áudios processados ({secs} s)…",
-                        done=i18n.fmt_num(done_n),
-                        total=i18n.fmt_num(total_n),
-                        secs=i18n.fmt_num(time.monotonic() - started, 1),
-                    ),
-                    flush=True,
-                )
+            _print_progress(done_n, total_n, started)
 
         try:
             res = transcribe_pending(
@@ -1330,20 +1311,7 @@ def run(args, *, engine: Any = None) -> dict:
                     memoria.refresh(con=con, quiet=True)
             raise
 
-        print(
-            t(
-                "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, "
-                "{failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).",
-                engine=eng_status["engine"],
-                model=eng_status["model"],
-                done=i18n.fmt_num(res["done"]),
-                empty=i18n.fmt_num(res["empty"]),
-                failed=i18n.fmt_num(res["failed"]),
-                pending=i18n.fmt_num(res["pending"]),
-                audio_s=i18n.fmt_num(res["audio_seconds"]),
-                run_s=i18n.fmt_num(res["run_seconds"], 1),
-            )
-        )
+        _print_done(eng_status["engine"], eng_status["model"], res)
         if res.get("why") == "engine_failing":
             print(
                 t(

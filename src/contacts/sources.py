@@ -34,12 +34,6 @@ def signal_group_ref(master_key: bytes) -> str | None:
     return "group:" + hashlib.sha256(master_key).hexdigest()[:24] if master_key else None
 
 
-def _config() -> dict:
-    from . import settings
-
-    return dict(settings.raw())
-
-
 def _region() -> str:
     """The country phone numbers without a country code are read as (setting `default_region`)."""
     from . import settings
@@ -1612,18 +1606,6 @@ def _linkedin_contact_info(con, folder, cards: dict) -> Counter:
 
 
 # --- Telegram (JSON export, zipped or unpacked) -----------------------------------------
-
-
-def _telegram_result(folder) -> dict | None:
-    files = sorted(folder.rglob("result.json")) if folder.is_dir() else []
-    if files:
-        return json.loads(files[-1].read_text(encoding="utf-8"))
-    for path in (sorted(folder.glob("*.zip"), reverse=True) if folder.is_dir() else ()):
-        with zipfile.ZipFile(path) as z:
-            inner = [n for n in z.namelist() if n.endswith("result.json") and not n.startswith("__MACOSX")]
-            if inner:
-                return json.loads(z.read(sorted(inner)[-1]))
-    return None
 
 
 def _telegram_open_export(folder):

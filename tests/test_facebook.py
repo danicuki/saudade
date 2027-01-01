@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from contacts import db, sources, sources_facebook as fb
+from contacts import db, sources_facebook as fb
 
 OWNER = "Dono Teste"
 
@@ -151,7 +151,6 @@ def export_files() -> dict:
 
 @pytest.fixture
 def con(monkeypatch):
-    monkeypatch.setattr(sources, "_config", lambda: {})
     c = sqlite3.connect(":memory:")
     c.executescript(db.CURATED_SCHEMA + db.CHAT_SCHEMA + db.SOCIAL_SCHEMA)
     yield c
@@ -436,7 +435,6 @@ def test_zips_are_closed_when_a_part_does_not_open_and_after_reading_the_profile
 
 def test_interrupted_reimport_keeps_the_previous_import(tmp_path, monkeypatch):
     """A re-import is one transaction: Ctrl-C or an error halfway leaves the previous rows."""
-    monkeypatch.setattr(sources, "_config", lambda: {})
     zip_path = build_zip(tmp_path / "whole.zip")
     path = tmp_path / "contacts.db"
     con = sqlite3.connect(path)

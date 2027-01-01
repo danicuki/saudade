@@ -307,12 +307,6 @@ def classify_body_with_attachment(raw_body: str) -> tuple[str, str | None, str |
     return "text", cleaned, None
 
 
-def classify_body(raw_body: str) -> tuple[str, str | None]:
-    """Classify a message body into `(kind, text)` where non-text markers store `text=None`."""
-    kind, text, _ = classify_body_with_attachment(raw_body)
-    return kind, text
-
-
 def _hour_24(hour: int, ampm_raw: str | None) -> int | None:
     if ampm_raw:
         tag = re.sub(r"[^aApPmM]", "", ampm_raw).lower()
