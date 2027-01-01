@@ -84,7 +84,8 @@ class Jobs:
         self.lock = threading.Lock()
 
     def running(self) -> dict | None:
-        return next((j for j in self.items.values() if j["status"] == "running"), None)
+        # a copy: screens ask this without the lock, while another request adds its job
+        return next((j for j in list(self.items.values()) if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
               *, total: int | None = None, stop_event: threading.Event | None = None,
@@ -111,8 +112,9 @@ class Jobs:
                 job["detail"] = detail
 
         def target() -> None:
-            con = db.connect()
+            con = None
             try:
+                con = db.connect()
                 # While `contacts atualizar` writes, a job that read first and writes later can
                 # find its snapshot stale ("database is locked" at once, no waiting): start over.
                 for attempt in range(8):
@@ -137,7 +139,8 @@ class Jobs:
                 traceback.print_exc()
             finally:
                 job["finished"] = time.time()
-                con.close()
+                if con is not None:
+                    con.close()
                 if on_finish is not None:
                     with contextlib.suppress(Exception):
                         on_finish(job)
@@ -1170,11 +1173,10 @@ class Handler(BaseHTTPRequestHandler):
         return {f"http://{h}" for h in local} | {f"{s}://{h}" for h in self._allowed_hosts() - local
                                                     for s in ("http", "https")}
 
-    def _send(self, status: int, payload: bytes, ctype: str, cache: str = "no-store",
-              headers: dict[str, str] | None = None) -> None:
+    def _head(self, status: int, ctype: str, length: int, cache: str, headers: dict[str, str] | None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Content-Language", i18n.TAG.get(self.lang, self.lang))
         self.send_header("Cache-Control", cache)
         for hk, hv in (headers or {}).items():
@@ -1186,8 +1188,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(payload)
+
+    def _send(self, status: int, payload: bytes, ctype: str, cache: str = "no-store",
+              headers: dict[str, str] | None = None) -> None:
+        try:
+            self._head(status, ctype, len(payload), cache, headers)
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+        except ConnectionError:  # the page left before its answer (Windows: ConnectionAbortedError)
+            self.close_connection = True
 
     def _send_file(self, result: FileResponse) -> None:
         try:
@@ -1224,25 +1233,12 @@ class Handler(BaseHTTPRequestHandler):
                 start, end = parsed
                 out_headers = {**base_headers, "Content-Range": f"bytes {start}-{end}/{total}"}
             length = max(0, end - start + 1) if total > 0 else 0
-            self.send_response(status)
-            self.send_header("Content-Type", result.content_type)
-            self.send_header("Content-Length", str(length))
-            self.send_header("Content-Language", i18n.TAG.get(self.lang, self.lang))
-            self.send_header("Cache-Control", result.cache)
-            for hk, hv in out_headers.items():
-                self.send_header(hk, hv)
-            self.send_header("Content-Security-Policy", CSP)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.end_headers()
-            if self.command == "HEAD" or length <= 0:
-                return
-            fh.seek(start)
-            remaining = length
             try:
+                self._head(status, result.content_type, length, result.cache, out_headers)
+                if self.command == "HEAD" or length <= 0:
+                    return
+                fh.seek(start)
+                remaining = length
                 while remaining > 0:
                     chunk = fh.read(min(65536, remaining))
                     if not chunk:

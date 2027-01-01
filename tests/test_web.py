@@ -2,6 +2,7 @@
 actions, the campaign flow with the model replaced by a stub, and the safety checks
 (127.0.0.1 only, Origin and JSON on POST, nothing loaded from outside)."""
 
+import contextlib
 import json
 import re
 import threading
@@ -1853,6 +1854,7 @@ def test_the_quick_steps_bring_the_ask_index_in_line(monkeypatch):
     monkeypatch.setattr(text_index, "sync", lambda *a, **k: seen.append("messages index"))
     monkeypatch.setattr(memoria, "refresh", lambda **k: seen.append(("ask index", k)))
     monkeypatch.setattr(updates_api, "_main_base", lambda: True)
+    monkeypatch.setattr(updates_api, "_marking_imported", lambda con: contextlib.nullcontext())
     monkeypatch.setattr(updates_api, "_run_identify", lambda con: seen.append("identify"))
     monkeypatch.setattr(updates_api.data, "tables", lambda con: set())
     monkeypatch.setattr(updates_api.data, "optional", lambda name: object())
