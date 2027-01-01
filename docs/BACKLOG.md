@@ -137,8 +137,9 @@ and content-hashed year summaries grounded in passages, fed chronologically into
 relationship questions while citing only the underlying messages) are built. What remains for
 Memory and Ask:
 
-- **Research mode across several searches (layer 4, next).** A research mode that runs many
-  searches for one broad question and shows its path (taking minutes when asked for).
+- **Research in depth (`research.py`): what is left.** The backed notes and year sheets are not
+  among what it reads; a finished research is not kept after the page is closed; and a question
+  plainly broad could offer the research before the quick answer.
 - **Lists by subject (`subject_people.py`): what is left.** "Women who like wine" reads the subject
   and not the gender; the people a list finds cannot be kept as a list yet (**Lists** could start
   from it); and the backed notes of each person are not searched beside the messages.

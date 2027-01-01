@@ -15,7 +15,7 @@ import threading
 from .. import demo_mode, intake, ollama, pipeline
 from ..i18n import fmt_num, t
 from . import actions, data
-from .server import ASK_JOBS, JOBS, _public_job, route
+from .server import ASK_JOBS, DEEP_JOBS, JOBS, _public_job, route
 
 UID = re.compile(r"[\w-]{1,40}")
 JOB_ID_RE = re.compile(r"[0-9a-f]{12}")
@@ -39,7 +39,7 @@ def _lookup_answer(job_id: str) -> dict | None:
     if found is not None:
         return dict(found)
     get_fn = getattr(JOBS, "get", None)
-    job = ASK_JOBS.get(job_id) or (get_fn(job_id) if callable(get_fn) else None)
+    job = ASK_JOBS.get(job_id) or DEEP_JOBS.get(job_id) or (get_fn(job_id) if callable(get_fn) else None)
     if job and job.get("status") == "done" and isinstance((job.get("meta") or {}).get("_answer"), dict):
         record = dict(job["meta"]["_answer"])
         _remember_answer(job_id, record)
@@ -259,6 +259,8 @@ def post_ask(con, query, body):
     groups = body.get("groups", True)
     if not isinstance(groups, bool):
         raise actions.BadRequest(t("grupos: sim ou não"), code="invalid_groups")
+    deep = body.get("deep") is True
+    stop_event = threading.Event()
 
     clean_q = " ".join(question.split())[:MAX_QUESTION]
     running_fn = getattr(JOBS, "running", None)
@@ -269,6 +271,8 @@ def post_ask(con, query, body):
         "_job_id": None,
         "_answer": None,
     }
+
+    research = {"deep": True, "should_stop": stop_event.is_set} if deep else {}
 
     def work(job_con, progress):
         cur_idx = running_fn() if callable(running_fn) else None
@@ -286,12 +290,13 @@ def post_ask(con, query, body):
 
             mem_ctx = _WordsOnlyMemoria(con=job_con, embedder=_words_only_embedder)
             try:
-                res = memoria.ask(question, uid=uid, groups=groups, memoria=mem_ctx, progress=progress)
+                res = memoria.ask(question, uid=uid, groups=groups, memoria=mem_ctx, progress=progress, **research)
             finally:
                 mem_ctx.close()
         else:
-            res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress)
-        vid = memoria.verdict_id(clean_q, uid, groups)
+            res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress, **research)
+        mode = {"deep": True} if res.get("route") == "pesquisa" else {}
+        vid = memoria.verdict_id(clean_q, uid, groups, **mode)
         record = {
             "id": vid,
             "question": clean_q,
@@ -305,7 +310,7 @@ def post_ask(con, query, body):
         if jid := job_meta.get("_job_id"):
             _remember_answer(jid, record)
         find_fn = getattr(memoria, "find_verdict", None)
-        existing = find_fn(job_con, clean_q, uid, groups) if callable(find_fn) else memoria.get_verdict(job_con, vid)
+        existing = find_fn(job_con, clean_q, uid, groups, **mode) if callable(find_fn) else memoria.get_verdict(job_con, vid)
         res["verdict_id"] = existing["id"] if existing else vid
         if existing and existing["answer"] == record["answer"]:
             res["verdict"] = {"id": existing["id"], "verdict": existing["verdict"], "expected": existing["expected"]}
@@ -313,8 +318,8 @@ def post_ask(con, query, body):
             res["verdict"] = None
         return res
 
-    runner = ASK_JOBS if index_running else JOBS
-    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta)
+    runner = DEEP_JOBS if deep else ASK_JOBS if index_running else JOBS     # minutes of searching hold nothing else
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, stop_event=stop_event)
     if isinstance(job, dict) and isinstance(job.get("id"), str):
         job_meta["_job_id"] = job["id"]
         if isinstance(job_meta.get("_answer"), dict):

@@ -113,6 +113,7 @@
   "responde uma pergunta citando os trechos (mostra conteúdo: rode você mesmo)": "answer a question citing passages (prints content: run it yourself)",
   "uid da pessoa, para fixar de quem se fala": "person uid, to pin who the question is about",
   "não busca nos grupos": "do not search group chats",
+  "faz várias buscas e junta o que achar (leva minutos)": "run several searches and put together what they find (takes minutes)",
   "mostra o texto inteiro de cada trecho citado": "show the full text of each cited passage",
   "mede o piloto e mostra só números agregados": "measure the pilot and print aggregate numbers only",
   "pessoas sorteadas para as perguntas estruturadas": "number of sampled people for structured questions",
