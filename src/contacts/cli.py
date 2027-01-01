@@ -209,6 +209,7 @@ _PLUGIN_HELP: tuple[str, ...] = (
     N_("responde uma pergunta citando os trechos (mostra conteúdo: rode você mesmo)"),
     N_("uid da pessoa, para fixar de quem se fala"),
     N_("não busca nos grupos"),
+    N_("faz várias buscas e junta o que achar (leva minutos)"),
     N_("mostra o texto inteiro de cada trecho citado"),
     N_("mede o piloto e mostra só números agregados"),
     N_("pessoas sorteadas para as perguntas estruturadas"),

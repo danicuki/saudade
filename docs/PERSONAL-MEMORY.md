@@ -169,12 +169,12 @@ clear structural limits:
    friendship change") in `memoria._open` receive chronological period notes and year sheets
    before raw passages, while every answer resolves `[Nk]` citations in code back to the underlying
    message passages.
-3. **Layer 4 — Subject lists with proof (`subject_people.py`, built) and research mode (next).** A
+3. **Layer 4 — Subject lists with proof (`subject_people.py`) and research mode (`research.py`), built.** A
    question for people by what their messages tell ("who has done a silent retreat") gives a list
    where every person carries the message that shows it, checked one by one by the local model. Asking
    about eight people at once was measured too: it lost a quarter or more of the right people and,
-   with the check each one still needs, saved little time. Still to build: a deeper research mode that
-   runs several searches for a broad question and shows the path it took.
+   with the check each one still needs, saved little time. A broad question can also be researched in
+   depth: several searches, findings that point at their messages, and the path it took.
 4. **Layer 3 — Dated facts (after Layer 4).** Structured facts with `valid_from` / `valid_to`
    (workplaces, moves, trips) linked to passages and editable by the owner.
 

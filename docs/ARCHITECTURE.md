@@ -585,6 +585,17 @@ apply (`people_query.find(uids=…)`), and the local model answers one yes/no qu
 read; whoever only used the words is named apart. When nobody is confirmed, a question that was not
 plainly for a list goes back to the usual answer, after 20 people.
 
+**Research in depth** (`research.py`, `POST /api/memory/ask` with `deep: true`, `contacts memory ask
+--deep`) is offered under an answer that one search gave. The local model writes up to five more
+searches in the words people would have used, with years when it knows them; each search reads
+eight passages before any reads more, and the ones that gave something read a second handful. From
+each handful the model keeps short findings with the codes of their passages; code drops a finding
+with no valid code, and a yes/no question drops one its messages do not say. Findings may ask for
+more searches (12 searches and 14 handfuls at most, about six minutes). The answer is then
+written from the numbered findings alone: a sentence with no finding behind it is cut, and its `[n]`
+point at the messages. The screen shows the search being made, can stop it (the answer then uses what
+was found) and lists the path afterwards. It runs in the jobs of Ask, so nothing else waits for it.
+
 People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
 sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person
 in my life today") route to a dedicated fixed tool, `people_query.find`, backed by typed
