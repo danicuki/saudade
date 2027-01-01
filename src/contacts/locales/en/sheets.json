@@ -19,5 +19,6 @@
     "one": "Sheets: {n} eligible person ({min_msgs}+ messages in a year), reader {model}.",
     "other": "Sheets: {n} eligible people ({min_msgs}+ messages in a year), reader {model}."
   },
-  "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, {missing} restantes, {years} fichas do ano escritas, {failed} falhas ({mins} min).": "Sheets done: {done} blocks read now, {cached} already cached, {missing} remaining, {years} year sheets written, {failed} failed ({mins} min)."
+  "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, {missing} restantes, {years} fichas do ano escritas, {failed} falhas ({mins} min).": "Sheets done: {done} blocks read now, {cached} already cached, {missing} remaining, {years} year sheets written, {failed} failed ({mins} min).",
+  "fatos com data de cada pessoa, tirados das notas": "each person's dated facts, taken from the notes"
 }

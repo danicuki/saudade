@@ -617,6 +617,16 @@ def post_place(con, query, body, uid):
     return actions.set_place(con, uid, body)
 
 
+@route("GET", r"/api/person/(?P<uid>[\w-]{1,40})/life-fact")
+def get_life_fact(con, query, body, uid):
+    return actions.life_proof(con, uid, query.get("key"))
+
+
+@route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/life-fact")
+def post_life_fact(con, query, body, uid):
+    return actions.set_life_fact(con, uid, body)
+
+
 @route("POST", r"/api/person/(?P<uid>[\w-]{1,40})/join")
 def post_join(con, query, body, uid):
     return actions.join_people(con, uid, body.get("other"))

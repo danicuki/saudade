@@ -108,6 +108,7 @@ EQUIVALENT_INVOCATIONS = [
         ["fichas", "--limite", "12", "--minutos", "15", "--estado", "--leitor", "m-leitor", "--modelo", "m-ano", "--lang", "en"],
         ["sheets", "--limit", "12", "--minutes", "15", "--status", "--reader", "m-leitor", "--model", "m-ano", "--lang", "en"],
     ),
+    (["fatos", "--minutos", "15", "--estado", "--modelo", "m"], ["facts", "--minutes", "15", "--status", "--model", "m"]),
     (
         ["voz", "--transcrever", "--limite", "10", "--modelo", "small", "--refazer-falhas"],
         ["voice", "--transcribe", "--limit", "10", "--model", "small", "--retry-failed"],

@@ -55,6 +55,7 @@ GPU = [
     ("story", N_("a história de cada relação, das 300 mais importantes")),
     ("fichas", N_("notas datadas e fichas do ano para o Perguntar")),
     ("relacoes-modelo", N_("relações em dúvida entre pessoas próximas, com o modelo local (só com --relacoes-modelo)")),
+    ("fatos", N_("fatos com data de cada pessoa, tirados das notas")),
 ]
 STEPS = FAST + GPU  # numbered from 1 in this order whatever the flags, so --desde N always names the same step
 ARGS = {"judge": ["--limit", "5000"], "orgs": ["--todos"], "tag": ["--limit", "300", "--incertos", "50"], "story": ["--limit", "300"],
@@ -88,6 +89,7 @@ def gpu_models() -> dict[str, list[str]]:
         ("fichas", story.reader_model()),
         ("fichas", story.writer_model()),
         ("relacoes-modelo", relations.MODEL),
+        ("fatos", story.reader_model()),
     ]
     out: dict[str, list[str]] = {}
     for command, model in uses:
@@ -259,7 +261,7 @@ def run_all(gpu: bool = True, skip_import: bool = False, dns: bool = False, back
         args = list(ARGS.get(command, []))
         if command == "story":
             args = ["--limit", str(settings.get("story_people"))]
-        if command == "fichas":
+        if command in ("fichas", "fatos"):
             args = ["--minutos", str(settings.get("sheets_budget_minutes"))]
         if command == "emails" and dns:
             args = ["--dns"]  # still only when "online": {"dns": true} in config

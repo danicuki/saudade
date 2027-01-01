@@ -679,5 +679,13 @@
   "Mensagens de voz: {messages} ({with_file} com arquivo, {transcribed} transcritas); pendentes: {pending} ({hours} h de áudio).": "Voice messages: {messages} ({with_file} with file, {transcribed} transcribed); pending: {pending} ({hours} h of audio).",
   "{done} de {total} áudios processados ({secs} s)…": "{done} of {total} audio files processed ({secs} s)…",
   "Transcrição interrompida: {done} com fala gravadas; {pending} pendentes.": "Transcription interrupted: {done} with speech saved; {pending} pending.",
-  "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, {failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).": "Transcription finished ({engine}, {model}): {done} with speech, {empty} without speech, {failed} failed, {pending} pending ({audio_s} s of audio in {run_s} s)."
+  "Transcrição concluída ({engine}, {model}): {done} com fala, {empty} sem fala, {failed} falhas, {pending} pendentes ({audio_s} s de áudio em {run_s} s).": "Transcription finished ({engine}, {model}): {done} with speech, {empty} without speech, {failed} failed, {pending} pending ({audio_s} s of audio in {run_s} s).",
+  "tira das notas os fatos com data de cada pessoa: trabalho, estudos, casas, viagens, família (retomável)": "finds each person's dated facts in the notes: jobs, studies, homes, trips, family (resumable)",
+  "mostra só as contagens, sem chamar modelo": "shows only the counts, without calling a model",
+  "modelo local que lê as notas (padrão: preferência story_reader_model)": "local model that reads the notes (default: story_reader_model preference)",
+  "{read} leituras, {dropped} fatos sem prova deixados de fora, {waiting} pessoas à espera, {failed} falhas.": "{read} readings, {dropped} facts without proof left out, {waiting} people waiting, {failed} failures.",
+  "{n} fato com data|{n} fatos com data": {
+    "one": "{n} dated fact",
+    "other": "{n} dated facts"
+  }
 }

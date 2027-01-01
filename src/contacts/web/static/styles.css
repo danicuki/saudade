@@ -750,7 +750,7 @@ dl.facts dd { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: 
 }
 .fb button .icon { width: 13px; height: 13px; }
 .fb button:hover, .fb button:focus-visible { opacity: 1; background: var(--surface-3); }
-.fb button[data-verdict="ok"].on { opacity: 1; background: var(--good-bg); color: var(--good); }
+.fb button[data-verdict="ok"].on, .fb button[data-life-verdict="right"].on { opacity: 1; background: var(--good-bg); color: var(--good); }
 .fb button[data-verdict="errado"].on { opacity: 1; background: var(--bad-bg); color: var(--bad); }
 .wrong-facts { margin-top: 10px; font-size: 12.5px; color: var(--text-2); }
 .wrong-facts summary { cursor: pointer; color: var(--muted); }
@@ -2408,6 +2408,20 @@ a.place-val-link:hover { color: var(--accent); }
 .place-edit-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .place-edit-row input { flex: 1 1 190px; min-width: 0; }
 .place-suggestions { display: flex; flex-wrap: wrap; gap: 4px; }
+.life-list li { display: grid; grid-template-columns: 128px minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; }
+.life-when { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.life-what { min-width: 0; overflow-wrap: anywhere; }
+.life-tools { gap: 6px; justify-content: flex-end; }
+.life-proof, .life-list .life-form { grid-column: 1 / -1; min-width: 0; }
+.life-form { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: end; margin: 4px 0 10px; }
+.life-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--muted); }
+.life-form .life-wide { flex: 1 1 200px; min-width: 0; }
+.life-form .life-wide input { width: 100%; }
+.life-form .place-edit-error { flex-basis: 100%; }
+@media (max-width: 620px) {
+  .life-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .life-when { grid-column: 1 / -1; }
+}
 .place-edit-error {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
   border-radius: var(--radius-sm); background: var(--bad-bg); color: var(--bad); font-size: 12.5px;

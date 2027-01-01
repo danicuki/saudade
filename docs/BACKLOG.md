@@ -149,9 +149,10 @@ Memory and Ask:
   and "what happened between me and" are still read as questions about one fact; a person being read
   block by block may show a few facts twice until the reading ends; and codes written as
   "(em 2019, N1)" are left as they are.
-- **Dated facts the owner can correct (layer 3, after layer 4).** Facts with `valid_from` and
-  `valid_to` (who worked where and when, moves, trips), linked to their supporting passages so
-  newer facts supersede older ones and the owner can correct them.
+- **Dated facts (`life_facts.py`): what is left.** Organizations with dates that LinkedIn, address
+  cards and signatures give are not joined to the line of a life yet; the facts are not beside the
+  messages when the model answers an open question; and a list cannot ask for them ("who lived in
+  Lisbon in 2012").
 
 - **Tell a sure answer from a likely one.** Most right answers carry the note "likely", because
   the local model rarely says it is sure, and its yes/no check of the cited messages tells right

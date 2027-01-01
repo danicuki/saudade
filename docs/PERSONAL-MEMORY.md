@@ -175,8 +175,10 @@ clear structural limits:
    about eight people at once was measured too: it lost a quarter or more of the right people and,
    with the check each one still needs, saved little time. A broad question can also be researched in
    depth: several searches, findings that point at their messages, and the path it took.
-4. **Layer 3 — Dated facts (after Layer 4).** Structured facts with `valid_from` / `valid_to`
-   (workplaces, moves, trips) linked to passages and editable by the owner.
+4. **Layer 3 — Dated facts (`life_facts.py`, built).** Jobs, studies, homes, trips, and family events
+   with a beginning and an end, taken from the notes of Layer 1, linked to their messages, and
+   corrected by the owner on **Profile** ("Life line"). "When did Ana change jobs?" is told from
+   them at once, with no model.
 
 Other optional extensions:
 

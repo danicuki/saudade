@@ -1430,6 +1430,14 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                         _add_raw(val, min_len=3)
                         for sent in _iter_long_sentences(val):
                             _add_sentence(sent)
+    if "owner_life_fact" in have:
+        for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
+            for val in row:
+                if val and not _public_place(val) and not _is_single_common_word(val):
+                    _add_word_phrase(val, min_words=1, min_len=3)
+                    _add_raw(val, min_len=3)
+                    for sent in _iter_long_sentences(val):
+                        _add_sentence(sent)
     if "owner_name" in have:
         for (oname,) in source_con.execute("SELECT name FROM owner_name WHERE name IS NOT NULL AND name != ''"):
             _add_word_phrase(oname, min_words=2, min_len=5)
@@ -2427,6 +2435,15 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 for sent in _iter_long_sentences(note):
                     if it := _emit("sub", sent):
                         yield it
+
+    if "owner_life_fact" in have:
+        for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
+            for val in row:
+                if val and not _public_place(val):
+                    for sent in _iter_long_sentences(val):
+                        if it := _emit("sub", sent):
+                            yield it
+                    yield from _from_title_or_org(val, min_len=5)
 
     if "owner_place" in have:
         op_cols = {r[1] for r in source_con.execute("PRAGMA table_info(owner_place)")}
