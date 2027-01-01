@@ -177,3 +177,26 @@ def test_a_page_that_leaves_before_its_answer_is_not_logged_as_a_failure(tmp_pat
     assert tries == [b"HTTP/1.0 200"]   # one answer tried, no second one on top of it
     assert logged == []
     assert "Traceback" not in capfd.readouterr().err
+
+
+def test_the_log_of_a_large_write_gives_its_space_back(tmp_path, monkeypatch):
+    """A rebuild writes far more than is kept: the next write, from any connection, shrinks the
+    log, even while other programs keep the base open (only the last one to close removes it)."""
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    monkeypatch.setattr(db, "WAL_KEPT_BYTES", 2**20, raising=False)
+    db.invalidate_init_cache()
+    log = tmp_path / "contacts.db-wal"
+    idle, job, page = db.connect(), db.connect(), db.connect(web=True)
+    try:
+        job.execute("CREATE TABLE big (body TEXT)")
+        job.executemany("INSERT INTO big VALUES (?)", (("x" * 4000,) for _ in range(5000)))
+        job.commit()
+        assert log.stat().st_size > 15 * 2**20
+        db.set_meta(page, "invented", "1")
+        page.commit()
+        assert log.stat().st_size <= 2**20
+        assert idle.execute("SELECT COUNT(*) FROM big").fetchone()[0] == 5000
+    finally:
+        for con in (idle, job, page):
+            con.close()
+        db.invalidate_init_cache()

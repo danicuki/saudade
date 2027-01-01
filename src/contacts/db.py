@@ -16,6 +16,9 @@ from pathlib import Path
 from .paths import DATA, DB, SOURCES
 
 WEB_WAIT = 120  # seconds a web request waits for a write lock held by a job
+# The write-ahead log grows to the size of the largest transaction (an ingest, a rebuild) and
+# SQLite then keeps that space: this is how much of it is left on the disk afterwards.
+WAL_KEPT_BYTES = 64 * 2**20
 
 RAW_TABLES = ("messages", "addresses", "message_addresses", "message_labels", "attachments")
 STAGED = "_new"  # suffix of the raw tables while `contacts ingest` fills them (see stage_raw)
@@ -384,6 +387,7 @@ def connect(web: bool = False) -> sqlite3.Connection:
     con = sqlite3.connect(db_path, timeout=WEB_WAIT if web else 300)
     try:
         con.execute("PRAGMA synchronous=NORMAL")
+        con.execute(f"PRAGMA journal_size_limit={WAL_KEPT_BYTES}")
         con.execute(f"PRAGMA cache_size={-64000 if web else -1000000}")  # ~64 MB on web, ~1 GB for batch jobs
         con.execute("PRAGMA temp_store=MEMORY")
         key = str(resolved) if resolved is not None else None
