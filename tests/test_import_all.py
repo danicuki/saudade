@@ -291,3 +291,14 @@ def test_private_folders_and_files_are_owner_only(root, tmp_path):
     previous = os.umask(0o077)
     os.umask(previous)
     assert previous == 0o077
+
+
+def test_the_import_command_reads_everything_again_when_asked(monkeypatch):
+    from contacts import accents, cli
+
+    asked = []
+    monkeypatch.setattr(sources, "import_all", lambda force=False: asked.append(force))
+    monkeypatch.setattr(accents, "report", lambda **_: None)
+    cli.main(["import"])
+    cli.main(["import", "--force"])
+    assert asked == [False, True]
