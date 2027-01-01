@@ -208,13 +208,16 @@ def import_signal(con) -> bool | None:
 
     folder = SOURCES / "signal"
     desktop = signal_desktop_file()
-    stream = ()
-    if folder.is_dir() and find_backup(folder) is not None:
+    stream, problem = (), None
+    try:
+        has_backup = folder.is_dir() and find_backup(folder) is not None
+    except (zipfile.BadZipFile, OSError):  # still copying: as with a wrong key, what came from it before stays
+        has_backup, problem = True, t("o zip do backup não abre (download incompleto?)")
+    if has_backup:
         key = _signal_key()
-        problem = None
-        if key is None:
+        if problem is None and key is None:
             problem = t("sem chave em sources/signal/key.txt")
-        else:
+        elif problem is None:
             try:
                 stream = open_backup(folder, key)
             except BadKey as exc:

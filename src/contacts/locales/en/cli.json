@@ -360,6 +360,7 @@
   "Agenda: nenhum .vcf em sources/contacts/": "Address book: no .vcf in sources/contacts/",
   "Agenda: aviso: {n} arquivos .vcf em sources/contacts/, lidos juntos. Se um deles é uma exportação antiga, remova a exportação antiga: contatos apagados voltariam e números antigos virariam fichas à parte.": "Address book: warning: {n} .vcf files in sources/contacts/, read together. If one is an old export, remove it: deleted contacts would come back and old phone numbers would become separate cards.",
   "Agenda: {cards} contatos de {files} arquivo(s); {phones} telefones, {emails} e-mails; {bad_phones} telefones incompletos (sem DDD/país) ficaram de fora.": "Address book: {cards} contacts from {files} file(s); {phones} phone numbers, {emails} emails; {bad_phones} incomplete phone numbers (missing area/country code) left out.",
+  "o zip do backup não abre (download incompleto?)": "the backup zip does not open (incomplete download?)",
   "sem chave em sources/signal/key.txt": "no key in sources/signal/key.txt",
   "Signal: {problem}; mantendo o que já foi importado": "Signal: {problem}; keeping what was already imported",
   "Signal: {problem}; o que veio do backup fica, e entra só o que é novo no Signal Desktop": "Signal: {problem}; keeping backup data and adding only what is new in Signal Desktop",

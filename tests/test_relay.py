@@ -279,6 +279,11 @@ def test_signal_backup_and_desktop_together_count_each_message_once(relay, tmp_p
     assert sorted(t for (t,) in con.execute("SELECT text FROM chat_messages ORDER BY ts DESC LIMIT 3")) == ["a", "b", "oi, Dani"]
     assert con.execute("SELECT COUNT(*) FROM cards WHERE name = 'Dani'").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM cards WHERE name = 'Ana Souza'").fetchone()[0] == 1
+    # A newer backup still copying: the same, and what Signal Desktop brings is not kept waiting.
+    (tmp_path / "signal" / "key.txt").write_text(recovery)
+    (tmp_path / "signal" / "signal-backup-2026-02-01-00-00-00.zip").write_bytes(b"PK\x03\x04 still copying")
+    assert sources.import_signal(con) is True
+    assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 11
     # Without any Desktop file either, nothing changes.
     (tmp_path / "relay" / "signal" / "signal-desktop.sqlite").unlink()
     assert sources.import_signal(con) is None
