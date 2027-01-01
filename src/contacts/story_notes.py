@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from . import classify, db, evidence, markers, topics
+from .people_query import _plain
 
 VERSION = 2                  # 2: each note ends with the numbers of the lines it came from
 MAX_ITEM_CHARS = 16_000      # uncut for normal messages; giant single emails/days are capped
@@ -230,7 +231,7 @@ def cap_items(
             continue
         scored = []
         for idx, ts, text in y_items:
-            flat = evidence.plain(text)
+            flat = _plain(text)
             cues = sum(1 for pat in patterns.values() if pat.search(flat))
             scored.append(((cues > 0, cues, len(text), -idx), idx, ts, text))
         scored.sort(key=lambda r: r[0], reverse=True)

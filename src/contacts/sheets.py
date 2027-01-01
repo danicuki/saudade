@@ -1099,14 +1099,22 @@ def resolve_open_citations(
     return re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", _DUP_NUM_CITE_RE.sub(r"\1", cleaned))).strip(), cited_passages, True
 
 
-def sheets_status(con, *, min_messages: int | None = None, reader: str | None = None, lang: str | None = None, today: str | None = None) -> dict[str, object]:
+def _block_hashes(prep: story_notes.PreparedPerson, model: str, lang: str) -> list[str]:
+    return list(dict.fromkeys(b.digest(model, lang) for b in prep.blocks))
+
+
+def sheets_status(con, *, min_messages: int | None = None, reader: str | None = None, lang: str | None = None, today: str | None = None,
+                  hashes_by_pid: dict[int, list[str]] | None = None) -> dict[str, object]:
+    """Counts only. `hashes_by_pid`: the blocks of the people a run has just cut, so that they are not cut again."""
     r_model, (out_lang, _) = story.reader_model(reader), story.output_language(lang)
     today_iso, min_msgs = today or date.today().isoformat(), min_messages_setting(min_messages)
     people, known_stories = eligible_people(con, min_messages=min_msgs), story._stored_stories_by_live_uid(con)
-    prepared_by_pid = {
-        pid: list(dict.fromkeys(b.digest(r_model, _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))) for b in story_notes.prepare_person(con, pid, today=today_iso).blocks))
-        for pid, uid in people
-    }
+    prepared_by_pid = {}
+    for pid, uid in people:
+        if (hashes := (hashes_by_pid or {}).get(pid)) is None:
+            eff_lang = _person_lang(uid, out_lang, known_stories, lang_forced=(lang is not None))
+            hashes = _block_hashes(story_notes.prepare_person(con, pid, today=today_iso), r_model, eff_lang)
+        prepared_by_pid[pid] = hashes
     unique_all = list(dict.fromkeys(h for hs in prepared_by_pid.values() for h in hs))
     stored: set[str] = set()
     if _has(con, "story_notes") and unique_all:
@@ -1167,6 +1175,7 @@ def read_sheets(
         block_deadline = (started + budget_s * (1.0 - YEAR_BUDGET_SHARE)) if (budget_s is not None and write_years) else deadline
         blocks_done = failed = 0
         spent_blocks, stopped_early, completed_pids, failed_pids = 0.0, False, set(), set()
+        hashes_by_pid: dict[int, list[str]] = {}
         _should_halt = lambda: should_stop is not None and bool(should_stop())  # noqa: E731
         _block_expired = lambda: _should_halt() or (block_deadline is not None and time.monotonic() >= block_deadline)  # noqa: E731
         _total_expired = lambda: _should_halt() or (deadline is not None and time.monotonic() >= deadline)  # noqa: E731
@@ -1189,10 +1198,10 @@ def read_sheets(
                 if _block_expired():
                     stopped_early = True
                     break
+                hashes = hashes_by_pid[pid] = _block_hashes(prep, r_model, eff_lang)
                 if not prep.blocks:
                     completed_pids.add(int(pid))
                     continue
-                hashes = list(dict.fromkeys(b.digest(r_model, eff_lang) for b in prep.blocks))
                 known_map = story_notes._stored_map(con, hashes)
                 if (missing_here := len(hashes) - sum(1 for h in hashes if h in known_map)) == 0:
                     completed_pids.add(int(pid))
@@ -1252,7 +1261,7 @@ def read_sheets(
             db.set_meta(con, "sheets_built_at", int(time.time()))
             con.commit()
 
-        st_after = sheets_status(con, min_messages=min_msgs, reader=r_model, lang=lang, today=today_iso)
+        st_after = sheets_status(con, min_messages=min_msgs, reader=r_model, lang=lang, today=today_iso, hashes_by_pid=hashes_by_pid)
         took = time.monotonic() - started
         if not quiet:
             print(t(

@@ -213,6 +213,29 @@ def test_sheets_reads_eligible_people_closest_first_skips_companies_and_shares_c
     assert "conversaram sobre astronomia" in writer_prompts[0]
 
 
+def test_the_counts_after_a_run_do_not_cut_everybody_again(tmp_path, monkeypatch):
+    """Cutting a long history into blocks is the slow part: the counts at the end use the blocks the run cut."""
+    db_path = tmp_path / "counts.db"
+    monkeypatch.setattr(db, "DB", db_path)
+    con = _build_base(db_path)
+    for pid, uid, name in ((2, "pdora0002", "Dora Mello"), (3, "pbento003", "Bento Rocha")):
+        _add_contact(con, pid, uid, name, f"{uid}@inventario.example",
+                     [(f"2019-{(m % 12) + 1:02d}-{(m % 20) + 1:02d}", m % 2, f"Mensagem {m} de {name}: " + "palavra " * 45)
+                      for m in range(1, 22)], today_score=30.0)
+    interactions.build(con, quiet=True)
+    cut, real = [], story_notes.prepare_person
+    monkeypatch.setattr(story_notes, "prepare_person", lambda con, pid, **kw: cut.append(pid) or real(con, pid, **kw))
+    for limit, missing in ((1, 1), (None, 0)):
+        cut.clear()
+        out = sheets.read_sheets(con, limit=limit, chat=lambda *_a, **_kw: "- 2019-01: Nota de teste.",
+                                 write_years=False, today="2026-12-30", quiet=True)
+        assert out["missing_blocks"] == missing
+        assert cut.count(2) <= 2 and cut.count(3) <= 2       # once to read, once to see which notes are still of use
+        fresh = sheets.sheets_status(con, today="2026-12-30")
+        assert (fresh["cached_blocks"], fresh["missing_blocks"]) == (out["cached_blocks"], out["missing_blocks"])
+    con.close()
+
+
 def test_sheets_resumes_block_by_block_under_limit_time_budget_and_stop_signal(tmp_path, monkeypatch, capsys):
     db_path = tmp_path / "resume.db"
     monkeypatch.setattr(db, "DB", db_path)

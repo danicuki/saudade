@@ -120,8 +120,14 @@ def _has(con, table: str) -> bool:
 
 
 def _plain(text: str | None) -> str:
-    text = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+    """Accent-free lowercase, as FTS5 sees words. Called on whole conversations: the accents are
+    removed one kind at a time, not letter by letter in Python."""
+    text = text or ""
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        for mark in [c for c in set(text) if unicodedata.combining(c)]:
+            text = text.replace(mark, "")
+    return text.lower()
 
 
 def _int(value, low: int, high: int) -> int | None:

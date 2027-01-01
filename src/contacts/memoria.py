@@ -383,10 +383,7 @@ def _local_model(model: str) -> None:
 # --- text helpers --------------------------------------------------------------------
 
 
-def flat(text: str) -> str:
-    """Accent-free lowercase, as FTS5 sees words."""
-    text = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+flat = people_query._plain
 
 
 def _digest(*parts) -> str:
