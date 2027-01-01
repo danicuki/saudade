@@ -72,9 +72,9 @@ def candidates(memoria, text: str, terms: list[str], filt: dict) -> tuple[list[t
     except Exception:                       # the embedding model is off: the words alone still find people
         meaning = []
     scores: defaultdict[int, float] = defaultdict(float)
-    for ranking, weight in ((words, 1.0), (meaning, mm.VECTOR_WEIGHT)):
+    for ranking in (words, meaning):        # the same weight: a person's word for it matters as much as the meaning
         for rank, pid in enumerate(ranking):
-            scores[pid] += weight / (mm.RRF_K + rank + 1)
+            scores[pid] += 1 / (mm.RRF_K + rank + 1)
     if not scores:
         return [], set()
     by_words, of = set(words), defaultdict(list)
@@ -99,6 +99,16 @@ def shows_it(question: str, name: str, passages: list[dict], model: str) -> floa
     return evaluate.noul(model, body, CHECK_PROMPT.format(question=question, name=name), 16384, CHECK_SYSTEM)
 
 
+def _the_one_that_says_it(question: str, name: str, passages: list[dict], model: str, check) -> dict:
+    """The message to show: the first that is enough by itself, else the one that comes closest to it."""
+    best = (-1.0, passages[0])
+    for one in passages if len(passages) > 1 else ():
+        if (p := check(question, name, [one], model)) >= SURE:
+            return one
+        best = max(best, (p, one), key=lambda r: r[0])
+    return best[1]
+
+
 def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, model: str, progress=None, check=shows_it) -> dict | None:
     """The people who fit the question, each with the message that shows it. None when nothing came near the
     subject, or nobody was confirmed and the question was not plainly for a list (`filters`): the caller answers
@@ -120,7 +130,8 @@ def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, 
     checked, failed = set(), False
     for n, (uid, ids) in enumerate(asked):
         if progress:
-            progress(n, len(asked) + 1, t("conferindo {n} de {total} pessoas…", n=i18n.fmt_num(n + 1), total=i18n.fmt_num(len(asked))))
+            progress(n, len(asked) + 1, t("conferindo {n} de {total} pessoas… encontradas: {found}", n=i18n.fmt_num(n + 1),
+                                          total=i18n.fmt_num(len(asked)), found=i18n.fmt_num(len(sure))))
         passages = mm._passages(memoria, ids)
         read.update({p["id"]: p for p in passages})
         name = rows[uid]["name"] or uid
@@ -129,15 +140,13 @@ def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, 
             checked.add(uid)
             if p < SURE:
                 continue
-            # The message shown is the one that says it, not just the closest to the words.
-            best = max(((check(question, name, [one], model), -i, one) for i, one in enumerate(passages)), key=lambda r: r[:2]) \
-                if len(passages) > 1 else (p, 0, passages[0])
+            shown = _the_one_that_says_it(question, name, passages, model, check)
         except AssertionError:
             raise
         except Exception:                   # the model is off or busy: what the words found still stands
             failed = True
             break
-        sure.append((p, uid, best[2]))
+        sure.append((p, uid, shown))
     if checked:
         steps.append("check_people")
     sure.sort(key=lambda r: (-round(r[0], 1), -(rows[r[1]]["today"] or 0), rows[r[1]]["name"]))

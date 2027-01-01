@@ -410,7 +410,7 @@
   "Correção guardada": "Correction saved",
   "Marcada como certa": "Marked as right",
   "Marcada como errada": "Marked as wrong",
-  "conferindo {n} de {total} pessoas…": "checking {n} of {total} people…",
+  "conferindo {n} de {total} pessoas… encontradas: {found}": "checking {n} of {total} people… found: {found}",
   "{n} pessoa, com a mensagem que mostra por quê:|{n} pessoas, cada uma com a mensagem que mostra por quê:": {"one": "{n} person, with the message that shows why:", "other": "{n} people, each with the message that shows why:"},
   "O modelo local está desligado ou ocupado, então não conferi ninguém. Estas pessoas escreveram sobre o assunto:": "The local model is off or busy, so I checked nobody. These people wrote about the subject:",
   "Não achei ninguém com uma mensagem que mostre isso. Estas pessoas só escreveram sobre o assunto:": "I found nobody with a message that shows it. These people only wrote about the subject:",

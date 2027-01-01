@@ -337,6 +337,7 @@ def test_every_ollama_caller_routes_to_remote_only_after_acceptance(monkeypatch)
         return _Resp(json.dumps({"message": {"content": "1. lá"}}).encode())
 
     monkeypatch.setattr(ollama, "_open", fake_open)
+    monkeypatch.setattr(ollama, "UNLOAD_WAIT", 1)       # the fake server never unloads a model
 
     def exercise_all() -> list[str]:
         seen_urls.clear()
