@@ -377,17 +377,42 @@ def _owner_rows(con, person_id: int) -> dict[str, dict]:
     return {r[0]: dict(zip(names, r)) for r in sorted(rows, key=lambda r: r[8])}
 
 
+def _told_to_many(facts: list[dict]) -> list[dict]:
+    """The owner's own facts, told in the messages of several people: one line for each."""
+    out: list[dict] = []
+    for f in sorted(facts, key=lambda f: (f["start"] or f["seen_first"], f["key"])):
+        name, near = _name_of(f["kind"], f["what"], f["place"]), {TRIP: TRIP_DAYS, FAMILY: EVENT_DAYS}.get(f["kind"])
+        same = next((g for g in out if g["kind"] == f["kind"] and _same(f["kind"], g["_name"], name)
+                     and (near is None or _days(g["seen_first"], f["seen_first"]) <= near)
+                     and (near is not None or not (g["end"] and f["start"] and f["start"] > g["end"]))), None)
+        if same is None:
+            out.append({**f, "_name": name})
+            continue
+        for field, pick in (("start", min), ("end", max), ("seen_first", min), ("seen_last", max)):
+            same[field] = pick(filter(None, (same[field], f[field])), default=None)
+        same["place"] = same["place"] or f["place"]
+        same["keys"] = list(dict.fromkeys([*same["keys"], *f["keys"]]))
+    for f in out:
+        f.pop("_name")
+    return out
+
+
 def of_person(con, person_id: int) -> list[dict]:
-    """A person's facts as the owner leaves them, oldest first; those marked wrong come last, with `wrong`."""
-    row = con.execute("SELECT uid FROM people WHERE id = ?", (person_id,)).fetchone()
+    """A person's facts as the owner leaves them, oldest first; those marked wrong come last, with `wrong`.
+    On the owner's own page, what the messages of everybody tell about the owner."""
+    row = con.execute("SELECT uid, is_me FROM people WHERE id = ?", (person_id,)).fetchone()
     said = _owner_rows(con, person_id)
     facts = []
     if row and _has(con, "life_facts"):
-        cur = con.execute("SELECT key, about, kind, what, place, start, end, seen_first, seen_last, passage_keys, checked FROM life_facts WHERE uid = ?", (row[0],))
+        where, args = ("about = 'me'", ()) if row[1] else ("about = 'them' AND uid = ?", (row[0],))
+        cur = con.execute(f"SELECT key, about, kind, what, place, start, end, seen_first, seen_last, passage_keys, checked FROM life_facts WHERE {where}", args)
         cols = [c[0] for c in cur.description]
         facts = [{**dict(zip(cols, r)), "source": "notes", "right": False, "wrong": False} for r in cur]
     for f in facts:
         f["keys"] = json.loads(f.pop("passage_keys"))
+    if row and row[1]:
+        facts = _told_to_many(facts)
+    for f in facts:
         mine = said.pop(f["key"], None)
         if mine and mine["verdict"] == "mine":
             f.update({k: mine[k] for k in ("about", "kind", "what", "place", "start", "end")}, source="owner", right=True)
@@ -399,6 +424,81 @@ def of_person(con, person_id: int) -> list[dict]:
             facts.append({**{k: mine[k] or "" for k in ("key", "about", "kind", "what", "place")}, "start": mine["start"], "end": mine["end"],
                           "seen_first": day, "seen_last": mine["end"] or day, "keys": [], "checked": None, "source": "owner", "right": True, "wrong": False})
     return sorted(facts, key=lambda f: (f["wrong"], f["start"] or f["seen_first"] or "9999", f["kind"], f["key"]))
+
+
+# --- Answering with them -----------------------------------------------------------------------------
+
+# What a question about a kind of fact is made of, in the four languages the archive is read in.
+_KIND_RE = (
+    (WORK, r"emprego\w*|trabalh\w*|cargo\w*|empresas?|job\w*|work\w*|compan(?:y|ies)|employ\w*|lavor\w*|trabaj\w*|empleo\w*"),
+    (STUDY, r"estud\w*|faculdade\w*|universidade\w*|curso\w*|formou|formatura|stud(?:y|ied|ies|ying)|degree\w*|college\w*|universit\w*|graduat\w*|school\w*"),
+    (FAMILY, r"cas(?:ou|aram|amento|ei|ar)|nasceu|nasceram|divorci\w*|separou|married|marry|wedding|born|divorce\w*|sposat\w*|matrimonio|nac(?:io|ieron)"),
+    (TRIP, r"viaj\w*|viagem|viagens|trips?|travel\w*|viagg\w*"),
+    (HOME, r"mor(?:a|ou|ava|aram|avam|ei|ar|ando)|mud(?:ou|aram|ei|ar|anca|ancas)|mov(?:e|ed|ing)|liv(?:e|ed|es|ing)|abit\w*|viv(?:e|eu|ia|io)|trasfer\w*"),
+)
+_ASKS_FACT_RE = re.compile(
+    r"^(?:e |entao |and )?(?:quando|onde|aonde|desde quando|ate quando|em que (?:ano|mes|epoca|empresas?|cidades?|paises|lugares|faculdades?|universidades?)"
+    r"|(?:quais|que|quantos|quantas|which|what|how many) (?:\w+ ){0,2}?(?:empregos?|trabalhos?|empresas?|viagens|viagem|cidades?|lugares|cursos?|estudos?|jobs?|companies|trips?|cities|places|degrees?)"
+    r"|when|where|since when|in (?:what|which) (?:year|month|city|cities|country|countries|company|companies)|dove|cuando|donde)\b")
+_AROUND_RE = re.compile(                    # the verbs and small words around a fact, no subject of their own
+    r"mud\w*|mov\w*|comec\w*|sai(?:u|ram|r)|deixou|entrou|entrar|foi|foram|ir|ja|novo|nova|ano|anos|mes|epoca|cidades?|paises|pais|lugar(?:es)?|ultim[oa]s?|primeir[oa]s?|atual|trocou|troca\w*"
+    r"|her|his|their|start\w*|began|begin|left|leave|leaving|joined|join|went|go|new|year|month|city|cities|country|countries|places?|last|first|current|change\w*|did|does|has|have|been|was|is")
+
+
+def answer(memoria_obj, question: str, lang: str, u: dict) -> dict | None:
+    """"When did Ana change jobs?", "where have I lived?": told from the facts themselves, with no model and the
+    messages that show them. None whenever a word of the question is not in the facts: the search answers then."""
+    from . import memoria as mm
+
+    con, q = memoria_obj.con, " ".join(re.findall(r"[a-z0-9]+", _flat(question)))
+    if not _ASKS_FACT_RE.search(q) or not (_has(con, "life_facts") or _has(con, "owner_life_fact")):
+        return None
+    kind, words = next(((k, w) for k, w in _KIND_RE if re.search(rf"\b(?:{w})\b", q)), (None, ""))
+    plan, match = u["plan"], u["match"]
+    if kind is None or plan["channel"]:
+        return None
+    if match:
+        pid, name = match["pid"], match["name"]
+    elif re.search(r"\b(?:eu|meus?|minhas?|i|my|me|io|mio|mia|miei|mie|yo|mi|mis)\b", q) or re.search(r"\b(?:\w+ei|fui|estive|tive|morava|trabalhava|estudava|viajava)\b", q):
+        row = con.execute("SELECT id, name FROM people WHERE is_me = 1").fetchone()
+        if row is None:
+            return None
+        pid, name = row
+    else:
+        return None
+    rest = [w for w in plan["terms"] if not re.fullmatch(rf"(?:{words})|(?:{_AROUND_RE.pattern})", _flat(w)) and len(w) > 2]
+    start, end = plan["filt"].get("start"), plan["filt"].get("end")
+    facts = []
+    for f in of_person(con, pid):
+        if f["wrong"] or f["kind"] != kind or not _said_in(" ".join(rest), f"{f['what']} {f['place']}"):
+            continue
+        first, last = f["start"] or f["seen_first"], f["end"] or f["seen_last"]
+        if (end is not None and first > mm._day(end - 1)[: len(first)]) or (start is not None and last < mm._day(start)[: len(last)]):
+            continue
+        facts.append(f)
+    if not facts:
+        return None
+    keys = [k for f in facts for k in (f["keys"][:1] + f["keys"][-1:] if f["end"] else f["keys"][:1])]
+    ids = dict(memoria_obj.mem.execute("SELECT key, id FROM passages WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(keys),)).fetchall())
+    passages = {p["id"]: p for p in mm._passages(memoria_obj, list(dict.fromkeys(ids[k] for k in keys if k in ids)))}
+    cited, lines = [], []
+    with i18n.using(lang):
+        for f in facts:
+            marks = []
+            for k in dict.fromkeys(f["keys"][:1] + f["keys"][-1:] if f["end"] else f["keys"][:1]):
+                if (p := passages.get(ids.get(k))) is not None:
+                    if p not in cited:
+                        cited.append(p)
+                    marks.append(f"[{cited.index(p) + 1}]")
+            if f["source"] == "owner":
+                marks.append(t("(dito por você)"))
+            elif not marks:
+                continue                    # its messages are gone: nothing shows it any more
+            lines.append(f"{say_when(f)}: {say(f, name)} {''.join(marks)}")
+        if not lines:
+            return None
+        return mm._result(question, lang, route="estrutural", intent="life_facts", found=True, answer="\n".join(lines), person=mm._person_note(match, lang) if match else None,
+                          citations=mm._cite(cited), steps=["search_messages"], data={"intent": "life_facts", "kind": kind, "facts": len(lines)})
 
 
 _DATE_RE = re.compile(r"(?:19|20)\d\d(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?")

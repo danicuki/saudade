@@ -145,3 +145,48 @@ def test_the_owners_word_survives_a_rebuild_and_can_be_taken_back(base):
 def test_what_the_owner_writes_has_to_make_sense(base, values):
     with pytest.raises(ValueError):
         L.set_said(base[0], 2, 902, None, "mine", values)
+
+
+def ask(con, mem, question, **kw):
+    def no_model(*_a):
+        raise AssertionError("the model was asked")
+    return memoria.ask(question, memoria=memoria.Memoria(con=con, mem=mem, now=1798700000), chat=no_model, **kw)
+
+
+@pytest.fixture
+def told(base):
+    con, mem = base
+    L.build(con, mem, model="x", chat=reader([]), check=lambda *_a: 0.9, quiet=True)
+    con.execute("INSERT INTO life_facts VALUES ('pana00002', 'k1', 'me', 'home', '', 'Recife', '2014-05', NULL, '2014-05-02', '2014-05-02', ?, 0.9)", (json.dumps(L.test_keys[:1]),))
+    con.execute("INSERT INTO life_facts VALUES ('pana00002', 'k2', 'me', 'home', '', 'Recife', '2013-11', NULL, '2013-11-02', '2016-05-02', ?, 0.9)", (json.dumps(L.test_keys[-1:]),))
+    con.commit()
+    return con, mem
+
+
+@pytest.mark.parametrize("question", ["Quando a Ana mudou de emprego?", "Quando a Ana Prado saiu da Padaria Sol e mudou de trabalho?", "Onde a Ana trabalhava em 2013?", "When did Ana Prado leave her job?"])
+def test_a_question_about_a_fact_is_answered_from_it_with_its_messages(told, question):
+    r = ask(*told, question)
+    assert r["intent"] == "life_facts" and "2012–2015" in r["answer"] and "Padaria Sol" in r["answer"]
+    assert [c["date"] for c in r["citations"]] == ["2012-03-04", "2015-06-10"] and "[1][2]" in r["answer"]
+
+
+def test_the_owners_own_life_joins_what_several_messages_tell(told):
+    r = ask(*told, "Quando eu me mudei para Recife?")
+    assert r["answer"].startswith("desde 2013: Você morou em Recife [1]") and "\n" not in r["answer"]
+
+
+@pytest.mark.parametrize("question", ["Quando a Ana trabalhou no Banco Azul?", "Onde a Ana trabalhava em 1999?", "Quando a Ana viajou para Roma?", "O que a Ana disse do trabalho?"])
+def test_what_the_facts_do_not_say_goes_to_the_search(told, question):
+    con, mem = told
+    m = memoria.Memoria(con=con, mem=mem, now=1798700000)
+    assert L.answer(m, question, "pt", memoria.understand(m, question, chat=lambda *_a: {})) is None
+
+
+def test_the_owners_correction_is_what_ask_says(told):
+    con, mem = told
+    key = L.of_person(con, 2)[0]["key"]
+    L.set_said(con, 2, 902, key, "mine", {"kind": "work", "what": "Padaria Lua", "start": "2011"})
+    assert ask(con, mem, "Onde a Ana trabalha?")["answer"] == "desde 2011: Trabalho de Ana Prado: Padaria Lua [1](dito por você)"
+    L.set_said(con, 2, 902, key, "wrong")
+    m = memoria.Memoria(con=con, mem=mem, now=1798700000)
+    assert L.answer(m, "Onde a Ana trabalha?", "pt", memoria.understand(m, "Onde a Ana trabalha?", chat=lambda *_a: {})) is None

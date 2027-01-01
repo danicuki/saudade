@@ -464,6 +464,56 @@ def set_place(con, uid: str, body: dict | None) -> dict:
     return {"previous": previous, "place": _place_of(con, pid, is_me=False, kind=kinds.PESSOA)}
 
 
+def life_of(con, pid: int) -> list[dict] | None:
+    """The dated facts of a person as the page shows them (life_facts.of_person); None without the module."""
+    life = data.optional("life_facts")
+    if life is None or not hasattr(life, "of_person"):
+        return None
+    row = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()
+    name = ((row[0] if row else "") or "").split(" ")[0]
+    return [{**{k: f[k] for k in ("key", "about", "kind", "what", "place", "start", "end", "source", "right", "wrong")},
+             "text": life.say(f, name), "when": life.say_when(f), "messages": len(f["keys"])} for f in life.of_person(con, pid)]
+
+
+def set_life_fact(con, uid: str, body: dict | None) -> dict:
+    """The owner's word on one dated fact: `{"key", "verdict": "right" | "wrong" | null}`, or
+    `{"key" (null: a fact of their own), "verdict": "mine", "values": {...}}`."""
+    life = need("life_facts", "set_said", "of_person")
+    if not isinstance(body, dict):
+        raise BadRequest(t("resposta inválida"), code="invalid_fact")
+    key = body.get("key")
+    if key is not None and (not isinstance(key, str) or len(key) > 40):
+        raise BadRequest(t("esse fato já não existe"), code="invalid_fact")
+    pid = _pid(con, uid)
+    anchor, _others, _raw = _owner_rows(con, pid)
+    values = body.get("values")
+    if isinstance(values, dict):
+        mine = con.execute("SELECT 1 FROM people WHERE id = ? AND is_me = 1", (pid,)).fetchone()
+        values = {**values, "about": "me" if mine else "them"}
+    try:
+        key = life.set_said(con, pid, anchor, key, body.get("verdict"), values)
+    except ValueError as exc:
+        raise BadRequest(translate_value_error(exc), code="invalid_fact") from exc
+    con.commit()
+    return {"key": key, "life": life_of(con, pid)}
+
+
+def life_proof(con, uid: str, key) -> dict:
+    """The messages behind one dated fact, as Ask shows its sources."""
+    life, memoria = need("life_facts", "of_person"), need("memoria", "connect", "Memoria")
+    fact = next((f for f in life.of_person(con, _pid(con, uid)) if f["key"] == key), None)
+    if fact is None:
+        raise BadRequest(t("esse fato já não existe"), code="invalid_fact")
+    if not fact["keys"] or not memoria.path().exists():
+        return {"messages": []}
+    mem = memoria.connect()
+    try:
+        ids = [r[0] for r in mem.execute("SELECT id FROM passages WHERE key IN (SELECT value FROM json_each(?)) ORDER BY ts LIMIT 6", (json.dumps(fact["keys"]),))]
+        return {"messages": memoria._passages(memoria.Memoria(con=con, mem=mem), ids)}
+    finally:
+        mem.close()
+
+
 def set_note(con, uid: str, note) -> dict:
     """The person's note becomes exactly this text (other rows of the person lose theirs:
     the page showed them merged, and the owner just rewrote the whole). The story was
@@ -563,6 +613,7 @@ def dossier(con, uid: str) -> dict:
         "name": _name_of(con, pid),
         "gender": _gender_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
         "place": _place_of(con, pid, is_me=bool(found.get("is_me")), kind=kind),
+        "life": life_of(con, pid) if kind == kinds.PESSOA else None,
         "context": pctx,
         "has_photo": has_photo,
     }

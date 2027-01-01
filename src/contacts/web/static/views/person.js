@@ -7,6 +7,7 @@ import {
   icon, join, languageName, link, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, runLangRewrite, score, SOURCE_LABEL,
   statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
+import { bindLife } from "./lifefacts.js";
 import { avatar } from "./people.js";
 
 const WEAK = ["name", "approx", "calib", "judge"];  // merges the owner may want to undo
@@ -1035,6 +1036,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     </div>
     ${story(d, Boolean(ctx?.meta?.demo))}
     ${timeline(d, chart)}
+    ${d.web.life ? html`<div id="life-wrap"></div>` : ""}
     <div id="facts-wrap">${topicsAndFacts(d, genderOpen, placeEdit)}</div>
     <div class="person-who-grid">
       <div id="said-wrap">${saidCard(d, draft, extraRoles, pickerOpen)}</div>
@@ -1045,6 +1047,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     ${groupsAndMutual(d, close)}
     ${socialAndMerge(d)}
   </div>`);
+  if (d.web.life) bindLife($("#life-wrap", el), uid, d.web.life);
   const typed = unsaved.get(uid)?.note;
   const noteEl = $("#note", el);
   if (typed !== undefined && noteEl) noteEl.value = typed;
@@ -1570,7 +1573,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
           : t("Nada novo a deduzir dos parentescos que você marcou"));
         return reloadSelf();
       }
-      const fb = e.target.closest(".fb button");
+      const fb = e.target.closest(".fb button[data-verdict]");
       if (fb) {
         const box = fb.parentElement;
         const value = fb.classList.contains("on") ? null : fb.dataset.verdict;

@@ -229,7 +229,7 @@ function personChip(person) {
     <button type="button" class="btn ghost sm" id="ask-person-clear" title="${t("perguntar sobre todos")}" aria-label="${t("tirar a pessoa")}">${icon("x")}</button></span>`;
 }
 
-function passage(c) {
+export function passage(c) {
   const where = c.kind === "group"
     ? html` · ${t("grupo “{title}”", { title: c.title || t("sem nome") })}`
     : c.title ? html` · ${c.title}` : "";

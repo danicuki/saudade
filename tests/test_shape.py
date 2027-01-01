@@ -1090,6 +1090,28 @@ def test_public_place_names_are_not_forbidden_and_the_disguised_map_keeps_its_ci
         ro_check.close()
 
 
+def test_a_life_fact_the_owner_wrote_never_reaches_the_disguised_base(tmp_path, isolated_paths):
+    from contacts import life_facts
+
+    src_db = _build_small_synthetic_db(tmp_path / "fact-src", n_people=75)
+    con = db.connect()
+    pid, iid = con.execute("SELECT p.id, MIN(pi.identity_id) FROM people p JOIN person_identities pi ON pi.person_id = p.id"
+                           " WHERE p.is_me = 0 AND p.kind = 'pessoa' GROUP BY p.id LIMIT 1").fetchone()
+    life_facts.set_said(con, pid, iid, None, "mine", {"kind": "work", "what": "Zumbrovia Tecidos Finos", "start": "2012"})
+    con.commit()
+    con.close()
+    ro = db.read_only(src_db)
+    try:
+        raw = json.dumps(shape.extract(ro), ensure_ascii=False)
+        assert "Zumbrovia" not in raw and "life_fact" not in raw
+        assert shape.build_avoid(ro)("Zumbrovia Tecidos Finos") is True
+        planted = _generated_db(tmp_path / "fact-leak", [
+            ("INSERT INTO cards(source, name, nickname, org) VALUES ('agenda', 'Outra Pessoa', 'apelido', 'Zumbrovia Tecidos Finos')", ())])
+        assert shape.leaks(ro, planted) >= 1
+    finally:
+        ro.close()
+
+
 def test_owner_place_is_caught_by_avoid_and_leaks_and_never_crosses_to_disguised_base(tmp_path, isolated_paths):
     """Owner place overrides (`owner_place`) never enter `shape.extract` and do not cross into
     the disguised base. A text with more than a place name in it is hashed by

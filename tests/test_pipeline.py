@@ -79,8 +79,10 @@ def test_relations_run_after_the_final_people_and_the_model_only_when_asked(call
     pipeline.run_all(backup=False, skip_import=True, start=len(pipeline.FAST) + gpu.index("relacoes") + 1)
     assert ["relacoes"] in seen and not any(c[0] == "relacoes-modelo" for c in seen)
     seen.clear()
-    pipeline.run_all(backup=False, skip_import=True, start=len(pipeline.STEPS), relations_model=True)
-    assert seen == [["relacoes-modelo", "--limite", "40"]]
+    from contacts import settings
+
+    pipeline.run_all(backup=False, skip_import=True, start=23, relations_model=True)
+    assert seen == [["relacoes-modelo", "--limite", "40"], ["fatos", "--minutos", str(settings.get("sheets_budget_minutes"))]]
 
 
 def test_the_search_indexes_follow_the_base_after_the_steps(calls, monkeypatch, tmp_path):
@@ -252,6 +254,7 @@ def test_step_numbers_and_order_are_pinned():
         (7, "embed"), (8, "topics"), (9, "judge"), (10, "matches"), (11, "people"), (12, "matches"),
         (13, "people"), (14, "orgs"), (15, "circulos"), (16, "emails"), (17, "topics"),
         (18, "papeis-estimar"), (19, "relacoes"), (20, "tag"), (21, "story"), (22, "fichas"), (23, "relacoes-modelo"),
+        (24, "fatos"),
     ]
     actual = [(n, cmd) for n, cmd, _ in pipeline.plan(optional=pipeline.OPTIONAL)]
     assert actual == expected

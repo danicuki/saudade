@@ -61,6 +61,7 @@ OWNER_TABLES = {
     "owner_gender": ("identity_id",),
     "owner_place": ("identity_id",),
     "owner_name": ("identity_id",),
+    "owner_life_fact": ("identity_id",),
     "owner_lists": (),
     "owner_list_members": ("anchor",),
     "owner_list_addresses": (),
@@ -167,6 +168,10 @@ def _ensure_owner_tables(con: sqlite3.Connection, wanted: set[str]) -> None:
         from . import places
 
         places.ensure_schema(con)
+    if "owner_life_fact" in missing:
+        from . import life_facts
+
+        life_facts.ensure_schema(con)
     if "owner_name" in missing:
         from . import names_owner
 

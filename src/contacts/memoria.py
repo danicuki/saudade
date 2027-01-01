@@ -3330,10 +3330,14 @@ def ask(question: str, uid: str | None = None, groups: bool = True, model: str =
                 u["filters"] = people_query.normalize({**u["filters"], list_key: addresses})
             intent = u["intent"]
             out = None
+            from . import life_facts
+
             if deep and memoria.indexed:
                 from . import research
 
                 out = research.run(memoria, question, lang, u["plan"], model, progress, chat, check if chat else None, should_stop)
+            elif (told := life_facts.answer(memoria, question, lang, u)) is not None:
+                out = told
             elif (who_check or chat is None) and _by_subject(question, u):
                 from . import subject_people
 
