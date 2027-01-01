@@ -225,6 +225,58 @@ public struct API: Sendable {
         try await ask(Request(post: "/api/memory/index", .object(["vectors": .bool(meaning)])))
     }
 
+    // MARK: Review
+
+    public func reviewCounts() async throws -> ReviewCounts { try await ask(Request(get: "/api/review/counts")) }
+    public func pairs(_ count: Int = 40) async throws -> PairsPage { try await ask(Request(get: "/api/review/matches", [("limit", "\(count)")])) }
+    public func likelyPairs() async throws -> LikelyPage { try await ask(Request(get: "/api/review/likely", [("limit", "30")])) }
+    public func whoIs() async throws -> WhoIsPage { try await ask(Request(get: "/api/review/stars", [("limit", "30")])) }
+    public func sameNames() async throws -> SameNamePage { try await ask(Request(get: "/api/review/homonyms", [("limit", "30")])) }
+    /// `evidence`: one kind only, or "org" for the joins of a person and a company.
+    public func joined(evidence: String? = nil) async throws -> JoinedPage {
+        try await ask(Request(get: "/api/review/merged", [("limit", "40")] + (evidence.map { [("evidence", $0)] } ?? [])))
+    }
+
+    public func decide(_ pair: Pair, same: Bool) async throws -> Decided {
+        try await ask(Request(post: "/api/review/matches/\(pair.id)", .object(["same": .bool(same), "idents": pair.identities])))
+    }
+
+    public func decide(_ pairs: [(pair: Pair, same: Bool)]) async throws -> Decided {
+        try await ask(Request(post: "/api/review/matches/batch", .object(["decisions": .list(pairs.map {
+            .object(["id": .whole($0.pair.id), "same": .bool($0.same), "idents": $0.pair.identities])
+        })])))
+    }
+
+    /// Which of the candidates this person is; none of them when `chosen` is empty.
+    public func decide(_ question: WhoIs, chosen: [Int]) async throws -> Decided {
+        try await ask(Request(post: "/api/review/stars", .object([
+            "pairs": .list(question.candidates.map { .list([.whole($0.against), .whole($0.side.identity)]) }),
+            "chosen": chosen.isEmpty ? .null : .list(chosen.map(JSONValue.whole)),
+        ])))
+    }
+
+    public func decide(_ piles: Piles) async throws -> Decided {
+        try await ask(Request(post: "/api/review/homonyms", .object(["piles": .list(piles.lists.map { .list($0.map(JSONValue.whole)) })])))
+    }
+
+    public func decide(_ joined: Joined, same: Bool) async throws -> Decided {
+        try await ask(Request(post: "/api/review/merged/\(joined.first)-\(joined.second)", .object(["same": .bool(same)])))
+    }
+
+    public func undoDecisions(_ pairs: [JSONValue]) async throws {
+        try await tell(Request(post: "/api/review/undo", .object(["pairs": .list(pairs)])))
+    }
+
+    /// Makes the map follow the decisions. It takes about a minute, on the computer.
+    public func applyDecisions() async throws -> Started {
+        try await ask(Request(post: "/api/people/rebuild", .object(["uids": .list([])])))
+    }
+
+    public func currentJob() async throws -> MapJob? {
+        let current: CurrentJob = try await ask(Request(get: "/api/jobs/current"))
+        return current.job
+    }
+
     // MARK: The phone itself
 
     public func catalog(_ language: String) async throws -> Catalog {
@@ -318,6 +370,16 @@ extension Contract {
          "memory": fields(of: MemoryStatus.self),
          "index": fields(of: Started.self),
          "index_job": fields(of: IndexJob.self),
+         "review_counts": fields(of: ReviewCounts.self),
+         "pairs": fields(of: PairsPage.self),
+         "likely": fields(of: LikelyPage.self),
+         "who_is": fields(of: WhoIsPage.self),
+         "same_name": fields(of: SameNamePage.self),
+         "joined": fields(of: JoinedPage.self),
+         "decide": fields(of: Decided.self),
+         "apply": fields(of: Started.self),
+         "map_job": fields(of: MapJob.self),
+         "current_job": fields(of: CurrentJob.self),
          "catalog": fields(of: Catalog.self),
          "hello": fields(of: Hello.self),
          "pair": fields(of: PairAnswer.self)]

@@ -102,8 +102,8 @@ struct HomeView: View {
                     }
                 }
                 if home.pairs.count > 0 {
-                    NavigationLink(value: Route.people(.view("duplicatas"), title: String(localized: "Possible duplicates"))) {
-                        waitingRow("\(home.pairs.count) pairs may be the same person", "See who they are", "person.2.badge.gearshape")
+                    NavigationLink(value: Route.review) {
+                        waitingRow("\(home.pairs.count) pairs may be the same person", "Say who is who", "person.2.badge.gearshape")
                     }
                 }
                 if home.withoutRole.count > 0 {

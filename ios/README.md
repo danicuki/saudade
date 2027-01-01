@@ -8,8 +8,9 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 ## What is ready
 
-Pairing, Home, People, a person's page, Ask, and Messages: the conversations of every channel, with
-search, filters and voice messages. The screens of More come next; until then they are on the web page.
+Pairing, Home, People, a person's page, Ask, Messages (the conversations of every channel, with
+search, filters and voice messages) and, in More, Review: the questions only you can answer, one at a
+time. The other screens of More come next; until then they are on the web page.
 
 A question is answered by your computer, so you can leave the app while it works: coming back, the
 app asks for the answer. iOS lets no app wait in the background for minutes, so the phone does not

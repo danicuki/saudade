@@ -105,6 +105,20 @@ final class ScreensTests: XCTestCase {
             back()
         }
 
+        // Review: a question of each kind. The examples keep no answer, so each is only looked at.
+        app.tabBars.buttons.element(boundBy: 4).tap()
+        if tapText("Review") {
+            shot("12-review", when: screen("review"))
+            for (line, name, mark) in [("The same person?", "pair", "same"), ("Almost certain", "likely", "likely"), ("Who is this?", "who-is", "candidate"),
+                                       ("Many with the same name", "same-name", "same-name"), ("Joined by the computer", "joined", "same")] {
+                if tapText(line) {
+                    shot("12-review-\(name)", when: screen(mark))
+                    back()
+                }
+            }
+            back()
+        }
+
         // Messages: an email conversation, and words found in a chat
         app.tabBars.buttons.element(boundBy: 3).tap()
         app.buttons["filters"].tap()

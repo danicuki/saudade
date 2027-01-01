@@ -142,7 +142,7 @@ struct PersonDetailsView: View {
         Section("Addresses and accounts") {
             ForEach(person.identities) { identity in
                 VStack(alignment: .leading, spacing: 3) {
-                    Label { Text(verbatim: identity.handle ?? identity.value).textSelection(.enabled) } icon: {
+                    Label { Text(verbatim: Words.account(identity.kindCode, identity.value, handle: identity.handle)).textSelection(.enabled) } icon: {
                         Image(systemName: Words.channelSymbol(identity.kindCode)).accessibilityLabel(Text(verbatim: Words.channel(identity.kindCode)))
                     }
                     Text(verbatim: line(identity)).font(.footnote).foregroundStyle(.secondary)

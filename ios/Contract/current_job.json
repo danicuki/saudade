@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/jobs/current","answer":{"job":null}}
+]}

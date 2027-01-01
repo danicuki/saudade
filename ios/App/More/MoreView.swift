@@ -13,6 +13,9 @@ struct MoreView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink(value: Route.review) { Label("Review", systemImage: "checklist") }
+                }
                 if session.phase == .examples { examples } else { computer }
                 protection
                 Section {
@@ -24,6 +27,7 @@ struct MoreView: View {
                 }
             }
             .navigationTitle("More")
+            .routes(api)
             .onPaper()
             .pullToRefresh { await greet() }
             .accessibilityIdentifier("more")

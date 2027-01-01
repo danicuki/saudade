@@ -46,6 +46,15 @@ TONE = ROOT / "ios" / "SaudadeCore" / "Tests" / "SaudadeCoreTests" / "Files" / "
 # with its length, a role guessed by rules, a local model that reads the questions and an index that
 # reads the meaning of the messages.
 NOT_IN_DEMO: dict[str, set[str]] = {
+    # A likely pair comes without its reasons, and the other pairs without an answer to start with.
+    "likely": {"items[].facts", "items[].facts[]", "items[].a.identities[].handle", "items[].b.identities[].handle"},
+    "pairs": {"items[].start", "items[].a.identities[].handle", "items[].b.identities[].handle"},
+    "same_name": {"items[].profiles[].identities[].handle"},
+    "who_is": {"items[].hub.identities[].handle"} | {f"items[].candidates[].{field}" for field in (
+        "first", "last", "identities[].handle", "work[]", "work[].org", "work[].origin", "work[].title", "work[].when")},
+    "joined": {f"items[].{side}.{field}" for side in "ab" for field in ("cards[].city", "identities[].handle")} | {"items[].shared_groups[]"},
+    "map_job": {"error"},
+    "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
     "index_job": {"meta.eta_seconds"},
     "memory": {"eta_seconds", "vector_model_installed", "job.detail", "job.error", "job.meta.eta_seconds", "job.meta.passages_total"},
@@ -191,6 +200,18 @@ def _stand_in_model() -> None:
     subject_people.shows_it = lambda *_args, **_more: float(next(turn) < 3)     # the others only wrote about it
 
 
+def _sentences(value):
+    """The messages in an answer that the app turns into the person's language (docs/I18N.md)."""
+    if isinstance(value, dict):
+        if isinstance(key := value.get("k"), (str, list)) and key:
+            yield (key if isinstance(key, str) else key[0]).split("|")[0]
+        value = value.values()
+    elif not isinstance(value, list):
+        return
+    for inner in value:
+        yield from _sentences(inner)
+
+
 # ---------------------------------------------------------------- what the app asks
 
 def ask(site: Site) -> dict[str, dict]:
@@ -223,7 +244,20 @@ def ask(site: Site) -> dict[str, dict]:
         "conversation": [*(got("/api/messages/thread", {"id": thread, "limit": str(MESSAGES)}) for thread in threads),
                          got("/api/messages/thread", {"id": spoken, "limit": str(MESSAGES), "q": "Sunday"})],
         "voice": [site.file(f"/api/voice/{sound}") for sound in sounds],
+        "review_counts": [got("/api/review/counts")],
+        "pairs": [got("/api/review/matches", {"limit": "40"})],
+        "likely": [got("/api/review/likely", {"limit": "30"})],
+        "same_name": [got("/api/review/homonyms", {"limit": "30"})],
+        "joined": [got("/api/review/merged", {"limit": "40"})],
     }
+    joins = out["joined"][0]
+    out["joined"] = [{**joins, "answer": {**joins["answer"], "items": joins["answer"]["items"][:12]}}, {**joins, "check_only": True}]
+    pairs, namesakes = out["pairs"][0]["answer"]["items"], out["same_name"][0]["answer"]["items"][0]["profiles"]
+    # Nobody in the demo is known by one name only: for a moment, one of three namesakes is.
+    site.post(f"/api/person/{namesakes[0]['uid']}/name", {"name": namesakes[0]["name"].split()[0]})
+    out["who_is"] = [got("/api/review/stars", {"limit": "30"})]
+    site.post(f"/api/person/{namesakes[0]['uid']}/name", {"name": None})
+    out["pairs"][0]["answer"]["stars"]["groups"] = len(out["who_is"][0]["answer"]["items"])
     # Every person a shown line opens has a page here.
     years = out["this_day"][0]["answer"]["years"]
     out["this_day"][0]["answer"]["years"] = years = years[-8:]
@@ -231,7 +265,8 @@ def ask(site: Site) -> dict[str, dict]:
     roles["items"] = roles["items"][:10]
     seen = [*rows, *out["people"][1]["answer"]["rows"], *out["reconnect"][0]["answer"]["items"], *roles["items"],
             *out["this_day"][0]["answer"]["traditions"], *(one for year in years for one in year["people"]),
-            *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"])]
+            *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"]),
+            *(pair[side] for pair in pairs[:6] for side in "ab"), *namesakes]
     photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
     out["person"] = [got(f"/api/person/{uid}") for uid in photos]
     for call in out["person"]:      # the ties a page shows first
@@ -240,7 +275,6 @@ def ask(site: Site) -> dict[str, dict]:
     out["life_proof"] = [got(f"/api/person/{row['uid']}/life-fact", {"key": key}) for row in rows[:3] for key in ("k1", "k2", "k3")]
     out["photo"] = [site.file(f"/api/people/{uid}/photo") for uid, has in photos.items() if has]
     catalog = got("/api/i18n", {"lang": "en"})
-    catalog["answer"]["catalog"] = dict(list(catalog["answer"]["catalog"].items())[:3])
     out["catalog"] = [catalog]
 
     uid = rows[0]["uid"]
@@ -291,7 +325,18 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
     made = did("/api/lists", {"name": "Example list"})
+    pair, star, joined = pairs[0], out["who_is"][0]["answer"]["items"][0], out["joined"][0]["answer"]["items"][0]
+    idents = [pair["a"]["identity_id"], pair["b"]["identity_id"]]
+    decided = [did(f"/api/review/matches/{pair['id']}", {"same": True, "idents": idents}),
+               did("/api/review/matches/batch", {"decisions": [{"id": pair["id"], "same": False, "idents": idents}]}),
+               did("/api/review/stars", {"pairs": [[c["hub_identity_id"], c["identity_id"]] for c in star["candidates"]],
+                                         "chosen": [star["candidates"][0]["identity_id"]]}),
+               did("/api/review/homonyms", {"piles": [[p["identity_id"]] for p in namesakes]}),
+               did(f"/api/review/merged/{joined['ident_a']}-{joined['ident_b']}", {"same": True})]
+    for call in reversed(decided):
+        site.post("/api/review/undo", {"pairs": call["answer"]["undo"]})
     writes = {
+        "decide": decided,
         "ask": asked,
         "judge_answer": judged,
         "index": index,
@@ -319,6 +364,16 @@ def ask(site: Site) -> dict[str, dict]:
     site.post(f"{page}/name", {"name": "Another Name"})
     site.post(f"{page}/gender", {"gender": "none"})
     out["person"].append({**got(page), "check_only": True})
+    # The last of all: the people are put together again.
+    writes["apply"] = [did("/api/people/rebuild", {"uids": []})]
+    out["current_job"] = [{**got("/api/jobs/current"), "check_only": True}]
+    site.work(writes["apply"][0]["answer"]["job"])
+    out["map_job"] = [{**got(f"/api/jobs/{writes['apply'][0]['answer']['job']}"), "check_only": True}]
+    out["current_job"].append(got("/api/jobs/current"))
+
+    # Of the catalog, the sentences these answers use.
+    used = set(_sentences([call["answer"] for calls in out.values() for call in calls if "answer" in call]))
+    catalog["answer"]["catalog"] = {k: v for k, v in catalog["answer"]["catalog"].items() if k.split("|")[0] in used}
 
     found = {name: {"method": "GET", "calls": calls} for name, calls in out.items()}
     found |= {name: {"method": "POST", "calls": calls} for name, calls in writes.items()}

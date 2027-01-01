@@ -125,6 +125,12 @@ enum Route: Hashable {
     case searchIndex
     case thisDay
     case uncertainRoles
+    case review
+    case pairs
+    case likely
+    case whoIs
+    case sameName
+    case joined
 }
 
 extension View {
@@ -140,6 +146,12 @@ extension View {
             case .searchIndex: SearchIndexView(api: api)
             case .thisDay: ThisDayView(api: api)
             case .uncertainRoles: UncertainRolesView(api: api)
+            case .review: ReviewView(api: api)
+            case .pairs: PairsView(api: api)
+            case .likely: LikelyView(api: api)
+            case .whoIs: WhoIsView(api: api)
+            case .sameName: SameNameView(api: api)
+            case .joined: JoinedView(api: api)
             }
         }
     }

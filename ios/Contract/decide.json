@@ -1,0 +1,7 @@
+{"method": "POST", "calls": [
+  {"path":"/api/review/matches/2","body":{"same":true,"idents":[15,320]},"answer":{"undo":[[15,320,null,"pending"]],"waiting":1}},
+  {"path":"/api/review/matches/batch","body":{"decisions":[{"id":2,"same":false,"idents":[15,320]}]},"answer":{"undo":[[15,320,1,"confirmed"]],"waiting":1}},
+  {"path":"/api/review/stars","body":{"pairs":[[38,351],[38,352]],"chosen":[351]},"answer":{"waiting":3,"undo":[[38,351,null,"pending"],[38,352,null,"pending"]]}},
+  {"path":"/api/review/homonyms","body":{"piles":[[38],[351],[352]]},"answer":{"waiting":4,"undo":[[38,351,1,"confirmed"],[38,352,0,"rejected"],[351,352,null,null]]}},
+  {"path":"/api/review/merged/321-322","body":{"same":true},"answer":{"undo":[[321,322,null,null]],"waiting":5}}
+]}

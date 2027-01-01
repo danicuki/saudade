@@ -21,7 +21,7 @@ APP = ROOT / "ios" / "App"
 # The calls whose first argument is a sentence to translate, and how many of their arguments are.
 CALLS = {name: 1 for name in (
     "Text", "Label", "Button", "Section", "Toggle", "Picker", "TextField", "Menu", "DisclosureGroup", "LabeledContent", "ContentUnavailableView",
-    "navigationTitle", "accessibilityLabel", "accessibilityHint", "alert", "confirmationDialog", "value", "String")} | {"waitingRow": 2, "step": 2, "year": 1, "mark": 1, "SmallNote": 1}
+    "navigationTitle", "accessibilityLabel", "accessibilityHint", "alert", "confirmationDialog", "value", "String")} | {"waitingRow": 2, "step": 2, "year": 1, "mark": 1, "SmallNote": 1, "row": 1, "part": 1}
 CALL = re.compile(r"\b(" + "|".join(CALLS) + r")\(")
 
 
