@@ -201,6 +201,25 @@ struct PairTests {
         #expect(vault.load() == nil)
     }
 
+    @Test func aLockedPhoneIsNotAnUnpairedOne() {
+        final class Shut: PairingVault, @unchecked Sendable {
+            var isShut = true
+            func load() throws -> Pairing? {
+                if isShut { throw VaultLocked() }
+                return Pairing(token: "key", fingerprint: Fingerprint(print43)!, addresses: [home])
+            }
+            func save(_ pairing: Pairing) {}
+            func erase() {}
+        }
+        let vault = Shut()
+        let session = Session(language: "en", vault: vault, examples: { Examples(folder: Files.contract).api }) { _ in SessionTests.answers }
+        session.open()
+        #expect(session.phase == .opening)
+        vault.isShut = false
+        session.open()
+        #expect(session.phase == .paired)
+    }
+
     @Test func leavingWorksWithTheComputerOff() async {
         let vault = MemoryVault(Pairing(token: "old", fingerprint: Fingerprint(print43)!, addresses: [home]))
         let session = session(vault, FakeTransport { _, _, _ in throw TransportProblem.notReached })

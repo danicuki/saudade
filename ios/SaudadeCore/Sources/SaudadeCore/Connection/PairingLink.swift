@@ -2,10 +2,11 @@ import Foundation
 
 /// The link in the QR code of **Preferences > iPhone > Add an iPhone** (docs/IPHONE.md):
 /// `saudade://pair?v=1&a=<host:port>,<host:port>&f=<fingerprint>&c=<code>`.
-public struct PairingLink: Equatable, Sendable {
+public struct PairingLink: Equatable, Sendable, Identifiable {
     public let addresses: [Address]
     public let fingerprint: Fingerprint
     public let code: String
+    public var id: String { code }
 
     public enum Problem: Error, Equatable, Sendable {
         /// Some other link or text.

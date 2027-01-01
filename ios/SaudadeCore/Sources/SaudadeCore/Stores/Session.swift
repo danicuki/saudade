@@ -40,11 +40,19 @@ public final class Session {
 
     /// Reads the pairing of an earlier day. `fresh`: the app was just installed, so anything the
     /// Keychain still holds is of an earlier installation the person erased.
+    /// While the phone is locked nothing can be read: the phase stays `opening`, to be asked again.
     public func open(fresh: Bool = false) {
-        if fresh { try? vault.erase() }
-        if let pairing = try? vault.load() {
-            use(pairing)
-        } else {
+        guard phase == .opening else { return }
+        do {
+            if fresh { try vault.erase() }
+            if let pairing = try vault.load() {
+                use(pairing)
+            } else {
+                phase = .unpaired
+            }
+        } catch is VaultLocked {
+            return
+        } catch {
             phase = .unpaired
         }
     }

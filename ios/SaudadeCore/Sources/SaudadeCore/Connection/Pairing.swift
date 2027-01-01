@@ -23,9 +23,14 @@ public struct Pairing: Codable, Equatable, Sendable {
     }
 }
 
+/// The phone is still locked, so nothing can be read yet. It says nothing about being paired.
+public struct VaultLocked: Error, Equatable {
+    public init() {}
+}
+
 /// Where the pairing is kept.
 public protocol PairingVault: Sendable {
-    /// nil when this phone is not paired.
+    /// nil when this phone is not paired. Throws `VaultLocked` when it is too early to know.
     func load() throws -> Pairing?
     func save(_ pairing: Pairing) throws
     func erase() throws
@@ -68,6 +73,7 @@ public struct KeychainVault: PairingVault {
         var found: CFTypeRef?
         let status = SecItemCopyMatching(ask as CFDictionary, &found)
         if status == errSecItemNotFound { return nil }
+        if status == errSecInteractionNotAllowed { throw VaultLocked() }
         guard status == errSecSuccess, let data = found as? Data else { throw Refused(status: status) }
         // An entry this version cannot read is as good as none: the person pairs again.
         return try? JSONDecoder().decode(Pairing.self, from: data)

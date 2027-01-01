@@ -86,8 +86,15 @@ func page(_ names: [String], total: Int? = nil, page: Int = 1) -> Response {
 @MainActor struct HomeStoreTests {
     @Test func theDayIsThePhonesOwn() throws {
         let date = Date(timeIntervalSince1970: 1_767_229_200)   // 2026-01-01 01:00 UTC
-        #expect(HomeStore.day(date, try #require(TimeZone(secondsFromGMT: -3 * 3600))) == "2025-12-31")
-        #expect(HomeStore.day(date, try #require(TimeZone(secondsFromGMT: 0))) == "2026-01-01")
+        #expect(Day(date, try #require(TimeZone(secondsFromGMT: -3 * 3600))).text == "2025-12-31")
+        #expect(Day(date, try #require(TimeZone(secondsFromGMT: 0))).text == "2026-01-01")
+    }
+
+    @Test func aDayIsReadAndCounted() throws {
+        let day = try #require(Day("2026-03-01 10:22"))
+        #expect(day.text == "2026-03-01")
+        #expect(Day("2026-02-27")?.days(to: day) == 2)
+        #expect(Day("2026") == nil && Day(nil) == nil && Day("2026-13-01") == nil)
     }
 
     @Test func eachPartFailsAlone() async {

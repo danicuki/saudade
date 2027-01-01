@@ -14,7 +14,7 @@ public final class HomeStore {
     public init(api: API) { self.api = api }
 
     public func load(now: Date = Date(), zone: TimeZone = .current) async {
-        let day = Self.day(now, zone)
+        let day = Day(now, zone).text
         let minutes = zone.secondsFromGMT(for: now) / 60
         loadedDay = day
         async let counts: Void = home.load { [api] in try await api.home() }
@@ -27,13 +27,6 @@ public final class HomeStore {
     public func loadIfNeeded(now: Date = Date(), zone: TimeZone = .current) async {
         guard !home.isLoading else { return }
         let failed = home.failure != nil || reconnections.failure != nil || thisDay.failure != nil
-        if home.value == nil || failed || loadedDay != Self.day(now, zone) { await load(now: now, zone: zone) }
-    }
-
-    static func day(_ date: Date, _ zone: TimeZone) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        if home.value == nil || failed || loadedDay != Day(now, zone).text { await load(now: now, zone: zone) }
     }
 }

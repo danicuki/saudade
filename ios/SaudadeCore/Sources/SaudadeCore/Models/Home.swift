@@ -37,7 +37,7 @@ public struct Home: Model {
             distant = reader["distantes"]
         }
 
-        public func count(_ circle: Circle) -> Int {
+        public func count(_ circle: Band) -> Int {
             switch circle {
             case .close: close
             case .present: present
@@ -243,4 +243,8 @@ public struct UncertainRoles: Model {
     }
 
     public init(_ reader: Reader) { items = reader["items"] }
+    private init(items: [Item]) { self.items = items }
+
+    /// The same people once one was answered.
+    public func without(_ uid: String) -> UncertainRoles { UncertainRoles(items: items.filter { $0.uid != uid }) }
 }

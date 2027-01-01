@@ -1,7 +1,7 @@
 import Foundation
 
 /// The five steps of closeness (docs/DESIGN.md), the same everywhere in Saudade.
-public enum Circle: String, Sendable, CaseIterable, Identifiable {
+public enum Band: String, Sendable, CaseIterable, Identifiable {
     case close = "proximos"
     case present = "presentes"
     case past = "passado"
@@ -10,8 +10,8 @@ public enum Circle: String, Sendable, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    /// An unknown or missing code is "no closeness".
-    public init(code: String?) { self = code.flatMap(Circle.init(rawValue:)) ?? .none }
+    /// The name apart from SwiftUI's own `Circle`. An unknown or missing code is "no closeness".
+    public init(code: String?) { self = code.flatMap(Band.init(rawValue:)) ?? .none }
 }
 
 /// A role of a person for the owner.
@@ -101,7 +101,7 @@ public struct PersonRow: Model, Identifiable, Hashable {
     public let duplicate: Duplicate?
 
     public var id: String { uid }
-    public var circle: Circle { Circle(code: circleCode) }
+    public var band: Band { Band(code: circleCode) }
     /// Kept out by a block or mute in an app, which only a newer file of that app undoes.
     public var keptOutByRule: Bool { keptOut && !keptOutByOwner }
 
@@ -173,7 +173,7 @@ public struct PeoplePage: Model {
 }
 
 /// What the list of people is asked for: the words and the filters. The codes are the server's.
-public struct PeopleQuery: Equatable, Sendable {
+public struct PeopleQuery: Hashable, Sendable {
     public var words = ""
     public var circle = ""
     public var role = ""

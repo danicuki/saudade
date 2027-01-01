@@ -7,7 +7,7 @@ public final class PersonStore {
     /// The address of the page. It follows the person when two pages became one.
     public private(set) var uid: String
     public let person = Loader<Person>()
-    public let preview = Loader<Preview>()
+    public let preview = Loader<Recent>()
     private let api: API
 
     public init(uid: String, api: API) {

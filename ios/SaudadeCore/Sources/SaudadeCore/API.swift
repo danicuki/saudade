@@ -85,7 +85,7 @@ public struct API: Sendable {
     // MARK: One person
 
     public func person(_ uid: String) async throws -> Person { try await ask(Request(get: "/api/person/\(uid)")) }
-    public func preview(_ uid: String, count: Int = 20) async throws -> Preview {
+    public func preview(_ uid: String, count: Int = 20) async throws -> Recent {
         try await ask(Request(get: "/api/person/\(uid)/preview", [("n", String(count))]))
     }
 
@@ -218,7 +218,7 @@ extension Contract {
          "create_list": fields(of: OwnerList.self),
          "act": fields(of: ActionResult.self),
          "person": fields(of: Person.self),
-         "preview": fields(of: Preview.self),
+         "preview": fields(of: Recent.self),
          "judge_life": fields(of: LifeAnswer.self),
          "life_proof": fields(of: Proof.self),
          "catalog": fields(of: Catalog.self),

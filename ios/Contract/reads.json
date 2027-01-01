@@ -236,6 +236,7 @@
     "social[].n": "number",
     "social[].source": "string",
     "story": "object?",
+    "story.low_support": "bool?",
     "story.model": "string?",
     "story.notice": "text?",
     "story.ref": "string?",

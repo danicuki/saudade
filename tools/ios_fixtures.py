@@ -43,7 +43,7 @@ SHOWN = 30            # people in the list the app shows without a computer
 NOT_IN_DEMO: dict[str, set[str]] = {
     "act": {"updated[].roles[].reason", "updated[].shut_reason"},
     "people": {"rows[].shut_reason"},
-    "person": {"facts[].url", "identities[].handle", "story.notice", "story.unsupported[]", "web.shut_reason"},
+    "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason"},
     "preview": {"items[].seconds"},
     "reconnect": {"items[].circle", "items[].roles[].reason"},      # `circle`: asked for, not sent yet
     "uncertain_roles": {"items[].tags[].reason", "items[].tags[].source"},

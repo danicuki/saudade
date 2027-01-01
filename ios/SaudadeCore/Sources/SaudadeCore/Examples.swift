@@ -6,6 +6,8 @@ import Foundation
 public struct Examples: Sendable {
     /// The code of the refusal when something would be saved.
     public static let readOnly = "examples"
+    /// The code of an answer they do not have: only some of the invented people have a page.
+    public static let leftOut = "examples_left_out"
 
     private let calls: [String: [Call]]
     private let photos: [String: Data]
@@ -53,7 +55,7 @@ public struct Examples: Sendable {
         guard request.method == .get else { throw Failure.refused(text: "", code: Self.readOnly) }
         if let photo = photos[request.path] { return Response(status: 200, data: photo) }
         let asked = Dictionary(request.items.map { ($0.name, $0.value) }) { $1 }
-        guard let known = calls[request.path] else { return try Self.response(404, .object(["code": .text("not_found"), "error": .text("")])) }
+        guard let known = calls[request.path] else { throw Failure.refused(text: "", code: Self.leftOut) }
         // The call with the most of this question's values; the first one when none has any.
         func likeness(_ call: Call) -> Int { call.items.filter { asked[$0.key] == $0.value }.count }
         let best = known.enumerated().max { (likeness($0.element), -$0.offset) < (likeness($1.element), -$1.offset) }

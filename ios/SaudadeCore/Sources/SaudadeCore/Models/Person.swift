@@ -25,7 +25,7 @@ public struct Person: Model, Identifiable {
 
     public var id: String { uid }
     public var isPerson: Bool { kindCode.isEmpty || kindCode == "pessoa" }
-    public var circle: Circle { Circle(code: said.circleCode) }
+    public var band: Band { Band(code: said.circleCode) }
 
     public init(_ reader: Reader) {
         uid = reader["uid"]
@@ -231,6 +231,8 @@ public struct Person: Model, Identifiable {
         public let updated: String?
         /// Claims the check found no proof of: the text is not shown as fact.
         public let unproven: [String]
+        /// Many sentences were taken out for lack of proof: what is left deserves care.
+        public let isThin: Bool
         public let notice: ServerText?
         public let ref: String?
         public let verdict: String?
@@ -240,6 +242,7 @@ public struct Person: Model, Identifiable {
             model = reader["model"]
             updated = reader["updated"]
             unproven = reader["unsupported"]
+            isThin = reader["low_support"] ?? false
             notice = reader["notice"]
             ref = reader["ref"]
             verdict = reader["verdict"]
@@ -469,7 +472,7 @@ public struct LifeAnswer: Model {
 }
 
 /// The latest messages with somebody.
-public struct Preview: Model {
+public struct Recent: Model {
     public let total: Int
     public let items: [Item]
 

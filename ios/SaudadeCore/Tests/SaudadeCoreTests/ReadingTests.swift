@@ -9,7 +9,7 @@ struct ReadingTests {
     @Test func missingNullNewAndChangedFieldsNeverBreakAScreen() throws {
         let row = try read(PersonRow.self, #"{"uid": "p1", "name": null, "today": "much", "peak": 12, "roles": [{"tag": "amigo"}, 7], "channels": "x", "new": {}}"#)
         #expect(row.uid == "p1" && row.name.isEmpty && row.today == nil && row.peak == 12)
-        #expect(row.roles.map(\.tag) == ["amigo"] && row.channels.isEmpty && row.circle == .none)
+        #expect(row.roles.map(\.tag) == ["amigo"] && row.channels.isEmpty && row.band == .none)
         #expect(try read(Home.self, "{}").isEmpty)
         #expect(try read(Person.self, "{}").said.life.isEmpty)
         #expect(try read(PeoplePage.self, #"{"total": 3.0}"#).total == 3)
@@ -106,5 +106,6 @@ struct ExampleTests {
         query.words = "zzzz"
         #expect(try await api.people(query).total == 0)
         await #expect(throws: Failure.refused(text: "", code: Examples.readOnly)) { try await api.rename(first.uid, to: "x") }
+        await #expect(throws: Failure.refused(text: "", code: Examples.leftOut)) { try await api.person("nobody") }
     }
 }
