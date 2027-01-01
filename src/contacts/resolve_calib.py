@@ -39,6 +39,7 @@ Safety and honesty rules:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -49,7 +50,7 @@ from collections import Counter
 
 import numpy as np
 
-from . import db, i18n, settings
+from . import db, i18n, mailfacts, settings
 from .i18n import N_
 
 VERSION = "4"
@@ -290,21 +291,21 @@ class Names:
                     raw.append((iid, nickname))
         if _has(con, "addresses") and _has(con, "message_addresses"):
             shown: Counter[int] = Counter()
-            for iid, name, _n in con.execute(
-                    "SELECT i.id, a.name, COUNT(*) AS n FROM message_addresses a JOIN addresses ad ON ad.id = a.address_id"
-                    " JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
-                    " WHERE a.name IS NOT NULL AND a.name != '' GROUP BY i.id, a.name ORDER BY i.id, n DESC, a.name"):
-                if shown[iid] < 3:
+            identity_of = dict(con.execute("SELECT ad.id, i.id FROM addresses ad"
+                                           " JOIN identities i ON i.kind = 'email' AND i.value = ad.email"))
+            for aid, name, *_ in mailfacts.rows(con, "mail_names", "WHERE name != '' ORDER BY address_id, n DESC, name"):
+                if (iid := identity_of.get(aid)) is not None and shown[iid] < 3:
                     shown[iid] += 1
                     raw.append((iid, name))
-        self.by_first: dict[str, set[tuple[tuple[str, ...], int]]] = {}
+        self.by_first: dict[str, dict[tuple[str, ...], set[int]]] = {}     # first name -> full name -> people
         for iid, text in raw:
             name = resolve.tokens(text)[0] if text else ()
             if len(name) >= 2:
                 self.names.setdefault(iid, set()).add(name)
                 for pid in self.holders.get(iid, ()):
-                    self.by_first.setdefault(name[0], set()).add((name, pid))
+                    self.by_first.setdefault(name[0], {}).setdefault(name, set()).add(pid)
         self.relation = resolve.relation
+        self._answering: dict[tuple[str, ...], set[int]] = {}
 
     def of(self, ids: set[int]) -> set[tuple[str, ...]]:
         return set().union(*(self.names.get(i, set()) for i in ids))
@@ -312,9 +313,16 @@ class Names:
     def people(self, ids: set[int]) -> set[int]:
         return set().union(*(self.holders.get(i, set()) for i in ids))
 
+    def answering(self, name: tuple[str, ...]) -> set[int]:
+        """The people this name could be of; the same name comes in many pairs."""
+        if (found := self._answering.get(name)) is None:
+            found = self._answering[name] = set().union(*(
+                pids for other, pids in self.by_first.get(name[0], {}).items()
+                if self.relation(name, other) in ("same", "contained")))
+        return found
+
     def rivals(self, names: set[tuple[str, ...]], own: set[int]) -> int:
-        return len({pid for name in names for other, pid in self.by_first.get(name[0], ())
-                    if pid not in own and self.relation(name, other) in ("same", "contained")})
+        return len(set().union(*map(self.answering, names)) - own)
 
 
 # Company lines that name no company; found in anyone's text, they would prove nothing.
@@ -375,14 +383,14 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
 
     sides = {r["id"]: (side_of(r["ident_a"]), side_of(r["ident_b"])) for r in records}
     wanted = set().union(*(a | b for a, b in sides.values()))
-    marks = ",".join("?" * len(wanted))
+    among, packed = "IN (SELECT value FROM json_each(?))", (json.dumps(sorted(wanted)),)
     ident = {iid: (kind, value) for iid, kind, value in con.execute(
-        f"SELECT id, kind, value FROM identities WHERE id IN ({marks})", tuple(wanted))}
+        f"SELECT id, kind, value FROM identities WHERE id {among}", packed)}
     origins: dict[int, set[str]] = {}
     if _has(con, "cards"):
         for iid, origin in con.execute(
                 f"SELECT ci.identity_id, c.origin FROM card_identities ci JOIN cards c ON c.id = ci.card_id"
-                f" WHERE ci.identity_id IN ({marks})", tuple(wanted)):
+                f" WHERE ci.identity_id {among}", packed):
             origins.setdefault(iid, set()).add(origin)
 
     # email: messages they wrote (personal), messages the owner wrote to them, and when
@@ -391,21 +399,20 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
     owner_wrote: dict[int, int] = {}
     span: dict[int, list[int]] = {}
     emails = {value: iid for iid, (kind, value) in ident.items() if kind == "email"}
+    lines = mailfacts.lines(con)
     have_mail = all(_has(con, t) for t in ("addresses", "message_addresses", "message_flags", "messages"))
     if emails and have_mail:
-        rows = con.execute(f"SELECT id, email FROM addresses WHERE email IN ({','.join('?' * len(emails))})",
-                           tuple(emails)).fetchall()
+        rows = con.execute(f"SELECT id, email FROM addresses WHERE email {among}", (json.dumps(list(emails)),)).fetchall()
         address_of = {emails[email]: aid for aid, email in rows}
         by_address = {aid: iid for iid, aid in address_of.items()}
         if by_address:
-            amarks = ",".join("?" * len(by_address))
             for aid, mine, n, first, last in con.execute(
                     f"SELECT a.address_id, f.from_me, COUNT(*), MIN(m.ts), MAX(m.ts) FROM message_addresses a"
                     f" JOIN message_flags f ON f.message_id = a.message_id AND f.is_bulk = 0 AND f.is_spam = 0"
-                    f" JOIN messages m ON m.id = a.message_id"
-                    f" WHERE a.address_id IN ({amarks})"
+                    f" JOIN {lines} m ON m.id = a.message_id"
+                    f" WHERE a.address_id {among}"
                     f" AND ((f.from_me = 0 AND a.role = 'from') OR (f.from_me = 1 AND a.role IN ('to', 'cc')))"
-                    f" GROUP BY a.address_id, f.from_me", tuple(by_address)):
+                    f" GROUP BY a.address_id, f.from_me", (json.dumps(list(by_address)),)):
                 iid = by_address[aid]
                 (owner_wrote if mine else wrote)[iid] = n
                 if first:
@@ -419,7 +426,7 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
                 f"SELECT cm.identity_id, t.id, t.is_group, COUNT(m.id), MIN(m.ts), MAX(m.ts) FROM chat_members cm"
                 f" JOIN chat_threads t ON t.id = cm.thread_id"
                 f" LEFT JOIN chat_messages m ON m.thread_id = t.id AND t.is_group = 0"
-                f" WHERE cm.identity_id IN ({marks}) GROUP BY cm.identity_id, t.id", tuple(wanted)):
+                f" WHERE cm.identity_id {among} GROUP BY cm.identity_id, t.id", packed):
             if is_group:
                 groups.setdefault(iid, set()).add(tid)
                 continue
@@ -435,12 +442,12 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
     if _has(con, "cards"):
         for iid, org, title in con.execute(
                 f"SELECT ci.identity_id, c.org, c.title FROM card_identities ci JOIN cards c ON c.id = ci.card_id"
-                f" WHERE ci.identity_id IN ({marks})", tuple(wanted)):
+                f" WHERE ci.identity_id {among}", packed):
             orgs_of.setdefault(iid, set()).update(_org_keys(org))
             said[iid] = said.get(iid, "") + " " + _plain(title)
     if _has(con, "twitter_profiles"):
         for iid, bio, site in con.execute(
-                f"SELECT identity_id, bio, website FROM twitter_profiles WHERE identity_id IN ({marks})", tuple(wanted)):
+                f"SELECT identity_id, bio, website FROM twitter_profiles WHERE identity_id {among}", packed):
             said[iid] = said.get(iid, "") + " " + _plain(bio) + " " + _plain(site)
     for iid, (kind, value) in ident.items():
         if kind == "email":
@@ -451,9 +458,10 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
         if iid not in address_of or not wrote.get(iid):
             return ""
         return " ".join(_plain(resolve.own_text(body or "")[-resolve.SIGNATURE_TAIL:]) for (body,) in con.execute(
-            "SELECT m.body FROM message_addresses a JOIN message_flags f ON f.message_id = a.message_id"
-            " AND f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0 JOIN messages m ON m.id = a.message_id"
-            " WHERE a.address_id = ? AND a.role = 'from' ORDER BY m.ts DESC LIMIT ?", (address_of[iid], SIGNED_MAILS)))
+            f"SELECT body FROM messages WHERE id IN (SELECT m.id FROM message_addresses a"
+            f" JOIN message_flags f ON f.message_id = a.message_id AND f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0"
+            f" JOIN {lines} m ON m.id = a.message_id"
+            f" WHERE a.address_id = ? AND a.role = 'from' ORDER BY m.ts DESC LIMIT ?)", (address_of[iid], SIGNED_MAILS)))
 
     signatures: dict[int, str] = {}
 
@@ -503,6 +511,12 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
                 s["last"] = last if s["last"] is None else max(s["last"], last)
         return s
 
+    @functools.lru_cache(maxsize=None)
+    def mails(aid: int) -> frozenset[int]:
+        """The messages an address is in, read once however many pairs it is in."""
+        return frozenset(mid for (mid,) in con.execute(
+            "SELECT message_id FROM message_addresses WHERE address_id = ?", (aid,)))
+
     for cid, (ids_a, ids_b) in sides.items():
         a, b = summary(ids_a), summary(ids_b)
         overlap = gap = 0.0
@@ -511,11 +525,7 @@ def _side_context(con, records: list[dict]) -> dict[int, list[float]]:
             overlap, gap = max(0.0, (hi - lo) / _YEAR), max(0.0, (lo - hi) / _YEAR)
         same_email = 0
         if a["addresses"] and b["addresses"] and have_mail:
-            qa, qb = sorted(a["addresses"]), sorted(b["addresses"])
-            same_email = con.execute(
-                f"SELECT COUNT(DISTINCT x.message_id) FROM message_addresses x JOIN message_addresses y"
-                f" ON y.message_id = x.message_id WHERE x.address_id IN ({','.join('?' * len(qa))})"
-                f" AND y.address_id IN ({','.join('?' * len(qb))})", (*qa, *qb)).fetchone()[0]
+            same_email = len(frozenset().union(*map(mails, a["addresses"])) & frozenset().union(*map(mails, b["addresses"])))
         active_a, active_b = a["wrote"] > 0, b["wrote"] > 0
         out[cid] = [
             float(active_a and active_b),

@@ -1366,19 +1366,19 @@ def apply_calibration(con, force: bool = False) -> dict:
             if auto_on and entry and entry[1] == "high" and _calib_auto_safe(f, p_judge):
                 f["calib_auto"] = True
                 f["calib_reason"] = entry[2]
-                con.execute("UPDATE match_candidates SET features = ?, status = 'auto' WHERE id = ?",
-                            (json.dumps(f, ensure_ascii=False), cid))
-                promoted += 1
+                # Only if it still waits: the owner may have answered since the pairs were read.
+                promoted += con.execute("UPDATE match_candidates SET features = ?, status = 'auto'"
+                                        " WHERE id = ? AND status = 'pending'",
+                                        (json.dumps(f, ensure_ascii=False), cid)).rowcount
         elif status == "auto" and f.get("calib_auto"):
             keep = auto_on and entry and entry[0] >= keep_from and _calib_auto_safe(f, p_judge)
             if not keep and not auto_ok(f, prior, p_judge):
                 f.pop("calib_auto", None)
                 f.pop("calib_reason", None)
-                con.execute("UPDATE match_candidates SET features = ?, status = 'pending' WHERE id = ?",
-                            (json.dumps(f, ensure_ascii=False), cid))
-                reopened += 1
-    if promoted or reopened:
-        con.commit()
+                reopened += con.execute("UPDATE match_candidates SET features = ?, status = 'pending'"
+                                        " WHERE id = ? AND status = 'auto'",
+                                        (json.dumps(f, ensure_ascii=False), cid)).rowcount
+    con.commit()
     summary["auto_promoted"] = promoted
     summary["calib_reopened"] = reopened
     return summary

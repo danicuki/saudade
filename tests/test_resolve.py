@@ -6,7 +6,7 @@ import pytest
 
 import json
 
-from contacts import closeness, db, resolve
+from contacts import closeness, db, resolve, resolve_calib, settings
 
 DAY = 86400
 T0 = 1_500_000_000
@@ -2017,6 +2017,29 @@ def test_an_answer_given_while_candidates_are_searched_is_not_undone(tmp_path, m
     con.execute("UPDATE match_candidates SET status = 'pending'")
     con.commit()
     resolve.generate(con)
+    assert con.execute("SELECT status FROM match_candidates").fetchone() == ("rejected",)
+    con.close()
+
+
+def test_an_answer_given_while_the_calibration_marks_pairs_is_not_undone(tmp_path, monkeypatch):
+    path = tmp_path / "calib.db"
+    con = _pair_base(path)
+    con.execute("UPDATE match_candidates SET status = 'pending'")
+    con.commit()
+    cid = con.execute("SELECT id FROM match_candidates").fetchone()[0]
+    monkeypatch.setattr(resolve_calib, "train_and_score", lambda *_a, **_k: {})
+    monkeypatch.setattr(resolve_calib, "scores", lambda _con: {cid: (0.99, "high", "x")})
+    monkeypatch.setattr(resolve_calib, "state", lambda _con: {"high_cutoff": 0.9})
+    monkeypatch.setattr(settings, "get", lambda key, _get=settings.get: key == "review_calib_auto_merge" or _get(key))
+
+    def slow_check(*_args):
+        web = sqlite3.connect(path)          # the owner says no on the screen meanwhile
+        resolve.decide(web, cid, False, (1, 2))
+        web.close()
+        return True
+
+    monkeypatch.setattr(resolve, "_calib_auto_safe", slow_check)
+    assert resolve.apply_calibration(con)["auto_promoted"] == 0
     assert con.execute("SELECT status FROM match_candidates").fetchone() == ("rejected",)
     con.close()
 
