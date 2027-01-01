@@ -871,20 +871,12 @@ def post_rebuild(con, query, body):
         raise actions.BadRequest(t("identify inválido"))
 
     def work(job_con, progress):
-        from .. import cli, identity, people, story, tags
+        from .. import cli, people, story, tags
+        from . import updates_api
         progress(0, 4, t("reconstruindo as pessoas…"))
         tables = data.tables(job_con)
         if "messages" in tables and (run_identify or _me_needs_identify(job_con)):
-            try:
-                cli.main(["identify"])
-            except SystemExit:
-                # Demo or seedless DB where `me` lives in SQLite without config.json: still recompute flags/stats.
-                if (db.get_meta(job_con, "ingest_state") in (None, "done")
-                        and "label_kinds" in tables
-                        and job_con.execute(f"SELECT 1 FROM me WHERE {identity.MINE} LIMIT 1").fetchone()):
-                    identity._derive(job_con)
-                else:
-                    raise
+            updates_api._run_identify(job_con)
         cli.main(["people"])
         try:
             from .. import resolve

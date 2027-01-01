@@ -458,6 +458,21 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
     return total, rows
 
 
+def _ensured(con, module, have: set[str]) -> set[str]:
+    """The tables, once `module` has worked out its own; the same as before while the base is
+    busy: the page goes without them, and the next visit tries again."""
+    import sqlite3
+
+    from . import memo
+
+    try:
+        module.ensure(con)
+    except sqlite3.OperationalError:
+        memo.doubt()
+        return have
+    return tables(con)
+
+
 def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
                      sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                      layer: str = "", view: str = "", lang: str = "", word: str = "",
@@ -469,9 +484,6 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     facet counts `{'f': int, 'm': int, 'none': int}` over all non-gender filters (within the
     same scope) when `include_genders` and `estimate_gender` are enabled, and `scope_info`
     `{'scope': 'known'|'all', 'stored_out': int, 'stored_in': int, 'everyone_pref': bool}`."""
-    import contextlib
-    import sqlite3
-
     from .. import people_query
 
     pref_everyone = bool(settings.get("people_list_everyone"))
@@ -488,14 +500,10 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     if gender_on and "person_gender" not in have:
         gender_mod = optional("gender")
         if gender_mod is not None and hasattr(gender_mod, "ensure"):
-            with contextlib.suppress(sqlite3.OperationalError):
-                gender_mod.ensure(con)
-                have = tables(con)
+            have = _ensured(con, gender_mod, have)
     places_mod = optional("places")
     if "person_place" not in have and places_mod is not None and hasattr(places_mod, "ensure"):
-        with contextlib.suppress(sqlite3.OperationalError):
-            places_mod.ensure(con)
-            have = tables(con)
+        have = _ensured(con, places_mod, have)
     has_closeness = "closeness" in have
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"

@@ -253,17 +253,18 @@ def recent_conversations(con, pid: int, n: int = 8) -> dict:
             has_mid = any(r[1] == "message_id" for r in con.execute("PRAGMA table_info(messages)"))
             sel_thrid = "m.gm_thrid" if has_gm else "NULL"
             sel_mid = "m.message_id" if has_mid else "NULL"
-            rows = con.execute(
-                f"""
-                SELECT m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, {sel_thrid}, {sel_mid},
-                       MIN(a.address_id)
-                FROM message_addresses a
+            personal = f"""FROM message_addresses a
                 JOIN message_flags f ON f.message_id = a.message_id
                 JOIN messages m ON m.id = a.message_id
                 WHERE a.address_id IN ({amarks})
                   AND f.is_spam = 0 AND f.is_bulk = 0 AND f.is_draft = 0
                   AND ((a.role = 'from' AND f.from_me = 0)
-                       OR (a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.n_rcpt <= 5))
+                       OR (a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.n_rcpt <= 5))"""
+            rows = con.execute(
+                f"""
+                SELECT m.id, m.ts, m.subject, m.body_new, m.body, f.from_me, {sel_thrid}, {sel_mid},
+                       MIN(a.address_id)
+                {personal}
                 GROUP BY m.id
                 ORDER BY m.ts DESC
                 LIMIT 60
@@ -274,13 +275,7 @@ def recent_conversations(con, pid: int, n: int = 8) -> dict:
             stats_row = con.execute(
                 f"""
                 SELECT COUNT(DISTINCT a.message_id), MIN(m.ts)
-                FROM message_addresses a
-                JOIN message_flags f ON f.message_id = a.message_id
-                JOIN messages m ON m.id = a.message_id
-                WHERE a.address_id IN ({amarks})
-                  AND f.is_spam = 0 AND f.is_bulk = 0 AND f.is_draft = 0
-                  AND ((a.role = 'from' AND f.from_me = 0)
-                       OR (a.role IN ('to', 'cc', 'bcc') AND f.from_me = 1 AND f.n_rcpt <= 5))
+                {personal}
                 """,
                 addr_ids,
             ).fetchone()

@@ -4,6 +4,7 @@ preferences, the language, the day or the base itself changes, whoever changed i
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -262,4 +263,24 @@ def test_only_so_much_is_kept(work, monkeypatch):
     assert 3 <= len(memo._kept) <= 5
     memo.value(con, "huge", (), lambda: "x" * 9000)   # one answer never pushes all the others out
     assert not any(key[1] == "huge" for key in memo._kept)
+    con.close()
+
+
+def test_a_page_made_while_the_base_was_busy_is_not_kept(work):
+    """A page that had to go without the estimates (another program was writing) is worked out
+    again on the next visit, with them."""
+    from contacts.web import data
+
+    class Estimates:
+        tries = 0
+
+        def ensure(self, con):
+            self.tries += 1
+            if self.tries == 1:
+                raise sqlite3.OperationalError("database is locked")
+
+    con, module = db.connect(), Estimates()
+    page = lambda: memo.value(con, "busy", (), lambda: sorted(data._ensured(con, module, {"before"})))  # noqa: E731
+    assert page() == ["before"]
+    assert "meta" in page() and "meta" in page() and module.tries == 2
     con.close()

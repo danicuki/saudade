@@ -523,6 +523,15 @@ def _recut_if_stale(con) -> int:
     return 0
 
 
+def _check_emails() -> None:
+    """Which addresses still receive mail; asking the DNS only when the user allows it."""
+    from .. import cli
+
+    if data.optional("deliverability") is not None:
+        use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
+        cli.main(["emails", "--dns"] if use_dns else ["emails"])
+
+
 def _run_identify(con) -> None:
     from .. import cli, identity
 
@@ -675,9 +684,7 @@ def run_step(con, key: str, on_progress=None, should_stop=None) -> None:
             cli.main(["people"])   # with the links just made, as `contacts atualizar` does
             _refresh_ask(con)      # people were joined: the passages name who they are now
     elif key in ("emails", "emails_dns"):
-        if data.optional("deliverability") is not None:
-            use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
-            cli.main(["emails", "--dns"] if use_dns else ["emails"])
+        _check_emails()
     elif key == "circulos":
         if con is not None and "people" not in data.tables(con):
             raise SystemExit(circles.no_people_message())
@@ -706,9 +713,7 @@ def run_step(con, key: str, on_progress=None, should_stop=None) -> None:
         if data.optional("resolve") is not None:
             cli.main(["matches"])
             cli.main(["people"])
-        if data.optional("deliverability") is not None:
-            use_dns = bool(settings.get("online.dns")) and not demo_mode.active()
-            cli.main(["emails", "--dns"] if use_dns else ["emails"])
+        _check_emails()
         if data.optional("circles") is not None:
             circles.build(con, thread_weight=circles.OWNER_THREAD_WEIGHT, name_with_model=False)
         if data.optional("roles_estimate") is not None:
