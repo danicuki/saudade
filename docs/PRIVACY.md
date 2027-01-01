@@ -27,6 +27,26 @@ read-only `gmail.readonly` permission. It never sends, changes, or deletes email
 - Online lookups (DNS, Gravatar, GitHub, personal websites) are off by default. You can turn
   them on provider by provider, and every request is logged before it goes out.
 
+## Your iPhone
+
+**Preferences > iPhone** lets the Saudade app on your own iPhone show what this computer holds. It
+is off until you turn it on. Then:
+
+- The phone talks straight to this computer, on your home network or a private one of yours
+  (Tailscale, a VPN). No server of anybody else is in between, and a caller from a public internet
+  address is refused.
+- The connection is encrypted with a certificate made on this computer. The phone learns it from the
+  QR code on the screen and accepts no other.
+- Each phone has its own key. This computer keeps only a hash of it, beside the database
+  (`contacts.db.phone/`, readable by you only). **Remove** ends a phone's access at its next request;
+  turning the switch off closes the door to all.
+- The phone keeps no messages or people when the app closes, only its key, in the iPhone's Keychain.
+- Whoever has the unlocked phone and passes its Face ID or passcode sees what you see. If you lose it,
+  remove it here.
+- The demonstration lets no phone in.
+
+The technical side is in [IPHONE.md](IPHONE.md).
+
 ## Google user data
 
 When you connect Gmail with your own Google OAuth client:

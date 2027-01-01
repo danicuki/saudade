@@ -1,0 +1,23 @@
+{
+  "Código QR para emparelhar o iPhone": "QR code to pair the iPhone",
+  "A porta {port} está ocupada por outro programa neste computador. Feche-o e ligue de novo.": "Another program on this computer is using port {port}. Close it and switch this on again.",
+  "Não consegui abrir o acesso neste computador.": "Could not open access on this computer.",
+  "Abra o Saudade no iPhone e aponte a câmera para este código.": "Open Saudade on the iPhone and point the camera at this code.",
+  "Vale para um telefone só, até {when}. Quem ler este código vê tudo o que você vê aqui: não o mostre a ninguém.": "Good for one phone only, until {when}. Whoever reads this code sees everything you see here: show it to nobody.",
+  "O telefone precisa estar na mesma rede que este computador, ou numa rede privada sua (a Tailscale, por exemplo). Se ele não encontrar o computador, veja se o firewall daqui deixa entrar a porta {port}.": "The phone has to be on the same network as this computer, or on a private network of yours (Tailscale, for example). If it cannot find the computer, check that the firewall here lets port {port} in.",
+  "Copiar o link": "Copy the link",
+  "usado pela última vez em {when}": "last used {when}",
+  "Use o Saudade no seu iPhone, em casa ou longe. Os dados continuam neste computador: o telefone só mostra, por uma ligação cifrada, direto entre os dois.": "Use Saudade on your iPhone, at home or away. The data stays on this computer: the phone only shows it, over an encrypted connection straight between the two.",
+  "Deixar entrar os iPhones que eu emparelhar": "Let in the iPhones I pair",
+  "Adicionar um iPhone": "Add an iPhone",
+  "{name} já tem acesso": "{name} now has access",
+  "O código venceu. Gere outro para emparelhar.": "The code is too old. Make another one to pair.",
+  "Tirar o acesso de {name}? Para usar de novo, será preciso emparelhar.": "Remove access for {name}? To use it again, you will have to pair it.",
+  "este telefone não tem acesso; emparelhe de novo": "this phone has no access; pair it again",
+  "isto só se faz no computador": "this can only be done on the computer",
+  "código errado, já usado ou vencido: gere outro no computador": "wrong, used or expired code: make another one on the computer",
+  "na demonstração, nenhum telefone entra": "no phone is let in during the demonstration",
+  "ligue o acesso pelo iPhone primeiro": "switch iPhone access on first",
+  "este computador não está em nenhuma rede": "this computer is not on any network",
+  "Remover": "Remove"
+}

@@ -792,7 +792,9 @@ language).
 CDN fonts or scripts). An access key is generated next to the database
 (`data/contacts.db.web.key`, mode `0600`; the demonstration base uses its own key) and printed in
 the startup URL; requests without it are rejected. Restarting the server preserves open browser
-sessions; deleting the key file rotates the token. Every screen has a **Comment** button
+sessions; deleting the key file rotates the token. A second listener, off until the owner turns it on
+in **Preferences**, serves the same API to paired iPhones over HTTPS, from private addresses only
+(`phone.py`, `web/phone_api.py`; the contract is [IPHONE.md](IPHONE.md)). Every screen has a **Comment** button
 (`system_feedback`), and every profile fact, topic, and story has right/wrong buttons
 (`owner_feedback`, keyed by item hash rather than raw text). A comment is the person's own
 note: it stays in the local database and is sent to nobody. **Review** > **Quality** lists the
