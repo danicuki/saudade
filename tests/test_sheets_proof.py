@@ -7,7 +7,7 @@ import json
 import re
 
 import pytest
-from test_sheets import _add_contact, _build_base, _ts
+from test_sheets import _add_contact, _build_base, _same_day, _ts  # noqa: F401
 
 from contacts import db, interactions, memoria, shape, sheet_proof, sheets, story, story_notes
 
