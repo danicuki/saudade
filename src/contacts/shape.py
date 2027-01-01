@@ -42,7 +42,7 @@ import time
 import unicodedata
 from typing import Callable
 
-from . import i18n, story_notes
+from . import i18n, people_query, story_notes
 from .i18n import N_, t
 
 SHAPE_VERSION = 1
@@ -920,7 +920,7 @@ def extract(
                 "years": yrs_clean,
             })
         if cid_to_cpos:
-            for cid, pid in con.execute("SELECT circle_id, person_id FROM circle_members WHERE core = 1"):
+            for cid, pid in con.execute(f"SELECT m.circle_id, p.id FROM circle_members m {people_query.MEMBER_NOW} WHERE m.core = 1"):
                 cpos = cid_to_cpos.get(int(cid))
                 if cpos is not None and int(pid) in kept_pid_to_pos:
                     person_circles[int(pid)].append(cpos)

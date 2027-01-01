@@ -260,14 +260,17 @@ def subject_circles(con, terms: list[str]) -> tuple[set[int], int]:
     return _core_members(con, keys), len(keys)
 
 
+# A member of a circle as the person they are now: by uid, since `contacts people` renumbers the
+# people and the circles are only built again later. `m` is circle_members, `p` people.
+MEMBER_NOW = "JOIN people p ON (m.uid IS NOT NULL AND p.uid = m.uid) OR (m.uid IS NULL AND p.id = m.person_id)"
+
+
 def _core_members(con, circle_ids: list[int]) -> set[int]:
-    """The core members of these circles, as they are now: by uid, since `contacts people` renumbers
-    the people and the circles are only built again later."""
+    """The core members of these circles, as they are now."""
     if not circle_ids:
         return set()
     return {r[0] for r in con.execute(
-        "SELECT DISTINCT p.id FROM circle_members m"
-        " JOIN people p ON (m.uid IS NOT NULL AND p.uid = m.uid) OR (m.uid IS NULL AND p.id = m.person_id)"
+        f"SELECT DISTINCT p.id FROM circle_members m {MEMBER_NOW}"
         f" WHERE m.circle_id IN ({','.join('?' * len(circle_ids))}) AND m.core = 1", circle_ids)}
 
 

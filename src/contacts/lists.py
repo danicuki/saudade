@@ -766,8 +766,8 @@ def _circles_with(con, terms: list[str]) -> dict[int, list[str]]:
     out: dict[int, list[str]] = defaultdict(list)
     if named:
         for cid, pid in con.execute(
-                "SELECT circle_id, person_id FROM circle_members WHERE core = 1"
-                f" AND circle_id IN ({','.join('?' * len(named))})", list(named)):
+                f"SELECT m.circle_id, p.id FROM circle_members m {people_query.MEMBER_NOW}"
+                f" WHERE m.core = 1 AND m.circle_id IN ({','.join('?' * len(named))})", list(named)):
             out[pid].append(named[cid])
     return out
 
