@@ -1,7 +1,7 @@
 // Companies: organisations, apart from the people. A list (search, order, pages) and one
 // organisation's page: its addresses, the messages each way, your people who work there, and
 // two actions: "é uma pessoa" (back to the people, your word, kept) and "não contatar".
-import { $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, mount, N_, num, pagerHtml, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
+import { $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, latestOnly, mount, N_, num, pagerHtml, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -50,14 +50,14 @@ async function list(el) {
     <section class="card flush"><div class="table-wrap" id="table"></div><div class="pager" id="pager"></div></section>
   </div>`);
 
-  let seq = 0;
+  const newest = latestOnly(el);
   let total = 0;
   async function load() {
-    const mine = ++seq;
+    if (!el.isConnected) return;   // typed just before leaving: the address is another screen's now
     setHashQuery("/companies", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const d = await api.get("/api/companies", { ...state, dir, size: SIZE });
-    if (mine !== seq || !el.isConnected) return;
+    const d = await newest(api.get("/api/companies", { ...state, dir, size: SIZE }));
+    if (!d) return;
     total = d.total;
     const base = tn(d.all, "{n} empresa ou serviço, {msgs} com mensagens trocadas", "{n} empresas e serviços, {msgs} com mensagens trocadas", {
       msgs: num(d.with_messages),
@@ -82,13 +82,14 @@ async function list(el) {
     mount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
   }
 
-  const reload = () => { state.page = 1; load(); };
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
+  const reload = () => { state.page = 1; refresh(); };
   $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
   bindPager(el, {
     getPage: () => state.page,
     getTotal: () => total,
     size: SIZE,
-    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); refresh(); },
   });
   el.addEventListener("click", (e) => {
     const sort = e.target.closest("[data-sort]");
@@ -123,6 +124,7 @@ async function one(el, uid) {
   }
   let nameEdit = null;
   function drawOne() {
+    if (!el.isConnected) return;   // left meanwhile: the title is another screen's now
     document.title = pageTitle(o.name || t("Empresas"));
     const isOrg = o.kind !== "pessoa";
     const other = o.kind === "outro";

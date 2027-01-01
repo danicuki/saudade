@@ -288,6 +288,7 @@ async function renderOne(el, key, ctx) {
     throw err;
   }
   if (c.available === false) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
+  if (!el.isConnected) return;   // left meanwhile: title and side panel belong to the next screen
   let editing = false;
   let all = false;
   let selectedYear = null;
@@ -696,6 +697,7 @@ async function renderOne(el, key, ctx) {
     e.preventDefault();
     try {
       Object.assign(c, await save(c.key, { name: form.elements.name.value }));
+      if (!el.isConnected) return;
       editing = false;
       document.title = pageTitle(nameOf(c));
       draw();

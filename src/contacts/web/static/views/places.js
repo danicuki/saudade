@@ -2,7 +2,7 @@
 // and GeoNames cities — zero network requests, country choropleth shading, area-proportional
 // city circles, zoom/pan + region shortcuts, and direct links into #/people with matching scope.
 import {
-  $, api, debounce, esc, hashQuery, html, icon, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn,
+  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
 } from "../lib.js";
 
 const MAP_W = 960;
@@ -146,7 +146,7 @@ export async function render(el, _params, ctx) {
   let listFilter = "";
   let worldData = null;
   let placesData = null;
-  let seq = 0;
+  const newest = latestOnly(el);
 
   function peopleHref(extra = {}) {
     return link("/people", {
@@ -400,27 +400,26 @@ export async function render(el, _params, ctx) {
   }
 
   async function load() {
-    const mine = ++seq;
     drawControls();
     if (placesData) drawScopeAndSummary();
     setHashQuery("/places", stateParams(state));
-    const [w, p] = await Promise.all([
+    const got = await newest(Promise.all([
       loadWorldPaths(),
       api.get("/api/places", {
         scope: state.scope === "all" ? "all" : "known",
         circle: state.circle,
         role: state.role,
       }),
-    ]);
-    if (mine !== seq || !el.isConnected) return;
-    worldData = w;
-    placesData = p;
-    if (ctx.meta) ctx.meta.people_list_everyone = Boolean(p.everyone_pref);
+    ]));
+    if (!got) return;
+    [worldData, placesData] = got;
+    if (ctx.meta) ctx.meta.people_list_everyone = Boolean(placesData.everyone_pref);
     drawControls();
     drawScopeAndSummary();
     drawMap();
     drawLists();
   }
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
 
   // Interactive zoom, pan, hover tooltip, and keyboard navigation on the SVG stage
   const stage = $("#places-stage", el);
@@ -532,7 +531,7 @@ export async function render(el, _params, ctx) {
 
   $("#places-role", el).addEventListener("change", (e) => {
     state.role = e.target.value;
-    load();
+    refresh();
   });
 
   el.addEventListener("click", (e) => {
@@ -587,18 +586,18 @@ export async function render(el, _params, ctx) {
     if (circleBtn) {
       const c = circleBtn.dataset.circle;
       state.circle = state.circle === c ? "" : c;
-      load();
+      refresh();
       return;
     }
     const scopeBtn = e.target.closest("[data-set-scope]");
     if (scopeBtn) {
       state.scope = scopeBtn.dataset.setScope === "all" ? "all" : "";
-      load();
+      refresh();
       return;
     }
     if (e.target.closest("#places-clear")) {
       Object.assign(state, { scope: "", circle: "", role: "" });
-      load();
+      refresh();
     }
   });
 
@@ -608,7 +607,7 @@ export async function render(el, _params, ctx) {
     const next = readState(hashQuery());
     if (JSON.stringify(next) === JSON.stringify(state)) return;
     Object.assign(state, next);
-    load();
+    refresh();
   };
   window.addEventListener("hashchange", onHashChange);
 

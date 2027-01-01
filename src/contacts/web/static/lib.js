@@ -78,6 +78,25 @@ export const api = {
   post: (path, body = {}, opts = {}) => request("POST", path, body, opts.signal || null, opts.lang !== false),
 };
 
+/** For what is asked again at each click or keystroke (a list, a search): answers can arrive out
+ *  of order, and only the last question asked may draw. `ask(answer)` gives the answer, or null
+ *  when it no longer matters: something newer was asked meanwhile, or the screen `el` was left.
+ *  A failure that no longer matters is dropped the same way; the one still wanted is thrown. */
+export function latestOnly(el) {
+  let asked = 0;
+  return async (answer) => {
+    const mine = ++asked;
+    const wanted = () => mine === asked && el.isConnected;
+    try {
+      const got = await answer;
+      return wanted() ? got : null;
+    } catch (err) {
+      if (wanted()) throw err;
+      return null;
+    }
+  };
+}
+
 const activePolls = new Map();
 
 /** Poll a background job until it ends; onTick(job) on every answer.

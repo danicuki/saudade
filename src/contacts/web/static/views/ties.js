@@ -5,7 +5,7 @@
 // strongly tied people end up close. Size = closeness to the owner today; line = tie strength;
 // color = the person's main circle. A click opens the person's strongest ties and where the
 // owner stands among them; Shift+click (or "medir até…") a second person shows how the two are tied.
-import { $, api, ApiError, calcNow, calcNowCard, cssVar, currentLang, debounce, empty, esc, hashQuery, html, icon, join, mount, N_, num, pct, runningJob, score, setHashQuery, t, tHtml, tn, tx } from "../lib.js";
+import { $, api, ApiError, calcNow, calcNowCard, cssVar, currentLang, debounce, empty, esc, hashQuery, html, icon, join, latestOnly, mount, N_, num, pct, runningJob, score, setHashQuery, t, tHtml, tn, tx } from "../lib.js";
 import { bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
 const PALETTE = 8;            // circles with their own color; the others share a neutral one
@@ -202,6 +202,7 @@ export async function render(el, _params, ctx) {
   };
   let lastGraphKey = "";
   let drawerList = [];
+  const newest = latestOnly(el);
   const graphParams = () => {
     const q = hashQuery();
     return { circle: q.get("c") || "", uid: q.get("p") || "", n: q.get("n") || "" };
@@ -210,12 +211,13 @@ export async function render(el, _params, ctx) {
   async function load() {
     const params = graphParams();
     lastGraphKey = JSON.stringify(params);
-    let data, circles = null;
+    const asked = lastGraphKey;
+    let got;
     try {
-      [data, circles] = await Promise.all([
+      got = await newest(Promise.all([
         api.get("/api/ties", params),
         api.get("/api/circles").catch(() => null),
-      ]);
+      ]));
     } catch (err) {
       if (oldServer(err)) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
       if (err instanceof ApiError && err.status === 404) {
@@ -224,12 +226,13 @@ export async function render(el, _params, ctx) {
       }
       throw err;
     }
-    if (!alive) return;
+    if (!got) return;
+    const [data, circles] = got;
     // The module did not load: a rebuild cannot fix that, a restart can.
     if (data.available === false) return mount(el, html`<div class="page">${restartEmpty()}</div>`);
     if (!data.built || (!params.circle && !params.uid && !(data.nodes || []).length)) {
       const running = await runningJob();   // a rebuild already on its way: follow it, do not offer a second
-      if (!alive) return;
+      if (!el.isConnected || lastGraphKey !== asked) return;
       showEmpty(data.built, running);
       return;
     }
@@ -711,7 +714,7 @@ export async function render(el, _params, ctx) {
   };
   window.addEventListener("hashchange", onHash);
   await load();
-  const unbindDrawer = bindDrawer({
+  const unbindDrawer = !el.isConnected ? () => {} : bindDrawer({   // left meanwhile: the panel is the next screen's
     path: "/ties",
     param: "d",
     ctx,

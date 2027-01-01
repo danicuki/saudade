@@ -981,6 +981,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     throw err;
   }
+  if (!el.isConnected) return;   // left meanwhile: address and title belong to the next screen
   if (d.available === false) {
     mount(el, empty(t("Dossiê ainda não disponível.")));
     return;

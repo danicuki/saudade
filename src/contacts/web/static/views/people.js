@@ -1,7 +1,7 @@
 // People: saved views, filter chips, "Mais filtros", sortable headers, quick row actions,
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
-  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, link, mount, N_,
+  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, latestOnly, link, mount, N_,
   num, NX_, pagerHtml, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
@@ -431,7 +431,8 @@ export async function render(el, _params, ctx) {
     <div id="batch-wrap"></div>
   </div>`);
 
-  let seq = 0;
+  const newestList = latestOnly(el);
+  const newestPlaces = latestOnly(el);
   let rows = [];
   let total = 0;
   let genderCounts = ctx.meta?.gender_enabled === false ? null : undefined;
@@ -594,19 +595,19 @@ export async function render(el, _params, ctx) {
   }
 
   async function load() {
-    const mine = ++seq;
+    if (!el.isConnected) return;   // typed just before leaving: the address is another screen's now
     drawFilterControls();
     const p = activeDrawerUid() || hashQuery().get("p") || "";
     setHashQuery("/people", { ...listParams(state), p });
     const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const data = await api.get("/api/people", {
+    const data = await newestList(api.get("/api/people", {
       ...state,
       scope: state.scope === "all" ? "all" : "",
       list_out: state.list && state.list_out ? "1" : "",
       dir,
       size: SIZE,
-    });
-    if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
+    }));
+    if (!data) return;  // a newer search already answered, or the screen is gone
     rows = data.rows;
     total = data.total;
     storedOut = Number(data.stored_out || 0);
@@ -623,6 +624,8 @@ export async function render(el, _params, ctx) {
     drawTable();
     saveScroll();
   }
+
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
 
   async function applyAction(uids, payload) {
     if (!uids.length) return;
@@ -735,8 +738,8 @@ export async function render(el, _params, ctx) {
   }
 
   function refreshPlaceFilters() {
-    api.get("/api/places/filters", { scope: state.scope === "all" ? "all" : "known" }).then((r) => {
-      if (!el.isConnected) return;
+    newestPlaces(api.get("/api/places/filters", { scope: state.scope === "all" ? "all" : "known" })).then((r) => {
+      if (!r) return;
       placeFilters = { countries: r.countries || [], cities: r.cities || [] };
       labelOf.country = {
         none: t("Sem lugar conhecido"),
@@ -751,7 +754,7 @@ export async function render(el, _params, ctx) {
     }).catch(() => {});
   }
 
-  const reload = () => { state.page = 1; window.scrollTo(0, 0); load(); };
+  const reload = () => { if (!el.isConnected) return; state.page = 1; window.scrollTo(0, 0); refresh(); };
   $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
   $("#word", el)?.addEventListener("input", debounce((e) => { state.word = e.target.value.trim(); reload(); }, 400));
   refreshPlaceFilters();
@@ -789,7 +792,7 @@ export async function render(el, _params, ctx) {
     getPage: () => state.page,
     getTotal: () => total,
     size: SIZE,
-    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); refresh(); },
   });
 
   el.addEventListener("click", (e) => {
@@ -989,7 +992,8 @@ export async function render(el, _params, ctx) {
   } catch { /* storage off */ }
 
   await load();   // always fresh from the server: roles or names changed in a dossier show up here
-  if (el.isConnected) {
+  let unbindDrawer = () => {};
+  if (el.isConnected) {   // left meanwhile: the side panel belongs to the next screen
     if (targetScroll > 0) {
       window.scrollTo(0, targetScroll);
       requestAnimationFrame(() => { if (el.isConnected) window.scrollTo(0, targetScroll); });
@@ -997,15 +1001,14 @@ export async function render(el, _params, ctx) {
       $("#q", el).focus({ preventScroll: true });
     }
     scrollReady = true;
+    unbindDrawer = bindDrawer({
+      path: "/people",
+      param: "p",
+      ctx,
+      label: N_("Pessoas"),
+      getList: () => rows.map((r) => r.uid),
+    });
   }
-
-  const unbindDrawer = bindDrawer({
-    path: "/people",
-    param: "p",
-    ctx,
-    label: N_("Pessoas"),
-    getList: () => rows.map((r) => r.uid),
-  });
   const onPersonChanged = (e) => {
     const det = e.detail || {};
     const idx = rows.findIndex((r) => r.uid === det.uid);
@@ -1037,11 +1040,11 @@ export async function render(el, _params, ctx) {
       r.dnc = Boolean(det.dnc || r.shut);
     }
     if (det.name !== undefined) {
-      if (state.q || state.sort === "name") { load(); return; }
+      if (state.q || state.sort === "name") { refresh(); return; }
       r.name = det.name;
       if (det.name) r.hint = "";
     }
-    if (det.email_changed || det.gender !== undefined || det.place !== undefined) { load(); return; }
+    if (det.email_changed || det.gender !== undefined || det.place !== undefined) { refresh(); return; }
     drawTable();
   };
   const onHashChange = () => {
@@ -1058,7 +1061,7 @@ export async function render(el, _params, ctx) {
     }
     syncPlaceSelects();
     if (scopeChanged) refreshPlaceFilters();
-    load();
+    refresh();
   };
   window.addEventListener("hashchange", onHashChange);
   window.addEventListener("person-changed", onPersonChanged);
