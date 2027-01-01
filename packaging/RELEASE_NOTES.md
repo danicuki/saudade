@@ -1,5 +1,9 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.9**
+
+- **A fix for 0.1.8:** an update, or Ask's search index, could stay busy for hours without an error when the local model left a note unfinished. If an update of yours has been running for very long, close Saudade, install this version, and start the update again: nothing that was read is lost.
+
 **New in 0.1.8**
 
 - **Ask finds people by what their messages say.** "Who has done a silent retreat?" now gives the people, each with the line that shows it, checked one by one by the local model. Period, channel, place and role in the question hold for the messages too, and people who only mentioned the subject are listed apart.
