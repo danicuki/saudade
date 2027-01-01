@@ -123,7 +123,7 @@ struct JoinedView: View {
         QueueScreen(queue: queue) { joined in
             JoinedRows(joined: joined)
         } answers: { joined in
-            SameOrNot { same in queue.settle(api, notices) { try await api.decide(joined, same: same) } }
+            TwoAnswers(no: "Different people", yes: "Same person") { same in queue.settle(api, notices) { try await api.decide(joined, same: same) } }
         }
         .navigationTitle("Joined by the computer")
         .toolbar {

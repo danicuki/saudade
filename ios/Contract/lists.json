@@ -1,3 +1,3 @@
 {"method": "GET", "calls": [
-  {"path":"/api/lists","answer":{"lists":[{"id":2,"name":"Books and publishing","n":5},{"id":1,"name":"Volleyball and travel","n":5}]}}
+  {"path":"/api/lists","answer":{"lists":[{"id":2,"name":"Books and publishing","words":["chapter","novel"],"n":5,"n_addresses":0,"n_unmatched":0,"n_aside":0},{"id":1,"name":"Volleyball and travel","words":["volleyball","cottage"],"n":5,"n_addresses":6,"n_unmatched":4,"n_aside":0}]}}
 ]}

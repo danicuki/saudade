@@ -109,13 +109,30 @@ final class ScreensTests: XCTestCase {
         app.tabBars.buttons.element(boundBy: 4).tap()
         if tapText("Review") {
             shot("12-review", when: screen("review"))
-            for (line, name, mark) in [("The same person?", "pair", "same"), ("Almost certain", "likely", "likely"), ("Who is this?", "who-is", "candidate"),
-                                       ("Many with the same name", "same-name", "same-name"), ("Joined by the computer", "joined", "same")] {
+            for (line, name, mark) in [("The same person?", "pair", "yes"), ("Almost certain", "likely", "likely"), ("Who is this?", "who-is", "candidate"),
+                                       ("Many with the same name", "same-name", "same-name"), ("Joined by the computer", "joined", "yes")] {
                 if tapText(line) {
                     shot("12-review-\(name)", when: screen(mark))
                     back()
                 }
             }
+            back()
+        }
+
+        // Lists: one with its people, who may belong, and the emails of nobody.
+        if tapText("Lists") {
+            shot("13-lists", when: screen("lists"))
+            app.descendants(matching: .any).matching(identifier: "list-row").element(boundBy: 1).tap()
+            shot("13-list", when: screen("list"))
+            for (row, mark) in [("suggestions", "yes"), ("addresses", "aside")] {
+                let line = app.descendants(matching: .any)[row].firstMatch
+                if line.waitForExistence(timeout: 10) {
+                    line.tap()
+                    shot("13-list-\(row)", when: screen(mark))
+                    back()
+                }
+            }
+            back()
             back()
         }
 

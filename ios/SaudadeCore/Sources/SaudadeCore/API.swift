@@ -39,15 +39,6 @@ public struct API: Sendable {
 
     public func meta() async throws -> Meta { try await ask(Request(get: "/api/meta")) }
     public func places() async throws -> PlaceFilters { try await ask(Request(get: "/api/places/filters")) }
-    public func lists() async throws -> [OwnerList] {
-        let answer: OwnerLists = try await ask(Request(get: "/api/lists"))
-        return answer.lists
-    }
-
-    public func createList(_ name: String) async throws -> OwnerList {
-        try await ask(Request(post: "/api/lists", .object(["name": .text(name)])))
-    }
-
     public enum Action: Sendable, Equatable {
         /// Adds this role (now) to what the owner said.
         case role(RoleCode)
@@ -155,8 +146,58 @@ public struct API: Sendable {
         try await tell(Request(post: "/api/person/\(uid)/confirm-joins"))
     }
 
-    public func setInList(_ uid: String, list: Int, member: Bool) async throws {
-        try await tell(Request(post: "/api/lists/\(list)/member", .object(["uid": .text(uid), "member": .bool(member)])))
+    // MARK: The owner's lists
+
+    public func lists() async throws -> [OwnerList] {
+        let answer: OwnerLists = try await ask(Request(get: "/api/lists"))
+        return answer.lists
+    }
+
+    /// `words`: what helps to find who belongs, with commas between them.
+    public func createList(_ name: String, words: String = "") async throws -> OwnerList {
+        try await ask(Request(post: "/api/lists", .object(["name": .text(name), "words": .text(words)])))
+    }
+
+    public func list(_ id: Int) async throws -> ListPage { try await ask(Request(get: "/api/lists/\(id)")) }
+
+    public func changeList(_ id: Int, name: String, words: String) async throws -> OwnerList {
+        try await ask(Request(post: "/api/lists/\(id)", .object(["name": .text(name), "words": .text(words)])))
+    }
+
+    public func deleteList(_ id: Int) async throws { try await tell(Request(post: "/api/lists/\(id)/delete")) }
+
+    /// Whether this person is in the list; nil takes the owner's word back.
+    @discardableResult
+    public func setInList(_ uid: String, list: Int, member: Bool?) async throws -> MemberChange {
+        try await ask(Request(post: "/api/lists/\(list)/member", .object(["uid": .text(uid), "member": member.map(JSONValue.bool) ?? .null])))
+    }
+
+    public func suggestions(_ list: Int) async throws -> ListSuggestions { try await ask(Request(get: "/api/lists/\(list)/suggestions")) }
+    public func evidence(_ list: Int, of uid: String) async throws -> ListEvidence {
+        try await ask(Request(get: "/api/lists/\(list)/evidence", [("uid", uid)]))
+    }
+
+    public func looseAddresses(_ list: Int, aside: Bool = false) async throws -> LooseAddresses {
+        try await ask(Request(get: "/api/lists/\(list)/unmatched", aside ? [("aside", "1"), ("limit", "100")] : [("limit", "40")]))
+    }
+
+    /// This address is this person's: it joins them, and so they are in the list.
+    public func link(_ address: String, to uid: String, list: Int) async throws -> LinkedAddress {
+        try await ask(Request(post: "/api/lists/\(list)/link", .object(["address": .text(address), "uid": .text(uid)])))
+    }
+
+    public func removeEmail(_ email: String, from uid: String) async throws {
+        try await tell(Request(post: "/api/person/\(uid)/remove-email", .object(["email": .text(email)])))
+    }
+
+    /// An address of nobody in the map, or back to the ones waiting for a person.
+    public func setAside(_ address: String, _ aside: Bool, list: Int) async throws {
+        try await tell(Request(post: "/api/lists/\(list)/aside", .object(["address": .text(address), "aside": .bool(aside)])))
+    }
+
+    /// Reads the email addresses in a text into the list; `replacing` the ones brought before.
+    public func importAddresses(_ text: String, into list: Int, replacing: Bool) async throws -> ImportedAddresses {
+        try await ask(Request(post: "/api/lists/\(list)/addresses", .object(["text": .text(text), "mode": .text(replacing ? "replace" : "add")]), timeout: 120))
     }
 
     // MARK: Messages
@@ -356,6 +397,14 @@ extension Contract {
          "places": fields(of: PlaceFilters.self),
          "lists": fields(of: OwnerLists.self),
          "create_list": fields(of: OwnerList.self),
+         "list": fields(of: ListPage.self),
+         "list_change": fields(of: OwnerList.self),
+         "list_member": fields(of: MemberChange.self),
+         "list_suggestions": fields(of: ListSuggestions.self),
+         "list_evidence": fields(of: ListEvidence.self),
+         "list_addresses": fields(of: LooseAddresses.self),
+         "list_link": fields(of: LinkedAddress.self),
+         "list_import": fields(of: ImportedAddresses.self),
          "act": fields(of: ActionResult.self),
          "person": fields(of: Person.self),
          "preview": fields(of: Recent.self),

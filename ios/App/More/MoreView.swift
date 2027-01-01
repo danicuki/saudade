@@ -15,6 +15,7 @@ struct MoreView: View {
             List {
                 Section {
                     NavigationLink(value: Route.review) { Label("Review", systemImage: "checklist") }
+                    NavigationLink(value: Route.lists) { Label("Lists", systemImage: "list.bullet.rectangle") }
                 }
                 if session.phase == .examples { examples } else { computer }
                 protection

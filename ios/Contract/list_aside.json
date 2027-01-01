@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/lists/1/aside","body":{"address":"andrewmorgan@newsletter.example","aside":true},"answer":{"address":"andrewmorgan@newsletter.example","aside":true,"before":false,"n":5,"n_addresses":6,"n_matched":2,"n_unmatched":3,"n_aside":1}},
+  {"path":"/api/lists/1/aside","body":{"address":"andrewmorgan@newsletter.example","aside":false},"answer":{"address":"andrewmorgan@newsletter.example","aside":false,"before":true,"n":5,"n_addresses":6,"n_matched":2,"n_unmatched":4,"n_aside":0}}
+]}

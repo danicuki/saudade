@@ -19,7 +19,7 @@ struct PairsView: View {
         QueueScreen(queue: queue) { pair in
             PairRows(pair: pair)
         } answers: { pair in
-            SameOrNot { same in queue.settle(api, notices) { try await api.decide(pair, same: same) } }
+            TwoAnswers(no: "Different people", yes: "Same person") { same in queue.settle(api, notices) { try await api.decide(pair, same: same) } }
         }
         .navigationTitle("The same person?")
         .toolbar {

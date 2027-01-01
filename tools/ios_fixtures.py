@@ -53,6 +53,9 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "who_is": {"items[].hub.identities[].handle"} | {f"items[].candidates[].{field}" for field in (
         "first", "last", "identities[].handle", "work[]", "work[].org", "work[].origin", "work[].title", "work[].when")},
     "joined": {f"items[].{side}.{field}" for side in "ab" for field in ("cards[].city", "identities[].handle")} | {"items[].shared_groups[]"},
+    "list": {"rows[].shut_reason", "rows[].duplicate", "rows[].duplicate.id", "rows[].duplicate.n", "rows[].duplicate.other", "rows[].roles[].reason"},
+    "list_addresses": {"items[].holder", "items[].holder.me", "items[].holder.name", "items[].holder.uid"},
+    "list_evidence": {"items[].group"},
     "map_job": {"error"},
     "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
@@ -250,6 +253,16 @@ def ask(site: Site) -> dict[str, dict]:
         "same_name": [got("/api/review/homonyms", {"limit": "30"})],
         "joined": [got("/api/review/merged", {"limit": "40"})],
     }
+    lists = out["lists"][0]["answer"]["lists"]
+    out["list"] = [got(f"/api/lists/{one['id']}") for one in lists]
+    out["list_suggestions"] = [got(f"/api/lists/{one['id']}/suggestions") for one in lists]
+    out["list_suggestions"] = [cut for call in out["list_suggestions"] for cut in (
+        {**call, "answer": {**call["answer"], "total": 8, "items": call["answer"]["items"][:8]}}, {**call, "check_only": True})]
+    out["list_evidence"] = [got(f"{one['path'].replace('suggestions', 'evidence')}", {"uid": item["uid"]})
+                            for one in out["list_suggestions"][::2] for item in one["answer"]["items"]]
+    for call in out["list_evidence"]:
+        call["answer"]["items"] = call["answer"]["items"][:4]
+    out["list_addresses"] = [got(f"/api/lists/{one['id']}/unmatched", {"limit": "40"}) for one in lists]
     joins = out["joined"][0]
     out["joined"] = [{**joins, "answer": {**joins["answer"], "items": joins["answer"]["items"][:12]}}, {**joins, "check_only": True}]
     pairs, namesakes = out["pairs"][0]["answer"]["items"], out["same_name"][0]["answer"]["items"][0]["profiles"]
@@ -266,7 +279,9 @@ def ask(site: Site) -> dict[str, dict]:
     seen = [*rows, *out["people"][1]["answer"]["rows"], *out["reconnect"][0]["answer"]["items"], *roles["items"],
             *out["this_day"][0]["answer"]["traditions"], *(one for year in years for one in year["people"]),
             *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"]),
-            *(pair[side] for pair in pairs[:6] for side in "ab"), *namesakes]
+            *(pair[side] for pair in pairs[:6] for side in "ab"), *namesakes,
+            *(row for call in out["list"] for row in call["answer"]["rows"]), *(item for call in out["list_suggestions"][::2] for item in call["answer"]["items"]),
+            *(one for call in out["list_addresses"] for item in call["answer"]["items"] for one in item["candidates"])]
     photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
     out["person"] = [got(f"/api/person/{uid}") for uid in photos]
     for call in out["person"]:      # the ties a page shows first
@@ -324,7 +339,18 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "organizacao"}),
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
-    made = did("/api/lists", {"name": "Example list"})
+    made = did("/api/lists", {"name": "Example list", "words": "example, sample"})
+    mine = next(call["path"] for call in out["list"] if call["answer"]["n_unmatched"])
+    loose = next(item for call in out["list_addresses"] for item in call["answer"]["items"] if item["candidates"])
+    linked = did(f"{mine}/link", {"address": loose["address"], "uid": loose["candidates"][0]["uid"]})
+    removed = did(f"/api/person/{linked['answer']['uid']}/remove-email", {"email": linked["answer"]["email"]})
+    aside = [did(f"{mine}/aside", {"address": loose["address"], "aside": True})]
+    out["list_addresses"].append(got(f"{mine}/unmatched", {"aside": "1", "limit": "100"}))
+    aside.append(did(f"{mine}/aside", {"address": loose["address"], "aside": False}))
+    from contacts import demo_mode
+
+    demo_mode.active = lambda: False        # the demo refuses addresses, and these are invented too
+    imported = [did(f"{mine}/addresses", {"text": "zoe@mail.example, max@mail.example", "mode": mode}) for mode in ("add", "replace")]
     pair, star, joined = pairs[0], out["who_is"][0]["answer"]["items"][0], out["joined"][0]["answer"]["items"][0]
     idents = [pair["a"]["identity_id"], pair["b"]["identity_id"]]
     decided = [did(f"/api/review/matches/{pair['id']}", {"same": True, "idents": idents}),
@@ -352,7 +378,13 @@ def ask(site: Site) -> dict[str, dict]:
         "judge_life": [did(f"{person}/life-fact", {"key": "k1", "verdict": verdict}) for verdict in ("right", "wrong", None)],
         "confirm_joins": [did(f"{person}/confirm-joins", {})],
         "create_list": [made],
-        "list_member": [did(f"/api/lists/{made['answer']['id']}/member", {"uid": uid, "member": member}) for member in (True, False)],
+        "list_member": [did(f"/api/lists/{made['answer']['id']}/member", {"uid": uid, "member": member}) for member in (True, False, None)],
+        "list_change": [did(f"/api/lists/{made['answer']['id']}", {"name": "Another list", "words": "example"})],
+        "list_link": [linked],
+        "remove_email": [removed],
+        "list_aside": aside,
+        "list_import": imported,
+        "list_delete": [did(f"/api/lists/{made['answer']['id']}/delete", {})],
     }
     # A page with the owner's word on everything, to check only: the files show the pages before it.
     # Another person's, because a new note above took the first one's story away.

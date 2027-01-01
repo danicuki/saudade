@@ -262,24 +262,6 @@ public struct ActionResult: Model {
     }
 }
 
-/// One of the owner's lists.
-public struct OwnerList: Model, Identifiable, Hashable {
-    public let id: Int
-    public let name: String
-    public let count: Int
-
-    public init(_ reader: Reader) {
-        id = reader["id"]
-        name = reader["name"]
-        count = reader["n"]
-    }
-}
-
-public struct OwnerLists: Model {
-    public let lists: [OwnerList]
-    public init(_ reader: Reader) { lists = reader["lists"] }
-}
-
 /// The countries and cities people live in, for the filter.
 public struct PlaceFilters: Model {
     public let countries: [Country]

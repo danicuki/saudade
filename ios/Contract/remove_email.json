@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p88232c540/remove-email","body":{"email":"andrewmorgan@newsletter.example"},"answer":{"ok":true,"email":"andrewmorgan@newsletter.example"}}
+]}

@@ -1,3 +1,3 @@
 {"method": "POST", "calls": [
-  {"path":"/api/people/rebuild","body":{"uids":[]},"answer":{"job":"bc24644ec8b3"}}
+  {"path":"/api/people/rebuild","body":{"uids":[]},"answer":{"job":"19670d20cb98"}}
 ]}

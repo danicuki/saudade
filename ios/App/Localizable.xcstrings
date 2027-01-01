@@ -21,12 +21,32 @@
         }
       }
     },
+    "%@ has it, and is not a person." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É de %@, que não é uma pessoa."
+          }
+        }
+      }
+    },
     "%@ is a person" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ agora é uma pessoa"
+          }
+        }
+      }
+    },
+    "%@ is in the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está na lista"
           }
         }
       }
@@ -41,12 +61,32 @@
         }
       }
     },
+    "%@ is not in the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ não está na lista"
+          }
+        }
+      }
+    },
     "%@ is now a company" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ agora é uma empresa"
+          }
+        }
+      }
+    },
+    "%@ is now of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ agora é de %@"
           }
         }
       }
@@ -551,6 +591,46 @@
         }
       }
     },
+    "%lld messages with %@" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message with %@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages with %@"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem com %@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens com %@"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld messages with other people are left out." : {
       "localizations" : {
         "en" : {
@@ -931,6 +1011,36 @@
         }
       }
     },
+    "Add" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar"
+          }
+        }
+      }
+    },
+    "Add by email" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar por e-mail"
+          }
+        }
+      }
+    },
+    "Add somebody" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar alguém"
+          }
+        }
+      }
+    },
     "Add to a list" : {
       "localizations" : {
         "pt" : {
@@ -1241,6 +1351,16 @@
         }
       }
     },
+    "Bring back" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trazer de volta"
+          }
+        }
+      }
+    },
     "Bring your archives in on your computer, and the people appear here." : {
       "localizations" : {
         "pt" : {
@@ -1377,6 +1497,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escolher"
+          }
+        }
+      }
+    },
+    "Choose a file" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolher um arquivo"
           }
         }
       }
@@ -1622,6 +1752,36 @@
         }
       }
     },
+    "Delete" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar"
+          }
+        }
+      }
+    },
+    "Delete the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar a lista"
+          }
+        }
+      }
+    },
+    "Delete the list “%@”?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar a lista “%@”?"
+          }
+        }
+      }
+    },
     "Different" : {
       "localizations" : {
         "pt" : {
@@ -1763,6 +1923,36 @@
         }
       }
     },
+    "Emails of nobody here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mails sem pessoa"
+          }
+        }
+      }
+    },
+    "Emails read" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mails lidos"
+          }
+        }
+      }
+    },
+    "Emails, in any text" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mails, em qualquer texto"
+          }
+        }
+      }
+    },
     "Everybody" : {
       "localizations" : {
         "pt" : {
@@ -1829,6 +2019,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "De"
+          }
+        }
+      }
+    },
+    "Gather people yourself: a class, a trip, a team. Your computer suggests who may belong." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Junte pessoas você mesmo: uma turma, uma viagem, um time. Seu computador sugere quem pode entrar."
           }
         }
       }
@@ -1973,6 +2173,26 @@
         }
       }
     },
+    "In the circle %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No círculo %@"
+          }
+        }
+      }
+    },
+    "In the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Está na lista"
+          }
+        }
+      }
+    },
     "In which year did we talk the most?" : {
       "localizations" : {
         "pt" : {
@@ -2049,6 +2269,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Acha também o que foi dito com outras palavras. Seu computador precisa de cerca de %@, e você pode parar e continuar depois."
+          }
+        }
+      }
+    },
+    "It belongs to" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É de"
+          }
+        }
+      }
+    },
+    "It came with the emails you added to the list, and nobody in the map has it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veio com os e-mails que você adicionou à lista, e ninguém no mapa tem esse endereço."
           }
         }
       }
@@ -2353,6 +2593,16 @@
         }
       }
     },
+    "List deleted" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lista apagada"
+          }
+        }
+      }
+    },
     "Lists" : {
       "localizations" : {
         "pt" : {
@@ -2389,6 +2639,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Procurar também nos grupos"
+          }
+        }
+      }
+    },
+    "Looking for who may belong…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Procurando quem pode entrar…"
           }
         }
       }
@@ -2519,6 +2779,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nome"
+          }
+        }
+      }
+    },
+    "Name and words" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome e palavras"
           }
         }
       }
@@ -2673,6 +2943,16 @@
         }
       }
     },
+    "No list yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma lista ainda"
+          }
+        }
+      }
+    },
     "No message to show" : {
       "localizations" : {
         "pt" : {
@@ -2723,6 +3003,16 @@
         }
       }
     },
+    "Nobody I keep here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é ninguém daqui"
+          }
+        }
+      }
+    },
     "Nobody here" : {
       "localizations" : {
         "pt" : {
@@ -2733,12 +3023,32 @@
         }
       }
     },
+    "Nobody to suggest now. Other words may find more people." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma sugestão agora. Outras palavras podem achar mais pessoas."
+          }
+        }
+      }
+    },
     "Nobody with these filters" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ninguém com estes filtros"
+          }
+        }
+      }
+    },
+    "Nobody yet: answer the suggestions or add somebody by name." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém ainda: responda as sugestões ou adicione alguém pelo nome."
           }
         }
       }
@@ -2759,6 +3069,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhum destes papéis"
+          }
+        }
+      }
+    },
+    "None was put aside" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum deixado de lado"
           }
         }
       }
@@ -2799,6 +3119,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não está nos exemplos"
+          }
+        }
+      }
+    },
+    "Not in the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não está"
           }
         }
       }
@@ -2909,6 +3239,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        }
+      }
+    },
+    "Of nobody here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem pessoa"
           }
         }
       }
@@ -3184,6 +3524,16 @@
         }
       }
     },
+    "Paste them, or choose a .csv or .txt file, like the subscribers of a newsletter. Who has one of them goes into the list." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cole os e-mails ou escolha um arquivo .csv ou .txt, como os assinantes de uma newsletter. Quem tiver algum deles entra na lista."
+          }
+        }
+      }
+    },
     "Pastes the pairing link copied from your computer." : {
       "localizations" : {
         "pt" : {
@@ -3220,6 +3570,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pessoas em volta"
+          }
+        }
+      }
+    },
+    "People found" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas encontradas"
           }
         }
       }
@@ -3375,6 +3735,16 @@
         }
       }
     },
+    "Put aside" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deixados de lado"
+          }
+        }
+      }
+    },
     "Read it anyway" : {
       "localizations" : {
         "pt" : {
@@ -3441,6 +3811,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tirar"
+          }
+        }
+      }
+    },
+    "Replace the %lld already here" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Replace the %lld already here"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Replace the %lld already here"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Substituir o %lld que já está aqui"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Substituir os %lld que já estão aqui"
+                }
+              }
+            }
           }
         }
       }
@@ -3846,6 +4256,16 @@
         }
       }
     },
+    "Somebody else" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra pessoa"
+          }
+        }
+      }
+    },
     "Something else answered at its address, so nothing was sent. If you set Saudade up again, pair this iPhone again." : {
       "localizations" : {
         "pt" : {
@@ -3922,6 +4342,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desfazer “certo”"
+          }
+        }
+      }
+    },
+    "Take out" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tirar"
+          }
+        }
+      }
+    },
+    "Take out of the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tirar da lista"
           }
         }
       }
@@ -4016,6 +4456,16 @@
         }
       }
     },
+    "The email becomes theirs, and they go into the list." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O e-mail passa a ser da pessoa, e ela entra na lista."
+          }
+        }
+      }
+    },
     "The emails of the 10 closest people" : {
       "localizations" : {
         "pt" : {
@@ -4086,6 +4536,26 @@
         }
       }
     },
+    "The ones of nobody here wait in the list, for you to say whose they are." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os que não têm pessoa esperam na lista, para você dizer de quem são."
+          }
+        }
+      }
+    },
+    "The ones put aside" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os deixados de lado"
+          }
+        }
+      }
+    },
     "The passages the model read" : {
       "localizations" : {
         "pt" : {
@@ -4102,6 +4572,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As pessoas da sua vida, do seu próprio computador."
+          }
+        }
+      }
+    },
+    "The people stay in the map: only the list goes away." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As pessoas continuam no mapa: só a lista some."
           }
         }
       }
@@ -4356,6 +4836,16 @@
         }
       }
     },
+    "This email is yours." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este e-mail é seu."
+          }
+        }
+      }
+    },
     "This iPhone cannot play this sound." : {
       "localizations" : {
         "pt" : {
@@ -4402,6 +4892,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta é"
+          }
+        }
+      }
+    },
+    "This is not a valid email, so nobody can have it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este endereço não é um e-mail válido, então ninguém pode ter."
           }
         }
       }
@@ -4656,6 +5156,16 @@
         }
       }
     },
+    "What was said" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que foi dito"
+          }
+        }
+      }
+    },
     "What would be right? (optional)" : {
       "localizations" : {
         "pt" : {
@@ -4766,6 +5276,16 @@
         }
       }
     },
+    "Who may belong" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem pode entrar"
+          }
+        }
+      }
+    },
     "Who only wrote about the subject" : {
       "localizations" : {
         "pt" : {
@@ -4802,6 +5322,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quem não deve ser contatado fica de fora da cópia."
+          }
+        }
+      }
+    },
+    "Whose is this email?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De quem é este e-mail?"
           }
         }
       }
@@ -4882,6 +5412,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Palavras nesta conversa"
+          }
+        }
+      }
+    },
+    "Words that help to find" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palavras que ajudam a achar"
+          }
+        }
+      }
+    },
+    "Words, with commas between them" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palavras, separadas por vírgulas"
           }
         }
       }
@@ -5197,6 +5747,16 @@
         }
       }
     },
+    "Your computer suggests who wrote one of these words with you, and who is in a circle with one in its name. Without words, it looks for the name of the list." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador sugere quem escreveu uma destas palavras com você e quem está num círculo com uma delas no nome. Sem palavras, vale o nome da lista."
+          }
+        }
+      }
+    },
     "Your earlier answers point to the same person." : {
       "localizations" : {
         "pt" : {
@@ -5427,6 +5987,16 @@
         }
       }
     },
+    "another email that starts the same" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "outro e-mail que começa igual"
+          }
+        }
+      }
+    },
     "another item" : {
       "localizations" : {
         "pt" : {
@@ -5463,6 +6033,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ligação"
+          }
+        }
+      }
+    },
+    "closeness %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "proximidade %lld"
+          }
+        }
+      }
+    },
+    "closeness %lld, %lld at its peak" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "proximidade %lld, %lld no auge"
           }
         }
       }
@@ -5786,6 +6376,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "terminação do nome"
+          }
+        }
+      }
+    },
+    "name like the address" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nome parecido com o endereço"
           }
         }
       }

@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/lists/1/addresses","body":{"text":"zoe@mail.example, max@mail.example","mode":"add"},"answer":{"read":2,"new":2,"people_matched":0,"unmatched":2}},
+  {"path":"/api/lists/1/addresses","body":{"text":"zoe@mail.example, max@mail.example","mode":"replace"},"answer":{"read":2,"new":0,"people_matched":0,"unmatched":2}}
+]}

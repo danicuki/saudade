@@ -80,20 +80,22 @@ extension Queue {
     }
 }
 
-/// The two answers to "the same person?".
-struct SameOrNot: View {
+/// A no and a yes at the thumb, one under the other when the letters are very large.
+struct TwoAnswers: View {
+    let no: LocalizedStringKey
+    let yes: LocalizedStringKey
     let answer: @MainActor (Bool) -> Void
     @Environment(\.dynamicTypeSize) private var letters
 
     var body: some View {
         let layout = letters.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
         layout {
-            Button { answer(false) } label: { Text("Different people").frame(maxWidth: .infinity) }
+            Button { answer(false) } label: { Text(no).frame(maxWidth: .infinity) }
                 .buttonStyle(.bordered)
-                .accessibilityIdentifier("different")
-            Button { answer(true) } label: { Text("Same person").frame(maxWidth: .infinity) }
+                .accessibilityIdentifier("no")
+            Button { answer(true) } label: { Text(yes).frame(maxWidth: .infinity) }
                 .prominent()
-                .accessibilityIdentifier("same")
+                .accessibilityIdentifier("yes")
         }
     }
 }

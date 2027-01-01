@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/lists/1/link","body":{"address":"andrewmorgan@newsletter.example","uid":"p88232c540"},"answer":{"email":"andrewmorgan@newsletter.example","uid":"p88232c540","name":"Andrew Morgan","in_list":true}}
+]}

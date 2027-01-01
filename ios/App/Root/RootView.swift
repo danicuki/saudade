@@ -131,6 +131,10 @@ enum Route: Hashable {
     case whoIs
     case sameName
     case joined
+    case lists
+    case list(id: Int, name: String)
+    case listSuggestions(Int)
+    case listAddresses(Int)
 }
 
 extension View {
@@ -152,6 +156,10 @@ extension View {
             case .whoIs: WhoIsView(api: api)
             case .sameName: SameNameView(api: api)
             case .joined: JoinedView(api: api)
+            case .lists: ListsView(api: api)
+            case .list(let id, let name): ListView(id: id, name: name, api: api)
+            case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)
+            case .listAddresses(let id): ListAddressesView(api: api, list: id)
             }
         }
     }
