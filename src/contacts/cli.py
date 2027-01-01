@@ -22,7 +22,7 @@ from .i18n import N_, NX_, t
 # (the command names it added) and `run(args)`. A module not written yet is skipped.
 PLUGINS = (
     "sources_facebook", "sources_instagram", "sources_twitter", "deliverability", "interactions", "resolve",
-    "topics", "story", "dossier", "campaigns", "enrich", "web", "pipeline", "backup",
+    "topics", "story", "sheets", "dossier", "campaigns", "enrich", "web", "pipeline", "backup",
     "feedback", "circles", "roles_estimate", "memoria", "relations", "languages", "gender", "places", "voice",
     "relay_inbox",
 )
@@ -35,6 +35,7 @@ COMMAND_ALIASES: dict[tuple[str, ...], tuple[str, ...]] = {
     ("rascunhar",): ("draft",),
     ("circulos",): ("circles",),
     ("dossier",): ("profile",),
+    ("fichas",): ("sheets",),
     ("linguas",): ("languages",),
     ("genero",): ("gender",),
     ("lugares",): ("places",),
@@ -92,6 +93,7 @@ OPTION_ALIASES: dict[str, str] = {
     "--atrasadas": "--outdated",
     "--estado": "--status",
     "--leitor": "--reader",
+    "--minutos": "--minutes",
     "--transcrever": "--transcribe",
     "--refazer-falhas": "--retry-failed",
 }

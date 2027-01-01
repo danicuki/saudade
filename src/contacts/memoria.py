@@ -91,7 +91,7 @@ import unicodedata
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -132,6 +132,7 @@ TOP_K = 8                    # passages the model sees first
 MAX_PASSAGES = 14            # and at most, after its own searches
 MAX_STEPS = 3                # model turns per question, with the searches it asks for
 READS = 3                    # batches of TOP_K passages read: the next one only when the last had no clear answer
+WIDE_K = 12                  # passages first read for a question about a whole period or relationship
 CLEAR = 0.5                  # below this probability the cited passages may not answer: read on
 MAX_QUESTION = 20_000        # characters: room for a pasted list of e-mail addresses
 # "tirando os que estão nesta lista: a@x, b@y": the addresses leave people out.
@@ -769,7 +770,7 @@ UPDATE_META = (
 PROGRESS_EVERY = 2000        # passages between two progress notes of `index`
 
 
-def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
+def index(con=None, mem=None, quiet: bool = False, progress=None, today: str | None = None) -> dict:
     """Bring memoria.db in line with contacts.db: new passages in, changed ones redone (by
     hash), gone ones out. Reads contacts.db in one snapshot; writes memoria.db in one
     transaction (a reader sees the old index or the new one). Returns the counts.
@@ -837,6 +838,9 @@ def index(con=None, mem=None, quiet: bool = False, progress=None) -> dict:
                 now_at = max(now_at, int(prev_at[0]) + 1)
         mem.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(now_at),))
         mem.commit()
+        from . import sheets
+
+        sheets.sync_memoria(con, mem, today=today)
     except BaseException:
         if mem.in_transaction:
             mem.rollback()
@@ -1421,6 +1425,18 @@ def _next_month(year: int, month: int) -> int:
     return _ts(year + month // 12, month % 12 + 1)
 
 
+# "os últimos dois anos", "the last ten years"
+_FEW = {word: n for words in ("dois tres quatro cinco seis sete oito nove dez", "duas tres quatro cinco seis sete oito nove dez",
+                              "two three four five six seven eight nine ten", "due tre quattro cinque sei sette otto nove dieci",
+                              "dos tres cuatro cinco seis siete ocho nueve diez") for n, word in enumerate(words.split(), 2)}
+
+
+def _counted_from_elsewhere(m: re.Match, q: str) -> bool:
+    """"The last two weeks of 2015", "as últimas duas semanas da viagem": not counted from today."""
+    of = re.match(rf"\s+(?:de|do|da|of|del|della|di)\s+(?:(?:o ano de|the year|the)\s+)?({_Y}|(?:{_MONTH_RE})\b)?", q[m.end():])
+    return bool(of and (of.group(1) or m.group(1) in _FEW))
+
+
 def parse_period(question: str, now: int) -> dict | None:
     """A period named in the question, read by code -> {start, end (exclusive), span} in UTC
     epoch seconds; None when it names none. `span` is the matched text (accent-free)."""
@@ -1453,11 +1469,12 @@ def parse_period(question: str, now: int) -> dict | None:
     if m := re.search(rf"\b(?:ate|until|till|up to|through|hasta|fino al|fino a)\s+"
                       rf"(?:(?:o ano de|the year)\s+)?{_Y}\b", q):
         return out(interactions.MIN_TS, _ts(int(m.group(1)) + 1), m)
-    if m := re.search(
+    if (m := re.search(
             r"\b(?:nos|nas|in the|over the|during the|for the|en los|en las|negli|nelle)?\s*"
-            r"(?:ultim[oa]s|ultim[ie]|last|past)\s+(\d{1,3})\s+"
-            r"(dias?|semanas?|mes(?:es)?|anos?|days?|weeks?|months?|years?|giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\b", q):
-        n, unit = int(m.group(1)), m.group(2)
+            rf"(?:ultim[oa]s|ultim[ie]|last|past)\s+(\d{{1,3}}|{'|'.join(_FEW)})\s+"
+            r"(dias?|semanas?|mes(?:es)?|anos?|days?|weeks?|months?|years?|giorn[oi]|settiman[ae]|mes[ei]|ann[oi])\b", q)) \
+            and not _counted_from_elsewhere(m, q):
+        n, unit = _FEW.get(m.group(1)) or int(m.group(1)), m.group(2)
         kind = "m" if unit.startswith(("mes", "month")) else unit[0]
         days = n * {"d": 1, "g": 1, "s": 7, "w": 7, "m": 30, "a": 365, "y": 365}[kind]
         if kind in ("d", "g"):
@@ -1472,10 +1489,20 @@ def parse_period(question: str, now: int) -> dict | None:
     if m := re.search(r"\b(?:ha|hace)\s+(\d{1,2})\s+anos?\b|\b(\d{1,2})\s+(?:years?\s+ago|ann[oi]\s+fa)\b", q):
         year = today.year - int(m.group(1) or m.group(2))
         return out(_ts(year), _ts(year + 1), m)
+    for m in re.finditer(
+            r"\b(?:na\s+|da\s+|a\s+)?(?:decada\s+de|anos|anni)\s+((?:19|20)\d0)\b"
+            r"(?!\s*(?:[,;/]|e|ou|a|ate|y|o|al|ed|and|or|to|-|–)\s*(?:19|20)\d\d\b)"
+            r"|\b(?:in\s+the\s+|during\s+the\s+|the\s+)?((?:19|20)\d0)s\b"
+            r"(?!\s*(?:[,;/]|and|or|to|-|–)\s*(?:19|20)\d\ds?\b)", q):
+        if not re.search(r"\d\s*$", q[:m.start()]):
+            dec = int(m.group(1) or m.group(2))
+            return out(_ts(dec), _ts(dec + 10), m)
     # A year alone only after a preposition or at the end of a clause: "2000 reais" is no year.
     if m := re.search(rf"\b(?:em|no|de|do|durante|ano|in|during|of|year|en|nel|nell)\s+{_Y}\b"
-                      rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))", q):
-        year = int(m.group(1) or m.group(2))
+                      rf"|\b{_Y}(?=\s*(?:[?.!,;:)]|$))"
+                      rf"|\b(?:como (?:foi|fue|era)|(?:how|what) was|com ?'?e stato)\s+{_Y}\b"
+                      rf"|\b(?:(?:o )?meu|my|(?:il )?mio|mi)\s+{_Y}(?=\s+(?:mostly|mainly|like|about|was|foi|fue)\b|\s*(?:[?.!,;:)]|$))", q):
+        year = int(next(g for g in m.groups() if g))
         return out(_ts(year), _ts(year + 1), m)
     if m := re.search(
             r"\b(?:no |nos |do |o |el |en el |nell'?|l'?)?ultimo (ano|mes|semestre|trimestre|anno|mese)\b"
@@ -2083,7 +2110,8 @@ _CONTENT = re.compile(r"\b(?:o que|oq|what|como|por que|porque|why|sobre|resum\w
                       r"|summar\w*|said|told|mention\w*|recommend\w*|asked|promised|discussed|comment\w*|suggest\w*"
                       r"|wished|congratulat\w*)\b"
                       r"|\b(?:falou|falaram|falamos|conversamos)\s+(?:de|do|da|dos|das|que|sobre)\b"
-                      r"|\b(?:wrote|talked|spoke|chatted)\s+about\b")
+                      r"|\b(?:wrote|talked|spoke|chatted)\s+about\b"
+                      r"|\bhow\s+(?:was|were)\b|\bhow\s+(?:did|has|have)\b.{1,50}\b(?:chang\w*|evolv\w*)\b")
 
 
 def route(question: str, people: bool = True, reading: dict | None = None) -> str | None:
@@ -2535,6 +2563,28 @@ SYSTEM = {
         "not guess; (3) when passages contradict each other, the most recent wins: give the dates; (4) answer in "
         "Spanish, in 1 to 4 sentences; (5) dates are UTC."),
 }
+SYSTEM_NOTES = {
+    "pt": (
+        "As linhas N (N1, N2...) são notas escritas por um modelo a partir das mensagens, menos confiáveis do que "
+        "os trechos (P1, P2...); se discordarem, vale o trecho."),
+    "en": (
+        "The N lines (N1, N2...) are notes written by a model from the messages and are less reliable than the "
+        "passages (P1, P2...); if they disagree, the passage wins."),
+}
+# A year or a whole relationship: no message says it alone, so the rules for one fact would refuse it.
+SYSTEM_WIDE = {
+    "pt": (
+        "Esta pergunta é sobre um período ou uma relação inteira, e nenhum trecho sozinho a responde. A regra (1) "
+        "continua a valer: nada além do que está escrito, sem adivinhar. Em vez das regras (2) e (4): conte o que as notas e os trechos mostram, por ordem de tempo, em 3 a 8 frases, com datas "
+        "e nomes, terminando cada frase com os códigos em que se apoia (ex.: [N2], [P5]) e pondo os mesmos códigos em "
+        "'citacoes'. Se eles só cobrem uma parte, diga qual. Só use 'nao_encontrei' se nada for desse período ou "
+        "dessa pessoa."),
+    "en": (
+        "This question is about a whole period or relationship, and no passage answers it alone. Rule (1) still "
+        "holds: nothing beyond what is written, no guessing. Instead of rules (2) and (4): tell what the notes and passages show, in order of time, in 3 to 8 sentences, with dates and names, "
+        "ending each sentence with the codes it rests on (e.g. [N2], [P5]) and listing the same codes in 'citacoes'. "
+        "If they cover only a part, say which. Use 'nao_encontrei' only if nothing is from that period or person."),
+}
 STEP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -2592,7 +2642,8 @@ def search_plan(memoria: Memoria, question: str, uid: str | None = None, groups:
 
 
 def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: int, now: int,
-            searched: tuple[str, ...] | list[str] = ()) -> str:
+            searched: tuple[str, ...] | list[str] = (), *,
+            notes_shown: dict[str, dict] | None = None, notes_first: bool = False) -> str:
     filters = []
     if plan["match"]:
         who = f"{plan['match']['name']} [{plan['match']['uid']}]"
@@ -2609,10 +2660,20 @@ def _prompt(question: str, lang: str, plan: dict, shown: dict[str, dict], left: 
     more = (f"Você ainda pode pedir {left} busca(s) com outras palavras-chave (ação 'buscar', em 'consulta')."
             if left else "Não há mais buscas: responda ou use 'nao_encontrei'.")
     extra = f"\nBUSCAS JÁ FEITAS: {', '.join(searched)}" if searched else ""
+    if not notes_shown:
+        return (f"PERGUNTA: {question}\nHOJE: {_day(now)}\n"
+                f"FILTROS JÁ APLICADOS: {'; '.join(filters) or 'nenhum'}{extra}\n\n"
+                f"TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
+                + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1).")
+    from . import sheets
+
+    notes_block = sheets.format_notes_section(notes_shown, shown, notes_first=notes_first)
+    passages_block = "TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
+    body = f"{notes_block}\n\n{passages_block}" if notes_first else f"{passages_block}\n\n{notes_block}"
     return (f"PERGUNTA: {question}\nHOJE: {_day(now)}\n"
             f"FILTROS JÁ APLICADOS: {'; '.join(filters) or 'nenhum'}{extra}\n\n"
-            f"TRECHOS (do mais antigo ao mais recente):\n\n" + "\n\n".join(chunks)
-            + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1).")
+            f"{body}"
+            + f"\n\n{more}\nResponda só com o JSON: acao, consulta, resposta, citacoes (códigos como P1 ou N1).")
 
 
 def _namesake(memoria: Memoria, match: dict, terms: list[str], filt: dict) -> tuple | None:
@@ -2644,7 +2705,12 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
 
     The passages the model cites decide whether there is an answer, not the label it gives its own reply:
     measured on questions with the right message in front of it, it wrote the answer, cited the message and
-    still said "not found" most of the time; with unrelated messages it never cited any."""
+    still said "not found" most of the time; with unrelated messages it never cited any.
+
+    Notes read from the messages (`sheets`) go beside the passages that prove them, and a cited note
+    counts as those passages. A question about a whole period or relationship starts from the notes."""
+    from . import sheets
+
     with _in_lang(lang):
         plan = dict(plan)
         match, filt = plan["match"], plan["filt"]
@@ -2667,6 +2733,13 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
         if match and (wants_recent or not plan["terms"]):
             ids = list(dict.fromkeys(recent(memoria, {**filt}, 4) + ids))
             steps.append("last_conversations")
+        notes_first, notes_shown, sheet_pids = sheets.open_context(memoria, question, plan, lang)
+        first = WIDE_K if notes_first else TOP_K
+        if notes_first:
+            ids = sheets.blend_wide_passages(sheet_pids, ids, k=first)
+        elif sheet_pids:                    # beside the best passages the search found, never in their place
+            ids = list(dict.fromkeys([*ids[:first], *sheet_pids, *ids[first:]]))
+            first = len(set(ids[:first]) | set(sheet_pids))
         if not ids:
             return _result(question, lang, **base, found=False, steps=steps,
                            answer=" ".join(x for x in (t(_TEXT_KEYS["not_found"]), _searched(plan, lang)) if x))
@@ -2676,15 +2749,14 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
         def show(found_ids):
             have = {s["id"] for s in shown.values()}
             for p in _passages(memoria, [i for i in found_ids if i not in have]):
-                if len(shown) >= MAX_PASSAGES:
+                if len(shown) >= first + MAX_PASSAGES - TOP_K:      # the same room for its own searches
                     break
                 shown[markers.passage(len(shown) + 1)] = p
                 read[p["id"]] = p
 
         chat = chat or ollama_json
-        system = {"role": "system", "content": SYSTEM.get(lang, SYSTEM["en"])}
         asked, asked_order, tried_answer, turns = set(), [], False, 0
-        best = None                         # (how clearly it answers, the model was sure, text, {code: passage})
+        best = None                         # (how clearly it answers, the model was sure, text, passages cited)
 
         def consulted_now():
             return [{k: v for k, v in p.items() if k in ("key", "date", "channel", "kind", "title")} for p in
@@ -2695,15 +2767,24 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 progress(min(turns + 1, MAX_STEPS), MAX_STEPS + 1)
 
         step_done()
-        batches = [ids[n:n + TOP_K] for n in range(0, min(len(ids), TOP_K * READS), TOP_K)]
-        for batch in batches:
+        # The notes' passages come beside the search's own, which are all still read.
+        rest = ids[first:TOP_K * READS + (0 if notes_first else first - TOP_K)]
+        for batch in [ids[:first], *(rest[n:n + TOP_K] for n in range(0, len(rest), TOP_K))]:
             shown.clear()
             show(batch)
+            notes_now = sheets.fit_notes_to_shown(notes_shown, shown)      # only notes with their proof in sight
             while True:
                 left = MAX_STEPS - 1 - len(asked)
                 # Replace the single user turn instead of appending: keeps every passage in context
                 # once (well inside num_ctx) instead of duplicating prior passages on every step.
-                messages = [system, {"role": "user", "content": _prompt(question, lang, plan, shown, left, memoria.now, asked_order)}]
+                system = SYSTEM.get(lang, SYSTEM["en"])
+                if notes_now:
+                    system = f"{system} {SYSTEM_NOTES.get(lang, SYSTEM_NOTES['en'])}"
+                    if notes_first:
+                        system = f"{system} {SYSTEM_WIDE.get(lang, SYSTEM_WIDE['en'])}"
+                messages = [{"role": "system", "content": system},
+                            {"role": "user", "content": _prompt(question, lang, plan, shown, left, memoria.now, asked_order,
+                                                                notes_shown=notes_now, notes_first=notes_first)}]
                 try:
                     reply = chat(model, messages, STEP_SCHEMA)
                 except AssertionError:
@@ -2725,21 +2806,22 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
                 asked.add(query)
                 asked_order.append(query)
                 steps.append("search_messages")
-                show(hybrid(memoria, query, query_terms(query, set(match["tokens"]) if match else set()), filt,
-                            named=plan["named"]))
+                words = query_terms(query, set(match["tokens"]) if match else set())
+                show(hybrid(memoria, query, words, filt, named=plan["named"]))
+                if notes_shown:
+                    show(sheets.extend_notes_for_search(memoria, words, filt, lang, notes_now, notes_first=notes_first,
+                                                        named=plan["named"]))
+                    notes_now = sheets.fit_notes_to_shown(notes_now, shown, renumber=False)
             if reply is None:
                 break
             sure = reply.get("acao") == "responder"
             tried_answer = tried_answer or sure
-            said_cites = reply.get("citacoes")
-            handles = [str(h).strip().strip("[]") for h in (said_cites if isinstance(said_cites, list) else [])]
-            cited = {h: shown[h] for h in dict.fromkeys(handles) if h in shown}     # only what a tool returned
-            text = str(reply.get("resposta") or "").strip()
+            text, cited, _ = sheets.resolve_open_citations(memoria, reply, shown, notes_now)    # only what it was shown
             if cited and text:
                 clear = 1.0
-                if not sure and check:
+                if not sure and check and not notes_first:      # no single message answers "how was that year"
                     try:
-                        clear = check(question, list(cited.values()), model)
+                        clear = check(question, cited, model)
                     except AssertionError:
                         raise
                     except Exception:       # the check only decides whether to read on
@@ -2755,16 +2837,13 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
             return _result(question, lang, **base, found=False, steps=steps, consulted=consulted,
                            answer=" ".join(x for x in (said, _searched(plan, lang)) if x))
         clear, sure, answer, cited = best
-        number = {h: n for n, h in enumerate(cited, start=1)}
-        answer = markers.PASSAGE_CODE.sub(lambda m: f"[{number[m.group(1)]}]" if m.group(1) in number else "", answer)
-        answer = re.sub(r"\s+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", answer)).strip()
         notes = []
         if clear < CLEAR:
             notes = [{"kind": "closest", "text": t("Estas são as mensagens mais próximas que achei; podem não responder à pergunta.")}]
         elif not sure:
             notes = [{"kind": "likely", "text": t("Resposta provável: confira nas mensagens citadas.")}]
         return _result(question, lang, **base, answer="\n".join([answer, *(n["text"] for n in notes)]), notes=notes,
-                       citations=_cite(list(cited.values())), consulted=consulted, steps=steps)
+                       citations=_cite(cited), consulted=consulted, steps=steps)
 
 
 # --- the planner: the local model reads a question the rules could not finish ---------------------

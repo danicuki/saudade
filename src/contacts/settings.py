@@ -320,6 +320,12 @@ SETTINGS: tuple[Setting, ...] = (
             pattern=r"\S+"),
     Setting("story_auto", "bool", False, "historias", N_("Manter as histórias em dia ao fim da atualização rápida"),
             N_("Quando ligado, o fim da atualização sem GPU refaz as histórias que ficaram atrasadas e escreve as que faltam, se o Ollama estiver respondendo; se não estiver, segue sem erro.")),
+    Setting("sheets_min_messages", "int", 20, "historias", N_("Mensagens num ano para ganhar ficha"),
+            N_("Quem trocou pelo menos este número de mensagens individuais num mesmo ano ganha notas datadas para o Perguntar, começando pelas pessoas mais próximas."),
+            low=1, high=1000),
+    Setting("sheets_budget_minutes", "int", 20, "historias", N_("Minutos por atualização para ler fichas"),
+            N_("Quanto tempo cada atualização completa pode gastar lendo blocos novos e fichas anuais para o Perguntar. O que faltar fica para a próxima atualização."),
+            low=1, high=720),
     # --- voice
     Setting("voice_model", "choice", "auto", "voz", N_("Modelo local de transcrição de voz"),
             N_("Qual modelo Whisper instalado neste computador usar para transcrever mensagens de voz. "

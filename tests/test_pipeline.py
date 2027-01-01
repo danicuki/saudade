@@ -251,7 +251,7 @@ def test_step_numbers_and_order_are_pinned():
         (1, "import"), (2, "people"), (3, "matches"), (4, "people"), (5, "emails"), (6, "circulos"),
         (7, "embed"), (8, "topics"), (9, "judge"), (10, "matches"), (11, "people"), (12, "matches"),
         (13, "people"), (14, "orgs"), (15, "circulos"), (16, "emails"), (17, "topics"),
-        (18, "papeis-estimar"), (19, "relacoes"), (20, "tag"), (21, "story"), (22, "relacoes-modelo"),
+        (18, "papeis-estimar"), (19, "relacoes"), (20, "tag"), (21, "story"), (22, "fichas"), (23, "relacoes-modelo"),
     ]
     actual = [(n, cmd) for n, cmd, _ in pipeline.plan(optional=pipeline.OPTIONAL)]
     assert actual == expected
@@ -558,11 +558,14 @@ def test_gpu_models_includes_both_story_models_and_story_auto_handles_offline_ol
     pipeline.run_all(gpu=False, skip_import=True, backup=False)
     assert ran[-1] == ["story"]
 
-    # 3. Full GPU pipeline passes configured `story_people` limit to `story`.
+    # 3. Full GPU pipeline passes configured `story_people` limit to `story` and `sheets_budget_minutes` to `fichas`.
     ran.clear()
+    settings.save({"sheets_budget_minutes": 15})
     monkeypatch.setattr(pipeline, "missing_models", lambda: [])
     pipeline.run_all(gpu=True, skip_import=True, backup=False, start=21)
     assert ["story", "--limit", "120"] in ran
+    assert ["fichas", "--minutos", "15"] in ran
+    assert ran.index(["story", "--limit", "120"]) < ran.index(["fichas", "--minutos", "15"])
 
 
 def test_voice_auto_off_by_default_runs_before_ask_index_and_never_fails_update(

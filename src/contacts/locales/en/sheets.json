@@ -1,0 +1,23 @@
+{
+  "Mensagens num ano para ganhar ficha": "Messages in a single year to get a sheet",
+  "Quem trocou pelo menos este número de mensagens individuais num mesmo ano ganha notas datadas para o Perguntar, começando pelas pessoas mais próximas.": "Anyone who exchanged at least this many one-to-one messages in a single year gets dated notes for Ask, starting with your closest contacts.",
+  "Minutos por atualização para ler fichas": "Minutes per update to read sheets",
+  "Quanto tempo cada atualização completa pode gastar lendo blocos novos e fichas anuais para o Perguntar. O que faltar fica para a próxima atualização.": "How much time each full update may spend reading new blocks and yearly sheets for Ask. Anything left waits for the next update.",
+  "notas datadas e fichas do ano para o Perguntar": "dated notes and year sheets for Ask",
+  "lê notas datadas das conversas e fichas de cada ano para o Perguntar (retomável)": "read dated conversation notes and yearly sheets for Ask (resumable)",
+  "no máximo N blocos novos nesta rodada": "at most N new blocks in this run",
+  "orçamento de tempo em minutos para esta rodada": "time budget in minutes for this run",
+  "mostra só contagens e estimativa de tempo pelo ritmo medido, sem chamar modelo": "show counts and time estimate from the measured pace, without calling a model",
+  "modelo local leitor dos blocos (padrão: preferência story_reader_model)": "local reader model for blocks (default: story_reader_model preference)",
+  "modelo local para as fichas do ano (padrão: preferência story_writer_model)": "local model for year sheets (default: story_writer_model preference)",
+  "língua das notas e fichas (padrão: a língua da interface)": "language for notes and sheets (default: the interface language)",
+  "tudo em dia": "all up to date",
+  "~{mins} min pelo ritmo medido ({rate}s/bloco)": "~{mins} min at the measured pace ({rate}s/block)",
+  "~{mins} min pela estimativa inicial ({rate}s/bloco)": "~{mins} min by initial estimate ({rate}s/block)",
+  "Fichas ({min_msgs}+ mensagens num ano): {people} pessoas ({ready} em dia, {pending} pendentes) · {cached}/{total} blocos lidos, {missing} faltando ({estimate}) · {years} anos resumidos · leitor {model}.": "Sheets ({min_msgs}+ messages in a year): {people} people ({ready} up to date, {pending} pending) · {cached}/{total} blocks read, {missing} missing ({estimate}) · {years} years summarized · reader {model}.",
+  "Fichas: {n} pessoa elegível ({min_msgs}+ mensagens num ano), leitor {model}.|Fichas: {n} pessoas elegíveis ({min_msgs}+ mensagens num ano), leitor {model}.": {
+    "one": "Sheets: {n} eligible person ({min_msgs}+ messages in a year), reader {model}.",
+    "other": "Sheets: {n} eligible people ({min_msgs}+ messages in a year), reader {model}."
+  },
+  "Fichas prontas: {done} blocos lidos agora, {cached} já guardados, {missing} restantes, {years} fichas do ano escritas, {failed} falhas ({mins} min).": "Sheets done: {done} blocks read now, {cached} already cached, {missing} remaining, {years} year sheets written, {failed} failed ({mins} min)."
+}

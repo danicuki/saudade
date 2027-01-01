@@ -130,9 +130,26 @@ wave 3.
 
 ### Memory and Ask stream (`memoria.py`, `web/memoria_api.py`, `views/ask.js`)
 
-The pilot of `docs/PERSONAL-MEMORY.md` is built (passages, word search, optional search by
-meaning, fixed tools, a short answering loop) and its index now follows every update. What it
-still lacks to be trusted on a real archive:
+The pilot of `docs/PERSONAL-MEMORY.md` (passages, word search, optional search by meaning, fixed
+tools, a short answering loop, and an index that follows every update) and layers 1 and 2 of the
+owner's `1 → 2 → 4 → 3` plan for deeper questions (`sheets.py`: dated person correspondence notes
+and content-hashed year summaries grounded in passages, fed chronologically into wide-period and
+relationship questions while citing only the underlying messages) are built. What remains for
+Memory and Ask:
+
+- **Research mode across several searches, and lists by subject with proof (layer 4, next).** A
+  research mode that runs many searches for one broad question and shows its path (taking minutes
+  when asked for), and lists of people by subject built on passages and backed notes where every
+  suggestion carries the passage that justifies it.
+- **Leftovers of the notes in Ask (`sheet_proof.py`, `sheets.py`).** A "not" in a line with several
+  short clauses ("Oi, não vou, desculpa") can still prove the opposite, and "Meu visto foi negado"
+  loses the note "did not get the visa"; "como conheci e como evoluiu", "os melhores momentos com"
+  and "what happened between me and" are still read as questions about one fact; a person being read
+  block by block may show a few facts twice until the reading ends; and codes written as
+  "(em 2019, N1)" are left as they are.
+- **Dated facts the owner can correct (layer 3, after layer 4).** Facts with `valid_from` and
+  `valid_to` (who worked where and when, moves, trips), linked to their supporting passages so
+  newer facts supersede older ones and the owner can correct them.
 
 - **Tell a sure answer from a likely one.** Most right answers carry the note "likely", because
   the local model rarely says it is sure, and its yes/no check of the cited messages tells right
@@ -415,18 +432,6 @@ Remaining ideas:
   to be said on the screen; a page that changes breaks the reader until the next version; and
   whether this belongs in the app, in a separate add-on that writes the same files, or stays a
   guided manual step (the app lists whom to look up, the person pastes what they find).
-
-- **How far Ask goes beyond finding one passage.** Today an answer reads up to
-  twenty-four passages, eight at a time: right for "what did X tell me about Y", out of reach for "what was
-  that year about", "how did this relationship change" or "who talked with me about this
-  subject". `docs/PERSONAL-MEMORY.md` lists the layers that would cover them, each costing
-  nights of the local model: notes written by the model from the passages (one per person and
-  year, one per year, one per phase of life), every line pointing at the passages it came from
-  and searchable like them; dated facts (who worked where and when, moves, trips) that the
-  owner can correct; a research mode that runs many searches for one question and shows its
-  path, taking minutes; and lists by subject built on these, each suggestion with the passage
-  that justifies it. Which layers to build, in which order, and how much model time they may
-  take each night wait for the owner's decision.
 
 - **Several bases, or choosing the data folder on a screen.** The desktop app keeps one base
   per user of the computer, in the system's place for it; another folder is possible only

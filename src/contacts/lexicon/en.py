@@ -159,6 +159,18 @@ TABLES = {
         did done do does doing practiced practised practice practise attended attend went go mentioned mention talked talk
         wrote write about with me ever already have has who people persons person of in on the that which these
         those list my mine i you""",
+    "question.framing": """
+        change changed changes changing evolve evolved evolution transform transformed relationship relationships
+        friendship history story summary summarize summarise overview panorama trajectory phase phases
+        happened happen mostly main highlight highlights important notable significant memorable
+        life time years year overall general everything done over like best worst moment moments our
+        mostly mainly about doing going up basically marked between""",
+    "note.negation": [
+        Note("no", not_in=("pt",), why="'in the' (em + o) in Portuguese"),
+        "not", "never", "none", "nobody", "nothing", "neither", "nor", "cannot",
+        "can't", "won't", "don't", "doesn't", "didn't", "isn't", "aren't", "wasn't", "weren't",
+        "haven't", "hasn't", "hadn't", "wouldn't", "couldn't", "shouldn't",
+    ],
     "search.stopwords": """
         the an of to in on at for and or not was were is are be been have has had he she they them their you your we our
         it its this that these those said told wrote tell talk talked mention mentioned did ever any some something

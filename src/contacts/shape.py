@@ -122,6 +122,13 @@ _ROLE_REMAP = {
 _ISO_YEAR_RE = re.compile(r"^\d{4}$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _RE_PREFIX = re.compile(r"^(?:(?:re|fwd|fw|enc|res|tr|aw|sv|r)\s*:\s*)+", re.IGNORECASE)
+# The date a note opens with, however it is written: "2019-04:", "**2019-04-02** –", "[2019 a 2020] -",
+# "2019-04-02 14:30:", "2019-04-02/05:". What is left is looked for on its own.
+_NOTE_DAY = r"(?:(?:19|20)\d\d(?:[-/.]\d{1,2}){0,2}|\d{1,2}(?:[-/.]\d{1,2})?)(?:[ T]\d{1,2}:\d\d(?::\d\d)?)?"
+_NOTE_DATE_PREFIX = re.compile(
+    r"^\s*(?:[-*•–—]\s*|\d{1,2}[.)]\s+)?[*_(\[]*(?=(?:19|20)\d\d)"
+    rf"(?:{_NOTE_DAY}(?:\s*(?:[-–—/~,]|\.\.+|\b(?:a|e|y|to|and|until|até|ate|al)\b)\s*{_NOTE_DAY})*[*_)\]]*\s*(?::|[–—-](?=\s))[*_\s]*"
+    r"|[^\n:]{0,44}:[*\s]*|\d{4}-\d\d(?:-\d\d)?\s+)")
 _SENTENCE_SPLIT = re.compile(r"[\r\n.!?;]+")
 _DIGITS_ONLY = re.compile(r"\D+")
 _WS_RE = re.compile(r"\s+")
@@ -1566,6 +1573,15 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
                 _add_sentence(sent)
+            for line in story_notes.without_refs(ntxt).splitlines():
+                stripped = _NOTE_DATE_PREFIX.sub("", line)
+                if stripped != line:
+                    for sent in _iter_long_sentences(stripped):
+                        _add_sentence(sent)
+    if "year_sheets" in have:
+        for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
+            for sent in _iter_long_sentences(ytxt):
+                _add_sentence(sent)
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
         if {"field", "value"} <= pe_cols:
@@ -2586,6 +2602,18 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
             for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
+                if it := _emit("sub", sent):
+                    yield it
+            for line in story_notes.without_refs(ntxt).splitlines():
+                stripped = _NOTE_DATE_PREFIX.sub("", line)
+                if stripped != line:
+                    for sent in _iter_long_sentences(stripped):
+                        if it := _emit("sub", sent):
+                            yield it
+
+    if "year_sheets" in have:
+        for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
+            for sent in _iter_long_sentences(ytxt):
                 if it := _emit("sub", sent):
                     yield it
 

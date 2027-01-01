@@ -212,6 +212,14 @@ TABLES = {
         foram foi vao citaram citou citam mencionaram mencionam falaram falam fala escreveram sobre comigo ja de do da
         dos das em no na nos nas com que quem pessoas pessoa gente quais qual destas destes dessas desses daquelas
         daqueles nesta neste nessa nesse lista listar me mim meu minha meus minhas eu voce""",
+    "question.framing": """
+        ao aos pelo pela pelos pelas mudou mudaram mudanca mudancas evoluiu evoluiram evolucao transformou
+        relacao relacionamento amizade historia convivencia trajetoria fases fase panorama resumo resuma resumir
+        longo tempo anos ano vida aconteceu aconteceram acontecimentos geral tudo importante importantes
+        destaque destaques marcante marcantes principal principais fiz fez fizemos fazer feito passei vivi
+        nosso nossa nossos nossas foi foram era eram melhor melhores pior piores convivi convivemos conte conta contar fale
+        rolou rolaram marcou marcaram andava andei fazendo vivendo acontecendo passando basicamente resumidamente sobretudo maioria faca faz""",
+    "note.negation": ["nao", "nunca", "jamais", "nenhum", "nenhuma", "nenhuns", "nenhumas", "ninguem", "nada", "nem", "tampouco"],
     "channel.words": {"e mail": "email", "e mails": "email", "zap": "whatsapp", "wpp": "whatsapp"},
     # --- a local model's yes or no ("*": a longer token starting so counts too)
     "model.yes": ["sim*", "s"],

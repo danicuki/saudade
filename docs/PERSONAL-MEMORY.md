@@ -147,14 +147,38 @@ clear structural limits:
 7. **Evaluation harness (3 d).** See Section 4.
 8. **Ask screen, passage viewer, and "Ask about this person" box on Profile (2.5 d).**
 
-**Core total: ~16 days**, plus ~2 days to connect with outreach drafts and profiles. Optional
-extensions (~10 days total):
+**Core total: ~16 days**, plus ~2 days to connect with outreach drafts and profiles.
+
+**Layers beyond single-passage retrieval (decided order: 1 → 2 → 4 → 3):**
+
+1. **Layer 1 — Person correspondence sheets (`sheets.py`, built).** `contacts sheets` (`fichas`)
+   reads missing ~24k-char correspondence blocks across every person (`kinds.PERSON_ONLY`) with at
+   least `sheets_min_messages` (default 20) one-to-one messages in a single year, closest first,
+   reusing `story_notes` (same reader model, language, prompts, and content-addressed `block_hash`
+   as relationship stories so no block is ever read twice) under a bounded per-update time budget
+   (`sheets_budget_minutes`, default 20 min). During `memoria.index()`, each note line is grounded
+   in code — without a model — to the `passages` that hold the lines the reader numbered
+   (`sheet_notes`, `sheet_notes_fts` in `data/memoria.db`); a note whose number, date or "not" does
+   not agree with its messages stays marked `backed = 0` ("unbacked") and is never shown.
+2. **Layer 2 — Year sheets (`sheets.py`, built).** Content-hashed annual summaries (`year_sheets`
+   in `contacts.db`, `sheet_years` in `data/memoria.db`) written from the backed notes of the most
+   present people and short dated samples of the most active group chats in each year (split into
+   chronological parts when needed; closed years skip with zero model calls unless inputs changed).
+   Every sentence cites `[N1, N2...]` items resolving to real `passages`, and uncited sentences are
+   cut in code. Questions with no subject of their own (a year, a decade, "over time", "how did our
+   friendship change") in `memoria._open` receive chronological period notes and year sheets
+   before raw passages, while every answer resolves `[Nk]` citations in code back to the underlying
+   message passages.
+3. **Layer 4 — Multi-search research mode and subject lists with proof (next).** A deeper research
+   mode that runs several searches for a broad question and shows the path it took, plus subject
+   lists where every suggested person carries the passage that proves it.
+4. **Layer 3 — Dated facts (after Layer 4).** Structured facts with `valid_from` / `valid_to`
+   (workplaces, moves, trips) linked to passages and editable by the owner.
+
+Other optional extensions:
 
 - tweet text indexing;
 - attachment text (PDFs) extracted from the mbox;
-- person-year summaries (~17–25 GPU hours on a large archive);
-- monthly timeline;
-- dated fact layer with `valid_from`/`valid_to`;
 - opt-in IMAP email sync (off by default).
 
 **What is reused from Saudade:**
@@ -302,9 +326,9 @@ forgetting, and deleting facts from weights does not work.
 | Present / action | "For this article on gardening, which current contacts have discussed it with me, and what did they say?" | **Medium** |
 | Present / action | "Before I call X: summarize our last conversation and anything left open." | **Medium** |
 | Temporal / state change | "When did X change jobs, and where do they work today?" | **Hard** (fact updating) |
-| Multi-conversation | "How did my conversations with X about photography evolve from 2020 to 2024?" | **Hard** |
-| Thematic aggregation | "Who are the people I talked with the most about gardening?" | **Hard** (topic counts are approximate) |
-| Overview | "What was my 2009 mostly about?" | **Hard** (needs period summaries) |
+| Multi-conversation | "How did my conversations with X about photography evolve from 2020 to 2024?" | **Medium to hard** (fed by chronological person sheets grounded in passages; deeper multi-search research mode next) |
+| Thematic aggregation | "Who are the people I talked with the most about gardening?" | **Hard** (needs subject lists with passage proof, Layer 4) |
+| Overview | "What was my 2009 mostly about?" | **Medium to hard** (fed by passage-grounded year sheets and period notes) |
 | Unanswerable | "When did I meet [nonexistent person]?" | Test case: must answer "not found" |
 
 Countable facts (interactions, dates) come back exact. Topic counts are approximate. Temporal
