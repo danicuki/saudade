@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .. import db, demo_mode, i18n, settings
 from ..i18n import N_, t, tn
-from . import actions, data
+from . import actions, data, memo
 from .server import JOBS, _me_needs_identify, _public_job, route
 
 # Step registry: key -> (label, group, requires_confirm)
@@ -77,8 +77,10 @@ def _meta_int(con, key: str) -> int | None:
 
 
 def _one(con, sql: str, args: tuple = ()) -> int:
-    row = con.execute(sql, args).fetchone()
-    return int(row[0] or 0) if row else 0
+    def count() -> int:
+        row = con.execute(sql, args).fetchone()
+        return int(row[0] or 0) if row else 0
+    return memo.value(con, "count", (sql, args), count)   # the same counts for the page, its status and intake
 
 
 def _max_col(con, table: str, col: str) -> int | None:
@@ -145,7 +147,8 @@ def _story_status(con, story_mod, limit: int) -> dict:
                                        ("profile_overrides", "TOTAL(LENGTH(COALESCE(roles, '') || COALESCE(note, '') || COALESCE(relation, '')))"),
                                        ("owner_relations", "TOTAL(created_at)"), ("twitter_profiles", "0"),
                                        ("person_enrichment", "0")) if table in tables)
-    key = (con.execute("PRAGMA database_list").fetchone()[2], interactions.fingerprint(con), counts, date.today().isoformat(),
+    stream = memo.value(con, "fingerprint", (), lambda: interactions.fingerprint(con))
+    key = (con.execute("PRAGMA database_list").fetchone()[2], stream, counts, date.today().isoformat(),
            limit, story_mod.reader_model(), story_mod.writer_model(),
            *(db.get_meta(con, k) for k in ("people_built_at", "closeness_built_on", "circles_built_at")))
     if not key[0] or key not in _story_counts:

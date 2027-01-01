@@ -1680,16 +1680,14 @@ def _last_inbound(con, uids) -> dict[str, int]:
     """uid -> when the person last wrote (or called) the owner."""
     if not uids or not _has(con, "people"):
         return {}
-    con.execute("CREATE TEMP TABLE IF NOT EXISTS campaign_uids (uid TEXT PRIMARY KEY)")
-    con.execute("DELETE FROM temp.campaign_uids")
-    con.executemany("INSERT OR IGNORE INTO temp.campaign_uids VALUES (?)", [(u,) for u in uids])
+    wanted = (json.dumps(sorted(uids)),)
     if _has(con, "interactions"):
         return dict(con.execute(
             "SELECT p.uid, MAX(i.ts) FROM people p JOIN interactions i ON i.person_id = p.id"
-            " WHERE p.uid IN (SELECT uid FROM temp.campaign_uids) AND i.direction = 'in' GROUP BY p.uid"))
+            " WHERE p.uid IN (SELECT value FROM json_each(?)) AND i.direction = 'in' GROUP BY p.uid", wanted))
     return dict(con.execute(   # without the contact stream: the latest exchange of any kind
         "SELECT uid, MAX(COALESCE(last_ts, 0), COALESCE(chat_last_ts, 0)) FROM people"
-        " WHERE uid IN (SELECT uid FROM temp.campaign_uids)"))
+        " WHERE uid IN (SELECT value FROM json_each(?))", wanted))
 
 
 def _unanswered(con, campaign_id: int) -> Counter:

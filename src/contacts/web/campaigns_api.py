@@ -66,7 +66,7 @@ def list_campaigns(con) -> dict:
     return out
 
 
-@route("GET", "/api/campaigns")
+@route("GET", "/api/campaigns", kept=True)
 def get_campaigns(con, query, body):
     return list_campaigns(con)
 

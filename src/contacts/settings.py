@@ -561,6 +561,14 @@ def values() -> dict:
     return seen[2]
 
 
+def version() -> tuple:
+    """Another one as soon as this thread reads other preferences (or anything else in the file)."""
+    with _lock:
+        raw()
+        file = (_changes, _cache["key"])
+    return file, json.dumps(values(), sort_keys=True, default=str)
+
+
 def _values_now() -> dict:
     with _lock:
         data = raw()
