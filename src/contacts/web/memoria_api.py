@@ -319,7 +319,7 @@ def post_ask(con, query, body):
         return res
 
     runner = DEEP_JOBS if deep else ASK_JOBS if index_running else JOBS     # minutes of searching hold nothing else
-    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, stop_event=stop_event)
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, **({"stop_event": stop_event} if deep else {}))
     if isinstance(job, dict) and isinstance(job.get("id"), str):
         job_meta["_job_id"] = job["id"]
         if isinstance(job_meta.get("_answer"), dict):
