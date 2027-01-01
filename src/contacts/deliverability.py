@@ -717,6 +717,7 @@ def verdict(*, last_in: int | None, last_out: int | None, bounces: list[tuple], 
 
 
 def ensure_schema(con) -> None:
+    mine = not con.in_transaction   # else the caller commits this with its own work, or nothing at all
     if db.get_meta(con, "deliverability_version") != VERSION:
         con.execute("DROP TABLE IF EXISTS email_status")
         con.execute("DROP TABLE IF EXISTS email_bounces")
@@ -724,7 +725,9 @@ def ensure_schema(con) -> None:
         if columns and "null_mx" not in columns:
             con.execute("DROP TABLE domain_dns")
         db.set_meta(con, "deliverability_version", VERSION)
-    con.executescript(SCHEMA)
+    db.ddl(con, SCHEMA)
+    if mine:
+        con.commit()
 
 
 def _has(con, table: str) -> bool:

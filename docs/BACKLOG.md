@@ -371,6 +371,9 @@ and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
   and a `DROP TABLE`) after the 300 s busy timeout, whereas stopping the web server let it
   pass. Audit long-lived connections (caches, `memoria`, worker threads) that might hold an
   open write transaction, and reproduce in a test.
+- **The search index reads the base in one go.** `memoria.email_passages` and `chat_passages`
+  keep one reading open for the whole rebuild, a minute or more on a big archive; meanwhile the
+  write-ahead log of the base cannot shrink. Read a block of ids at a time.
 - **Several questions to the local model at once.** Reading notes asks the model one block after
   the other. Ollama can answer a few at the same time (`OLLAMA_NUM_PARALLEL`), which needs more
   memory for the context of each. Measure on a free graphics card, with the same blocks, how much

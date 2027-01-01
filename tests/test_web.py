@@ -408,6 +408,47 @@ def test_role_review_asks_until_the_owner_names_roles(base):
     assert uid not in {i["uid"] for i in get(base, "/api/review/roles?limit=200")["items"]}
 
 
+def test_percent_and_underscore_are_searched_as_written():
+    import sqlite3
+
+    from contacts.web import data
+
+    con = sqlite3.connect(":memory:")
+    data.register_plain(con)
+    con.executescript("""
+        CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT, value TEXT);
+        CREATE TABLE person_identities (person_id INTEGER, identity_id INTEGER);
+        INSERT INTO people VALUES (1, 'Bia Um'), (2, 'Davi 100% Exemplo');
+        INSERT INTO identities VALUES (1, 'email', 'bia_um@exemplo.example'), (2, 'email', 'biaxum@exemplo.example');
+        INSERT INTO person_identities VALUES (1, 1), (2, 2);""")
+
+    def found(term):
+        where, args = data.search_clause(term)
+        return [pid for (pid,) in con.execute(f"SELECT p.id FROM people p WHERE {where} ORDER BY p.id", args)]
+
+    assert found("bia_um") == [1]
+    assert found("100%") == [2] and found("%") == [2]
+    assert found("BIA") == [1, 2] and found("exemplo.example") == [1, 2]
+    con.close()
+
+
+def test_finished_jobs_are_forgotten_after_a_while(tmp_path, monkeypatch):
+    from contacts import db
+    from contacts.web import server
+
+    monkeypatch.setattr(db, "DB", tmp_path / "jobs.db")
+    monkeypatch.setattr(server, "FINISHED_KEPT", 2)
+    jobs, started = server.Jobs(), []
+    for n in range(5):
+        started.append(jobs.start(str(n), lambda con, progress: None)["id"])
+        for _ in range(200):
+            if jobs.running() is None:
+                break
+            time.sleep(0.01)
+    assert list(jobs.items) == started[-3:]   # the last one and the two finished before it
+
+
 def test_phone_search_accepts_formatted_numbers(base):
     from urllib.parse import quote
 

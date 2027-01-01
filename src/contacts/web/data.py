@@ -374,13 +374,16 @@ def search_clause(term: str, original: bool = False) -> tuple[str, list]:
     E.164 form: the whole number exactly, or a part of it by its digits. With `original`
     (the base has `people.name_auto`), someone the owner renamed is still found by the name
     the sources give."""
-    clauses = ["plain(p.name) LIKE ?",
+    def part(text: str) -> str:   # "%" and "_" are letters here, not wildcards
+        return "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
+
+    clauses = ["plain(p.name) LIKE ? ESCAPE '\\'",
                "EXISTS (SELECT 1 FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-               " WHERE pi.person_id = p.id AND i.value LIKE ?)"]
-    args: list = [f"%{plain(term)}%", f"%{term.lower()}%"]
+               " WHERE pi.person_id = p.id AND i.value LIKE ? ESCAPE '\\')"]
+    args: list = [part(plain(term)), part(term.lower())]
     if original:
-        clauses.append("(p.name_auto IS NOT NULL AND p.name_auto != p.name AND plain(p.name_auto) LIKE ?)")
-        args.append(f"%{plain(term)}%")
+        clauses.append("(p.name_auto IS NOT NULL AND p.name_auto != p.name AND plain(p.name_auto) LIKE ? ESCAPE '\\')")
+        args.append(part(plain(term)))
     digits = re.sub(r"\D", "", term).lstrip("0")
     if len(digits) >= 6 and _PHONE_TEXT.fullmatch(term):
         from ..phones import normalize_phone

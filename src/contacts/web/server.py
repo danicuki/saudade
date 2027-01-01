@@ -74,6 +74,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
 # ---------------------------------------------------------------- background jobs
 
 RETRY_BASE_SECONDS = 5.0
+FINISHED_KEPT = 50       # finished jobs a page may still ask about
 
 
 class Jobs:
@@ -100,6 +101,8 @@ class Jobs:
             job = {"id": secrets.token_hex(6), "label": label, "detail": None, "status": "running", "done": 0,
                    "total": total, "started": time.time(), "finished": None, "error": None, "result": None,
                    "poll": poll, "meta": meta or {}, "_stop": ev}
+            for old in [i for i, j in self.items.items() if j["status"] != "running"][:-FINISHED_KEPT]:
+                del self.items[old]
             self.items[job["id"]] = job
             if before_start is not None:
                 before_start(job)
