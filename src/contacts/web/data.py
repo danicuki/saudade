@@ -363,6 +363,12 @@ PHONE_KINDS = ("phone", "whatsapp", "signal")
 _PHONE_TEXT = re.compile(r"[\d\s()+.\-/]+")   # what a number looks like when typed or pasted
 
 
+def register_plain(con) -> None:
+    """The SQL function plain(name) of `search_clause`. It runs over every name of the archive:
+    one in plain ASCII, most of them, has no accent to take out."""
+    con.create_function("plain", 1, lambda s: s.lower() if s and s.isascii() else plain(s or ""), deterministic=True)
+
+
 def search_clause(term: str, original: bool = False) -> tuple[str, list]:
     """Name, e-mail or any identity containing the text. A phone typed the usual way
     ("(11) 90000-0001", "+55 11 90000-0001", "011 900000001") also matches its stored
@@ -494,11 +500,11 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"
     other_where, other_args = ["p.is_me = 0", PERSON_ONLY], []
-    con.create_function("plain", 1, lambda s: plain(s or ""), deterministic=True)
-    if has_q:
+    register_plain(con)   # the order by name needs it too
+    if has_q:   # found once: the counts and the page below each ask again for the same people
         clause, found = search_clause(q.strip(), "name_auto" in columns(con, "people"))
-        other_where.append(clause)
-        other_args += found
+        other_where.append("p.id IN (SELECT value FROM json_each(?))")
+        other_args.append(_ids(pid for (pid,) in con.execute(f"SELECT p.id FROM people p WHERE {clause}", found)))
     circles_map = closeness.circles_sql()
     if circle_key in circles_map:
         other_where.append(circles_map[circle_key])

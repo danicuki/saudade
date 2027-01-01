@@ -83,7 +83,7 @@ class Workplaces:
                 d for (d,) in con.execute(
                     "SELECT DISTINCT lower(substr(value, instr(value, '@') + 1))"
                     " FROM identities WHERE kind = 'email' AND instr(value, '@') > 0")
-                if d and not _free_mail(d) and base_domain(d) in wanted_domains
+                if d and base_domain(d) in wanted_domains and not _free_mail(d)   # the slow question last
             ]
             if matched_domains:
                 for pid, domain in con.execute(
@@ -140,7 +140,7 @@ def listing(con, q: str = "", sort: str = "volume", desc: bool = True, limit: in
     """One page of organisations, and their counts apart from the people's."""
     if "people" not in data.tables(con):
         return {"total": 0, "all": 0, "with_messages": 0, "lists": 0, "rows": []}
-    con.create_function("plain", 1, lambda s: data.plain(s or ""), deterministic=True)
+    data.register_plain(con)
     where, args = [ORG_WHERE], []
     if q.strip():
         clause, found = data.search_clause(q.strip(), "name_auto" in data.columns(con, "people"))

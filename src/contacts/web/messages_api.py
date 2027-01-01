@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import calendar
+import heapq
 import json
 import re
 import sqlite3
@@ -825,9 +826,12 @@ def _query_email_groups(
     patterns: list[str],
     fts_q: str | None,
     want_email: bool,
-) -> tuple[int, list[tuple]]:
+    keep: int,
+) -> tuple[int, int, list[tuple]]:
+    """-> (messages, conversations, candidates): the candidates are the `keep` latest
+    conversations (and any as late as the last of them), all the page shown can need."""
     if person_info is not None and not person_info["addr_ids"]:
-        return (0, [])
+        return (0, 0, [])
     e_where = [
         "f.is_spam = 0",
         "f.is_bulk = 0",
@@ -881,6 +885,7 @@ def _query_email_groups(
 
     has_gm = "gm_thrid" in data.columns(con, "messages")
     email_count = 0
+    groups = 0
     out_candidates: list[tuple] = []
     fallback_groups: dict[str, list] = {}
 
@@ -918,7 +923,9 @@ def _query_email_groups(
                     if l_ts > entry[1]:
                         entry[1] = l_ts
                     entry[2] += cnt
+        groups += len(out_candidates)
     else:
+        some_without_gm = True
         if has_gm:
             gm_sql = f"""
                 {hit_cte}
@@ -927,11 +934,17 @@ def _query_email_groups(
                 WHERE m.gm_thrid IS NOT NULL AND m.gm_thrid != '' AND {' AND '.join(e_where)}
                 GROUP BY m.gm_thrid
             """
-            for gm_thrid, cnt, f_ts, l_ts in con.execute(gm_sql, base_args):
-                email_count += cnt
-                if want_email:
+            by_gm = con.execute(gm_sql, base_args).fetchall()
+            email_count += sum(cnt for _, cnt, _, _ in by_gm)
+            if want_email:
+                groups += len(by_gm)
+                for gm_thrid, cnt, f_ts, l_ts in _latest(by_gm, keep, lambda row: (row[3], row[2])):
                     ref = email_thread_id(gm_thrid, None, 0)
                     out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", ("gm", gm_thrid)))
+            # Two looks at an index, instead of a second walk over all the mail for nothing (with a
+            # person, the query below already reads only their mail).
+            some_without_gm = person_info is not None or any(con.execute(f"SELECT 1 FROM messages WHERE gm_thrid {none} LIMIT 1").fetchone()
+                                  for none in ("IS NULL", "= ''"))
             no_gm_cond = "(m.gm_thrid IS NULL OR m.gm_thrid = '')"
         else:
             no_gm_cond = "1=1"
@@ -942,7 +955,7 @@ def _query_email_groups(
             FROM {from_sql}
             WHERE {no_gm_cond} AND {' AND '.join(e_where)}
         """
-        for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args):
+        for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args) if some_without_gm else ():
             email_count += 1
             if not want_email:
                 continue
@@ -961,7 +974,17 @@ def _query_email_groups(
 
     for ref, (f_ts, l_ts, cnt, meta) in fallback_groups.items():
         out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", meta))
-    return (email_count, out_candidates)
+    groups += len(fallback_groups)
+    return (email_count, groups, _latest(out_candidates, keep, lambda row: row[:2]))
+
+
+def _latest(rows: list[tuple], keep: int, when) -> list[tuple]:
+    """The `keep` rows with the latest `when(row)`, and every other as late as the last of
+    them: the order among equals is the caller's to settle. In the order they came."""
+    if len(rows) <= keep:
+        return rows
+    edge = heapq.nlargest(keep, map(when, rows))[-1]
+    return [row for row in rows if when(row) >= edge]
 
 
 # ---------------------------------------------------------------- GET /api/messages/threads
@@ -1120,6 +1143,8 @@ def list_threads(
     # Candidate tuple: (last_ts, first_ts, n_msgs, kind, ref_key, source, is_group, raw_title, extra)
     candidates: list[tuple] = []
     want_sources = set(sources) if sources else set(SOURCES)
+    offset = (page_num - 1) * page_size
+    total_threads = 0
 
     # 1. Chat threads (facets for all chat sources + candidate threads for selected chat sources)
     tr_shas = _matching_transcript_shas(con, have, query_str) if query_str else {}
@@ -1174,6 +1199,8 @@ def list_threads(
             if src in want_sources:
                 candidates.append((l_ts, f_ts, cnt, "chat", f"chat:{tid}", src, bool(is_grp), raw_title or "", tid))
 
+    total_threads += len(candidates)
+
     # 2. Email threads (personal mail only; excluded when grupos == 'so'; none are voice messages)
     if not voice_mode and grp_mode != "so" and {"messages", "addresses", "message_addresses", "message_flags"} <= have:
         want_email = "email" in want_sources
@@ -1189,6 +1216,7 @@ def list_threads(
                     patterns=patterns,
                     fts_q=fts_q,
                     want_email=want_email,
+                    keep=offset + page_size,
                 )
             except sqlite3.DatabaseError:
                 use_email_fts = False
@@ -1203,14 +1231,14 @@ def list_threads(
                 patterns=patterns,
                 fts_q=None,
                 want_email=want_email,
+                keep=offset + page_size,
             )
         facets["email"] = email_res[0]
-        candidates.extend(email_res[1])
+        total_threads += email_res[1]
+        candidates.extend(email_res[2])
 
     # Sort newest conversation first (by the latest message passing the filter)
     candidates.sort(key=lambda r: (-r[0], -r[1], r[4]))
-    total_threads = len(candidates)
-    offset = (page_num - 1) * page_size
     page_slice = candidates[offset : offset + page_size]
 
     # 3. Hydrate only the current page (<= 100 conversations)
