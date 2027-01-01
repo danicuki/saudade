@@ -97,6 +97,15 @@ export function latestOnly(el) {
   };
 }
 
+/** The key pressed for the screen itself, in lower case ("S" with Shift or Caps Lock is "s"), or
+ *  "" when it is not the screen's: typed in a field, held down, part of a shortcut of the browser,
+ *  or pressed while a dialog (the comment form) is open over the screen. */
+export function screenKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || $("dialog[open]")) return "";
+  if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return "";
+  return e.key.toLowerCase();
+}
+
 const activePolls = new Map();
 
 /** Poll a background job until it ends; onTick(job) on every answer.

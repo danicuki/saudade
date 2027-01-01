@@ -298,3 +298,112 @@ def test_ties_show_the_last_choice_when_an_older_one_answers_late(app):
         release(browser)
         assert browser.run("!!document.querySelector('#ties-n')"), "the circle asked for before took the screen"
         assert browser.run("document.querySelector('#ties-what').value") == ""
+
+
+# ---------------------------------------------------------------- Review
+
+def _press(browser, key, on="document.body"):
+    browser.run(f"({on}).dispatchEvent(new KeyboardEvent('keydown', {{ key: {json.dumps(key)}, bubbles: true, cancelable: true }}))")
+
+
+PAIR = "document.querySelector('#view [data-same]')"
+
+
+def test_the_keys_decide_nothing_while_the_pairs_are_being_read_again(app):
+    browser, _, _ = app
+    show(browser, "#/review/duplicates?mode=namesakes", "document.querySelector('[data-hom-save]')")
+    first = api(browser, "/api/review/homonyms?limit=1")["items"][0]
+    click(browser, "[data-hom-split]")
+    click(browser, "[data-hom-save]")   # the pairs read before no longer hold: they are asked again
+    browser.wait("document.querySelector('#toast.show')?.textContent.includes('Pilhas gravadas')")
+    with holding(browser, "/api/review/matches?"):
+        click(browser, "[data-mode=pares]")
+        held(browser)
+        before = api(browser, "/api/review/counts")["matches"]
+        _press(browser, "s")
+        time.sleep(0.4)
+        assert api(browser, "/api/review/counts")["matches"] == before, f"a pair nobody saw was decided ({first['name']})"
+        release(browser)
+        browser.wait(PAIR)
+
+
+def test_two_quick_ways_of_reviewing_never_show_an_empty_list_of_the_second(app):
+    browser, _, _ = app
+    show(browser, "#/review/roles", "document.querySelector('.tabs')")
+    show(browser, "#/review/duplicates", f"{PAIR} && document.querySelector('[data-mode=lote]')")
+    with holding(browser, "/api/review/likely"), holding_other(browser, "/api/review/homonyms"):
+        # The buttons go away while a list is read; the second click comes before that.
+        browser.run("""(() => { const [a, b] = ['homonimos', 'lote'].map((m) => document.querySelector(`[data-mode=${m}]`));
+            const body = a.closest('#body'); a.click(); body.append(b); b.click(); })()""")
+        browser.wait("window.__held.length >= 1 && window.__otherHeld.length >= 1")
+        browser.run("window.__otherHeld.splice(0).forEach((go) => go())")
+        time.sleep(0.3)
+        assert "Nenhum par em que o sistema" not in text(browser, "#body")
+        release(browser)
+        browser.wait("document.querySelector('.likely-list')")
+
+
+@contextlib.contextmanager
+def holding_other(browser, part):
+    """`holding` for a second address, in its own queue."""
+    browser.run(f"""(() => {{ const real = window.fetch; window.__beforeOther = real; window.__otherHeld = []; let left = 1;
+        window.fetch = async (url, init) => {{
+            if (!String(url).includes({json.dumps(part)}) || left-- <= 0) return real(url, init);
+            const answer = await real(url, init);
+            await new Promise((go) => window.__otherHeld.push(go));
+            return answer;
+        }}; }})()""")
+    try:
+        yield
+    finally:
+        browser.run("window.__otherHeld.splice(0).forEach((go) => go()); window.fetch = window.__beforeOther")
+
+
+def test_a_decision_saved_after_changing_tab_counts_on_its_own_tab_and_the_menu_keeps_the_roles(app):
+    browser, _, _ = app
+    show(browser, "#/review/roles", "document.querySelector('.role-card')")
+    shown = text(browser, ".tabs a.active .count")
+    show(browser, "#/review/duplicates", PAIR)
+    counts = api(browser, "/api/review/counts")
+    assert counts["roles"] > 0
+    # What the menu is told (it writes "99+" from a hundred on).
+    browser.run("window.__menu = null; window.addEventListener('badge', (e) => { window.__menu = e.detail.n; })")
+    with holding(browser, "/api/review/matches/"):
+        click(browser, "#view [data-same='0']")
+        held(browser)
+        show(browser, "#/review/roles", "document.querySelector('.role-card')")
+        browser.run("window.__menu = null")
+        release(browser)
+        assert text(browser, ".tabs a.active .count") == shown
+    left = api(browser, "/api/review/counts")
+    assert left["matches"] < counts["matches"]
+    assert browser.run("window.__menu") == left["matches"] + left["roles"]
+
+
+def test_the_keys_of_a_screen_rest_while_the_comment_form_is_open(app):
+    browser, _, _ = app
+    show(browser, "#/review/duplicates", PAIR)
+    before = api(browser, "/api/review/counts")["matches"]
+    click(browser, "#comment-open")
+    browser.wait("document.querySelector('#comment[open]')")
+    _press(browser, "d", "document.querySelector('#comment button[value=cancel]')")
+    time.sleep(0.4)
+    click(browser, "#comment button[value=cancel]")
+    assert api(browser, "/api/review/counts")["matches"] == before
+
+
+def test_review_asks_for_its_counts_together_and_for_the_relations_once(app):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    browser.run("performance.clearResourceTimings()")
+    with holding(browser, "/api/review/counts"):
+        browser.run("location.hash = '#/review/relations'")
+        held(browser)
+        # Asked while the counts are still on their way, not after them.
+        browser.run("window.__relations = performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/review/relations')).length")
+        time.sleep(0.3)
+        release(browser)
+        browser.wait("document.querySelector('#deduce')")
+    asked = browser.run("performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/review/relations')).map((r) => r.name)")
+    assert browser.run("window.__relations") == 1
+    assert len(asked) == 1, asked

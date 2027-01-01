@@ -5,7 +5,7 @@
 // has wait in their own card: each with the people it may belong to and a search, to link it
 // to its person (the address becomes theirs, so they are in the list) or set it aside.
 import {
-  $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, latestOnly, mount, num, pageTitle, score, t, timestamp, tn, toast,
+  $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, latestOnly, mount, num, pageTitle, score, screenKey, t, timestamp, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 import { avatar } from "./people.js";
@@ -752,13 +752,12 @@ async function one(el, id, ctx) {
     } catch (err) { toast(err.message, "bad"); }
   });
   const keys = (e) => {
-    if ((e.target instanceof Element && e.target.closest("input, textarea, select")) || activeDrawerUid()) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || !s.items.length) return;
-    const key = e.key.toLowerCase();   // with Shift or Caps Lock too
+    const key = screenKey(e);
+    if (!key || activeDrawerUid() || !s.items.length) return;
     if (key === "s") { e.preventDefault(); decide(s.items[0].uid, true); }
     else if (key === "n") { e.preventDefault(); decide(s.items[0].uid, false); }
     else if (key === "v") { e.preventDefault(); toggleEvidence(s.items[0].uid); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); skip(); }
+    else if (key === "arrowright") { e.preventDefault(); skip(); }
   };
   document.addEventListener("keydown", keys);
   return () => {
