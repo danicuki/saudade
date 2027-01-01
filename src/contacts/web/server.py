@@ -120,7 +120,8 @@ class Jobs:
                 for attempt in range(8):
                     began = time.monotonic()
                     try:
-                        job["result"] = work(con, progress)
+                        with settings.held():
+                            job["result"] = work(con, progress)
                         break
                     except sqlite3.OperationalError as exc:
                         # Only the instant stale-snapshot conflict is worth a new try; a lock held
@@ -1315,7 +1316,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- verbs
 
     def _dispatch(self, fn) -> None:
-        with surface.screen(), i18n.using(self._negotiate()):
+        with settings.held(), surface.screen(), i18n.using(self._negotiate()):
             fn()
 
     def do_HEAD(self) -> None:
