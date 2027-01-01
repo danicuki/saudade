@@ -304,7 +304,7 @@ _METRO_WRAP_PATTERNS = (
     re.compile(r"^state\s+of\s+"),
 )
 _FLAG_BASE = 0x1F1E6
-_SPLIT_SEG_RE = re.compile(r"\s*(?:[,;|/•·●▪↔→]|(?:\s+[-–—]\s+)|(?:(?<=[A-Za-zÀ-ÿ])-(?=[A-Z]{2}\b)))\s*")
+_SPLIT_SEG_RE = re.compile(r"(?:(?<!\s)\s+)?(?:[,;|/•·●▪↔→]|(?<=\s)[-–—]\s|(?<=[A-Za-zÀ-ÿ])-(?=[A-Z]{2}\b))\s*")
 _PAREN_RE = re.compile(r"\(([^()]{1,60})\)|\[([^\[\]]{1,60})\]")
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 

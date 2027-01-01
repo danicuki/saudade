@@ -285,6 +285,10 @@ def test_the_numbers_at_the_end_of_a_note_are_read_in_the_ways_a_model_writes_th
     assert split("- 2019-04: EU viajei (#3-#5)") == ("- 2019-04: EU viajei", [3, 4, 5])
     assert split("- 2019-04: EU viajei (#3) (#9)") == ("- 2019-04: EU viajei", [3, 9])
     assert split("- 2019-04: EU viajei (#1-#400)")[1] == [1, 400]     # points at nothing in particular
+    assert split("- 2019-04: EU viajei (#12 #15, 17)") == ("- 2019-04: EU viajei", [12, 15, 17])
+    # a reply cut short in the middle of its numbers
+    assert split("- 2019-04: EU viajei (#12, #15") == ("- 2019-04: EU viajei", [12, 15])
+    assert split("- 2019-04: EU viajei (#12, #15, #") == ("- 2019-04: EU viajei", [12, 15])
     for plain in ("- 2019-04: custou 30 (o dobro)", "- 2019-04: sala #4 do prédio", "- 2019-04: fim (2019)", ""):
         assert split(plain) == (plain, [])
 

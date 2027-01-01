@@ -434,8 +434,10 @@ def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
     return out
 
 
-# "(#12, #15)" at the end of a note; also "[#12]", "(#12-#15)", "(#12 e #15)".
-_REFS = re.compile(r"\s*[(\[]\s*(#\d+(?:\s*(?:,|;|-|–|e|and|y)?\s*#?\d+)*)\s*[)\]]\s*\.?\s*$")
+# "(#12, #15)" at the end of a note; also "[#12]", "(#12-#15)", "(#12 e #15)", and "(#12, #15" in a reply cut short.
+# Something has to stand between two numbers: with one way to read each digit, a long list that does not match is
+# given up at once. When "#123" could also be read as "#1", "2" and "3", one such list took hours.
+_REFS = re.compile(r"\s*[(\[]\s*(#\d+(?:(?:\s*(?:,|;|-|–|e|and|y)\s*#?|\s*#|\s+)\d+)*)\s*(?:[)\]]\s*\.?|[,;]?\s*#?)\s*$")
 MAX_REF_SPAN = 8             # a range longer than this points at nothing in particular
 
 
