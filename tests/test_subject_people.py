@@ -104,6 +104,27 @@ def test_in_a_group_only_who_wrote_about_it_counts():
     assert subject_people._speakers(body, people, ["vipassana"]) == {"u1"}
 
 
+def test_a_question_that_is_not_for_a_list_gives_up_early(base):
+    for n in range(20, 50):
+        _add_contact(base.con, n, f"pcon{n:05d}", f"Pessoa Inventada {n}", f"c{n}@inventario.example", [(f"2018-02-{n % 27 + 1:02d}", 0, f"O jogo de xadrez número {n} foi bom.")])
+    interactions.build(base.con, quiet=True)
+    memoria.index(base.con, base.mem, quiet=True)
+    m = memoria.Memoria(con=base.con, mem=base.mem, now=_ts(NOW))
+    asked = []
+    no = lambda *a: asked.append(a[1]) or 0.0  # noqa: E731
+    memoria.ask("Quem ganhou o jogo de xadrez?", memoria=m, chat=no_answer, who_check=no)
+    assert len(asked) == subject_people.GIVE_UP
+    asked.clear()
+    r = memoria.ask("Lista de pessoas que jogam xadrez", memoria=m, chat=no_answer, who_check=no)
+    assert len(asked) == 30 and len(r["mentioned"]) == 30
+
+
+def test_in_a_conversation_the_quote_is_one_whole_line_the_persons_before_the_owners():
+    text = "EU: e o vipassana?\nAna: fiz vipassana na serra\nEU: que bom\nAna: foi mesmo"
+    assert subject_people.quote(text, ["vipassana"], "Ana Prado") == "Ana: fiz vipassana na serra"
+    assert subject_people.quote(text, ["meditacao"], "Ana Prado").startswith("EU: e o vipassana?")
+
+
 def test_quote_shows_the_words_around_the_subject():
     text = "Oi! " + "Uma frase qualquer sobre o tempo. " * 12 + "Fiz vipassana na serra. " + "Outra frase qualquer. " * 12
     said = subject_people.quote(text, ["vipassana"])

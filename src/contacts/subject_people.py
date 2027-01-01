@@ -18,6 +18,7 @@ from .i18n import N_, t, tn
 DEPTH = 300                  # passages each ranking (words, meaning) hands over
 MAX_PEOPLE = 40              # people the model is asked about, closest to the subject first
 PER_PERSON = 3               # each one's passages it reads
+GIVE_UP = 20                 # a question not plainly for a list stops here when nobody was confirmed yet
 SURE = 0.5
 MAX_MENTIONED = 30           # who only wrote about it, shown by name
 
@@ -129,6 +130,8 @@ def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, 
     read: dict[int, dict] = {}
     checked, failed = set(), False
     for n, (uid, ids) in enumerate(asked):
+        if filters is None and n >= GIVE_UP and not sure:
+            break                           # "who won the match": the answer is in a message, not a list
         if progress:
             progress(n, len(asked) + 1, t("conferindo {n} de {total} pessoas… encontradas: {found}", n=i18n.fmt_num(n + 1),
                                           total=i18n.fmt_num(len(asked)), found=i18n.fmt_num(len(sure))))
@@ -164,7 +167,7 @@ def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, 
             cited.append(message)
             numbers[message["id"]] = len(cited)
         people.append({"uid": uid, "name": rows[uid]["name"], "lead": True, "cite": numbers[message["id"]],
-                       "detail": f"{mm.say_date(message['date'])} · {mm.channel_name(message['channel'])}", "quote": quote(message["text"], terms)})
+                       "detail": f"{mm.say_date(message['date'])} · {mm.channel_name(message['channel'])}", "quote": quote(message["text"], terms, rows[uid]["name"] if message["kind"] != "email" else "")})
     notes = []
     if sure:
         said = tn(len(sure), "{n} pessoa, com a mensagem que mostra por quê:", "{n} pessoas, cada uma com a mensagem que mostra por quê:")
@@ -191,11 +194,17 @@ def answer(memoria, question: str, lang: str, plan: dict, filters: dict | None, 
               "uids": [uid for _p, uid, _m in sure]})
 
 
-def quote(text: str, terms: list[str], size: int = 180) -> str:
-    """The stretch of a message around the subject's words, or its beginning."""
-    flat, whole = mm.flat(text), " ".join(text.split())
-    flat = " ".join(flat.split())
+def quote(text: str, terms: list[str], name: str = "", size: int = 180) -> str:
+    """The stretch of a message around the subject's words, or its beginning. In a conversation (`name`: with
+    whom) it is the line that has most of them, the person's own before the owner's."""
     stems = [mm.stem(w) if len(w) >= 5 else w for w in terms]
+    if name and (lines := [line for line in text.split("\n") if line.strip()]):
+        near = [sum(bool(re.search(rf"\b{re.escape(s)}", mm.flat(line))) for s in stems) for line in lines]
+        theirs = [mm.flat(line).startswith(mm.flat(name).split()[0]) for line in lines]
+        if max(near):
+            text = lines[max(range(len(lines)), key=lambda i: (near[i], theirs[i], -i))]
+    whole = " ".join(text.split())
+    flat = " ".join(mm.flat(text).split())
     at = min((m.start() for s in stems if (m := re.search(rf"\b{re.escape(s)}", flat))), default=0) if len(flat) == len(whole) else 0
     a = max(0, at - size // 3)
     a = whole.rfind(" ", 0, a) + 1 if a else 0
