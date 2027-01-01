@@ -600,3 +600,60 @@ def test_typing_before_the_screen_has_finished_loading_keeps_the_cursor_there(ap
         release(browser)
         time.sleep(0.3)
         assert browser.run("document.activeElement.id") == field[1:]
+
+
+# ---------------------------------------------------------------- picking rows (People and a circle share it)
+
+@pytest.mark.parametrize("where", ["people", "circle"])
+def test_rows_are_picked_the_same_way_on_people_and_in_a_circle(app, where):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    if where == "people":
+        show(browser, "#/people?circle=ranking", "document.querySelectorAll('input.row-check').length > 5")
+        every, bar = "#check-all", "#batch-wrap"
+    else:
+        show(browser, f"#/circles/{_circle(browser)}", "document.querySelectorAll('input.row-check').length > 3")
+        every, bar = "#circle-check-all", "#circle-batch-wrap"
+    uids = browser.run("[...document.querySelectorAll('input.row-check')].map((b) => b.dataset.check)")
+    picked = "[...document.querySelectorAll('input.row-check:checked')].map((b) => b.dataset.check)"
+
+    def shift_row(uid):
+        browser.run(f"document.querySelector('tr[data-uid=\"{uid}\"]').dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true, shiftKey: true }}))")
+
+    click(browser, every)
+    assert browser.run(picked) == uids
+    click(browser, every)
+    assert browser.run(picked) == [] and not text(browser, f"{bar} .batch-bar")
+    click(browser, f"input.row-check[data-check='{uids[2]}']")
+    shift_row(uids[0])
+    assert browser.run(picked) == uids[:3] and browser.run(f"document.querySelector('{every}').indeterminate")
+    click(browser, f"{bar} [data-batch-clear]")
+    assert browser.run(picked) == []
+    # A cell of the checkbox counts as the checkbox; Escape lets go of everything.
+    click(browser, f"tr[data-uid='{uids[1]}'] td.col-check")
+    assert browser.run(picked) == [uids[1]]
+    _press(browser, "Escape")
+    assert browser.run(picked) == []
+    # The bar does one action for the ones picked, and "Desfazer" takes it back.
+    role = api(browser, f"/api/person/{uids[3]}")["roles"]
+    click(browser, f"input.row-check[data-check='{uids[3]}']")
+    click(browser, f"{bar} [data-batch-role]")
+    click(browser, ".role-popover [data-pick-role=vizinho]" if browser.run("!!document.querySelector('.role-popover [data-pick-role=vizinho]')")
+          else ".role-popover [data-pick-role]")
+    browser.wait("document.querySelector('#toast.show button')")
+    assert browser.run(picked) == []
+    click(browser, "#toast button")
+    browser.wait("document.querySelector('#toast').textContent.includes('Desfeito')")
+    assert [r["tag"] for r in api(browser, f"/api/person/{uids[3]}")["roles"]] == [r["tag"] for r in role]
+
+
+def test_a_range_starts_at_the_person_clicked_even_after_someone_left_the_list(app):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, "#/people?circle=ranking", "document.querySelectorAll('input.row-check').length > 8")
+    uids = browser.run("[...document.querySelectorAll('input.row-check')].map((b) => b.dataset.check)")
+    click(browser, f"input.row-check[data-check='{uids[5]}']")
+    # Someone above leaves the list (said in the side panel: not a person).
+    browser.run(f"window.dispatchEvent(new CustomEvent('person-changed', {{ detail: {{ uid: '{uids[1]}', kind: 'organizacao' }} }}))")
+    browser.run(f"document.querySelector('input.row-check[data-check=\"{uids[3]}\"]').dispatchEvent(new MouseEvent('click', {{ bubbles: true, shiftKey: true }}))")
+    assert browser.run("[...document.querySelectorAll('input.row-check:checked')].map((b) => b.dataset.check)") == uids[3:6]

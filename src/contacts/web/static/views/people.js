@@ -241,6 +241,118 @@ export function batchToastLabel(payload, count) {
   return t("Salvo");
 }
 
+/** The rows of a table of people (People, one circle): which are picked (checkbox, Shift+click for a
+ *  range), the quick actions of each row and the bar of actions for the picked ones.
+ *  `list()`: the people on screen, in order. `act(uids, payload)`: does one action and draws again.
+ *  `circle`: the key of the circle they are in, when it is one (it can be left). */
+export function personRows(el, { list, act, allBox, bar: barSel, circle = null }) {
+  const picked = new Set();
+  let last = null;   // the person of the last click: a Shift+click picks from there
+  const allPicked = () => { const people = list(); return people.length > 0 && people.every((r) => picked.has(r.uid)); };
+  const drawBar = () => { const wrap = $(barSel, el); if (wrap) mount(wrap, batchBarHtml(picked.size, { circle: Boolean(circle), list: !circle })); };
+  const clear = () => { picked.clear(); last = null; };
+
+  function sync() {
+    for (const box of $$("input.row-check", el)) {
+      const on = picked.has(box.dataset.check);
+      box.checked = on;
+      box.closest("tr")?.classList.toggle("row-selected", on);
+    }
+    const all = $(allBox, el);
+    if (all) {
+      all.checked = allPicked();
+      all.indeterminate = !all.checked && list().some((r) => picked.has(r.uid));
+    }
+    drawBar();
+  }
+
+  function pick(uid, on, range) {
+    const people = list();
+    const at = people.findIndex((r) => r.uid === uid);
+    if (at < 0) return;
+    const from = range ? people.findIndex((r) => r.uid === last) : -1;
+    const chosen = from < 0 ? [people[at]] : people.slice(Math.min(from, at), Math.max(from, at) + 1);
+    for (const r of chosen) on ? picked.add(r.uid) : picked.delete(r.uid);
+    last = uid;
+    sync();
+  }
+
+  /** A click on the page; true when it was for a checkbox, a quick action or the bar. */
+  function click(e) {
+    const hit = (sel) => e.target.closest(sel);
+    const all = hit(allBox);
+    if (all) {
+      clear();
+      if (all.checked) list().forEach((r) => picked.add(r.uid));
+      sync();
+      return true;
+    }
+    const cell = hit("td.col-check");
+    if (cell) {
+      const box = $("input.row-check", cell);
+      if (box && e.target !== box) box.checked = !box.checked;
+      if (box) pick(box.dataset.check, box.checked, e.shiftKey);
+      return true;
+    }
+    if (hit("[data-batch-clear]")) { clear(); sync(); return true; }
+    const button = hit("[data-quick-role], [data-quick-dnc], [data-quick-kind], [data-quick-remove], [data-batch-role], [data-batch-list], "
+      + "[data-batch-dnc], [data-batch-kind], [data-batch-circle-remove]");
+    if (!button) return false;
+    const d = button.dataset, uids = [...picked];
+    const person = (uid) => list().find((r) => r.uid === uid);
+    if ("quickRole" in d) openRoleMenu(button, person(d.quickRole)?.main_role || null, (value) => act([d.quickRole], { action: "role", value }));
+    else if ("quickDnc" in d) handleQuickDnc(person(d.quickDnc), (value) => act([d.quickDnc], { action: "dnc", value }));
+    else if ("quickKind" in d) act([d.uidAct], { action: "kind", value: d.quickKind });
+    else if ("quickRemove" in d) act([d.quickRemove], { action: "circle_remove", circle_key: circle });
+    else if ("batchRole" in d) openRoleMenu(button, null, (value) => act(uids, { action: "role", value }));
+    else if ("batchList" in d) openListMenu(button, (value, name) => act(uids, { action: "list", value, name }));
+    else if ("batchDnc" in d) act(uids, { action: "dnc", value: d.batchDnc === "1" });
+    else if ("batchKind" in d) act(uids, { action: "kind", value: d.batchKind });
+    else act(uids, { action: "circle_remove", circle_key: circle });
+    return true;
+  }
+
+  /** The person whose row was clicked (not one of its links or buttons), or null. With Shift it
+   *  is picked instead. */
+  function row(e) {
+    const tr = e.target.closest("tr[data-uid]");
+    if (!tr || e.target.closest("a, button, input, select")) return null;
+    if (!e.shiftKey) return tr.dataset.uid;
+    e.preventDefault();
+    window.getSelection?.()?.removeAllRanges();
+    pick(tr.dataset.uid, !picked.has(tr.dataset.uid), true);
+    return null;
+  }
+
+  /** Say what the batch `r` did, with "Desfazer" when it can be taken back (`again` reads the list). */
+  function say(payload, r, again) {
+    const keepY = window.scrollY;
+    const stillShut = payload.action === "dnc" && !payload.value && r.updated.length === 1 && r.updated[0].shut;
+    const label = stillShut
+      ? t("Sua marca foi retirada, mas continua como não contatar ({reason})", { reason: renderMsg(r.updated[0].shut_reason) || t("bloqueado num app") })
+      : batchToastLabel(payload, r.count);
+    toast(label, "", r.undo?.length ? {
+      label: t("Desfazer"),
+      run: async () => {
+        try {
+          await api.post("/api/people/batch-undo", { undo: r.undo });
+          await again();
+          if (el.isConnected) window.scrollTo(0, keepY);
+          toast(t("Desfeito"));
+        } catch (err) {
+          toast(err.message, "bad");
+        }
+      },
+    } : null);
+  }
+
+  const onKey = (e) => {
+    if (e.key === "Escape" && picked.size && !activeDrawerUid() && !document.querySelector(".role-popover")) { clear(); sync(); }
+  };
+  document.addEventListener("keydown", onKey);
+  return { picked, allPicked, clear, drawBar, click, row, say, stop: () => { closeRoleMenu(); document.removeEventListener("keydown", onKey); } };
+}
+
 function options(list, selected) {
   return list.map(([v, label]) => html`<option value="${v}" ${v === selected ? "selected" : ""}>${label}</option>`);
 }
@@ -411,8 +523,7 @@ export async function render(el, _params, ctx) {
   let rows = [];
   let total = 0;
   let genderCounts = ctx.meta?.gender_enabled === false ? null : undefined;
-  const selected = new Set();
-  let lastCheckedIdx = null;
+  const picks = personRows(el, { list: () => rows, act: applyAction, allBox: "#check-all", bar: "#batch-wrap" });
   let scrollReady = false;
 
   function saveScroll() {
@@ -483,26 +594,6 @@ export async function render(el, _params, ctx) {
     ` : "");
   }
 
-  function drawBatchBar() {
-    const wrap = $("#batch-wrap", el);
-    if (wrap) mount(wrap, batchBarHtml(selected.size, { list: true }));
-  }
-
-  function syncChecks() {
-    const allBox = $("#check-all", el);
-    const boxes = $$("input.row-check", el);
-    for (const box of boxes) {
-      const on = selected.has(box.dataset.check);
-      box.checked = on;
-      box.closest("tr")?.classList.toggle("row-selected", on);
-    }
-    if (allBox) {
-      allBox.checked = rows.length > 0 && rows.every((r) => selected.has(r.uid));
-      allBox.indeterminate = !allBox.checked && rows.some((r) => selected.has(r.uid));
-    }
-    drawBatchBar();
-  }
-
   function drawScopeNote() {
     const note = $("#scope-note", el);
     if (!note) return;
@@ -554,13 +645,12 @@ export async function render(el, _params, ctx) {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
     $("#table", el).dataset.loadedScope = state.scope === "all" ? "all" : "known";
     drawScopeNote();
-    const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.uid));
     mountSorted($("#table", el), rows.length ? html`<table class="data">
-      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${sortHead(COLUMNS, state)}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
-      <tbody>${rows.map((r) => row(r, selected.has(r.uid)))}</tbody></table>`
+      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${picks.allPicked() ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${sortHead(COLUMNS, state)}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
+      <tbody>${rows.map((r) => row(r, picks.picked.has(r.uid)))}</tbody></table>`
       : empty(t("Ninguém com esses filtros."), t("Tente tirar algum filtro ou buscar outro nome.")));
     remount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
-    drawBatchBar();
+    picks.drawBar();
     refreshDrawerNav();
   }
 
@@ -588,8 +678,7 @@ export async function render(el, _params, ctx) {
       ctx.meta.gender_enabled = genderCounts !== null;
       ctx.meta.people_list_everyone = everyonePref;
     }
-    selected.clear();
-    lastCheckedIdx = null;
+    picks.clear();
     drawFilterControls();
     drawTable();
     saveScroll();
@@ -630,49 +719,12 @@ export async function render(el, _params, ctx) {
         total = Math.max(0, total - gone.size);
         if (gone.has(activeDrawerUid())) closeDrawer();
       }
-      selected.clear();
-      lastCheckedIdx = null;
+      picks.clear();
       drawTable();
-      const keepY = window.scrollY;
-      const stillShut = payload.action === "dnc" && !payload.value && r.updated.length === 1 && r.updated[0].shut;
-      const label = stillShut
-        ? t("Sua marca foi retirada, mas continua como não contatar ({reason})", { reason: renderMsg(r.updated[0].shut_reason) || t("bloqueado num app") })
-        : batchToastLabel(payload, r.count);
-      toast(label, "", r.undo?.length ? {
-        label: t("Desfazer"),
-        run: async () => {
-          try {
-            await api.post("/api/people/batch-undo", { undo: r.undo });
-            await load();
-            window.scrollTo(0, keepY);
-            toast(t("Desfeito"));
-          } catch (err) {
-            toast(err.message, "bad");
-          }
-        },
-      } : null);
+      picks.say(payload, r, load);
     } catch (err) {
       toast(err.message, "bad");
     }
-  }
-
-  function toggleRowSelection(uid, checked, shiftKey) {
-    const idx = rows.findIndex((r) => r.uid === uid);
-    if (idx < 0) return;
-    if (shiftKey && lastCheckedIdx != null) {
-      const a = Math.min(lastCheckedIdx, idx);
-      const b = Math.max(lastCheckedIdx, idx);
-      for (let i = a; i <= b; i++) {
-        if (checked) selected.add(rows[i].uid);
-        else selected.delete(rows[i].uid);
-      }
-    } else if (checked) {
-      selected.add(uid);
-    } else {
-      selected.delete(uid);
-    }
-    lastCheckedIdx = idx;
-    syncChecks();
   }
 
   function syncPlaceSelects() {
@@ -832,110 +884,14 @@ export async function render(el, _params, ctx) {
       return;
     }
 
-    const checkAll = e.target.closest("#check-all");
-    if (checkAll) {
-      if (checkAll.checked) rows.forEach((r) => selected.add(r.uid));
-      else selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
-    const rowCheck = e.target.closest("input.row-check");
-    if (rowCheck) {
-      toggleRowSelection(rowCheck.dataset.check, rowCheck.checked, e.shiftKey);
-      return;
-    }
-    const checkCell = e.target.closest("td.col-check");
-    if (checkCell) {
-      const box = $("input.row-check", checkCell);
-      if (box) {
-        box.checked = !box.checked;
-        toggleRowSelection(box.dataset.check, box.checked, e.shiftKey);
-      }
-      return;
-    }
-
-    // Quick row actions
-    const qRole = e.target.closest("[data-quick-role]");
-    if (qRole) {
-      e.stopPropagation();
-      const uid = qRole.dataset.quickRole;
-      const item = rows.find((r) => r.uid === uid);
-      openRoleMenu(qRole, item?.main_role || null, (picked) => applyAction([uid], { action: "role", value: picked }));
-      return;
-    }
-    const qDnc = e.target.closest("[data-quick-dnc]");
-    if (qDnc) {
-      e.stopPropagation();
-      const uid = qDnc.dataset.quickDnc;
-      const item = rows.find((r) => r.uid === uid);
-      handleQuickDnc(item, (val) => applyAction([uid], { action: "dnc", value: val }));
-      return;
-    }
-    const qKind = e.target.closest("[data-quick-kind]");
-    if (qKind) {
-      e.stopPropagation();
-      applyAction([qKind.dataset.uidAct], { action: "kind", value: qKind.dataset.quickKind });
-      return;
-    }
-
-    // Batch bar actions
-    const bRole = e.target.closest("[data-batch-role]");
-    if (bRole) {
-      e.stopPropagation();
-      const uids = [...selected];
-      openRoleMenu(bRole, null, (picked) => applyAction(uids, { action: "role", value: picked }));
-      return;
-    }
-    const bList = e.target.closest("[data-batch-list]");
-    if (bList) {
-      e.stopPropagation();
-      const uids = [...selected];
-      openListMenu(bList, (listId, name) => applyAction(uids, { action: "list", value: listId, name }));
-      return;
-    }
-    const bDnc = e.target.closest("[data-batch-dnc]");
-    if (bDnc) {
-      applyAction([...selected], { action: "dnc", value: bDnc.dataset.batchDnc === "1" });
-      return;
-    }
-    const bKind = e.target.closest("[data-batch-kind]");
-    if (bKind) {
-      applyAction([...selected], { action: "kind", value: bKind.dataset.batchKind });
-      return;
-    }
-    if (e.target.closest("[data-batch-clear]")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
-
+    if (picks.click(e)) return;
     if (sortClick(e, state)) return reload();
-    const tr = e.target.closest("tr[data-uid]");
-    if (tr && !e.target.closest("a, button, input, select")) {
-      if (e.shiftKey) {
-        e.preventDefault();
-        window.getSelection?.()?.removeAllRanges();
-        toggleRowSelection(tr.dataset.uid, !selected.has(tr.dataset.uid), true);
-        return;
-      }
-      if (e.ctrlKey || e.metaKey) {
-        window.open(`#/p/${tr.dataset.uid}`, "_blank", "noopener");
-        return;
-      }
-      openDrawer(tr.dataset.uid);
-    }
+    const uid = picks.row(e);
+    if (!uid) return;
+    if (e.ctrlKey || e.metaKey) window.open(`#/p/${uid}`, "_blank", "noopener");
+    else openDrawer(uid);
   });
 
-  const onKey = (e) => {
-    if (e.key === "Escape" && selected.size && !activeDrawerUid() && !document.querySelector(".role-popover")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-    }
-  };
-  document.addEventListener("keydown", onKey);
   window.addEventListener("scroll", debouncedSaveScroll, { passive: true });
   window.addEventListener("pagehide", saveScroll);
 
@@ -979,7 +935,7 @@ export async function render(el, _params, ctx) {
     if (det.kind && det.kind !== "pessoa") {
       rows.splice(idx, 1);
       total = Math.max(0, total - 1);
-      selected.delete(det.uid);
+      picks.picked.delete(det.uid);
       drawTable();
       return;
     }
@@ -992,7 +948,7 @@ export async function render(el, _params, ctx) {
       if (leavesRole || r.not_person) {
         rows.splice(idx, 1);
         total = Math.max(0, total - 1);
-        selected.delete(det.uid);
+        picks.picked.delete(det.uid);
         drawTable();
         return;
       }
@@ -1029,9 +985,8 @@ export async function render(el, _params, ctx) {
   window.addEventListener("person-changed", onPersonChanged);
   return () => {
     saveScroll();
-    closeRoleMenu();
+    picks.stop();
     unbindDrawer();
-    document.removeEventListener("keydown", onKey);
     window.removeEventListener("scroll", debouncedSaveScroll);
     window.removeEventListener("pagehide", saveScroll);
     window.removeEventListener("hashchange", onHashChange);
