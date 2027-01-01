@@ -373,9 +373,26 @@ function markedSection(items, counts, isOpen = false) {
   </details>`;
 }
 
+// Under an answer that one search gave: the same question, with many searches.
+function deepOffer(r) {
+  if (r.route !== "busca" || r.needs_index || r.data?.intent === "subject_people" || (r.steps || []).includes("model_failed")) return "";
+  return html`<p class="ask-deep"><button class="btn sm" type="button" data-deep>${icon("search")}${t("Pesquisar a fundo")}</button>
+    <span class="muted small">${t("Faz várias buscas, com outras palavras, e junta o que achar. Leva alguns minutos.")}</span></p>`;
+}
+
+// What a research searched for, in order, and what each search gave.
+function searchPath(r) {
+  const path = r.data?.path || [];
+  if (!path.length) return "";
+  return html`<details class="card consulted" id="ask-path"><summary>${tn(path.length, "Caminho da pesquisa: {n} busca, {read} trechos lidos", "Caminho da pesquisa: {n} buscas, {read} trechos lidos", { read: num(r.data.read || 0) })}</summary>
+    <ol class="ask-path">${path.map((s) => html`<li><span>${s.asked ? t("a pergunta como foi feita") : html`“${s.text}”`}${s.years ? html` <span class="muted">${s.years}</span>` : ""}</span>
+      <span class="meta">${s.found ? tn(s.found, "{n} achado", "{n} achados") : t("nada novo")}</span></li>`)}</ol></details>`;
+}
+
 function answer(r, jobId = "") {
   let how = r.route === "estrutural"
     ? t("contagem exata no banco")
+    : r.route === "pesquisa" ? t("pesquisa a fundo + {model}", { model: r.model || t("modelo local") })
     : t("busca + {model}", { model: r.model || t("modelo local") });
   if (r.planned_by) how = t("pergunta lida pelo modelo local · {how}", { how });
   const sec = currentLang() === "en" ? String(r.seconds ?? 0) : String(r.seconds ?? 0).replace(".", ",");
@@ -393,7 +410,9 @@ function answer(r, jobId = "") {
         <a href="#/p/${r.person.uid}">${t("abrir o dossiê")}</a></p>` : ""}
       ${r.period?.label ? html`<p class="tag-note">${t("Período lido da pergunta: {period}.", { period: r.period.label })}</p>` : ""}
       <div id="ask-verdict-slot">${verdictBar(r, jobId)}</div>
+      ${deepOffer(r)}
     </section>
+    ${searchPath(r)}
     ${peopleTable(r.table, r.question || "")}
     ${(r.citations || []).length ? html`<section class="card">
       <div class="card-head"><h2>${t("Trechos citados")}</h2><span class="hint">${t("{n} · só nesta máquina", { n: num(r.citations.length) })}</span></div>
@@ -486,13 +505,14 @@ export async function render(el, _args, ctx) {
     }
   }
 
-  async function wait(start) {
+  async function wait(start, { canStop = false } = {}) {
     if (running) return;
     running = true;
     const go = $("#ask-go", el);
     go.disabled = true;
     const out = $("#ask-out", el);
-    mount(out, html`<section class="card"><p class="muted" id="ask-progress">${t("Perguntando…")}</p></section>`);
+    mount(out, html`<section class="card"><p class="muted" id="ask-progress" role="status">${t("Perguntando…")}</p>
+      ${canStop ? html`<p style="margin-top:8px"><button class="btn sm" type="button" data-stop-deep>${t("Parar e responder com o que já achou")}</button></p>` : ""}</section>`);
     try {
       await follow(await start(), out);
     } catch (err) {
@@ -503,17 +523,17 @@ export async function render(el, _args, ctx) {
     }
   }
 
-  async function ask() {
+  async function ask(deep = false) {
     const question = box.value.trim();
     if (question.length < 3) return toast(t("Escreva a pergunta"), "bad");
     if (running) return;
     const groups = $("#ask-groups", el).checked;
     setHashQuery("/ask", { uid, q: question });
     await wait(async () => {
-      const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups });
+      const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups, ...(deep ? { deep } : {}) });
       lastAsked = { uid, question, groups, job: id, result: null };
       return id;
-    });
+    }, { canStop: deep });
   }
 
   // Index / vector construction and missing-model download. Word queries remain available while vectors build!
@@ -743,6 +763,21 @@ export async function render(el, _args, ctx) {
         mount($("#ask-person-wrap", el), personChip(person));
         ask();
       }
+      return;
+    }
+    if (e.target.closest("[data-deep]")) {
+      if (lastAsked) {                      // the question of this answer, whatever is typed now
+        box.value = lastAsked.question;
+        $("#ask-groups", el).checked = lastAsked.groups !== false;
+      }
+      ask(true);
+      return;
+    }
+    const stopDeep = e.target.closest("[data-stop-deep]");
+    if (stopDeep && lastAsked?.job) {
+      stopDeep.disabled = true;
+      stopDeep.textContent = t("Parando…");
+      api.post("/api/jobs/stop", { job: lastAsked.job }).catch((err) => toast(err.message, "bad"));
       return;
     }
     const toCite = e.target.closest("[data-cite]");

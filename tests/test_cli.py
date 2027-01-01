@@ -80,8 +80,8 @@ EQUIVALENT_INVOCATIONS = [
         ],
     ),
     (
-        ["memoria", "perguntar", "quando viajamos?", "--pessoa", "u1", "--sem-grupos", "--modelo", "m2", "--mostrar-trechos"],
-        ["memory", "ask", "quando viajamos?", "--person", "u1", "--no-groups", "--model", "m2", "--show-passages"],
+        ["memoria", "perguntar", "quando viajamos?", "--pessoa", "u1", "--sem-grupos", "--a-fundo", "--modelo", "m2", "--mostrar-trechos"],
+        ["memory", "ask", "quando viajamos?", "--person", "u1", "--no-groups", "--deep", "--model", "m2", "--show-passages"],
     ),
     (
         ["memoria", "avaliar", "--pessoas", "80", "--gerar", "5", "--com-modelo", "--modelo", "m3", "--criar-modelo"],

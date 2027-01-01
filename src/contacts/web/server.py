@@ -988,7 +988,7 @@ def get_current_job(con, query, body):
 def post_stop_job(con, query, body):
     raw_id = body.get("job")
     job_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
-    stopped = JOBS.stop(job_id)
+    stopped = JOBS.stop(job_id) or (ASK_JOBS.stop(job_id) if job_id else None)
     if stopped is None:
         return {"ok": True, "stopping": False, "job": None}
     return {"ok": True, "stopping": True, "job": stopped["id"]}

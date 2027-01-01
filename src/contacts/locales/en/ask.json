@@ -417,5 +417,20 @@
   "O modelo local parou a meio: faltou conferir algumas pessoas.": "The local model stopped halfway: some people were not checked.",
   "Conferi as {asked} pessoas mais perto do assunto; ficou {n} por conferir.|Conferi as {asked} pessoas mais perto do assunto; ficaram {n} por conferir.": {"one": "I checked the {asked} people closest to the subject; {n} was left unchecked.", "other": "I checked the {asked} people closest to the subject; {n} were left unchecked."},
   "ver a mensagem inteira": "see the whole message",
-  "{n} pessoa só escreveu sobre o assunto|{n} pessoas só escreveram sobre o assunto": {"one": "{n} person only wrote about the subject", "other": "{n} people only wrote about the subject"}
+  "{n} pessoa só escreveu sobre o assunto|{n} pessoas só escreveram sobre o assunto": {"one": "{n} person only wrote about the subject", "other": "{n} people only wrote about the subject"},
+  "planejando as buscas…": "planning the searches…",
+  "busca {n}: “{search}” · achados até agora: {found}": "search {n}: “{search}” · findings so far: {found}",
+  "Pesquisei de {n} maneiras e não achei mensagens que respondam.": "I searched in {n} ways and found no messages that answer it.",
+  "escrevendo a resposta com {n} achado…|escrevendo a resposta com {n} achados…": {"one": "writing the answer from {n} finding…", "other": "writing the answer from {n} findings…"},
+  "O que não achei: {missing}": "What I did not find: {missing}",
+  "A pesquisa parou antes do fim: a resposta usa só o que já tinha achado.": "The research stopped before the end: the answer uses only what it had found.",
+  "O modelo local parou a meio da pesquisa: a resposta usa só o que já tinha achado.": "The local model stopped during the research: the answer uses only what it had found.",
+  "Pesquisar a fundo": "Research in depth",
+  "Faz várias buscas, com outras palavras, e junta o que achar. Leva alguns minutos.": "Runs several searches, in other words, and puts together what it finds. Takes a few minutes.",
+  "Caminho da pesquisa: {n} busca, {read} trechos lidos|Caminho da pesquisa: {n} buscas, {read} trechos lidos": {"one": "Path of the research: {n} search, {read} passages read", "other": "Path of the research: {n} searches, {read} passages read"},
+  "a pergunta como foi feita": "the question as asked",
+  "{n} achado|{n} achados": {"one": "{n} finding", "other": "{n} findings"},
+  "nada novo": "nothing new",
+  "pesquisa a fundo + {model}": "in-depth research + {model}",
+  "Parar e responder com o que já achou": "Stop and answer with what was found"
 }

@@ -84,6 +84,7 @@ OPTION_ALIASES: dict[str, str] = {
     "--prefixo-busca": "--query-prefix",
     "--pessoa": "--person",
     "--sem-grupos": "--no-groups",
+    "--a-fundo": "--deep",
     "--modelo": "--model",
     "--mostrar-trechos": "--show-passages",
     "--pessoas": "--people",

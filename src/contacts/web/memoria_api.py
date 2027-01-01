@@ -259,6 +259,8 @@ def post_ask(con, query, body):
     groups = body.get("groups", True)
     if not isinstance(groups, bool):
         raise actions.BadRequest(t("grupos: sim ou não"), code="invalid_groups")
+    deep = body.get("deep") is True
+    stop_event = threading.Event()
 
     clean_q = " ".join(question.split())[:MAX_QUESTION]
     running_fn = getattr(JOBS, "running", None)
@@ -269,6 +271,8 @@ def post_ask(con, query, body):
         "_job_id": None,
         "_answer": None,
     }
+
+    research = {"deep": True, "should_stop": stop_event.is_set} if deep else {}
 
     def work(job_con, progress):
         cur_idx = running_fn() if callable(running_fn) else None
@@ -286,11 +290,11 @@ def post_ask(con, query, body):
 
             mem_ctx = _WordsOnlyMemoria(con=job_con, embedder=_words_only_embedder)
             try:
-                res = memoria.ask(question, uid=uid, groups=groups, memoria=mem_ctx, progress=progress)
+                res = memoria.ask(question, uid=uid, groups=groups, memoria=mem_ctx, progress=progress, **research)
             finally:
                 mem_ctx.close()
         else:
-            res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress)
+            res = memoria.ask(question, uid=uid, groups=groups, con=job_con, progress=progress, **research)
         vid = memoria.verdict_id(clean_q, uid, groups)
         record = {
             "id": vid,
@@ -313,8 +317,8 @@ def post_ask(con, query, body):
             res["verdict"] = None
         return res
 
-    runner = ASK_JOBS if index_running else JOBS
-    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta)
+    runner = ASK_JOBS if index_running or deep else JOBS       # minutes of searching never hold the other jobs
+    job = runner.start(t("pergunta ao seu passado"), work, meta=job_meta, stop_event=stop_event)
     if isinstance(job, dict) and isinstance(job.get("id"), str):
         job_meta["_job_id"] = job["id"]
         if isinstance(job_meta.get("_answer"), dict):

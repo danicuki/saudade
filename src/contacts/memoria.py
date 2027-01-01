@@ -2167,6 +2167,12 @@ def _person_note(match: dict | None, lang: str | None = None) -> dict | None:
             "note": note}
 
 
+def _period_note(plan: dict, lang: str) -> dict | None:
+    """The period read in the question, as the screen shows it."""
+    period = plan["period"]
+    return {"start": _day(period["start"]), "end": _day(period["end"] - 1), "label": say_period(period, lang)} if period else None
+
+
 def _cite(passages: list[dict]) -> list[dict]:
     return [{**p, "n": n} for n, p in enumerate(passages, start=1)]
 
@@ -2715,8 +2721,7 @@ def _open(memoria: Memoria, question: str, lang: str, plan: dict, model: str, ch
         plan = dict(plan)
         match, filt = plan["match"], plan["filt"]
         base = {"route": "busca", "intent": "open", "person": _person_note(match, lang), "model": model,
-                "period": {"start": _day(plan["period"]["start"]), "end": _day(plan["period"]["end"] - 1),
-                           "label": say_period(plan["period"], lang)} if plan["period"] else None}
+                "period": _period_note(plan, lang)}
         if not memoria.indexed:
             # How to build it is said by whoever shows the answer: a button on the screen, a
             # command in the terminal (`needs_index`).
@@ -3280,12 +3285,14 @@ def _searched(plan: dict, lang: str | None = None) -> str:
 
 
 def ask(question: str, uid: str | None = None, groups: bool = True, model: str = ANSWER_MODEL, con=None,
-        memoria: Memoria | None = None, progress=None, chat=None, now: int | None = None, check=None, who_check=None) -> dict:
+        memoria: Memoria | None = None, progress=None, chat=None, now: int | None = None, check=None, who_check=None,
+        deep: bool = False, should_stop=None) -> dict:
     """Answer one question from the archive (see the module docstring) -> a dict with the
     answer, whether something was found, the route taken, the cited passages, the notes said
     about the reading ("Não usei", "Lido pelo modelo local") and who planned it. `chat` and `check`
     stand in for the local model (`check`: do these passages say the answer? `who_check`: do they show
-    this person answers it?)."""
+    this person answers it?). `deep`: several searches, minutes instead of seconds (`research.py`);
+    `should_stop` ends it with what it has found."""
     check = check or (answers_it if chat is None else None)
     _local_model(model)
     started = time.monotonic()
@@ -3310,7 +3317,11 @@ def ask(question: str, uid: str | None = None, groups: bool = True, model: str =
                 u["filters"] = people_query.normalize({**u["filters"], list_key: addresses})
             intent = u["intent"]
             out = None
-            if (who_check or chat is None) and _by_subject(question, u):
+            if deep and memoria.indexed:
+                from . import research
+
+                out = research.run(memoria, question, lang, u["plan"], model, progress, chat, check if chat else None, should_stop)
+            elif (who_check or chat is None) and _by_subject(question, u):
                 from . import subject_people
 
                 out = subject_people.answer(memoria, question, lang, u["plan"], u["filters"] if intent else None, model, progress,
@@ -3967,7 +3978,7 @@ def save_verdict(
     if stale_ids:
         con.executemany("DELETE FROM ask_verdict WHERE id = ?", stale_ids)
     cite_keys = [str(k) for k in (citations or ()) if isinstance(k, str) and k]
-    route_code = "estrutural" if route == "estrutural" else "busca"
+    route_code = route if route in ("estrutural", "pesquisa") else "busca"
     stamp = int(time.time() if now is None else now)
     con.execute(
         "INSERT OR REPLACE INTO ask_verdict("
@@ -4115,7 +4126,8 @@ def evaluate_verdicts(
         result: dict = {}
         try:
             with _in_lang(q_lang):
-                result = ask(question, uid=p_uid or None, groups=bool(grps), model=model, memoria=memoria, chat=chat)
+                result = ask(question, uid=p_uid or None, groups=bool(grps), model=model, memoria=memoria, chat=chat,
+                             deep=r["route"] == "pesquisa")
         except AssertionError:
             raise
         except Exception:
@@ -4242,6 +4254,7 @@ def register(sub) -> list[str]:
     q.add_argument("--pessoa", default=None, help="uid da pessoa, para fixar de quem se fala")
     q.add_argument("--sem-grupos", action="store_true", help="não busca nos grupos")
     q.add_argument("--modelo", default=ANSWER_MODEL)
+    q.add_argument("--a-fundo", action="store_true", help="faz várias buscas e junta o que achar (leva minutos)")
     q.add_argument("--mostrar-trechos", action="store_true", help="mostra o texto inteiro de cada trecho citado")
     a = msub.add_parser("avaliar", help="mede o piloto e mostra só números agregados")
     a.add_argument("--pessoas", type=int, default=200, help="pessoas sorteadas para as perguntas estruturadas")
@@ -4259,7 +4272,7 @@ def run(args) -> None:
             build_vectors(space=make_space(args.modelo_vetores, args.prefixo_doc, args.prefixo_busca, args.dim),
                           limit=args.limite)
     elif args.memoria_cmd == "perguntar":
-        print_answer(ask(args.pergunta, uid=args.pessoa, groups=not args.sem_grupos, model=args.modelo),
+        print_answer(ask(args.pergunta, uid=args.pessoa, groups=not args.sem_grupos, model=args.modelo, deep=args.a_fundo),
                      full=args.mostrar_trechos)
     elif args.memoria_cmd == "avaliar":
         if args.criar_modelo:

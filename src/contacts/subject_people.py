@@ -12,8 +12,8 @@ import json
 import re
 from collections import defaultdict
 
-from . import i18n, lexicon, memoria as mm, people_query
-from .i18n import N_, t, tn
+from . import i18n, memoria as mm, people_query
+from .i18n import t, tn
 
 DEPTH = 300                  # passages each ranking (words, meaning) hands over
 MAX_PEOPLE = 40              # people the model is asked about, closest to the subject first
