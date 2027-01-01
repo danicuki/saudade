@@ -508,7 +508,8 @@ def life_proof(con, uid: str, key) -> dict:
         return {"messages": []}
     mem = memoria.connect()
     try:
-        ids = [r[0] for r in mem.execute("SELECT id FROM passages WHERE key IN (SELECT value FROM json_each(?)) ORDER BY ts LIMIT 6", (json.dumps(fact["keys"]),))]
+        ids = [r[0] for r in mem.execute("SELECT id FROM passages WHERE key IN (SELECT value FROM json_each(?)) ORDER BY ts", (json.dumps(fact["keys"]),))]
+        ids = ids if len(ids) <= 6 else ids[:3] + ids[-3:]      # the beginning and the end
         return {"messages": memoria._passages(memoria.Memoria(con=con, mem=mem), ids)}
     finally:
         mem.close()

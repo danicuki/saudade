@@ -57,27 +57,48 @@ export function lifeCard(life, state) {
 export function bindLife(box, uid, first) {
   let life = first;
   const state = { edit: null, proof: null };
+  const typed = () => {
+    const at = $("[data-life-form]", box);
+    return at ? Object.fromEntries(new FormData(at)) : {};
+  };
+  /** The selector of what has the focus in the card, to find it again in the new drawing. */
+  const focused = () => {
+    const el = box.contains(document.activeElement) ? document.activeElement : null;
+    if (!el) return null;
+    if (el.form) return `[data-life-form] ${el.name ? `[name=${el.name}]` : "[type=submit]"}`;
+    const key = el.closest("[data-life]")?.dataset.life;
+    const what = [...el.attributes].map((a) => a.name).find((name) => name.startsWith("data-life-"));
+    return what ? `${key ? `[data-life="${key}"] ` : ""}[${what}${el.dataset.lifeVerdict ? `="${el.dataset.lifeVerdict}"` : ""}]` : null;
+  };
   const draw = (focus) => {
+    const at = focus || focused();
+    const caret = focus ? null : document.activeElement?.selectionStart;
     mount(box, lifeCard(life, state));
-    if (focus) $(focus, box)?.focus();
+    if (!at) return;
+    const row = at.match(/^\[data-life="[^"]+"\]/)?.[0];
+    const el = $(at, box) || (row && $(`${row} button`, box)) || $("[data-life-add]", box);
+    el?.focus();
+    if (caret != null) el?.setSelectionRange?.(caret, caret);
   };
   const save = async (body) => {
+    const fromForm = body.verdict === "mine";       // a mark on another line leaves an open form alone
     try {
-      life = (await api.post(`/api/person/${uid}/life-fact`, body)).life;
-      state.edit = null;
-      draw();
+      const said = await api.post(`/api/person/${uid}/life-fact`, body);
+      life = said.life;
+      if (!fromForm) Object.assign(state.edit || {}, typed());
+      if (fromForm || (state.edit?.key && !life.some((f) => f.key === state.edit.key))) state.edit = null;
+      draw(fromForm && said.key ? `[data-life="${said.key}"] [data-life-edit]` : undefined);
       return true;
     } catch (err) {
-      if (state.edit) {
+      if (fromForm && state.edit) {
         Object.assign(state.edit, { saving: false, error: err.message });
         draw("[data-life-form] [name=what], [data-life-form] [name=place]");
       } else toast(err.message, "bad");
       return false;
     }
   };
-  const typed = () => Object.fromEntries(new FormData($("[data-life-form]", box)));
-
   box.addEventListener("click", async (e) => {
+    if (state.edit) Object.assign(state.edit, typed());       // what was typed stays through any new drawing
     const key = e.target.closest("[data-life]")?.dataset.life;
     const fact = life.find((f) => f.key === key);
     if (e.target.closest("[data-life-add]")) {
@@ -113,6 +134,7 @@ export function bindLife(box, uid, first) {
         state.proof = null;
         toast(err.message, "bad");
       }
+      if (state.edit) Object.assign(state.edit, typed());
       draw();
     }
   });

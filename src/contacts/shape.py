@@ -1431,7 +1431,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                         for sent in _iter_long_sentences(val):
                             _add_sentence(sent)
     if "owner_life_fact" in have:
-        for row in source_con.execute("SELECT what, place FROM owner_life_fact"):
+        for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
             for val in row:
                 if val and not _public_place(val) and not _is_single_common_word(val):
                     _add_word_phrase(val, min_words=1, min_len=3)
@@ -2437,7 +2437,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                         yield it
 
     if "owner_life_fact" in have:
-        for row in source_con.execute("SELECT what, place FROM owner_life_fact"):
+        for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
             for val in row:
                 if val and not _public_place(val):
                     for sent in _iter_long_sentences(val):

@@ -588,13 +588,17 @@ plainly for a list goes back to the usual answer, after 20 people.
 **Dated facts** (`life_facts.py`, `contacts facts`) come from the same notes. The local model sorts
 each person's notes, 24 at a time, into jobs, studies, homes, trips, and family events, of that
 person or of the owner; code drops what the note does not name, what is only planned, and a year
-the note does not give. Events of one fact join into one line with a beginning and an end, a newer
-home closes the one before, and a yes/no question drops a line its messages do not show. Readings
-and checks are kept by hash (`note_facts`, `fact_checks`), so only new notes ask the model; the
-result is `life_facts`. The owner's word (`owner_life_fact`: right, wrong, or their own version) is
-stored by identity and survives every rebuild. **Profile** shows the line with its messages, and
-`life_facts.answer` tells "when did Ana change jobs" or "where have I lived" from it with no
-model; a word of the question that is not in the facts sends it to the usual search.
+the note does not give. Events of one fact join into one line with a beginning and an end, a move
+closes the home before it, and a yes/no question drops a line its messages do not show. Readings
+and checks are kept by hash (`note_facts`, `fact_checks`) and saved one by one, so only new notes
+ask the model and nothing waits for the database meanwhile; the result is `life_facts`. What
+everybody's messages tell about the owner (`life_events`) joins into the owner's own line, kept
+with an empty `uid`. The owner's word (`owner_life_fact`: right, wrong, or their own version) is
+stored by identity together with the fact it speaks of, and finds that fact again by kind, name and
+time when more notes change its words or dates; a fact the owner confirmed stays even if the notes
+stop telling it. **Profile** shows the line with its messages, and `life_facts.answer` tells "when
+did Ana change jobs" or "where have I lived" from it with no model. It answers only when every word
+of the question is understood or is in the fact, so anything else goes to the usual answers.
 
 **Research in depth** (`research.py`, `POST /api/memory/ask` with `deep: true`, `contacts memory ask
 --deep`) is offered under an answer that one search gave. The local model writes up to five more

@@ -58,8 +58,17 @@ def test_a_life_line_shows_its_messages_and_takes_the_owners_word(app):  # noqa:
             assert browser.run("document.querySelector('[data-life-form]').elements.place.value") == "Lisboa"
             if out:
                 browser.screenshot(Path(out) / f"vida-form-{lang}-{width}.png")
+            # Another line can be opened and marked meanwhile: the form and what was typed stay, and so does the focus.
+            browser.run("(() => { const f = document.querySelector('[data-life-form]'); f.elements.start.value = '2013'; document.querySelector('[data-life=k1] [data-life-proof]').focus(); document.querySelector('[data-life=k1] [data-life-proof]').click(); })()")
+            browser.run("document.querySelector('[data-life=k3] [data-life-verdict=right]').focus(); document.querySelector('[data-life=k3] [data-life-verdict=right]').click()")
+            assert browser.wait("document.querySelector('[data-life=k3] [data-life-verdict=right].on')", timeout=10)
+            assert browser.run("document.querySelector('[data-life-form]').elements.place.value + '|' + document.querySelector('[data-life-form]').elements.start.value") == "Lisboa|2013"
+            assert browser.run("document.activeElement.dataset.lifeVerdict + document.activeElement.closest('[data-life]').dataset.life") == "rightk3"
+            browser.run("document.querySelector('[data-life=k3] [data-life-verdict=right]').click()")
+            assert browser.wait("!document.querySelector('[data-life=k3] [data-life-verdict=right].on')", timeout=10)
             browser.run("(() => { const f = document.querySelector('[data-life-form]'); f.elements.start.value = '2014'; f.requestSubmit(); })()")
-            assert browser.wait("document.querySelector('[data-life=k2] .life-what').textContent.includes('Lisboa')", timeout=10)
+            assert browser.wait("document.querySelector('[data-life=k2] .life-what')?.textContent.includes('Lisboa')", timeout=10)
+            assert browser.run("document.activeElement.matches('[data-life=k2] [data-life-edit]')")
             browser.run("document.querySelector('[data-life=k2] [data-life-back]').click()")
             assert browser.wait("document.querySelector('[data-life=k2] .life-what').textContent.includes('Recife')", timeout=10)
             # A fact of the owner's own: the kind decides what is asked.
