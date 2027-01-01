@@ -18,6 +18,7 @@ from .i18n import t, tn
 DEPTH = 3000                 # passages each ranking (words, meaning) hands over
 MAX_PEOPLE = 40              # people the model is asked about, closest to the subject first
 PER_PERSON = 3               # each one's passages it reads
+THEIR_WORDS = 1.5            # a passage with words of their own, against one the owner wrote
 GIVE_UP = 20                 # a question not plainly for a list stops here when nobody was confirmed yet
 SURE = 0.5
 CLEARLY = 0.8                # surer than this, the closest people come first
@@ -104,7 +105,7 @@ def candidates(memoria, text: str, terms: list[str], filt: dict) -> tuple[list[t
     except Exception:                       # the embedding model is off: the words alone still find people
         pass
     any_word, telling = _stems(terms), _stems(_telling(memoria, terms))
-    about: dict[int, list[str]] = {}
+    about: dict[int, list[tuple[str, float]]] = {}
     wrote: set[str] = set()
     for pid, kind, people, n_mine, header, body in memoria.mem.execute(
             "SELECT id, kind, people, n_mine, header, body FROM passages WHERE id IN (SELECT value FROM json_each(?))",
@@ -119,18 +120,18 @@ def candidates(memoria, text: str, terms: list[str], filt: dict) -> tuple[list[t
                 wrote.add(live[1])
             elif kind == "group" and not (any_word and any_word.search(own)) or kind == "email" and not own and not (n_mine and len(listed) == 1):
                 continue
-            about[pid].append(live[1])
+            about[pid].append((live[1], THEIR_WORDS if own else 1.0))
     scores: defaultdict[str, defaultdict[int, float]] = defaultdict(lambda: defaultdict(float))
     for ranking in rankings:                # the same weight: a person's word for it matters as much as the meaning
         taken: defaultdict[str, int] = defaultdict(int)
-        rank = 0
-        for pid in ranking:
-            new = [uid for uid in about.get(pid, ()) if taken[uid] < PER_PERSON]
-            rank += bool(new)
-            for uid in new:
-                taken[uid] += 1
-                scores[uid][pid] += 1 / (mm.RRF_K + rank)
-    ranked = sorted(scores, key=lambda uid: (-max(scores[uid].values()), -len(scores[uid]), uid))
+        for rank, pid in enumerate(ranking, start=1):
+            for uid, weight in about.get(pid, ()):
+                if taken[uid] < PER_PERSON:
+                    taken[uid] += 1
+                    scores[uid][pid] += weight / (mm.RRF_K + rank)
+    # A person's best passage counts whole, the next two less and less: one good message is enough.
+    near = {uid: sum(s / 2 ** n for n, s in enumerate(sorted(of.values(), reverse=True)[:PER_PERSON])) for uid, of in scores.items()}
+    ranked = sorted(near, key=lambda uid: (-near[uid], uid))
     return [(uid, sorted(scores[uid], key=lambda p: (-scores[uid][p], p))[:PER_PERSON]) for uid in ranked], wrote & set(ranked)
 
 
