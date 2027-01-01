@@ -353,7 +353,32 @@ export function personRows(el, { list, act, allBox, bar: barSel, circle = null }
   return { picked, allPicked, clear, drawBar, click, row, say, stop: () => { closeRoleMenu(); document.removeEventListener("keydown", onKey); } };
 }
 
-function options(list, selected) {
+/** The closeness chips of a filter (`on`: the circle chosen). */
+export function circleChips(on) {
+  return html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
+    const hasDot = k !== "ranking";
+    return html`<button type="button" class="filter-chip${hasDot ? ` temp-pill temp-${k}` : ""} ${on === k ? "on" : ""}" data-circle="${k}"
+      aria-pressed="${on === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
+  })}`;
+}
+
+/** Who a list leaves out, or brings in, for never having talked with the owner, and the button
+ *  that changes it; "" when there is nothing to say. */
+export function scopeNote({ all, storedIn, storedOut }) {
+  if (all) {
+    const lead = storedIn > 0
+      ? tn(storedIn, "Incluindo {n} pessoa guardada sem conversa:", "Incluindo {n} pessoas guardadas sem conversa:")
+      : t("Mostrando todas as pessoas da base:");
+    return html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`;
+  }
+  return storedOut > 0 ? html`${tn(
+    storedOut,
+    "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
+    "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
+  )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>` : "";
+}
+
+export function options(list, selected) {
   return list.map(([v, label]) => html`<option value="${v}" ${v === selected ? "selected" : ""}>${label}</option>`);
 }
 
@@ -537,12 +562,7 @@ export async function render(el, _params, ctx) {
   function drawFilterControls() {
     remount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
       class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`)}`);
-    remount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
-      const hasDot = k !== "ranking";
-      const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
-      return html`<button type="button"
-        class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
-    })}`);
+    remount($("#circle-chips", el), circleChips(state.circle));
     const gBox = $("#gender-chips", el);
     if (gBox) {
       if (genderCounts === null) {
@@ -597,48 +617,11 @@ export async function render(el, _params, ctx) {
   function drawScopeNote() {
     const note = $("#scope-note", el);
     if (!note) return;
-    if (everyonePref || state.layer) {
-      note.hidden = true;
-      mount(note, "");
-      return;
-    }
-    if (state.q.trim()) {
-      if (storedIn > 0) {
-        note.hidden = false;
-        mount(note, html`${tn(
-          storedIn,
-          "Inclui {n} pessoa guardada sem conversa direta.",
-          "Inclui {n} pessoas guardadas sem conversa direta.",
-        )}`);
-      } else {
-        note.hidden = true;
-        mount(note, "");
-      }
-      return;
-    }
-    if (state.scope === "all") {
-      note.hidden = false;
-      const lead = storedIn > 0
-        ? tn(
-          storedIn,
-          "Incluindo {n} pessoa guardada sem conversa:",
-          "Incluindo {n} pessoas guardadas sem conversa:",
-        )
-        : t("Mostrando todas as pessoas da base:");
-      mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
-      return;
-    }
-    if (storedOut > 0) {
-      note.hidden = false;
-      mount(note, html`${tn(
-        storedOut,
-        "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
-        "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
-      )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
-      return;
-    }
-    note.hidden = true;
-    mount(note, "");
+    const text = everyonePref || state.layer ? ""
+      : !state.q.trim() ? scopeNote({ all: state.scope === "all", storedIn, storedOut })
+        : storedIn > 0 ? tn(storedIn, "Inclui {n} pessoa guardada sem conversa direta.", "Inclui {n} pessoas guardadas sem conversa direta.") : "";
+    note.hidden = !text;
+    mount(note, html`${text}`);
   }
 
   function drawTable() {

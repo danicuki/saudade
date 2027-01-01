@@ -7,7 +7,7 @@
 import {
   $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, latestOnly, mount, num, pageTitle, score, screenKey, t, timestamp, tn, toast,
 } from "../lib.js";
-import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
+import { activeDrawerUid, bindDrawer, openDrawer, plainPersonLink, refreshDrawerNav } from "../drawer.js";
 import { avatar } from "./people.js";
 
 const REFILL = 8;   // fewer suggestions than this on screen: ask for more
@@ -703,11 +703,8 @@ async function one(el, id, ctx) {
       } catch (err) { toast(err.message, "bad"); }
       return;
     }
-    const personLink = e.target.closest('a[href^="#/p/"]');
-    if (personLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-      const m = personLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
-      if (m) { e.preventDefault(); openDrawer(m[1]); }
-    }
+    const uid = plainPersonLink(e);
+    if (uid) { e.preventDefault(); openDrawer(uid); }
   });
   el.addEventListener("submit", async (e) => {
     const importForm = e.target.closest("#import-form");

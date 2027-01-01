@@ -5,6 +5,7 @@ import {
   $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, latestOnly, mount, mountSorted, N_, num, pagerHtml, pageTitle,
   remount, setHashQuery, sortClick, sortDir, sortHead, t, tn, toast, vocab,
 } from "../lib.js";
+import { nameHead } from "./person.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -119,32 +120,10 @@ async function one(el, uid) {
     const other = o.kind === "outro";
     const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
     const dncFlag = o.shut ? t("não contatar · {reason}", { reason: o.shut_reason }) : o.dnc ? t("não contatar") : "";
-    const nInfo = o.name_info || {};
-    const ownerNamed = Boolean(nInfo.owner_said);
-    const origName = nInfo.name_auto ?? "";
     mount(el, html`<div class="page">
       <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
       <div class="page-head"><div>
-        ${nameEdit
-          ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
-              <div class="name-edit-row">
-                <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
-                  placeholder="${origName || t("Nome")}" aria-label="${t("Nome")}"
-                  value="${nameEdit.value ?? ""}" ${nameEdit.saving ? "disabled" : ""}>
-                <button type="submit" class="btn primary sm" id="name-edit-save" ${nameEdit.saving ? "disabled" : ""}>${t("Salvar")}</button>
-                <button type="button" class="btn ghost sm" id="name-edit-cancel" ${nameEdit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
-              </div>
-              ${nameEdit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${nameEdit.error}</span></div>` : ""}
-            </form>`
-          : html`<div class="person-title-row">
-              <h1>${o.name || t("(sem nome)")}</h1>
-              <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
-                title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
-            </div>`}
-        ${ownerNamed ? html`<p class="owner-name-note small muted" data-owner-name-note>
-          <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
-          <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
-        </p>` : ""}
+        ${nameHead(o.name, o.name_info, nameEdit)}
         <p class="sub">${other ? t("Nem pessoa nem empresa (robô, agente, serviço automático) · {why}", { why: o.why })
           : isOrg ? t("Empresa ou serviço · {why}", { why: o.why }) : t("Agora conta como pessoa")}
           ${dncFlag ? html` · <span class="flag bad">${icon("ban")}${dncFlag}</span>` : ""}</p></div>

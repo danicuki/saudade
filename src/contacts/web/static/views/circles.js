@@ -4,7 +4,7 @@
 // groups, its teams). The owner renames or hides each one; that is kept.
 import { attachCircleYearsChart, circleYearsChart } from "../charts.js";
 import { $, ago, api, ApiError, bar, BRAND, calcNow, calcNowCard, date, debounce, empty, html, icon, mount, N_, num, pageTitle, runningJob, runLangRewrite, score, t, tempBar, tHtml, tn, toast } from "../lib.js";
-import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
+import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, plainPersonLink, refreshDrawerNav } from "../drawer.js";
 import { avatar, batchBarHtml, personRows, rowActionsHtml } from "./people.js";
 import { copyEmails, downloadCsv } from "./ask.js";
 
@@ -524,12 +524,9 @@ async function renderOne(el, key, ctx) {
       } catch (err) { toast(err.message, "bad"); }
       return;
     }
-    const personLink = e.target.closest('a[href^="#/p/"]');
-    if (personLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-      const m = personLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
-      if (m) { e.preventDefault(); openDrawer(m[1]); return; }
-    }
-    const uid = picks.row(e);
+    const linked = plainPersonLink(e);
+    if (linked) e.preventDefault();
+    const uid = linked || picks.row(e);
     if (uid) openDrawer(uid);
   });
   el.addEventListener("keydown", (e) => { if (e.key === "Escape" && editing) { editing = false; draw(); } });

@@ -2,22 +2,14 @@
 // and GeoNames cities — zero network requests, country choropleth shading, area-proportional
 // city circles, zoom/pan + region shortcuts, and direct links into #/people with matching scope.
 import {
-  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, NX_, raw, remount, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
+  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, raw, remount, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
 } from "../lib.js";
+import { circleChips, options, scopeNote } from "./people.js";
 
 const MAP_W = 960;
 const MAP_H = 500;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 10;
-
-const CIRCLES = [
-  ["ranking", N_("Com proximidade")],
-  ["proximos", NX_("círculo", "Próximos")],
-  ["presentes", NX_("círculo", "Presentes")],
-  ["passado", NX_("círculo", "Passado")],
-  ["distantes", NX_("círculo", "Distantes")],
-  ["fora", N_("Sem proximidade")],
-];
 
 const REGIONS = [
   ["world", N_("Mundo"), 0, 0, 1],
@@ -113,10 +105,6 @@ function shadeTier(count, maxCount) {
   if (ratio >= 0.54) return 3;
   if (ratio >= 0.28) return 2;
   return 1;
-}
-
-function options(list, selected) {
-  return list.map(([v, lbl]) => html`<option value="${v}" ${v === selected ? "selected" : ""}>${lbl}</option>`);
 }
 
 function readState(q) {
@@ -246,11 +234,7 @@ export async function render(el, _params, ctx) {
   }
 
   function drawControls() {
-    remount($("#places-circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, lbl]) => {
-      const hasDot = k !== "ranking";
-      const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
-      return html`<button type="button" class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(lbl)}</button>`;
-    })}`);
+    remount($("#places-circle-chips", el), circleChips(state.circle));
     const roleSel = $("#places-role", el);
     if (roleSel) roleSel.value = state.role;
     const clr = $("#places-clear", el);
@@ -272,26 +256,9 @@ export async function render(el, _params, ctx) {
 
     const note = $("#places-scope-note", el);
     if (note) {
-      if (d.everyone_pref) {
-        note.hidden = true;
-        mount(note, "");
-      } else if (state.scope === "all") {
-        note.hidden = false;
-        const lead = d.stored_in > 0
-          ? tn(d.stored_in, "Incluindo {n} pessoa guardada sem conversa:", "Incluindo {n} pessoas guardadas sem conversa:")
-          : t("Mostrando todas as pessoas da base:");
-        mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
-      } else if (d.stored_out > 0) {
-        note.hidden = false;
-        mount(note, html`${tn(
-          d.stored_out,
-          "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
-          "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
-        )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
-      } else {
-        note.hidden = true;
-        mount(note, "");
-      }
+      const text = d.everyone_pref ? "" : scopeNote({ all: state.scope === "all", storedIn: d.stored_in, storedOut: d.stored_out });
+      note.hidden = !text;
+      mount(note, html`${text}`);
     }
 
     $("#places-summary", el).dataset.loadedScope = d.scope || (state.scope === "all" ? "all" : "known");

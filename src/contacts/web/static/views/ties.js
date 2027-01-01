@@ -6,7 +6,7 @@
 // color = the person's main circle. A click opens the person's strongest ties and where the
 // owner stands among them; Shift+click (or "medir até…") a second person shows how the two are tied.
 import { $, api, ApiError, calcNow, calcNowCard, cssVar, currentLang, debounce, empty, esc, hashQuery, html, icon, join, latestOnly, mount, N_, num, pct, runningJob, score, setHashQuery, t, tHtml, tn, tx } from "../lib.js";
-import { bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
+import { bindDrawer, openDrawer, plainPersonLink, refreshDrawerNav } from "../drawer.js";
 
 const PALETTE = 8;            // circles with their own color; the others share a neutral one
 const STEPS = 320;            // layout iterations
@@ -616,11 +616,8 @@ export async function render(el, _params, ctx) {
 
     // ---------------------------------------------------------------- controls
     on(el, "click", (e) => {
-      const dossierLink = e.target.closest('#ties-panel a[href^="#/p/"]');
-      if (dossierLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-        const m = dossierLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
-        if (m) { e.preventDefault(); openDrawer(m[1]); return; }
-      }
+      const linked = plainPersonLink(e, "#ties-panel");
+      if (linked) { e.preventDefault(); openDrawer(linked); return; }
       const z = e.target.closest("[data-zoom]");
       if (z && canvas) {
         const f = Number(z.dataset.zoom);
