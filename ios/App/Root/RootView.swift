@@ -76,7 +76,7 @@ extension Optional {
 
 /// The tabs. Each keeps its own path, so coming back to one finds it as it was.
 struct Tabs: View {
-    enum Tab: String { case home, people, more }
+    enum Tab: String { case home, people, messages, more }
 
     let api: API
     @State private var tab = Tab.home
@@ -95,6 +95,9 @@ struct Tabs: View {
             PeopleTab(api: api)
                 .tabItem { Label("People", systemImage: "person.2") }
                 .tag(Tab.people)
+            MessagesTab(api: api)
+                .tabItem { Label("Messages", systemImage: "bubble.left.and.bubble.right") }
+                .tag(Tab.messages)
             MoreView(api: api)
                 .tabItem { Label("More", systemImage: "ellipsis.circle") }
                 .tag(Tab.more)
@@ -107,6 +110,8 @@ struct Tabs: View {
 enum Route: Hashable {
     case person(uid: String, name: String)
     case people(PeopleQuery, title: String)
+    case messages(MessagesQuery, title: String)
+    case conversation(ConversationLink)
     case thisDay
     case uncertainRoles
 }
@@ -117,6 +122,8 @@ extension View {
             switch route {
             case .person(let uid, let name): PersonView(uid: uid, name: name, api: api)
             case .people(let query, let title): PeopleList(api: api, query: query, title: title)
+            case .messages(let query, let title): MessagesList(api: api, query: query, title: title)
+            case .conversation(let link): ConversationView(link: link, api: api)
             case .thisDay: ThisDayView(api: api)
             case .uncertainRoles: UncertainRolesView(api: api)
             }

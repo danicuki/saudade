@@ -16,8 +16,24 @@ extension Color {
     static let ember = Color(light: 0xa64023, dark: 0xe27c58)
     /// The same under white letters: dark enough for them in both appearances.
     static let emberFill = Color(light: 0xa64023, dark: 0xb5502f)
+    /// What others wrote, on the paper.
+    static let bubble = Color(light: 0xffffff, dark: 0x2b2725)
     /// The paper everything lies on.
     static let paper = Color(light: 0xf5f0e8, dark: 0x171514)
+}
+
+extension String {
+    /// The text with the words looked for marked, as a pen would.
+    func marked(_ words: String) -> AttributedString {
+        var out = AttributedString(self)
+        for place in places(of: words) {
+            guard let start = AttributedString.Index(place.lowerBound, within: out), let end = AttributedString.Index(place.upperBound, within: out) else { continue }
+            // By their full names: UIKit has attributes called the same.
+            out[start..<end][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Color.yellow
+            out[start..<end][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Color.black
+        }
+        return out
+    }
 }
 
 extension Band {

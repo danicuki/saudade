@@ -182,3 +182,19 @@ public struct Catalog: Model {
         return out + rest
     }
 }
+
+extension String {
+    /// Every place where the words are, whatever their capitals and accents.
+    public func places(of words: String) -> [Range<String.Index>] {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        var out: [Range<String.Index>] = []
+        var rest = startIndex..<endIndex
+        while let found = range(of: words, options: [.caseInsensitive, .diacriticInsensitive], range: rest) {
+            out.append(found)
+            guard found.upperBound > found.lowerBound else { break }
+            rest = found.upperBound..<endIndex
+        }
+        return out
+    }
+}

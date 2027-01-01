@@ -140,9 +140,8 @@ struct PersonView: View {
         if let recent = store.preview.value, !recent.items.isEmpty {
             Section("Recent conversations") {
                 ForEach(Array(recent.items.prefix(3).enumerated()), id: \.offset) { _, item in MessageRow(item: item, name: person.name) }
-                if recent.items.count > 3 {
-                    NavigationLink { RecentView(recent: recent, name: person.name) } label: { Text("See more messages") }
-                }
+                NavigationLink(value: Route.messages(MessagesQuery(person: person.uid), title: Words.name(person.name))) { Text("All the conversations") }
+                    .accessibilityIdentifier("all-conversations")
             }
         }
     }

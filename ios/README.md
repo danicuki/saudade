@@ -8,8 +8,12 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 ## What is ready
 
-Pairing, Home, People and a person's page. Ask, Messages and the other screens come next; until then
-they are on the web page.
+Pairing, Home, People, a person's page, and Messages: the conversations of every channel, with search,
+filters and voice messages. Ask and the screens of More come next; until then they are on the web page.
+
+Voice messages show their words when the computer wrote them down. Their sound plays too: WhatsApp and
+Telegram keep it as Opus in an Ogg file, which the app puts in the kind of file iPhones open, in
+memory. A sound in a format iOS does not know says so.
 
 ## Install it on your iPhone
 

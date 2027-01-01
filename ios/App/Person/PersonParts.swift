@@ -17,34 +17,10 @@ struct MessageRow: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
             if let subject = item.subject, !subject.isEmpty { Text(verbatim: subject).font(.subheadline.weight(.semibold)) }
-            if item.kindCode == "audio" { Label(voice, systemImage: "waveform").font(.footnote).foregroundStyle(.secondary) }
+            if item.kindCode == "audio" { Label(Words.voice(item.seconds), systemImage: "waveform").font(.footnote).foregroundStyle(.secondary) }
             if let text = item.text, !text.isEmpty { Text(verbatim: text).font(.subheadline).lineLimit(6).textSelection(.enabled) }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private var voice: String {
-        guard let seconds = item.seconds else { return String(localized: "voice message") }
-        return String(localized: "voice message · \(Words.duration(Int(seconds.rounded())))")
-    }
-}
-
-/// The latest messages with the person.
-struct RecentView: View {
-    let recent: Recent
-    let name: String
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(Array(recent.items.enumerated()), id: \.offset) { _, item in MessageRow(item: item, name: name) }
-            } footer: {
-                Text("The last \(recent.items.count) of \(recent.total) messages.")
-            }
-        }
-        .onPaper()
-        .navigationTitle("Recent conversations")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

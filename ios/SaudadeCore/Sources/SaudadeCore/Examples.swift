@@ -10,42 +10,32 @@ public struct Examples: Sendable {
     public static let leftOut = "examples_left_out"
 
     private let calls: [String: [Call]]
-    private let photos: [String: Data]
+    private let files: [String: Data]
 
     private struct Call: Sendable {
         let items: [String: String]
-        let answer: JSONValue
-    }
-
-    private struct File: Decodable {
-        let method: String
-        let calls: [Entry]
-
-        struct Entry: Decodable {
-            let path: String
-            let query: [String: String]?
-            let answer: JSONValue?
-            let base64: String?
-        }
+        let answer: Data
     }
 
     public init(folder: URL) {
         var calls: [String: [Call]] = [:]
-        var photos: [String: Data] = [:]
+        var files: [String: Data] = [:]
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         for name in names.sorted() where name.hasSuffix(".json") {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
-                  let file = try? JSONDecoder().decode(File.self, from: data), file.method == "GET" else { continue }
-            for entry in file.calls {
-                if let answer = entry.answer {
-                    calls[entry.path, default: []].append(Call(items: entry.query ?? [:], answer: answer))
-                } else if let photo = entry.base64.flatMap({ Data(base64Encoded: $0) }) {
-                    photos[entry.path] = photo
+                  let file = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  file["method"] as? String == "GET", let entries = file["calls"] as? [[String: Any]] else { continue }
+            for entry in entries {
+                guard let path = entry["path"] as? String else { continue }
+                if let answer = entry["answer"], let data = try? JSONSerialization.data(withJSONObject: answer) {
+                    calls[path, default: []].append(Call(items: entry["query"] as? [String: String] ?? [:], answer: data))
+                } else if let file = (entry["base64"] as? String).flatMap({ Data(base64Encoded: $0) }) {
+                    files[path] = file
                 }
             }
         }
         self.calls = calls
-        self.photos = photos
+        self.files = files
     }
 
     public var isEmpty: Bool { calls.isEmpty }
@@ -53,35 +43,37 @@ public struct Examples: Sendable {
 
     func answer(_ request: Request) throws -> Response {
         guard request.method == .get else { throw Failure.refused(text: "", code: Self.readOnly) }
-        if let photo = photos[request.path] { return Response(status: 200, data: photo) }
+        if let file = files[request.path] { return Response(status: 200, data: file) }
         let asked = Dictionary(request.items.map { ($0.name, $0.value) }) { $1 }
-        guard let known = calls[request.path] else { throw Failure.refused(text: "", code: Self.leftOut) }
+        // An answer about another conversation is no answer.
+        let known = (calls[request.path] ?? []).filter { $0.items["id"] == nil || $0.items["id"] == asked["id"] }
         // The call with the most of this question's values; the first one when none has any.
         func likeness(_ call: Call) -> Int { call.items.filter { asked[$0.key] == $0.value }.count }
         let best = known.enumerated().max { (likeness($0.element), -$0.offset) < (likeness($1.element), -$1.offset) }
-        let answer = best?.element.answer ?? .null
-        return try Self.response(200, request.path == "/api/people" ? Self.filter(answer, asked) : answer)
+        guard let answer = best?.element.answer else { throw Failure.refused(text: "", code: Self.leftOut) }
+        let fitting = switch request.path {
+        case "/api/people": Self.filter(answer, "rows", asked)
+        case "/api/messages/threads": Self.filter(answer, "threads", asked)
+        default: answer
+        }
+        return Response(status: 200, data: fitting)
     }
 
-    private static func response(_ status: Int, _ body: JSONValue) throws -> Response {
-        Response(status: status, data: try JSONEncoder().encode(body))
-    }
-
-    /// The little the examples need of the computer's search: a name, a circle, a role.
-    private static func filter(_ answer: JSONValue, _ asked: [String: String]) -> JSONValue {
-        guard case .object(var page) = answer, case .list(let all)? = page["rows"] else { return answer }
+    /// The little the examples need of the computer's search: the words, a circle, a role, a channel, a person.
+    private static func filter(_ answer: Data, _ list: String, _ asked: [String: String]) -> Data {
+        guard var page = (try? JSONSerialization.jsonObject(with: answer)) as? [String: Any], let all = page[list] as? [[String: Any]] else { return answer }
         func plain(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         let rows = all.filter { row in
-            guard case .object(let fields) = row else { return false }
-            if let words = asked["q"] {
-                guard case .text(let name)? = fields["name"], plain(name).contains(plain(words)) else { return false }
+            func has(_ field: String, _ wanted: String?) -> Bool { wanted == nil || row[field] as? String == wanted }
+            if let words = asked["q"], !["name", "title", "subject", "snippet"].contains(where: { plain(row[$0] as? String ?? "").contains(plain(words)) }) {
+                return false
             }
-            if let circle = asked["circle"], fields["circle"] != .text(circle) { return false }
-            if let role = asked["role"], fields["main_role"] != .text(role) { return false }
-            return true
+            if let sources = asked["source"], !sources.split(separator: ",").contains(where: { has("source", String($0)) }) { return false }
+            if let person = asked["person"], (row["person"] as? [String: Any])?["uid"] as? String != person { return false }
+            return has("circle", asked["circle"]) && has("main_role", asked["role"])
         }
-        page["rows"] = .list(rows)
-        page["total"] = .whole(rows.count)
-        return .object(page)
+        page[list] = rows
+        page["total"] = rows.count
+        return (try? JSONSerialization.data(withJSONObject: page)) ?? answer
     }
 }

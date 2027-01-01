@@ -23,7 +23,7 @@ func page(_ names: [String], total: Int? = nil, page: Int = 1) -> Response {
             if words == "all" { try await Task.sleep(for: .milliseconds(200)) }   // slow: overtaken by the words
             return page([words])
         }
-        let store = PeopleStore(api: api, typingRest: .milliseconds(40))
+        let store = PeopleStore(api: api, query: PeopleQuery(), typingRest: .milliseconds(40))
         let first = Task { await store.reload() }
         try await Task.sleep(for: .milliseconds(30))
         for words in ["a", "an", "ana"] { store.query.words = words }
@@ -38,7 +38,7 @@ func page(_ names: [String], total: Int? = nil, page: Int = 1) -> Response {
         let api = API(pauses: []) { request in
             request.items.contains { $0.name == "page" && $0.value == "2" } ? page(["b", "c"], total: 3, page: 2) : page(["a", "b"], total: 3)
         }
-        let store = PeopleStore(api: api)
+        let store = PeopleStore(api: api, query: PeopleQuery())
         await store.loadIfNeeded()
         #expect(store.hasMore)
         store.loadMore()
@@ -49,7 +49,7 @@ func page(_ names: [String], total: Int? = nil, page: Int = 1) -> Response {
 
     @Test func aFailureKeepsWhatWasShown() async throws {
         let transport = FakeTransport { _, _, _ in page(["a"]) }
-        let store = PeopleStore(api: API(pauses: []) { try await transport.send($0, to: home, token: nil, language: "en") })
+        let store = PeopleStore(api: API(pauses: []) { try await transport.send($0, to: home, token: nil, language: "en") }, query: PeopleQuery())
         await store.reload()
         transport.become { _, _, _ in throw Failure.unreachable }
         await store.reload()
@@ -64,7 +64,7 @@ func page(_ names: [String], total: Int? = nil, page: Int = 1) -> Response {
                 ? json(#"{"count": 1, "updated": [{"uid": "b", "kind": "organizacao"}], "undo": [{"uid": "b"}]}"#)
                 : json(#"{"count": 1, "updated": [{"uid": "a", "kind": "pessoa", "dnc": true, "dnc_owner": true}], "undo": [{"uid": "a"}]}"#)
         }
-        let store = PeopleStore(api: API(pauses: []) { try await transport.send($0, to: home, token: nil, language: "en") })
+        let store = PeopleStore(api: API(pauses: []) { try await transport.send($0, to: home, token: nil, language: "en") }, query: PeopleQuery())
         await store.reload()
         #expect(try await store.act(.keepOut(true), on: "a").count == 1)
         #expect(store.rows[0].keptOut && !store.rows[0].keptOutByRule)

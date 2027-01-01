@@ -35,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "ios" / "Contract"
 READS = CONTRACT / "reads.json"
 PEOPLE = 170          # of the showcase demo: enough for every kind of answer
-SHOWN = 30            # people in the list the app shows without a computer
+SHOWN = 30            # people, and conversations, in the lists the app shows without a computer
+MESSAGES = 40         # of each conversation there
+TONE = ROOT / "ios" / "SaudadeCore" / "Tests" / "SaudadeCoreTests" / "Files" / "tone.ogg"
 
 # Fields the app reads when they are there, and that no demo base has: blocks and mutes in an app,
 # facts from a web page, a story in another language or with an unproven claim, a voice message
@@ -94,8 +96,8 @@ class Site:
     def post(self, path: str, body: dict) -> dict:
         return json.loads(self._open(path, body))
 
-    def photo(self, uid: str) -> bytes:
-        return self._open(f"/api/people/{uid}/photo")
+    def file(self, path: str) -> dict:
+        return {"path": path, "base64": base64.b64encode(self._open(path)).decode()}
 
     def close(self) -> None:
         self.server.shutdown()
@@ -121,6 +123,26 @@ def _life(people: list[str]) -> None:
     con.close()
 
 
+def _voices() -> list[str]:
+    """Three messages of a conversation become voice messages: one with its sound and its words, one
+    whose sound did not come, and one nobody transcribed yet. Returns the sounds."""
+    from contacts import db, voice
+
+    tone = TONE.read_bytes()
+    sounds = [voice.store(tone, "ogg")[0], voice.store(tone + b"\0", "ogg")[0]]
+    con = db.connect()
+    thread, = con.execute("SELECT id FROM chat_threads WHERE source = 'whatsapp' AND NOT is_group ORDER BY id LIMIT 1").fetchone()
+    rows = con.execute("SELECT id, text FROM chat_messages WHERE thread_id = ? AND NOT from_me ORDER BY ts DESC, id DESC LIMIT 7", (thread,)).fetchall()
+    for (message, text), sound, seconds in ((rows[2], sounds[0], 2), (rows[4], "0" * 64, 14), (rows[6], sounds[1], 2)):
+        con.execute("UPDATE chat_messages SET kind = 'voice', text = NULL WHERE id = ?", (message,))
+        con.execute("INSERT INTO chat_media VALUES (?, 'voice', ?, 'ogg', 'audio/ogg', ?, ?)", (message, sound, len(tone), seconds))
+        if sound != sounds[1]:
+            voice.store_transcript(con, sound, text=text, language="en", seconds=seconds)
+    con.commit()
+    con.close()
+    return sounds
+
+
 # ---------------------------------------------------------------- what the app asks
 
 def ask(site: Site) -> dict[str, dict]:
@@ -135,6 +157,10 @@ def ask(site: Site) -> dict[str, dict]:
     people = got("/api/people", {"size": str(SHOWN)})
     rows = people["answer"]["rows"]
     _life([row["uid"] for row in rows[:3]])
+    sounds = _voices()
+    conversations = got("/api/messages/threads", {"size": str(SHOWN)})
+    threads = [thread["id"] for thread in conversations["answer"]["threads"]]
+    spoken = next(thread["id"] for thread in conversations["answer"]["threads"] if thread["source"] == "whatsapp" and thread["count"] > 1000)
     out = {
         "home": [got("/api/home")],
         "reconnect": [got("/api/home/reconnect")],
@@ -145,6 +171,10 @@ def ask(site: Site) -> dict[str, dict]:
         "meta": [got("/api/meta")],
         "places": [got("/api/places/filters")],
         "lists": [got("/api/lists")],
+        "conversations": [conversations, {**got("/api/messages/threads", {"size": "8", "voice": "1"}), "check_only": True}],
+        "conversation": [*(got("/api/messages/thread", {"id": thread, "limit": str(MESSAGES)}) for thread in threads),
+                         got("/api/messages/thread", {"id": spoken, "limit": str(MESSAGES), "q": "Sunday"})],
+        "voice": [site.file(f"/api/voice/{sound}") for sound in sounds],
     }
     # Every person a shown line opens has a page here.
     years = out["this_day"][0]["answer"]["years"]
@@ -152,15 +182,15 @@ def ask(site: Site) -> dict[str, dict]:
     roles = out["uncertain_roles"][0]["answer"]
     roles["items"] = roles["items"][:10]
     seen = [*rows, *out["people"][1]["answer"]["rows"], *out["reconnect"][0]["answer"]["items"], *roles["items"],
-            *out["this_day"][0]["answer"]["traditions"], *(one for year in years for one in year["people"])]
+            *out["this_day"][0]["answer"]["traditions"], *(one for year in years for one in year["people"]),
+            *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"])]
     photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
     out["person"] = [got(f"/api/person/{uid}") for uid in photos]
     for call in out["person"]:      # the ties a page shows first
         call["answer"]["mutual"] = call["answer"]["mutual"][:6]
     out["preview"] = [got(f"/api/person/{uid}/preview", {"n": "20"}) for uid in photos]
     out["life_proof"] = [got(f"/api/person/{row['uid']}/life-fact", {"key": key}) for row in rows[:3] for key in ("k1", "k2", "k3")]
-    out["photo"] = [{"path": f"/api/people/{uid}/photo", "base64": base64.b64encode(site.photo(uid)).decode()}
-                    for uid, has in photos.items() if has]
+    out["photo"] = [site.file(f"/api/people/{uid}/photo") for uid, has in photos.items() if has]
     catalog = got("/api/i18n", {"lang": "en"})
     catalog["answer"]["catalog"] = dict(list(catalog["answer"]["catalog"].items())[:3])
     out["catalog"] = [catalog]

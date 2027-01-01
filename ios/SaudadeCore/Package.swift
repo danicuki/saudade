@@ -10,7 +10,7 @@ let package = Package(
     products: [.library(name: "SaudadeCore", targets: ["SaudadeCore"])],
     targets: [
         .target(name: "SaudadeCore"),
-        .testTarget(name: "SaudadeCoreTests", dependencies: ["SaudadeCore"]),
+        .testTarget(name: "SaudadeCoreTests", dependencies: ["SaudadeCore"], exclude: ["Files"]),
     ],
     swiftLanguageModes: [.v6]
 )

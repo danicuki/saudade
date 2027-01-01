@@ -183,6 +183,56 @@ enum Words {
         return role.source == "estimado" ? String(localized: "likely \(shown)") : shown
     }
 
+    static func voice(_ seconds: Double?) -> String {
+        guard let seconds else { return String(localized: "voice message") }
+        return String(localized: "voice message · \(clock(seconds))")
+    }
+
+    /// "1:05", for how long a sound is.
+    static func clock(_ seconds: Double) -> String {
+        Duration.seconds(Int(seconds.rounded())).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
+    }
+
+    /// A message that is not text.
+    static func messageKind(_ code: String) -> String {
+        switch code {
+        case "voice", "audio": String(localized: "voice message")
+        case "media": String(localized: "photo or file")
+        case "sticker": String(localized: "sticker")
+        case "call": String(localized: "call")
+        case "contact": String(localized: "shared contact")
+        case "deleted": String(localized: "deleted message")
+        case "text": String(localized: "no text")
+        default: String(localized: "another item")
+        }
+    }
+
+    static func messageSymbol(_ code: String) -> String {
+        switch code {
+        case "media": "photo"
+        case "sticker": "face.smiling"
+        case "call": "phone"
+        case "contact": "person.crop.rectangle"
+        case "deleted": "trash"
+        default: "paperclip"
+        }
+    }
+
+    /// The name on top of a conversation.
+    static func conversation(_ one: Conversation) -> String {
+        if one.isGroup { return one.title.isEmpty ? String(localized: "Group without a name") : one.title }
+        return name(one.title)
+    }
+
+    /// A subject without its "Re:" and "Fwd:", to tell when it changes.
+    static func subject(_ text: String?) -> String {
+        var text = (text ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        while let mark = ["re:", "fwd:", "fw:", "enc:", "res:"].first(where: text.hasPrefix) {
+            text = text.dropFirst(mark.count).trimmingCharacters(in: .whitespaces)
+        }
+        return text
+    }
+
     /// "1 h 20 min", for how long an answer takes.
     static func duration(_ seconds: Int) -> String {
         let value = Duration.seconds(seconds)
@@ -197,6 +247,18 @@ extension Day {
     var long: String { date.formatted(.dateTime.day().month(.wide).year()) }
     /// "9 March": the day without its year.
     var monthAndDay: String { date.formatted(.dateTime.day().month(.wide)) }
+
+    /// "March 2026".
+    var monthAndYear: String { date.formatted(.dateTime.month(.wide).year()) }
+
+    /// As short as a line of a list needs: "today", "Tuesday", "9 Mar", "9 Mar 2019".
+    func brief(_ today: Day = Day()) -> String {
+        switch days(to: today) {
+        case ...0: String(localized: "today")
+        case 1..<7: date.formatted(.dateTime.weekday(.wide))
+        default: date.formatted(year == today.year ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+        }
+    }
 
     /// "yesterday", "3 months ago".
     func ago(from today: Day = Day()) -> String {

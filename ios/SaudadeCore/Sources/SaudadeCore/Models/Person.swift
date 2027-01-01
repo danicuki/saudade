@@ -116,7 +116,7 @@ public struct Person: Model, Identifiable {
             peakTo = reader["peak_to"]
             firstDay = reader["first_day"]
             lastDay = reader["last_day"]
-            days = reader["days"]
+            days = reader["days"] ?? 0
         }
     }
 
@@ -308,7 +308,7 @@ public struct Said: Model {
         shutReason = reader["shut_reason"]
         circles = reader["circles"]
         lists = reader["lists"]
-        life = reader["life"]
+        life = reader["life"] ?? []
         relations = reader["relations"]
         name = reader["name"]
         gender = reader["gender"]

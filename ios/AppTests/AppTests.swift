@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SaudadeCore
 import Testing
@@ -8,6 +9,15 @@ struct BundleTests {
     @Test func theExamplesAreInside() async throws {
         let api = Examples(folder: Bundle.main.bundleURL.appendingPathComponent("Contract")).api
         #expect(try await api.home().people.total > 0)
+    }
+
+    @Test func aVoiceMessageCanBeHeard() async throws {
+        let api = Examples(folder: Bundle.main.bundleURL.appendingPathComponent("Contract")).api
+        var query = MessagesQuery()
+        query.words = "Sunday"
+        let row = try #require(try await api.conversations(query).rows.first)
+        let sound = try #require(try await api.conversation(row.id, ConversationPart()).messages.compactMap(\.playable).first)
+        #expect(try AVAudioPlayer(data: try await api.voice(sound)).duration > 1.9)
     }
 
     @Test func bothLanguagesAreInside() throws {

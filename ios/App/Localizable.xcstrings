@@ -91,6 +91,86 @@
         }
       }
     },
+    "%lld attachments" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld attachment"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld attachments"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld anexo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld anexos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld conversations" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversation"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversations"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld filters in use" : {
       "localizations" : {
         "en" : {
@@ -171,6 +251,46 @@
         }
       }
     },
+    "%lld messages" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld messages and calls" : {
       "localizations" : {
         "en" : {
@@ -244,6 +364,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld mensagens e ligações ao todo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld messages with other people are left out." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message with other people is left out."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages with other people are left out."
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem com outras pessoas ficou de fora."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens com outras pessoas ficaram de fora."
                 }
               }
             }
@@ -461,6 +621,16 @@
         }
       }
     },
+    "(no subject)" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(sem assunto)"
+          }
+        }
+      }
+    },
     "(unnamed)" : {
       "localizations" : {
         "pt" : {
@@ -551,6 +721,26 @@
         }
       }
     },
+    "All messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todas as mensagens"
+          }
+        }
+      }
+    },
+    "All the conversations" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todas as conversas"
+          }
+        }
+      }
+    },
     "Allow the camera in Settings, or copy the link on your computer and paste it here." : {
       "localizations" : {
         "pt" : {
@@ -587,6 +777,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Qualquer canal"
+          }
+        }
+      }
+    },
+    "Any year" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualquer ano"
+          }
+        }
+      }
+    },
+    "Anybody" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualquer pessoa"
           }
         }
       }
@@ -687,6 +897,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Canal"
+          }
+        }
+      }
+    },
+    "Channels" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canais"
           }
         }
       }
@@ -858,6 +1078,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Conversa em"
+          }
+        }
+      }
+    },
+    "Conversations appear here when your computer reads an archive of messages." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As conversas aparecem aqui quando o seu computador lê um arquivo de mensagens."
           }
         }
       }
@@ -1083,6 +1313,16 @@
         }
       }
     },
+    "From" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De"
+          }
+        }
+      }
+    },
     "Gender" : {
       "localizations" : {
         "pt" : {
@@ -1109,6 +1349,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Siga só se este código está na tela do seu próprio computador."
+          }
+        }
+      }
+    },
+    "Go to a month" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ir para um mês"
+          }
+        }
+      }
+    },
+    "Group without a name" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupo sem nome"
+          }
+        }
+      }
+    },
+    "Groups" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupos"
           }
         }
       }
@@ -1169,6 +1439,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Incluir pessoas com quem você nunca conversou"
+          }
+        }
+      }
+    },
+    "Included" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incluídos"
           }
         }
       }
@@ -1343,6 +1623,16 @@
         }
       }
     },
+    "Left out" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De fora"
+          }
+        }
+      }
+    },
     "Life line" : {
       "localizations" : {
         "pt" : {
@@ -1409,6 +1699,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Marcado como errado"
+          }
+        }
+      }
+    },
+    "Match %@ of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achado %@ de %@"
           }
         }
       }
@@ -1513,6 +1813,16 @@
         }
       }
     },
+    "Next match" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achado seguinte"
+          }
+        }
+      }
+    },
     "No" : {
       "localizations" : {
         "pt" : {
@@ -1559,6 +1869,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhuma conversa de outro ano cai nesta data."
+          }
+        }
+      }
+    },
+    "No conversation with these filters" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma conversa com esses filtros"
+          }
+        }
+      }
+    },
+    "No conversation yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma conversa ainda"
           }
         }
       }
@@ -1663,6 +1993,16 @@
         }
       }
     },
+    "Not in this conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não está nesta conversa"
+          }
+        }
+      }
+    },
     "Not ready yet" : {
       "localizations" : {
         "pt" : {
@@ -1679,6 +2019,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não informado"
+          }
+        }
+      }
+    },
+    "Not written down yet." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda sem transcrição."
           }
         }
       }
@@ -1753,12 +2103,52 @@
         }
       }
     },
+    "Only groups" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só grupos"
+          }
+        }
+      }
+    },
     "Only some of the invented people have a page." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Só algumas das pessoas inventadas têm página."
+          }
+        }
+      }
+    },
+    "Only the ones with their sound" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só as que têm o áudio"
+          }
+        }
+      }
+    },
+    "Only voice messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só mensagens de voz"
+          }
+        }
+      }
+    },
+    "Only with this person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só com esta pessoa"
           }
         }
       }
@@ -1803,6 +2193,16 @@
         }
       }
     },
+    "Open in Gmail" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir no Gmail"
+          }
+        }
+      }
+    },
     "Open your map of people" : {
       "localizations" : {
         "pt" : {
@@ -1823,12 +2223,32 @@
         }
       }
     },
+    "Opens the person's page." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre a página da pessoa."
+          }
+        }
+      }
+    },
     "Organization" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Organização"
+          }
+        }
+      }
+    },
+    "Others" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os outros"
           }
         }
       }
@@ -1894,6 +2314,16 @@
         }
       }
     },
+    "Pause" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pausar"
+          }
+        }
+      }
+    },
     "People" : {
       "localizations" : {
         "pt" : {
@@ -1924,6 +2354,16 @@
         }
       }
     },
+    "Period" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Período"
+          }
+        }
+      }
+    },
     "Phone" : {
       "localizations" : {
         "pt" : {
@@ -1940,6 +2380,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lugar"
+          }
+        }
+      }
+    },
+    "Play the voice message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvir a mensagem de voz"
           }
         }
       }
@@ -1971,6 +2421,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Presentes"
+          }
+        }
+      }
+    },
+    "Previous match" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achado anterior"
           }
         }
       }
@@ -2116,22 +2576,22 @@
         }
       }
     },
+    "Search" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar"
+          }
+        }
+      }
+    },
     "See it with examples" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ver com exemplos"
-          }
-        }
-      }
-    },
-    "See more messages" : {
-      "localizations" : {
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ver mais mensagens"
           }
         }
       }
@@ -2166,6 +2626,16 @@
         }
       }
     },
+    "Show all" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar todas"
+          }
+        }
+      }
+    },
     "Show less" : {
       "localizations" : {
         "pt" : {
@@ -2182,6 +2652,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mostrar só"
+          }
+        }
+      }
+    },
+    "Show the whole email" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar o e-mail inteiro"
           }
         }
       }
@@ -2346,16 +2826,6 @@
         }
       }
     },
-    "The last %lld of %lld messages." : {
-      "localizations" : {
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "As últimas %1$lld de %2$lld mensagens."
-          }
-        }
-      }
-    },
     "The model on your computer compared them." : {
       "localizations" : {
         "pt" : {
@@ -2392,6 +2862,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O telefone está na assinatura dos e-mails."
+          }
+        }
+      }
+    },
+    "The sound did not come in the archive." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O áudio não veio no arquivo."
+          }
+        }
+      }
+    },
+    "The whole conversation is shown." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A conversa inteira está à mostra."
           }
         }
       }
@@ -2526,6 +3016,26 @@
         }
       }
     },
+    "This email has no text." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este e-mail não tem texto."
+          }
+        }
+      }
+    },
+    "This iPhone cannot play this sound." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este iPhone não consegue tocar este áudio."
+          }
+        }
+      }
+    },
     "This iPhone has no passcode, so there is nothing to ask for. Turn one on in Settings." : {
       "localizations" : {
         "pt" : {
@@ -2606,6 +3116,16 @@
         }
       }
     },
+    "To" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Até"
+          }
+        }
+      }
+    },
     "To use the app again you will need a new code from your computer." : {
       "localizations" : {
         "pt" : {
@@ -2682,6 +3202,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Versão"
+          }
+        }
+      }
+    },
+    "Voice message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensagem de voz"
+          }
+        }
+      }
+    },
+    "Voice message %@ of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensagem de voz %@ de %@"
+          }
+        }
+      }
+    },
+    "Voice messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensagens de voz"
           }
         }
       }
@@ -2796,12 +3346,62 @@
         }
       }
     },
+    "Words in any message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palavras em qualquer mensagem"
+          }
+        }
+      }
+    },
+    "Words in this conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palavras nesta conversa"
+          }
+        }
+      }
+    },
     "Write to %@ on %@" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escrever para %1$@ por %2$@"
+          }
+        }
+      }
+    },
+    "Written by" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrito por"
+          }
+        }
+      }
+    },
+    "Written by you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrita por você"
+          }
+        }
+      }
+    },
+    "Written down by your computer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcrito pelo seu computador"
           }
         }
       }
@@ -3147,6 +3747,16 @@
         }
       }
     },
+    "another item" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "outro item"
+          }
+        }
+      }
+    },
     "business contact" : {
       "localizations" : {
         "pt" : {
@@ -3163,6 +3773,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sócio"
+          }
+        }
+      }
+    },
+    "call" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ligação"
           }
         }
       }
@@ -3194,6 +3814,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "morto"
+          }
+        }
+      }
+    },
+    "deleted message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mensagem apagada"
           }
         }
       }
@@ -3460,6 +4090,16 @@
         }
       }
     },
+    "no text" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sem texto"
+          }
+        }
+      }
+    },
     "out of 100" : {
       "localizations" : {
         "pt" : {
@@ -3487,6 +4127,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "telefone"
+          }
+        }
+      }
+    },
+    "photo or file" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "foto ou arquivo"
           }
         }
       }
@@ -3541,6 +4191,16 @@
         }
       }
     },
+    "shared contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "contato compartilhado"
+          }
+        }
+      }
+    },
     "signature" : {
       "localizations" : {
         "pt" : {
@@ -3558,6 +4218,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "velho"
+          }
+        }
+      }
+    },
+    "sticker" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "figurinha"
           }
         }
       }

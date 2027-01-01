@@ -29,7 +29,7 @@ final class ScreensTests: XCTestCase {
     @MainActor func testAccessibility() throws {
         open("audit", .light)
         XCTAssertTrue(screen("home").waitForExistence(timeout: 20))
-        for (tab, name) in [(0, "home"), (1, "people"), (2, "more")] {
+        for (tab, name) in [(0, "home"), (1, "people"), (2, "messages"), (3, "more")] {
             app.tabBars.buttons.element(boundBy: tab).tap()
             _ = screen(name).waitForExistence(timeout: 10)
             try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
@@ -70,11 +70,31 @@ final class ScreensTests: XCTestCase {
             XCTFail("no search field")
         }
 
+        // Messages: an email conversation, and words found in a chat
+        app.tabBars.buttons.element(boundBy: 2).tap()
+        app.buttons["filters"].tap()
+        shot("10-messages-filters", when: app.buttons["show"])
+        app.buttons["show"].tap()
+        if tapText("Cottage options") {
+            shot("10-email", when: screen("conversation"))
+            back()
+        }
+        app.swipeDown()
+        if search.waitForExistence(timeout: 5) {
+            search.tap()
+            search.typeText("Sunday\n")
+            screen("conversation-row").tap()
+            shot("10-found", when: screen("found"))
+            app.buttons["Next match"].tap()
+            shot("10-found-next")
+            back()
+        }
+
         // Without a computer
         app.terminate()
         app.launch()
         XCTAssertTrue(screen("home").waitForExistence(timeout: 20))
-        app.tabBars.buttons.element(boundBy: 2).tap()
+        app.tabBars.buttons.element(boundBy: 3).tap()
         app.buttons["leave-examples"].tap()
         shot("09-welcome", when: app.buttons["examples"])
         app.buttons["examples"].tap()
@@ -103,6 +123,15 @@ final class ScreensTests: XCTestCase {
         back()
 
         app.tabBars.buttons.element(boundBy: 2).tap()
+        shot("10-messages", when: screen("conversation-row"))
+        if tapText("Sunday") {
+            shot("10-conversation", when: app.buttons["play"].firstMatch)
+            app.swipeDown()
+            shot("10-conversation-2")
+            back()
+        }
+
+        app.tabBars.buttons.element(boundBy: 3).tap()
         shot("04-more", when: screen("more"))
     }
 

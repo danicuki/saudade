@@ -159,6 +159,31 @@ public struct API: Sendable {
         try await tell(Request(post: "/api/lists/\(list)/member", .object(["uid": .text(uid), "member": .bool(member)])))
     }
 
+    // MARK: Messages
+
+    public func conversations(_ query: MessagesQuery, page: Int = 1) async throws -> ConversationsPage {
+        try await ask(Request(get: "/api/messages/threads", query.items(page: page, size: Self.pageSize)))
+    }
+
+    public func conversation(_ id: String, _ part: ConversationPart) async throws -> Conversation {
+        var items = [("id", id), ("limit", "60"), ("q", String(part.words.prefix(200))), ("voice", part.voice.rawValue),
+                     ("person", part.person ?? ""), ("all", part.everyone ? "1" : "")]
+        switch part.place {
+        case .latest: break
+        case .around(let cursor): items.append(("around", cursor))
+        case .month(let month): items.append(("month", month))
+        case .before(let cursor): items.append(("before", cursor))
+        case .after(let cursor): items.append(("after", cursor))
+        }
+        return try await ask(Request(get: "/api/messages/thread", items.filter { !$0.1.isEmpty }))
+    }
+
+    /// The sound of a voice message, in a form an iPhone plays when there is one.
+    public func voice(_ sound: String) async throws -> Data {
+        let data = try await answer(Request(get: "/api/voice/\(sound)")).data
+        return VoiceFile.caf(fromOgg: data) ?? data
+    }
+
     // MARK: The phone itself
 
     public func catalog(_ language: String) async throws -> Catalog {
@@ -221,6 +246,8 @@ extension Contract {
          "preview": fields(of: Recent.self),
          "judge_life": fields(of: LifeAnswer.self),
          "life_proof": fields(of: Proof.self),
+         "conversations": fields(of: ConversationsPage.self),
+         "conversation": fields(of: Conversation.self),
          "catalog": fields(of: Catalog.self),
          "hello": fields(of: Hello.self),
          "pair": fields(of: PairAnswer.self)]
