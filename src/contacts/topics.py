@@ -419,8 +419,7 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
         k = k or choose_k(X)
         print(t("Agrupando em {k} temas…", k=k), flush=True)
         centroids = fit(X, k)
-        db.set_meta(con, "topics_fit_units", len(X))
-        db.set_meta(con, "topics_fit_space", embed.SPACE)
+        fitted_on = len(X)
     else:
         centroids = np.stack([np.frombuffer(blob, dtype=np.float32) for _, blob in old])
         print(t("Mantendo os {k} temas já agrupados (use --refit para refazer).", k=len(centroids)), flush=True)
@@ -507,12 +506,6 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
                          used_hash, noise, p_subject, used_model, label_lang))
             if on_progress:
                 on_progress(c + 1, k)
-    con.execute("DELETE FROM topic_clusters")
-    con.executemany(
-        "INSERT INTO topic_clusters(id, label, size, centroid, sample_hash, is_noise, p_subject, model, label_lang)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        rows,
-    )
     noisy = np.asarray([r[5] == 1 for r in rows])
 
     # 4. People: recency-weighted mean vector and subject shares.
@@ -535,10 +528,6 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
             for c in np.argsort(-shares)[:TOP_TOPICS]:
                 if shares[c] > 0:
                     shared.append((uid_of[p], int(c) + 1, round(float(shares[c]), 4)))
-    con.execute("DELETE FROM person_vectors")
-    con.execute("DELETE FROM person_topics")
-    con.executemany("INSERT OR REPLACE INTO person_vectors VALUES (?, ?, ?, ?)", vectors)
-    con.executemany("INSERT OR REPLACE INTO person_topics VALUES (?, ?, ?)", shared)
 
     # 5. The owner, year by year, from what he wrote.
     mine = _owner_share(con, units) * ~noisy[cluster]
@@ -548,6 +537,21 @@ def build(con=None, labels: bool = True, refit: bool = False, k: int | None = No
         here = (years == year) & (mine > 0)
         shares = np.bincount(cluster[here], weights=mine[here], minlength=k) / mine[here].sum()
         owner_rows += [(year, int(c) + 1, round(float(shares[c]), 4)) for c in np.argsort(-shares)[:15] if shares[c] >= 0.01]
+
+    # 6. Everything is written at once, and only now: the write lock is never held while a model
+    # answers, and a run stopped before this point leaves the clusters and what they were fitted on.
+    con.execute("DELETE FROM topic_clusters")
+    con.executemany(
+        "INSERT INTO topic_clusters(id, label, size, centroid, sample_hash, is_noise, p_subject, model, label_lang)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    db.set_meta(con, "topics_fit_units", fitted_on)
+    db.set_meta(con, "topics_fit_space", embed.SPACE)
+    con.execute("DELETE FROM person_vectors")
+    con.execute("DELETE FROM person_topics")
+    con.executemany("INSERT OR REPLACE INTO person_vectors VALUES (?, ?, ?, ?)", vectors)
+    con.executemany("INSERT OR REPLACE INTO person_topics VALUES (?, ?, ?)", shared)
     con.execute("DELETE FROM owner_topics")
     con.executemany("INSERT INTO owner_topics VALUES (?, ?, ?)", owner_rows)
     db.set_meta(con, "topics_built_at", now)
@@ -633,8 +637,9 @@ def _load(con) -> dict:
     person ids are looked up on every call, since `contacts people` renumbers them)."""
     path = con.execute("PRAGMA database_list").fetchone()[2]
     stamp = (path, db.get_meta(con, "topics_built_at"), db.get_meta(con, "topics_label_lang"))
-    if _cache.get("stamp") == stamp:
-        return _cache
+    kept = _cache.get("data")
+    if kept and kept["stamp"] == stamp:
+        return kept
     clusters = con.execute("SELECT id, label, is_noise, centroid FROM topic_clusters ORDER BY id").fetchall()
     people = con.execute("SELECT uid, n_units, vector FROM person_vectors ORDER BY uid").fetchall()
     index = {uid: n for n, (uid, _, _) in enumerate(people)}
@@ -642,8 +647,7 @@ def _load(con) -> dict:
     for uid, c, share in con.execute("SELECT uid, cluster_id, share FROM person_topics"):
         if uid in index and 1 <= c <= len(clusters):
             shares[index[uid], c - 1] = share
-    _cache.clear()
-    _cache.update(
+    data = dict(
         stamp=stamp,
         uid=[p[0] for p in people],
         n_units=np.asarray([p[1] for p in people], dtype=np.float32),
@@ -655,7 +659,8 @@ def _load(con) -> dict:
         centroids=np.stack([np.frombuffer(c[3], dtype=np.float32) for c in clusters]) if clusters
         else np.zeros((0, embed.DIM), dtype=np.float32),
     )
-    return _cache
+    _cache["data"] = data       # a new dict each time: another request may still be reading the last one
+    return data
 
 
 def _z(values: np.ndarray) -> np.ndarray:
