@@ -1,8 +1,8 @@
 // People: saved views, filter chips, "Mais filtros", sortable headers, quick row actions,
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
-  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, latestOnly, link, mount, N_,
-  num, NX_, pagerHtml, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
+  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, latestOnly, link, mount, mountSorted, N_,
+  num, NX_, pagerHtml, remount, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, sortClick, sortDir, sortHead, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
@@ -424,9 +424,9 @@ export async function render(el, _params, ctx) {
   const debouncedSaveScroll = debounce(saveScroll, 100);
 
   function drawFilterControls() {
-    mount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
+    remount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
       class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`)}`);
-    mount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
+    remount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
       const hasDot = k !== "ranking";
       const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
       return html`<button type="button"
@@ -439,7 +439,7 @@ export async function render(el, _params, ctx) {
         mount(gBox, "");
       } else {
         gBox.hidden = false;
-        mount(gBox, html`<span class="filter-group-label">${t("Gênero")}</span>${GENDERS.map(([k, label]) => html`<button type="button"
+        remount(gBox, html`<span class="filter-group-label">${t("Gênero")}</span>${GENDERS.map(([k, label]) => html`<button type="button"
           class="filter-chip ${state.gender === k ? "on" : ""}" data-gender="${k}" aria-pressed="${state.gender === k}">${t(label)}${genderCounts && genderCounts[k] != null ? html` <span class="chip-count">${num(genderCounts[k])}</span>` : ""}</button>`)}`);
       }
     }
@@ -476,7 +476,7 @@ export async function render(el, _params, ctx) {
     if (layerFirstOpt) layerFirstOpt.textContent = defaultLayerLabel();
 
     const anyActive = Boolean(state.q || state.view || state.circle || state.gender || secondary.length);
-    mount($("#active-chips", el), secondary.length || anyActive ? html`
+    remount($("#active-chips", el), secondary.length || anyActive ? html`
       ${secondary.map(([key, name, val]) => html`<button type="button" class="chip active-filter-chip" data-drop-filter="${key}" title="${t("Remover filtro")}">
         <span>${name}: <b>${labelOf[key]?.[val] || val}</b></span>${icon("x")}</button>`)}
       ${anyActive ? html`<button class="btn ghost sm" id="clear" type="button">${t("Limpar filtros")}</button>` : ""}
@@ -554,17 +554,12 @@ export async function render(el, _params, ctx) {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
     $("#table", el).dataset.loadedScope = state.scope === "all" ? "all" : "known";
     drawScopeNote();
-    const head = COLUMNS.map(([key, label]) => {
-      const on = state.sort === key;
-      const arrow = on ? ((state.dir || (key === "name" ? "asc" : "desc")) === "asc" ? "▲" : "▼") : "";
-      return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
-    });
     const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.uid));
-    mount($("#table", el), rows.length ? html`<table class="data">
-      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${head}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
+    mountSorted($("#table", el), rows.length ? html`<table class="data">
+      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${sortHead(COLUMNS, state)}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
       <tbody>${rows.map((r) => row(r, selected.has(r.uid)))}</tbody></table>`
       : empty(t("Ninguém com esses filtros."), t("Tente tirar algum filtro ou buscar outro nome.")));
-    mount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
+    remount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
     drawBatchBar();
     refreshDrawerNav();
   }
@@ -574,7 +569,7 @@ export async function render(el, _params, ctx) {
     drawFilterControls();
     const p = activeDrawerUid() || hashQuery().get("p") || "";
     setHashQuery("/people", { ...listParams(state), p });
-    const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
+    const dir = sortDir(state);
     const data = await newestList(api.get("/api/people", {
       ...state,
       scope: state.scope === "all" ? "all" : "",
@@ -916,15 +911,7 @@ export async function render(el, _params, ctx) {
       return;
     }
 
-    const sort = e.target.closest("[data-sort]");
-    if (sort) {
-      const key = sort.dataset.sort;
-      const natural = key === "name" ? "asc" : "desc";
-      if (state.sort === key) state.dir = (state.dir || natural) === "asc" ? "desc" : "asc";
-      else { state.sort = key; state.dir = ""; }
-      if (state.dir === natural) state.dir = "";
-      return reload();
-    }
+    if (sortClick(e, state)) return reload();
     const tr = e.target.closest("tr[data-uid]");
     if (tr && !e.target.closest("a, button, input, select")) {
       if (e.shiftKey) {

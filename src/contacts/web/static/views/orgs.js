@@ -1,7 +1,10 @@
 // Companies: organisations, apart from the people. A list (search, order, pages) and one
 // organisation's page: its addresses, the messages each way, your people who work there, and
 // two actions: "é uma pessoa" (back to the people, your word, kept) and "não contatar".
-import { $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, latestOnly, mount, N_, num, pagerHtml, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
+import {
+  $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, latestOnly, mount, mountSorted, N_, num, pagerHtml, pageTitle,
+  remount, setHashQuery, sortClick, sortDir, sortHead, t, tn, toast, vocab,
+} from "../lib.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -55,8 +58,7 @@ async function list(el) {
   async function load() {
     if (!el.isConnected) return;   // typed just before leaving: the address is another screen's now
     setHashQuery("/companies", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
-    const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const d = await newest(api.get("/api/companies", { ...state, dir, size: SIZE }));
+    const d = await newest(api.get("/api/companies", { ...state, dir: sortDir(state), size: SIZE }));
     if (!d) return;
     total = d.total;
     const base = tn(d.all, "{n} empresa ou serviço, {msgs} com mensagens trocadas", "{n} empresas e serviços, {msgs} com mensagens trocadas", {
@@ -64,14 +66,9 @@ async function list(el) {
     });
     const listsPart = d.lists ? `; ${tn(d.lists, "{n} lista de e-mail fica à parte", "{n} listas de e-mail ficam à parte")}` : "";
     const foundPart = state.q ? ` · ${tn(d.total, "{n} encontrada", "{n} encontradas")}` : "";
-    $("#count").textContent = base + listsPart + foundPart;
-    const head = COLUMNS.map(([key, label]) => {
-      const on = state.sort === key;
-      const arrow = on ? ((state.dir || (key === "name" ? "asc" : "desc")) === "asc" ? "▲" : "▼") : "";
-      return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
-    });
-    mount($("#table"), d.rows.length ? html`<table class="data orgs">
-      <thead><tr>${head}<th>${t("Suas pessoas lá")}</th><th>${t("Por quê")}</th></tr></thead>
+    $("#count", el).textContent = base + listsPart + foundPart;
+    mountSorted($("#table", el), d.rows.length ? html`<table class="data orgs">
+      <thead><tr>${sortHead(COLUMNS, state)}<th>${t("Suas pessoas lá")}</th><th>${t("Por quê")}</th></tr></thead>
       <tbody>${d.rows.map(row)}</tbody></table>`
       : empty(
         state.q ? t("Nada com essa busca.") : t("Nenhuma empresa separada das pessoas."),
@@ -79,7 +76,7 @@ async function list(el) {
           ? t("Tente outro nome ou domínio.")
           : t("Abra a tela Fontes e clique em Atualizar tudo (ou na etapa Empresas, com o modelo local) para separar as empresas."),
       ));
-    mount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
+    remount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
   }
 
   const refresh = () => load().catch((err) => toast(err.message, "bad"));
@@ -92,15 +89,7 @@ async function list(el) {
     onPage: (p) => { state.page = p; window.scrollTo(0, 0); refresh(); },
   });
   el.addEventListener("click", (e) => {
-    const sort = e.target.closest("[data-sort]");
-    if (sort) {
-      const key = sort.dataset.sort;
-      const natural = key === "name" ? "asc" : "desc";
-      if (state.sort === key) state.dir = (state.dir || natural) === "asc" ? "desc" : "asc";
-      else { state.sort = key; state.dir = ""; }
-      if (state.dir === natural) state.dir = "";
-      return reload();
-    }
+    if (sortClick(e, state)) return reload();
     const tr = e.target.closest("tr[data-uid]");
     if (tr) location.hash = `#/companies/${tr.dataset.uid}`;
   });

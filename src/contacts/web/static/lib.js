@@ -37,6 +37,25 @@ export function mount(el, content) {
   return el;
 }
 
+/** Draw `content` in `box` again under someone who is using it: the same control (by id, or by
+ *  its data-* marks) has the focus again, and a text being typed stays with its cursor. */
+export function remount(box, content) {
+  const held = box.contains(document.activeElement) && document.activeElement !== box ? document.activeElement : null;
+  const marks = held ? Object.entries(held.dataset) : [];
+  const same = held?.id ? `#${CSS.escape(held.id)}` : marks.map(([k, v]) =>
+    `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join("");
+  const field = held?.matches("input[type=text], input[type=search]");
+  const typed = field && held.value !== held.defaultValue ? held.value : null;   // not read by the page yet
+  const caret = field ? [held.selectionStart, held.selectionEnd] : null;
+  mount(box, content);
+  const now = same && $(same, box);
+  if (!now) return box;
+  if (typed != null) now.value = typed;
+  now.focus({ preventScroll: true });
+  if (caret) now.setSelectionRange(...caret);
+  return box;
+}
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -611,7 +630,36 @@ export function setBadge(section, n) {
   window.dispatchEvent(new CustomEvent("badge", { detail: { section, n } }));
 }
 
-// ---------------------------------------------------------------- pager
+// ---------------------------------------------------------------- sorted tables, pager
+
+// A table sorted by a click on a column: `state.sort` is the column, `state.dir` "asc", "desc" or
+// "" (the column's own order: names from A, numbers from the largest).
+const ownOrder = (key) => (key === "name" ? "asc" : "desc");
+export const sortDir = (state) => state.dir || ownOrder(state.sort);
+
+/** The header cells; `columns` is [[key, label]]. */
+export function sortHead(columns, state) {
+  return columns.map(([key, label]) => {
+    const on = state.sort === key;
+    const arrow = on ? (sortDir(state) === "asc" ? "▲" : "▼") : "";
+    return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
+  });
+}
+
+/** Click on a header: sort by it, or the other way round when it already is. True when it was one. */
+export function sortClick(e, state) {
+  const key = e.target.closest("[data-sort]")?.dataset.sort;
+  if (!key) return false;
+  const other = sortDir(state) === "asc" ? "desc" : "asc";
+  state.dir = state.sort === key && other !== ownOrder(key) ? other : "";
+  state.sort = key;
+  return true;
+}
+
+/** Draw the table again; the header pressed keeps the focus (not a row: it may be another person now). */
+export function mountSorted(box, content) {
+  return (document.activeElement?.closest("thead") ? remount : mount)(box, content);
+}
 
 /** Shared table pager: "{first}–{last} de {total}" plus first, previous, editable "page N of M", next, last. */
 export function pagerHtml({ page, size, total, count }) {

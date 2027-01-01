@@ -495,3 +495,108 @@ def test_the_menu_of_lists_opens_once_and_never_on_another_screen(app):
             assert browser.run(menus) == (0 if leave else 1)
         browser.run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
         assert browser.run(menus) == 0
+
+
+# ---------------------------------------------------------------- Messages
+
+def _messages(browser, query=""):
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, f"#/messages{query}", "document.querySelector('.msg-thr-item') && document.querySelector('#msg-stream [data-msg-id]')")
+
+
+def test_a_conversation_that_opens_late_does_not_come_back_over_an_empty_search(app):
+    browser, _, _ = app
+    _messages(browser)
+    other = browser.run("[...document.querySelectorAll('.msg-thr-item:not(.active)')][0].dataset.openThread")
+    with holding(browser, "/api/messages/thread?"):
+        click(browser, f"[data-open-thread={json.dumps(other)}]")
+        held(browser)
+        type_in(browser, "#msg-q", "zzqqxxw")
+        browser.wait("!document.querySelector('.msg-thr-item')")
+        release(browser)
+        assert browser.run("document.querySelectorAll('#msg-reader-pane [data-msg-id]').length") == 0
+
+
+@pytest.mark.parametrize("field", ["#msg-q", "#msg-person-q", "#msg-de"])
+def test_what_is_being_typed_in_messages_survives_the_answer_that_arrives(app, field):
+    browser, _, _ = app
+    _messages(browser)
+    with holding(browser, "/api/messages/threads?"):
+        click(browser, "[data-dir]:not(.on)")
+        held(browser)
+        # The space at the end is the one before the next word.
+        browser.run(f"""(() => {{ const i = document.querySelector({json.dumps(field)}); i.focus(); i.value = '20 '; i.setSelectionRange(2, 2); }})()""")
+        release(browser)
+        now = browser.run(f"(() => {{ const i = document.querySelector({json.dumps(field)}); return [document.activeElement === i, i.value, i.selectionStart]; }})()")
+        assert now == [True, "20 ", 2]
+
+
+def test_people_found_by_name_stay_when_the_conversations_arrive(app):
+    browser, _, _ = app
+    name = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["name"].split()[0]
+    _messages(browser)
+    with holding(browser, "/api/messages/threads?"):
+        click(browser, "[data-dir]:not(.on)")
+        held(browser)
+        type_in(browser, "#msg-person-q", name)
+        browser.wait("document.querySelector('[data-pick-person]')")
+        release(browser)
+        assert browser.run("!!document.querySelector('[data-pick-person]')")
+
+
+def test_opening_a_conversation_with_the_keyboard_keeps_the_place_in_the_list(app):
+    browser, _, _ = app
+    _messages(browser)
+    row = "[...document.querySelectorAll('.msg-thr-item:not(.active)')][0]"
+    tid = browser.run(f"(() => {{ const r = {row}; r.focus(); return r.dataset.openThread; }})()")
+    _press(browser, "Enter", on="document.activeElement")
+    browser.wait(f"document.querySelector('.msg-thr-item.active')?.dataset.openThread === {json.dumps(tid)} && document.querySelector('#msg-stream [data-msg-id]')")
+    assert browser.run("document.activeElement.dataset.openThread") == tid
+
+
+def test_show_everything_in_an_email_does_not_move_the_conversation(app):
+    browser, _, _ = app
+    long = """(a) => ({ ...a, messages: a.messages.map((m) => ({ ...m, text: 'Uma linha inventada.\\n'.repeat(1000) })) })"""
+    show(browser, "#/", "document.querySelector('#view .page')")
+    with answering(browser, "/api/messages/thread", long):
+        _messages(browser, "?source=email")
+        browser.wait("document.querySelectorAll('[data-expand-msg]').length")
+        where = browser.run("""(() => { const s = document.querySelector('#msg-stream');
+            const b = [...s.querySelectorAll('[data-expand-msg]')].at(-1); b.scrollIntoView({ block: 'center' });
+            const at = s.scrollTop; b.click(); return [at, document.querySelector('#msg-stream').scrollTop]; })()""")
+        assert where[0] > 50 and abs(where[1] - where[0]) <= 2, where
+
+
+@pytest.mark.parametrize("hash_, control, now", [
+    ("#/people", "#saved-views button:not(.on)", "document.activeElement.classList.contains('on')"),
+    ("#/people", "#circle-chips button:not(.on)", "document.activeElement.classList.contains('on')"),
+    ("#/people?circle=ranking", "th [data-sort=name]", "document.activeElement.dataset.sort === 'name'"),
+    ("#/people?circle=ranking", "#pager #next", "document.activeElement.id === 'next'"),
+    ("#/companies", "th [data-sort=name]", "document.activeElement.dataset.sort === 'name'"),
+    ("#/places", "#places-circle-chips button:not(.on)", "document.activeElement.classList.contains('on')"),
+])
+def test_a_button_pressed_with_the_keyboard_keeps_the_focus_when_its_list_is_drawn_again(app, hash_, control, now):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    show(browser, hash_, f"document.querySelector({json.dumps(control)}) && document.querySelector('#table table, .places-ul')")
+    time.sleep(0.2)   # the screen has the focus once it is all there
+    browser.run(f"(() => {{ const b = document.querySelector({json.dumps(control)}); b.focus(); window.__pressed = b; b.click(); }})()")
+    browser.wait("!window.__pressed.isConnected")
+    time.sleep(0.3)
+    assert browser.run(now), browser.run("document.activeElement.outerHTML.slice(0, 200)")
+
+
+@pytest.mark.parametrize("hash_, part, field", [
+    ("#/people", "/api/people?", "#q"), ("#/companies", "/api/companies?", "#q"), ("#/messages", "/api/messages/threads?", "#msg-q")])
+def test_typing_before_the_screen_has_finished_loading_keeps_the_cursor_there(app, hash_, part, field):
+    browser, _, _ = app
+    show(browser, "#/", "document.querySelector('#view .page')")
+    with holding(browser, part):
+        browser.run(f"location.hash = {json.dumps(hash_)}")
+        held(browser)
+        browser.wait(f"document.querySelector({json.dumps(field)})")
+        browser.run(f"""(() => {{ const i = document.querySelector({json.dumps(field)}); i.focus();
+            i.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); }})()""")
+        release(browser)
+        time.sleep(0.3)
+        assert browser.run("document.activeElement.id") == field[1:]

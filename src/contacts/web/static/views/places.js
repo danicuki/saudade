@@ -2,7 +2,7 @@
 // and GeoNames cities — zero network requests, country choropleth shading, area-proportional
 // city circles, zoom/pan + region shortcuts, and direct links into #/people with matching scope.
 import {
-  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
+  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, NX_, raw, remount, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
 } from "../lib.js";
 
 const MAP_W = 960;
@@ -246,7 +246,7 @@ export async function render(el, _params, ctx) {
   }
 
   function drawControls() {
-    mount($("#places-circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, lbl]) => {
+    remount($("#places-circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, lbl]) => {
       const hasDot = k !== "ranking";
       const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
       return html`<button type="button" class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(lbl)}</button>`;
@@ -256,7 +256,7 @@ export async function render(el, _params, ctx) {
     const clr = $("#places-clear", el);
     if (clr) clr.hidden = !(state.circle || state.role || state.scope === "all");
 
-    mount($("#places-regions", el), REGIONS.map(([key, lbl]) => html`<button type="button"
+    remount($("#places-regions", el), REGIONS.map(([key, lbl]) => html`<button type="button"
       class="filter-chip ${activeRegion === key ? "on" : ""}" data-region="${key}" aria-pressed="${activeRegion === key}">${t(lbl)}</button>`));
   }
 
