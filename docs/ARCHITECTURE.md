@@ -313,6 +313,12 @@ CREATE TABLE IF NOT EXISTS social_events (
 
 Shared cleanup helper: `db.clear_social(con, source)`.
 
+An importer runs only when something it reads changed: its files, the preferences, the program
+itself or what it looks up in the database (`sources._inputs_mark`, kept in `meta` under
+`intake_fp:import:<source>`). Otherwise its rows stay as they are, and so does everything made
+from them. An importer that starts reading something new from the database must add it there.
+`contacts import --force` reads every source again.
+
 ### 2. Identity
 
 - `people` is rebuilt by `contacts people` (union-find over identities backed by evidence).
