@@ -76,6 +76,12 @@ final class Lock {
         updateWindow(covered: false)
     }
 
+    /// The switch in More. It moves only when the change is allowed.
+    var asksToOpen: Bool {
+        get { isOn }
+        set { Task { await turn(on: newValue) } }
+    }
+
     /// Turning it off is asked too, so nobody does it with a phone left open on a table.
     func turn(on: Bool) async {
         if !on, isOn, await asked(String(localized: "Stop asking to open Saudade")) == .no { return }

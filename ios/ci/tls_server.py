@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -59,6 +60,16 @@ class Computer(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        # The one of the standard library also asks the network for this machine's name: on a Mac
+        # of the workflow that alone takes longer than the tests are willing to wait.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "computer", self.server_address[1]
+
+
 def _serve(folder: Path, name: str) -> tuple[int, str]:
     key, cert = folder / f"{name}.key", folder / f"{name}.pem"
     subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], check=True)
@@ -66,7 +77,7 @@ def _serve(folder: Path, name: str) -> tuple[int, str]:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
-    server = ThreadingHTTPServer(("0.0.0.0", 0), Computer)
+    server = Server(("0.0.0.0", 0), Computer)
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     der = ssl.PEM_cert_to_DER_cert(cert.read_text())

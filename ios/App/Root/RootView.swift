@@ -24,7 +24,7 @@ struct RootView: View {
                 do { offered = try PairingLink(url.absoluteString) } catch { refusedLink = error as? PairingLink.Problem }
             }
             .sheet(item: $offered) { PairingSheet(link: $0) }
-            .alert("This link cannot be used", isPresented: Binding(has: $refusedLink), presenting: refusedLink) { _ in
+            .alert("This link cannot be used", isPresented: $refusedLink.isPresent, presenting: refusedLink) { _ in
                 Button("OK") {}
             } message: { problem in
                 Text(verbatim: problem.words)
@@ -65,10 +65,12 @@ struct RootView: View {
     }
 }
 
-extension Binding where Value == Bool {
-    /// Whether there is a value; setting it to false clears the value.
-    init<Held: Sendable>(has value: Binding<Held?>) {
-        self.init(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+extension Optional {
+    /// Whether there is a value; setting it to false clears it. `$problem.isPresent` is what an alert
+    /// asks for, with no binding made of closures: the compiler of Xcode 26 crashes on some of them.
+    var isPresent: Bool {
+        get { self != nil }
+        set { if !newValue { self = nil } }
     }
 }
 

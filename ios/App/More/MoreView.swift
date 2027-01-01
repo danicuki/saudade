@@ -77,8 +77,9 @@ struct MoreView: View {
     }
 
     private var protection: some View {
-        Section {
-            Toggle("Ask to open the app", isOn: Binding(get: { @MainActor in lock.isOn }, set: { @MainActor on in Task { await lock.turn(on: on) } }))
+        @Bindable var lock = lock
+        return Section {
+            Toggle("Ask to open the app", isOn: $lock.asksToOpen).disabled(lock.isAsking)
         } header: {
             Text("Privacy")
         } footer: {

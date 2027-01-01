@@ -49,7 +49,7 @@ struct WelcomeView: View {
                 }
             }
             .sheet(item: $link) { PairingSheet(link: $0) }
-            .alert("This code cannot be used", isPresented: Binding(has: $problem), presenting: problem) { _ in
+            .alert("This code cannot be used", isPresented: $problem.isPresent, presenting: problem) { _ in
                 Button("OK") {}
             } message: { problem in
                 Text(verbatim: problem.words)
