@@ -1,0 +1,512 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5A0DADE00000000000000001 /* SaudadeCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5A0DADE00000000000000002 /* SaudadeCore */; };
+		5A0DADE00000000000000003 /* Contract in Resources */ = {isa = PBXBuildFile; fileRef = 5A0DADE00000000000000004 /* Contract */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5A0DADE00000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0DADE00000000000000006 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5A0DADE00000000000000007;
+			remoteInfo = Saudade;
+		};
+		5A0DADE00000000000000008 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A0DADE00000000000000006 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5A0DADE00000000000000007;
+			remoteInfo = Saudade;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		5A0DADE00000000000000009 /* Saudade.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Saudade.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A0DADE0000000000000000A /* SaudadeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SaudadeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A0DADE0000000000000000B /* SaudadeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SaudadeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A0DADE00000000000000004 /* Contract */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Contract; sourceTree = "<group>"; };
+		5A0DADE0000000000000000C /* Saudade.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Saudade.xcconfig; sourceTree = "<group>"; };
+		5A0DADE0000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5A0DADE0000000000000000E /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5A0DADE0000000000000000F /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		5A0DADE00000000000000010 /* AppTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AppTests;
+			sourceTree = "<group>";
+		};
+		5A0DADE00000000000000011 /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5A0DADE00000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A0DADE00000000000000001 /* SaudadeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE00000000000000013 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE00000000000000014 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5A0DADE00000000000000017 = {
+			isa = PBXGroup;
+			children = (
+				5A0DADE0000000000000000E /* README.md */,
+				5A0DADE0000000000000000F /* App */,
+				5A0DADE00000000000000010 /* AppTests */,
+				5A0DADE00000000000000011 /* UITests */,
+				5A0DADE00000000000000004 /* Contract */,
+				5A0DADE00000000000000015 /* Config */,
+				5A0DADE00000000000000016 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5A0DADE00000000000000015 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				5A0DADE0000000000000000C /* Saudade.xcconfig */,
+				5A0DADE0000000000000000D /* Info.plist */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		5A0DADE00000000000000016 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5A0DADE00000000000000009 /* Saudade.app */,
+				5A0DADE0000000000000000A /* SaudadeTests.xctest */,
+				5A0DADE0000000000000000B /* SaudadeUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5A0DADE00000000000000007 /* Saudade */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A0DADE00000000000000018 /* Build configuration list for PBXNativeTarget "Saudade" */;
+			buildPhases = (
+				5A0DADE00000000000000019 /* Sources */,
+				5A0DADE00000000000000012 /* Frameworks */,
+				5A0DADE0000000000000001A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5A0DADE0000000000000000F /* App */,
+			);
+			name = Saudade;
+			packageProductDependencies = (
+				5A0DADE00000000000000002 /* SaudadeCore */,
+			);
+			productName = Saudade;
+			productReference = 5A0DADE00000000000000009 /* Saudade.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5A0DADE0000000000000001C /* SaudadeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A0DADE0000000000000001D /* Build configuration list for PBXNativeTarget "SaudadeTests" */;
+			buildPhases = (
+				5A0DADE0000000000000001E /* Sources */,
+				5A0DADE00000000000000013 /* Frameworks */,
+				5A0DADE0000000000000001F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5A0DADE0000000000000001B /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5A0DADE00000000000000010 /* AppTests */,
+			);
+			name = SaudadeTests;
+			packageProductDependencies = (
+			);
+			productName = SaudadeTests;
+			productReference = 5A0DADE0000000000000000A /* SaudadeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		5A0DADE00000000000000021 /* SaudadeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A0DADE00000000000000022 /* Build configuration list for PBXNativeTarget "SaudadeUITests" */;
+			buildPhases = (
+				5A0DADE00000000000000023 /* Sources */,
+				5A0DADE00000000000000014 /* Frameworks */,
+				5A0DADE00000000000000024 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5A0DADE00000000000000020 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5A0DADE00000000000000011 /* UITests */,
+			);
+			name = SaudadeUITests;
+			packageProductDependencies = (
+			);
+			productName = SaudadeUITests;
+			productReference = 5A0DADE0000000000000000B /* SaudadeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5A0DADE00000000000000006 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					5A0DADE00000000000000007 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					5A0DADE0000000000000001C = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 5A0DADE00000000000000007;
+					};
+					5A0DADE00000000000000021 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 5A0DADE00000000000000007;
+					};
+				};
+			};
+			buildConfigurationList = 5A0DADE00000000000000025 /* Build configuration list for PBXProject "Saudade" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				pt,
+			);
+			mainGroup = 5A0DADE00000000000000017;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5A0DADE00000000000000026 /* XCLocalSwiftPackageReference "SaudadeCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5A0DADE00000000000000016 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5A0DADE00000000000000007 /* Saudade */,
+				5A0DADE0000000000000001C /* SaudadeTests */,
+				5A0DADE00000000000000021 /* SaudadeUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5A0DADE0000000000000001A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A0DADE00000000000000003 /* Contract in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE0000000000000001F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE00000000000000024 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5A0DADE00000000000000019 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE0000000000000001E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0DADE00000000000000023 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5A0DADE0000000000000001B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5A0DADE00000000000000007 /* Saudade */;
+			targetProxy = 5A0DADE00000000000000005 /* PBXContainerItemProxy */;
+		};
+		5A0DADE00000000000000020 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5A0DADE00000000000000007 /* Saudade */;
+			targetProxy = 5A0DADE00000000000000008 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5A0DADE00000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A0DADE0000000000000000C /* Saudade.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		5A0DADE00000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A0DADE0000000000000000C /* Saudade.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MARKETING_VERSION = 0.1.0;
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5A0DADE00000000000000029 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Saudade;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Reads the code on your computer that connects this iPhone to it.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Keeps your people and conversations to yourself.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Reaches the computer where your Saudade lives. Nothing goes to anybody else.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		5A0DADE0000000000000002A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Saudade;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Reads the code on your computer that connects this iPhone to it.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Keeps your people and conversations to yourself.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Reaches the computer where your Saudade lives. Nothing goes to anybody else.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		5A0DADE0000000000000002B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Saudade.app/Saudade";
+			};
+			name = Debug;
+		};
+		5A0DADE0000000000000002C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID).tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Saudade.app/Saudade";
+			};
+			name = Release;
+		};
+		5A0DADE0000000000000002D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID).uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_TARGET_NAME = Saudade;
+			};
+			name = Debug;
+		};
+		5A0DADE0000000000000002E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(SAUDADE_BUNDLE_ID).uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_TARGET_NAME = Saudade;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5A0DADE00000000000000025 /* Build configuration list for PBXProject "Saudade" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A0DADE00000000000000027 /* Debug */,
+				5A0DADE00000000000000028 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A0DADE00000000000000018 /* Build configuration list for PBXNativeTarget "Saudade" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A0DADE00000000000000029 /* Debug */,
+				5A0DADE0000000000000002A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A0DADE0000000000000001D /* Build configuration list for PBXNativeTarget "SaudadeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A0DADE0000000000000002B /* Debug */,
+				5A0DADE0000000000000002C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A0DADE00000000000000022 /* Build configuration list for PBXNativeTarget "SaudadeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A0DADE0000000000000002D /* Debug */,
+				5A0DADE0000000000000002E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5A0DADE00000000000000026 /* XCLocalSwiftPackageReference "SaudadeCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = SaudadeCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5A0DADE00000000000000002 /* SaudadeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SaudadeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5A0DADE00000000000000006 /* Project object */;
+}

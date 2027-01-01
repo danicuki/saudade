@@ -1,0 +1,7 @@
+// What is the same for every person who builds the app.
+
+SAUDADE_BUNDLE_ID = org.saudade.ios
+
+// Your own team and, when that name is already taken on Apple's side, another one. The file stays on
+// your computer (it is in .gitignore): see ios/README.md.
+#include? "Local.xcconfig"

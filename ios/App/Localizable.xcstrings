@@ -1,0 +1,3717 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ can be suggested again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ volta a aparecer nas sugestões"
+          }
+        }
+      }
+    },
+    "%@ is a person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ agora é uma pessoa"
+          }
+        }
+      }
+    },
+    "%@ is in “%@”" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está em “%2$@”"
+          }
+        }
+      }
+    },
+    "%@ is now a company" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ agora é uma empresa"
+          }
+        }
+      }
+    },
+    "%@ left the list of people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ saiu da lista de pessoas"
+          }
+        }
+      }
+    },
+    "%@ will not be suggested any more" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ não aparece mais nas sugestões"
+          }
+        }
+      }
+    },
+    "%@: %lld out of 100" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: %lld de 100"
+          }
+        }
+      }
+    },
+    "%@: back to the guess" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: de volta ao palpite"
+          }
+        }
+      }
+    },
+    "%@: none of these roles" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@: nenhum destes papéis"
+          }
+        }
+      }
+    },
+    "%lld filters in use" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld filter in use"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld filters in use"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld filtro em uso"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld filtros em uso"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld groups in common" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld group in common"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld groups in common"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld grupo em comum"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld grupos em comum"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld messages and calls" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message or call"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages and calls"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem ou ligação"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens e ligações"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld messages and calls in all" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message or call in all"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages and calls in all"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem ou ligação ao todo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens e ligações ao todo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld pairs may be the same person" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pair may be the same person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pairs may be the same person"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld par talvez seja a mesma pessoa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pares talvez sejam a mesma pessoa"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld people" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld people"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld people close to you have no role" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld person close to you has no role"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld people close to you have no role"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoa próxima está sem papel"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoas próximas estão sem papel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld uncertain roles" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld uncertain role"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld uncertain roles"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld papel incerto"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld papéis incertos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld years ago" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld year ago"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld years ago"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "há %lld ano"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "há %lld anos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "(no name yet)" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(ainda sem nome)"
+          }
+        }
+      }
+    },
+    "(unnamed)" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(sem nome)"
+          }
+        }
+      }
+    },
+    "(untitled)" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(sem título)"
+          }
+        }
+      }
+    },
+    "A code works once and for ten minutes. Ask your computer for a new one." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um código vale uma vez só e por dez minutos. Peça outro no computador."
+          }
+        }
+      }
+    },
+    "About" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sobre"
+          }
+        }
+      }
+    },
+    "Account" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conta"
+          }
+        }
+      }
+    },
+    "Add to a list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pôr numa lista"
+          }
+        }
+      }
+    },
+    "Address in use" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereço em uso"
+          }
+        }
+      }
+    },
+    "Addresses and accounts" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereços e contas"
+          }
+        }
+      }
+    },
+    "Addresses, groups and networks" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereços, grupos e redes"
+          }
+        }
+      }
+    },
+    "Allow the camera in Settings, or copy the link on your computer and paste it here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permita a câmera em Ajustes, ou copie o link no computador e cole aqui."
+          }
+        }
+      }
+    },
+    "An address book or network card grouped them." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma ficha de agenda ou rede as agrupou."
+          }
+        }
+      }
+    },
+    "Any" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualquer"
+          }
+        }
+      }
+    },
+    "Any channel" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualquer canal"
+          }
+        }
+      }
+    },
+    "Ask to open the app" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pedir para abrir o app"
+          }
+        }
+      }
+    },
+    "Back to the computer's guess" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voltar ao palpite do computador"
+          }
+        }
+      }
+    },
+    "Before" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Antes"
+          }
+        }
+      }
+    },
+    "Birthday" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aniversário"
+          }
+        }
+      }
+    },
+    "Bring your archives in on your computer, and the people appear here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traga seus arquivos no computador, e as pessoas aparecem aqui."
+          }
+        }
+      }
+    },
+    "By your rule: %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pela sua regra: %@."
+          }
+        }
+      }
+    },
+    "Call %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ligar para %@"
+          }
+        }
+      }
+    },
+    "Calls" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ligações"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar"
+          }
+        }
+      }
+    },
+    "Channel" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canal"
+          }
+        }
+      }
+    },
+    "Check that it is on, that Saudade is open on it, and that this iPhone is on the same network or on your private network (Tailscale or VPN)." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veja se ele está ligado, se o Saudade está aberto nele e se este iPhone está na mesma rede ou na sua rede privada (Tailscale ou VPN)."
+          }
+        }
+      }
+    },
+    "Check that this iPhone and the computer are on the same network, and that Settings > Privacy & Security > Local Network lets Saudade in." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veja se este iPhone e o computador estão na mesma rede e se Ajustes > Privacidade e Segurança > Rede Local permite o Saudade."
+          }
+        }
+      }
+    },
+    "Choose" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolher"
+          }
+        }
+      }
+    },
+    "Choosing among everybody…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolhendo entre todo mundo…"
+          }
+        }
+      }
+    },
+    "Circles" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Círculos"
+          }
+        }
+      }
+    },
+    "City, country" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cidade, país"
+          }
+        }
+      }
+    },
+    "Clear the filters" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Limpar os filtros"
+          }
+        }
+      }
+    },
+    "Close" : {
+      "comment" : "The people who are close (a level of closeness), not the verb.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Próximos"
+          }
+        }
+      }
+    },
+    "Closeness" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proximidade"
+          }
+        }
+      }
+    },
+    "Closeness at its peak" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proximidade no auge"
+          }
+        }
+      }
+    },
+    "Closeness today" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proximidade hoje"
+          }
+        }
+      }
+    },
+    "Closeness: %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proximidade: %@"
+          }
+        }
+      }
+    },
+    "Closest in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auge"
+          }
+        }
+      }
+    },
+    "Connect" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar"
+          }
+        }
+      }
+    },
+    "Connect to this computer?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar a este computador?"
+          }
+        }
+      }
+    },
+    "Contact again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voltar a contatar"
+          }
+        }
+      }
+    },
+    "Conversation in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversa em"
+          }
+        }
+      }
+    },
+    "Cooled off" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esfriaram"
+          }
+        }
+      }
+    },
+    "Copy" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar"
+          }
+        }
+      }
+    },
+    "Copy %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar %@"
+          }
+        }
+      }
+    },
+    "Copy the link on your computer and paste it here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copie o link no computador e cole aqui."
+          }
+        }
+      }
+    },
+    "Could not load this part." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não deu para carregar esta parte."
+          }
+        }
+      }
+    },
+    "Country" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "País"
+          }
+        }
+      }
+    },
+    "Create and add" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Criar e adicionar"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar"
+          }
+        }
+      }
+    },
+    "Disconnect this iPhone" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar este iPhone"
+          }
+        }
+      }
+    },
+    "Disconnect this iPhone?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectar este iPhone?"
+          }
+        }
+      }
+    },
+    "Disconnected. Your computer did not hear it: remove this iPhone there too." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desconectado. O computador não ficou sabendo: remova este iPhone lá também."
+          }
+        }
+      }
+    },
+    "Distant" : {
+      "comment" : "The people who were never very close.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distantes"
+          }
+        }
+      }
+    },
+    "Do not contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não contatar"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editar"
+          }
+        }
+      }
+    },
+    "Education" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formação"
+          }
+        }
+      }
+    },
+    "Email" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mail"
+          }
+        }
+      }
+    },
+    "Everybody" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todas as pessoas"
+          }
+        }
+      }
+    },
+    "Examples" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exemplos"
+          }
+        }
+      }
+    },
+    "Facts" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fatos"
+          }
+        }
+      }
+    },
+    "Filters" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filtros"
+          }
+        }
+      }
+    },
+    "First contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primeiro contato"
+          }
+        }
+      }
+    },
+    "Gender" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gênero"
+          }
+        }
+      }
+    },
+    "Go back to “%@”" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voltar para “%@”"
+          }
+        }
+      }
+    },
+    "Go on only if this code is on the screen of your own computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Siga só se este código está na tela do seu próprio computador."
+          }
+        }
+      }
+    },
+    "Groups in common" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grupos em comum"
+          }
+        }
+      }
+    },
+    "Home" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Início"
+          }
+        }
+      }
+    },
+    "How this person was put together" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como esta pessoa foi montada"
+          }
+        }
+      }
+    },
+    "If iOS asks about devices on your local network, allow it: that is how this app reaches your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se o iOS perguntar sobre aparelhos na rede local, permita: é assim que este app chega ao seu computador."
+          }
+        }
+      }
+    },
+    "In “%@”" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Em “%@”"
+          }
+        }
+      }
+    },
+    "Include people you never talked with" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incluir pessoas com quem você nunca conversou"
+          }
+        }
+      }
+    },
+    "Is it right?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Está certa?"
+          }
+        }
+      }
+    },
+    "It did not work" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não deu certo"
+          }
+        }
+      }
+    },
+    "It is a company" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É uma empresa"
+          }
+        }
+      }
+    },
+    "It is a person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É uma pessoa"
+          }
+        }
+      }
+    },
+    "It is not a code of Saudade. On your computer, open Preferences > iPhone and choose Add an iPhone." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é um código do Saudade. No computador, abra Preferências > iPhone e escolha Adicionar um iPhone."
+          }
+        }
+      }
+    },
+    "It is not a person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é uma pessoa"
+          }
+        }
+      }
+    },
+    "It is right, one person only" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Está certo, é uma pessoa só"
+          }
+        }
+      }
+    },
+    "It is saving other work. Try again in a moment." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele está gravando outro trabalho. Tente de novo daqui a pouco."
+          }
+        }
+      }
+    },
+    "It is showing its example people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele está mostrando as pessoas de exemplo"
+          }
+        }
+      }
+    },
+    "It keeps no names and no messages: everything comes from your computer and is gone when the app closes." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele não guarda nomes nem mensagens: tudo vem do seu computador e some quando o app fecha."
+          }
+        }
+      }
+    },
+    "It may have been joined with another person, or left the map." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talvez tenha sido juntada com outra pessoa, ou saiu do mapa."
+          }
+        }
+      }
+    },
+    "It points to the public internet, where Saudade never is. Do not trust it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele aponta para a internet pública, onde o Saudade nunca está. Não confie nele."
+          }
+        }
+      }
+    },
+    "It was made by a newer Saudade. Install the new version of this app." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foi feito por um Saudade mais novo. Instale a versão nova deste app."
+          }
+        }
+      }
+    },
+    "Job title" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargo"
+          }
+        }
+      }
+    },
+    "Language" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idioma"
+          }
+        }
+      }
+    },
+    "Last contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Último contato"
+          }
+        }
+      }
+    },
+    "Leave the examples" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sair dos exemplos"
+          }
+        }
+      }
+    },
+    "Life line" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linha da vida"
+          }
+        }
+      }
+    },
+    "List" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lista"
+          }
+        }
+      }
+    },
+    "Lists" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Listas"
+          }
+        }
+      }
+    },
+    "Lives in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onde mora"
+          }
+        }
+      }
+    },
+    "Looking for your computer…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Procurando seu computador…"
+          }
+        }
+      }
+    },
+    "Man" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homem"
+          }
+        }
+      }
+    },
+    "Marked as wrong" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marcado como errado"
+          }
+        }
+      }
+    },
+    "May be the same as %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talvez seja a mesma pessoa que %@"
+          }
+        }
+      }
+    },
+    "Men" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homens"
+          }
+        }
+      }
+    },
+    "Messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mensagens"
+          }
+        }
+      }
+    },
+    "More" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais"
+          }
+        }
+      }
+    },
+    "More actions" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais ações"
+          }
+        }
+      }
+    },
+    "Name" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome"
+          }
+        }
+      }
+    },
+    "Name of the list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome da lista"
+          }
+        }
+      }
+    },
+    "Name, email, or phone" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome, e-mail ou telefone"
+          }
+        }
+      }
+    },
+    "Never suggested to write to." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nunca aparece nas sugestões."
+          }
+        }
+      }
+    },
+    "New list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nova lista"
+          }
+        }
+      }
+    },
+    "No" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não"
+          }
+        }
+      }
+    },
+    "No access to the camera" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem acesso à câmera"
+          }
+        }
+      }
+    },
+    "No app on this iPhone opens this address." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum app deste iPhone abre este endereço."
+          }
+        }
+      }
+    },
+    "No closeness" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem proximidade"
+          }
+        }
+      }
+    },
+    "No conversation of an earlier year falls on this date." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma conversa de outro ano cai nesta data."
+          }
+        }
+      }
+    },
+    "No message to show" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma mensagem para mostrar"
+          }
+        }
+      }
+    },
+    "No role" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem papel"
+          }
+        }
+      }
+    },
+    "No role yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda sem papel"
+          }
+        }
+      }
+    },
+    "No working email" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem e-mail que funcione"
+          }
+        }
+      }
+    },
+    "Nobody here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém aqui"
+          }
+        }
+      }
+    },
+    "Nobody with these filters" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém com estes filtros"
+          }
+        }
+      }
+    },
+    "None of these roles" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum destes papéis"
+          }
+        }
+      }
+    },
+    "Not here any more" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não está mais aqui"
+          }
+        }
+      }
+    },
+    "Not identified" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não identificado"
+          }
+        }
+      }
+    },
+    "Not in the examples" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não está nos exemplos"
+          }
+        }
+      }
+    },
+    "Not ready yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não está pronto"
+          }
+        }
+      }
+    },
+    "Not said" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não informado"
+          }
+        }
+      }
+    },
+    "Note" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nota"
+          }
+        }
+      }
+    },
+    "Nothing is saved here. Pair this iPhone with your computer to use your own map." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aqui nada é gravado. Conecte este iPhone ao seu computador para usar o seu mapa."
+          }
+        }
+      }
+    },
+    "Nothing is waiting" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada à espera"
+          }
+        }
+      }
+    },
+    "Nothing on this day" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada neste dia"
+          }
+        }
+      }
+    },
+    "Now" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agora"
+          }
+        }
+      }
+    },
+    "OK" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "On your computer, open Saudade and go to **Preferences > iPhone**." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No computador, abra o Saudade e vá a **Preferências > iPhone**."
+          }
+        }
+      }
+    },
+    "Only some of the invented people have a page." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só algumas das pessoas inventadas têm página."
+          }
+        }
+      }
+    },
+    "Only you know the answer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só você sabe responder."
+          }
+        }
+      }
+    },
+    "Only you see it. If you change it, the story is written again." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só você vê. Se mudar a nota, a história é escrita de novo."
+          }
+        }
+      }
+    },
+    "Open" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir Ajustes"
+          }
+        }
+      }
+    },
+    "Open your map of people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir seu mapa de pessoas"
+          }
+        }
+      }
+    },
+    "Opens the form to change it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre o formulário para mudar."
+          }
+        }
+      }
+    },
+    "Organization" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organização"
+          }
+        }
+      }
+    },
+    "Out of “%@”" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fora de “%@”"
+          }
+        }
+      }
+    },
+    "Over the years" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ao longo dos anos"
+          }
+        }
+      }
+    },
+    "Pair it again with your computer to go on." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conecte de novo ao seu computador para continuar."
+          }
+        }
+      }
+    },
+    "Part of it is missing. Ask your computer for a new one." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta uma parte dele. Peça outro no computador."
+          }
+        }
+      }
+    },
+    "Past" : {
+      "comment" : "The people who were close in the past.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passado"
+          }
+        }
+      }
+    },
+    "Pastes the pairing link copied from your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cola o link de conexão copiado do computador."
+          }
+        }
+      }
+    },
+    "People" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas"
+          }
+        }
+      }
+    },
+    "People around them" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas em volta"
+          }
+        }
+      }
+    },
+    "People who were close once, without former partners and those you do not want to contact." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem já foi próximo, sem ex-parceiros nem quem você não quer contatar."
+          }
+        }
+      }
+    },
+    "Phone" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Telefone"
+          }
+        }
+      }
+    },
+    "Place" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lugar"
+          }
+        }
+      }
+    },
+    "Point at the code on your computer's screen." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aponte para o código na tela do computador."
+          }
+        }
+      }
+    },
+    "Possible duplicates" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possíveis duplicatas"
+          }
+        }
+      }
+    },
+    "Present" : {
+      "comment" : "The people who are present in daily life (a level of closeness).",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presentes"
+          }
+        }
+      }
+    },
+    "Privacy" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacidade"
+          }
+        }
+      }
+    },
+    "Read it anyway" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ler mesmo assim"
+          }
+        }
+      }
+    },
+    "Read the whole story" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ler a história inteira"
+          }
+        }
+      }
+    },
+    "Recent conversations" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversas recentes"
+          }
+        }
+      }
+    },
+    "Right" : {
+      "comment" : "The answer is right.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certo"
+          }
+        }
+      }
+    },
+    "Role" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Papel"
+          }
+        }
+      }
+    },
+    "Role of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Papel de %@"
+          }
+        }
+      }
+    },
+    "Saudade" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saudade"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvar"
+          }
+        }
+      }
+    },
+    "Saved" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo"
+          }
+        }
+      }
+    },
+    "Say who these people are to you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diga quem são estas pessoas para você"
+          }
+        }
+      }
+    },
+    "Say who they are to you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diga quem são para você"
+          }
+        }
+      }
+    },
+    "Scan the code" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ler o código"
+          }
+        }
+      }
+    },
+    "Scan the code here. Both must be on the same network." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leia o código aqui. Os dois precisam estar na mesma rede."
+          }
+        }
+      }
+    },
+    "See it with examples" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver com exemplos"
+          }
+        }
+      }
+    },
+    "See more messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver mais mensagens"
+          }
+        }
+      }
+    },
+    "See the whole day" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver o dia inteiro"
+          }
+        }
+      }
+    },
+    "See who they are" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veja quem são"
+          }
+        }
+      }
+    },
+    "Show" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar"
+          }
+        }
+      }
+    },
+    "Show less" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar menos"
+          }
+        }
+      }
+    },
+    "Show only" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar só"
+          }
+        }
+      }
+    },
+    "Shown" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrado"
+          }
+        }
+      }
+    },
+    "Shows the messages that tell it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra as mensagens que contam isso."
+          }
+        }
+      }
+    },
+    "Social signals" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sinais nas redes"
+          }
+        }
+      }
+    },
+    "Some sentences were taken out because the messages did not prove them." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algumas frases foram retiradas porque as mensagens não as provam."
+          }
+        }
+      }
+    },
+    "Something else answered at its address, so nothing was sent. If you set Saudade up again, pair this iPhone again." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra coisa respondeu no endereço dele, e nada foi enviado. Se você instalou o Saudade de novo, conecte este iPhone de novo."
+          }
+        }
+      }
+    },
+    "Sort" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordenar"
+          }
+        }
+      }
+    },
+    "Sort by" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordenar por"
+          }
+        }
+      }
+    },
+    "Stop asking to open Saudade" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar de pedir para abrir o Saudade"
+          }
+        }
+      }
+    },
+    "Take back “right”" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desfazer “certo”"
+          }
+        }
+      }
+    },
+    "Taken out of the life line" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saiu da linha da vida"
+          }
+        }
+      }
+    },
+    "The Saudade on your computer is newer. Install the new version of this app." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Saudade do seu computador é mais novo. Instale a versão nova deste app."
+          }
+        }
+      }
+    },
+    "The answer could not be read. This app and your computer may have different versions." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não deu para ler a resposta. Este app e o seu computador talvez tenham versões diferentes."
+          }
+        }
+      }
+    },
+    "The camera cannot be used" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A câmera não pode ser usada"
+          }
+        }
+      }
+    },
+    "The change may or may not have been saved. Look again before repeating it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mudança pode ou não ter sido gravada. Confira antes de repetir."
+          }
+        }
+      }
+    },
+    "The connection was cut" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A conexão caiu"
+          }
+        }
+      }
+    },
+    "The guess below is right" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O palpite abaixo está certo"
+          }
+        }
+      }
+    },
+    "The last %lld of %lld messages." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As últimas %1$lld de %2$lld mensagens."
+          }
+        }
+      }
+    },
+    "The model on your computer compared them." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador as comparou."
+          }
+        }
+      }
+    },
+    "The people of your life, from your own computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As pessoas da sua vida, do seu próprio computador."
+          }
+        }
+      }
+    },
+    "The person wrote their own contact." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pessoa escreveu o próprio contato."
+          }
+        }
+      }
+    },
+    "The phone is written in the email signatures." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O telefone está na assinatura dos e-mails."
+          }
+        }
+      }
+    },
+    "There is no role in doubt." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há papel em dúvida."
+          }
+        }
+      }
+    },
+    "These addresses were joined by a guess. Have a look." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estes endereços foram juntados por um palpite. Dê uma olhada."
+          }
+        }
+      }
+    },
+    "These are examples" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "São exemplos"
+          }
+        }
+      }
+    },
+    "These people are invented, and nothing you do here is saved." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estas pessoas são inventadas, e nada do que você faz aqui é gravado."
+          }
+        }
+      }
+    },
+    "They have a similar name, a phone on one side and an email on the other." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nome é parecido, com telefone de um lado e e-mail do outro."
+          }
+        }
+      }
+    },
+    "They have the same full name." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nome completo é o mesmo."
+          }
+        }
+      }
+    },
+    "They share an address or an account." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Têm um endereço ou uma conta em comum."
+          }
+        }
+      }
+    },
+    "They usually answer in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pessoa costuma responder em"
+          }
+        }
+      }
+    },
+    "This app" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este app"
+          }
+        }
+      }
+    },
+    "This app is out of date" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este app está desatualizado"
+          }
+        }
+      }
+    },
+    "This code cannot be used" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este código não pode ser usado"
+          }
+        }
+      }
+    },
+    "This code is no longer good" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este código não vale mais"
+          }
+        }
+      }
+    },
+    "This day in other years" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dia em outros anos"
+          }
+        }
+      }
+    },
+    "This iPhone has no passcode, so there is nothing to ask for. Turn one on in Settings." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este iPhone não tem código, então não há o que pedir. Ative um em Ajustes."
+          }
+        }
+      }
+    },
+    "This iPhone was removed" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este iPhone foi removido"
+          }
+        }
+      }
+    },
+    "This iPhone was removed on your computer. Pair it again to go on." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este iPhone foi removido no seu computador. Conecte de novo para continuar."
+          }
+        }
+      }
+    },
+    "This is not your computer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este não é o seu computador"
+          }
+        }
+      }
+    },
+    "This is the computer's guess. Your answer replaces it for good." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este é o palpite do computador. A sua resposta o substitui para sempre."
+          }
+        }
+      }
+    },
+    "This is what it said last." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isto é o que ele disse por último."
+          }
+        }
+      }
+    },
+    "This link cannot be used" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este link não pode ser usado"
+          }
+        }
+      }
+    },
+    "This story claims %@ without proof in the messages. Do not take it as a fact." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta história afirma %@ sem prova nas mensagens. Não tome como fato."
+          }
+        }
+      }
+    },
+    "To use the app again you will need a new code from your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para usar o app de novo, você vai precisar de um código novo do computador."
+          }
+        }
+      }
+    },
+    "Today: %lld out of 100" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hoje: %lld de 100"
+          }
+        }
+      }
+    },
+    "Try again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tentar de novo"
+          }
+        }
+      }
+    },
+    "Turn it on and choose **Add an iPhone**. A code appears." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ative e escolha **Adicionar um iPhone**. Aparece um código."
+          }
+        }
+      }
+    },
+    "Uncertain roles" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Papéis incertos"
+          }
+        }
+      }
+    },
+    "Undo" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desfazer"
+          }
+        }
+      }
+    },
+    "Undone" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desfeito"
+          }
+        }
+      }
+    },
+    "Version" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versão"
+          }
+        }
+      }
+    },
+    "Website" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Site"
+          }
+        }
+      }
+    },
+    "What needs you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que precisa de você"
+          }
+        }
+      }
+    },
+    "What the messages tell, with dates." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que as mensagens contam, com data."
+          }
+        }
+      }
+    },
+    "What you talk about" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do que vocês falam"
+          }
+        }
+      }
+    },
+    "Where this comes from" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De onde vem isto"
+          }
+        }
+      }
+    },
+    "Who they are to you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem é para você"
+          }
+        }
+      }
+    },
+    "Who to reconnect with" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem vale reencontrar"
+          }
+        }
+      }
+    },
+    "With Face ID, Touch ID or the passcode, when you have been away for more than a minute." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com Face ID, Touch ID ou o código, quando você ficou fora por mais de um minuto."
+          }
+        }
+      }
+    },
+    "With closeness" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com proximidade"
+          }
+        }
+      }
+    },
+    "Woman" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mulher"
+          }
+        }
+      }
+    },
+    "Women" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mulheres"
+          }
+        }
+      }
+    },
+    "Write to %@ on %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrever para %1$@ por %2$@"
+          }
+        }
+      }
+    },
+    "Written on your computer by %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrita no seu computador por %@."
+          }
+        }
+      }
+    },
+    "Wrong" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Errado"
+          }
+        }
+      }
+    },
+    "Year" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ano"
+          }
+        }
+      }
+    },
+    "Yes, %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sim, %@"
+          }
+        }
+      }
+    },
+    "You" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você"
+          }
+        }
+      }
+    },
+    "You added this fact, or its messages are no longer in the archive." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pôs este fato, ou as mensagens dele não estão mais no arquivo."
+          }
+        }
+      }
+    },
+    "You already talked this year" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vocês já se falaram este ano"
+          }
+        }
+      }
+    },
+    "You confirmed it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você confirmou."
+          }
+        }
+      }
+    },
+    "You often talk around this date" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vocês costumam se falar nesta data"
+          }
+        }
+      }
+    },
+    "You start the conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você puxa a conversa"
+          }
+        }
+      }
+    },
+    "You usually answer in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você costuma responder em"
+          }
+        }
+      }
+    },
+    "You: %@" : {
+      "comment" : "A message the owner of the phone wrote.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você: %@"
+          }
+        }
+      }
+    },
+    "Your answer also teaches the computer about the others." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sua resposta também ensina o computador sobre os outros."
+          }
+        }
+      }
+    },
+    "Your computer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador"
+          }
+        }
+      }
+    },
+    "Your computer could not answer this." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador não conseguiu responder."
+          }
+        }
+      }
+    },
+    "Your computer has not prepared this part." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador ainda não preparou esta parte."
+          }
+        }
+      }
+    },
+    "Your computer is busy" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador está ocupado"
+          }
+        }
+      }
+    },
+    "Your computer is not reachable" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador não está ao alcance"
+          }
+        }
+      }
+    },
+    "Your earlier answers point to the same person." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas respostas anteriores apontam para a mesma pessoa."
+          }
+        }
+      }
+    },
+    "Your lists" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas listas"
+          }
+        }
+      }
+    },
+    "Your map is still empty" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu mapa ainda está vazio"
+          }
+        }
+      }
+    },
+    "Your note" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sua nota"
+          }
+        }
+      }
+    },
+    "Your people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas pessoas"
+          }
+        }
+      }
+    },
+    "Your story" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nossa história"
+          }
+        }
+      }
+    },
+    "a business partnership" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sociedade"
+          }
+        }
+      }
+    },
+    "a romantic relationship" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "relacionamento amoroso"
+          }
+        }
+      }
+    },
+    "academic" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "acadêmico"
+          }
+        }
+      }
+    },
+    "acquaintance" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "conhecido"
+          }
+        }
+      }
+    },
+    "active" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ativo"
+          }
+        }
+      }
+    },
+    "address book" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "agenda"
+          }
+        }
+      }
+    },
+    "and %lld more people" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "and %lld more person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "and %lld more people"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "e mais %lld pessoa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "e mais %lld pessoas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "business contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "relação de negócios"
+          }
+        }
+      }
+    },
+    "business partner" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sócio"
+          }
+        }
+      }
+    },
+    "colleague" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "colega"
+          }
+        }
+      }
+    },
+    "comments" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "comentários"
+          }
+        }
+      }
+    },
+    "dead" : {
+      "comment" : "An address that no longer works.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "morto"
+          }
+        }
+      }
+    },
+    "do not contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "não contatar"
+          }
+        }
+      }
+    },
+    "domain" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "domínio"
+          }
+        }
+      }
+    },
+    "email" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e-mail"
+          }
+        }
+      }
+    },
+    "endorsements" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "recomendações"
+          }
+        }
+      }
+    },
+    "events" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "eventos"
+          }
+        }
+      }
+    },
+    "family" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "família"
+          }
+        }
+      }
+    },
+    "follows you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "segue você"
+          }
+        }
+      }
+    },
+    "former %@" : {
+      "comment" : "A role: former colleague.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ex-%@"
+          }
+        }
+      }
+    },
+    "friend" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "amigo"
+          }
+        }
+      }
+    },
+    "friendship" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "amizade"
+          }
+        }
+      }
+    },
+    "greeting" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "saudação"
+          }
+        }
+      }
+    },
+    "in %lld years since %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "em %1$lld anos desde %2$@"
+          }
+        }
+      }
+    },
+    "in regular contact" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "em contato regular"
+          }
+        }
+      }
+    },
+    "kinship" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "parentesco"
+          }
+        }
+      }
+    },
+    "last contact %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "último contato %@"
+          }
+        }
+      }
+    },
+    "left Signal" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "saiu do Signal"
+          }
+        }
+      }
+    },
+    "light contact over the years" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "contato leve ao longo dos anos"
+          }
+        }
+      }
+    },
+    "likely %@" : {
+      "comment" : "A role: likely friend.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "provável %@"
+          }
+        }
+      }
+    },
+    "likely: %@ %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "provável: %1$@ %2$@"
+          }
+        }
+      }
+    },
+    "likes" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "curtidas"
+          }
+        }
+      }
+    },
+    "mentions" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "menções"
+          }
+        }
+      }
+    },
+    "messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mensagens"
+          }
+        }
+      }
+    },
+    "model" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "modelo"
+          }
+        }
+      }
+    },
+    "name" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nome"
+          }
+        }
+      }
+    },
+    "name ending" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "terminação do nome"
+          }
+        }
+      }
+    },
+    "no direct conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sem conversa direta"
+          }
+        }
+      }
+    },
+    "out of 100" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "de 100"
+          }
+        }
+      }
+    },
+    "partner" : {
+      "comment" : "Romantic partner.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "relacionamento"
+          }
+        }
+      }
+    },
+    "phone" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "telefone"
+          }
+        }
+      }
+    },
+    "photo tags" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "marcações em fotos"
+          }
+        }
+      }
+    },
+    "pokes" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "cutucadas"
+          }
+        }
+      }
+    },
+    "received: %lld, sent: %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "recebidas: %lld, enviadas: %lld"
+          }
+        }
+      }
+    },
+    "replies" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "respostas"
+          }
+        }
+      }
+    },
+    "service provider" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "prestador de serviço"
+          }
+        }
+      }
+    },
+    "signature" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "assinatura"
+          }
+        }
+      }
+    },
+    "stale" : {
+      "comment" : "An address not used for years.",
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "velho"
+          }
+        }
+      }
+    },
+    "team" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "equipe"
+          }
+        }
+      }
+    },
+    "today" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "hoje"
+          }
+        }
+      }
+    },
+    "uncertain" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "incerto"
+          }
+        }
+      }
+    },
+    "valid" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "válido"
+          }
+        }
+      }
+    },
+    "very present in your life" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "muito presentes na sua vida"
+          }
+        }
+      }
+    },
+    "voice message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mensagem de voz"
+          }
+        }
+      }
+    },
+    "voice message · %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mensagem de voz · %@"
+          }
+        }
+      }
+    },
+    "website" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "site"
+          }
+        }
+      }
+    },
+    "were close once, not now" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "já foram próximos, hoje não"
+          }
+        }
+      }
+    },
+    "you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "você"
+          }
+        }
+      }
+    },
+    "you blocked them" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "você bloqueou"
+          }
+        }
+      }
+    },
+    "you follow" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "você segue"
+          }
+        }
+      }
+    },
+    "you muted them" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "você silenciou"
+          }
+        }
+      }
+    },
+    "you said it is right" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "você disse que está certo"
+          }
+        }
+      }
+    },
+    "your first conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "a primeira conversa de vocês"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

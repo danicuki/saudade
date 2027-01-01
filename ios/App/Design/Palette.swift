@@ -1,0 +1,45 @@
+import SaudadeCore
+import SwiftUI
+import UIKit
+
+extension Color {
+    /// A colour with a value for each appearance.
+    init(light: UInt32, dark: UInt32) {
+        self.init(uiColor: UIColor { traits in
+            let value = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(value >> 16 & 0xff) / 255, green: CGFloat(value >> 8 & 0xff) / 255,
+                           blue: CGFloat(value & 0xff) / 255, alpha: 1)
+        })
+    }
+
+    /// Terracotta, for what can be tapped.
+    static let ember = Color(light: 0xa64023, dark: 0xe27c58)
+    /// The same under white letters: dark enough for them in both appearances.
+    static let emberFill = Color(light: 0xa64023, dark: 0xb5502f)
+    /// The paper everything lies on.
+    static let paper = Color(light: 0xf5f0e8, dark: 0x171514)
+}
+
+extension Band {
+    /// The temperature of the relationship (docs/DESIGN.md): warm today, cool in the past.
+    var color: Color {
+        switch self {
+        case .close: Color(light: 0xc44725, dark: 0xe87652)
+        case .present: Color(light: 0xad6808, dark: 0xe5a63e)
+        case .past: Color(light: 0x35727c, dark: 0x5daab5)
+        case .distant: Color(light: 0x5c6c87, dark: 0x8797b3)
+        case .none: Color(light: 0x968d83, dark: 0x6e6760)
+        }
+    }
+}
+
+extension View {
+    /// Names of people and stories are set in a serif, as in the rest of Saudade.
+    func bookish() -> some View { fontDesign(.serif) }
+
+    /// Lists and forms lie on the paper of Saudade instead of the system's grey.
+    func onPaper() -> some View { scrollContentBackground(.hidden).background(Color.paper) }
+
+    /// The one thing to do on a screen.
+    func prominent() -> some View { buttonStyle(.borderedProminent).tint(.emberFill) }
+}
