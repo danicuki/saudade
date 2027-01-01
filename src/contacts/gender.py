@@ -27,7 +27,6 @@ import hashlib
 import json
 import re
 import time
-import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +35,7 @@ import phonenumbers
 
 from . import db, i18n, interactions, kinds, languages, lexicon, relations, settings
 from .i18n import N_, t
-from .identity import norm_name
+from .identity import plain
 
 VERSION = "1"
 
@@ -184,8 +183,7 @@ def _plain(text: str) -> str:
     text = (text or "").replace("ß", "ss").replace("ẞ", "ss")
     for pat, repl in _DOTTED_TITLES:
         text = pat.sub(repl, text)
-    s = unicodedata.normalize("NFKD", text)
-    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return plain(text)
 
 
 def load_names(path: Path | None = None) -> dict[str, dict[str, tuple[int, int]]]:

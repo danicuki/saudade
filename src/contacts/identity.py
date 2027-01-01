@@ -90,10 +90,28 @@ def is_machine(email: str) -> bool:
     )
 
 
+class _Kept(dict):
+    """The table `str.translate` drops accents with, filled with each character as it is met."""
+
+    def __missing__(self, code: int) -> int | None:
+        self[code] = kept = None if unicodedata.combining(chr(code)) else code
+        return kept
+
+
+_NO_ACCENTS = _Kept()
+_LETTERS = re.compile(r"[a-z]+")
+
+
+def plain(text: str) -> str:
+    """Lowercase and without accents. Every name and every message read goes through here, so
+    plain English letters, which have nothing to drop, take the short way."""
+    if text.isascii():
+        return text.lower()
+    return unicodedata.normalize("NFKD", text).translate(_NO_ACCENTS).lower()
+
+
 def norm_name(name: str) -> str:
-    s = unicodedata.normalize("NFKD", name)
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    return " ".join(re.findall(r"[a-z]+", s))
+    return " ".join(_LETTERS.findall(plain(name)))
 
 
 def load_seeds() -> list[str]:
