@@ -1278,3 +1278,29 @@ def test_a_media_only_instagram_file_copied_into_the_folder_shows_as_a_problem_n
     finally:
         con.close()
 
+
+
+def test_exported_chats_are_read_once_and_again_when_one_changes(workspace, monkeypatch):
+    """Every visit to the first steps read all the exported chats from start to end."""
+    from contacts import whatsapp_export
+
+    folder = workspace / "sources" / "whatsapp" / "exports"
+    folder.mkdir(parents=True)
+    one = folder / "a.txt"
+    one.write_text("10/03/2024 10:00 - Dono Exemplo: Oi\n10/03/2024 10:01 - Ana Exemplo: Olá\n")
+    reads = []
+    parse = whatsapp_export.parse
+    monkeypatch.setattr(whatsapp_export, "parse", lambda path, **kw: reads.append(path.name) or parse(path, **kw))
+
+    def seen():
+        disk = intake._inspect_source_disk("whatsapp")
+        return disk["problem"], disk["extra"]["whatsapp_files"]["exports"], sorted(disk["extra"]["whatsapp_candidates"])
+
+    unsure = ("whatsapp_who_is_me", 1, ["Ana Exemplo", "Dono Exemplo"])
+    assert seen() == seen() == unsure and reads == ["a.txt"]
+    (folder / "b.txt").write_text("11/03/2024 10:00 - Dono Exemplo: Oi\n11/03/2024 10:01 - Beto Exemplo: Olá\n")
+    assert seen() == seen() == (None, 2, []) and reads == ["a.txt", "a.txt", "b.txt"]   # in both: the owner
+    (folder / "b.txt").write_text("not a chat")
+    assert seen()[0] == "corrupt_file"
+    (folder / "b.txt").unlink()
+    assert seen() == unsure

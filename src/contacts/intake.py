@@ -1626,6 +1626,27 @@ def _instagram_media_only(folder: Path) -> bool:
         return False
 
 
+_export_people: tuple | None = None  # (the files as they were, what was found in them)
+
+
+def _whatsapp_export_people(exports_dir: Path, files: list[Path]) -> tuple[list[dict], bool]:
+    """Title and senders of each exported chat, and whether one could not be read. The screen asks
+    at every visit: the chats are read again only when a file changed."""
+    global _export_people
+    if not files:
+        return [], False
+    marks = [str(exports_dir), settings.get("default_region")]
+    for path in [*files, exports_dir / whatsapp_export.EXPORTS_INDEX]:
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            marks.append((path.name, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    kept = _export_people
+    if kept is None or kept[0] != marks:
+        parsed, any_corrupt = whatsapp_export.read_exports_dir(exports_dir)
+        kept = _export_people = (marks, ([{"title": c.get("title"), "senders": c["senders"]} for _, c in parsed], any_corrupt))
+    return kept[1]
+
+
 def _inspect_source_disk(key: str) -> dict:
     """Return `{"files": list[Path], "problem": str | None, "extra": dict}` for one source."""
     if not _can_read_disk():
@@ -1724,7 +1745,7 @@ def _inspect_source_disk(key: str) -> dict:
         has_contacts = contacts_db.is_file()
         exports_dir = folder / "exports"
         exp_files = whatsapp_export.export_files(exports_dir)
-        parsed_exports, any_corrupt_exports = whatsapp_export.read_exports_dir(exports_dir) if exp_files else ([], False)
+        parsed_exports, any_corrupt_exports = _whatsapp_export_people(exports_dir, exp_files)
         files = [p for p in (chats, contacts_db) if p.is_file()] + exp_files
         candidates: list[str] = []
         problem = None
@@ -1733,7 +1754,7 @@ def _inspect_source_disk(key: str) -> dict:
         elif has_contacts and not has_chats and not parsed_exports:
             problem = "whatsapp_needs_chats"
         elif parsed_exports:
-            owner_keys, candidates = whatsapp_export.resolve_owner([c for _, c in parsed_exports])
+            owner_keys, candidates = whatsapp_export.resolve_owner(parsed_exports)
             if owner_keys is None:
                 problem = "whatsapp_who_is_me"
         return {
