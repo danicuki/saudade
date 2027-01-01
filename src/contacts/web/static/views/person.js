@@ -3,7 +3,7 @@
 import { attachYearsTooltip, yearsChart } from "../charts.js";
 import { dossierRecentCard, personAvatar, profileLinks, workLines } from "../context.js";
 import {
-  $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, CIRCLE_HINT, CIRCLE_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
+  $, ago, api, ApiError, bar, BRAND, CHANNEL_LABEL, copyText, date, debounce, empty, FIELD_LABEL, html,
   icon, join, languageName, link, mount, N_, num, pageTitle, pct, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, runLangRewrite, score, SOURCE_LABEL,
   statusBadge, t, tempChip, tHtml, tn, toast, tx, vocab, waitJob, webUrl,
 } from "../lib.js";
@@ -63,6 +63,33 @@ function verdict(area, ref, current) {
     <button type="button" data-verdict="errado" class="${current === "errado" ? "on" : ""}" aria-pressed="${current === "errado"}" title="${t("errado")}">${icon("x")}</button></span>`;
 }
 
+/** The name of a person or a company on its page, with the pencil that turns it into a form
+ *  (`edit`: {value, error, saving}) and, when the owner named it, the way back to the original. */
+export function nameHead(name, info, edit) {
+  const origName = info?.name_auto ?? "";
+  return html`${edit
+    ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
+        <div class="name-edit-row">
+          <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
+            placeholder="${origName || t("Nome")}"
+            aria-label="${t("Nome")}"
+            value="${edit.value ?? ""}" ${edit.saving ? "disabled" : ""}>
+          <button type="submit" class="btn primary sm" id="name-edit-save" ${edit.saving ? "disabled" : ""}>${t("Salvar")}</button>
+          <button type="button" class="btn ghost sm" id="name-edit-cancel" ${edit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
+        </div>
+        ${edit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${edit.error}</span></div>` : ""}
+      </form>`
+    : html`<div class="person-title-row">
+        <h1>${name || t("(sem nome)")}</h1>
+        <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
+          title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
+      </div>`}
+    ${info?.owner_said ? html`<p class="owner-name-note small muted" data-owner-name-note>
+      <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
+      <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
+    </p>` : ""}`;
+}
+
 function header(d, isDrawer = false, genderOpen = false, placeEdit = null, nameEdit = null) {
   const facts = d.facts || [];
   const first = (field) => facts.find((f) => f.field === field)?.value;
@@ -73,9 +100,6 @@ function header(d, isDrawer = false, genderOpen = false, placeEdit = null, nameE
   const wLines = workLines(pctx, { maxWork: 3, maxDomains: 2 });
   const profLinks = profileLinks(pctx, { max: 6 });
   const pInfo = d.web.place || null;
-  const nInfo = d.web.name || {};
-  const ownerNamed = Boolean(nInfo.owner_said);
-  const origName = nInfo.name_auto ?? "";
   // With a place of its own the person's place has its line below (headSaid); a place only a
   // fact tells (an organisation's, for one) stays here.
   const placeHeadHtml = !pInfo && first("location") ? html`<span>${first("location")}</span>` : "";
@@ -99,27 +123,7 @@ function header(d, isDrawer = false, genderOpen = false, placeEdit = null, nameE
     <div class="dossier-head" ${isDrawer ? "" : html`style="margin-top:10px"`}>
       ${personAvatar({ ...pctx, uid: d.uid, has_photo: d.has_photo ?? d.web?.has_photo, circle, today: c?.today, peak: c?.peak }, d.name, main, isDrawer ? "lg" : "xl")}
       <div class="who">
-        ${nameEdit
-          ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
-              <div class="name-edit-row">
-                <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
-                  placeholder="${origName || t("Nome")}"
-                  aria-label="${t("Nome")}"
-                  value="${nameEdit.value ?? ""}" ${nameEdit.saving ? "disabled" : ""}>
-                <button type="submit" class="btn primary sm" id="name-edit-save" ${nameEdit.saving ? "disabled" : ""}>${t("Salvar")}</button>
-                <button type="button" class="btn ghost sm" id="name-edit-cancel" ${nameEdit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
-              </div>
-              ${nameEdit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${nameEdit.error}</span></div>` : ""}
-            </form>`
-          : html`<div class="person-title-row">
-              <h1>${d.name || t("(sem nome)")}</h1>
-              <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
-                title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
-            </div>`}
-        ${ownerNamed ? html`<p class="owner-name-note small muted" data-owner-name-note>
-          <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
-          <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
-        </p>` : ""}
+        ${nameHead(d.name, d.web.name, nameEdit)}
         ${d.aliases?.length ? html`<p class="aliases">${t("também: {aliases}", { aliases: d.aliases.join(" · ") })}</p>` : ""}
         ${wLines.length ? html`<div class="ctx-work-block">${wLines}</div>` : ""}
         ${whatItems.length ? html`<p class="what">${whatItems}</p>` : ""}
@@ -981,6 +985,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
     }
     throw err;
   }
+  if (!el.isConnected) return;   // left meanwhile: address and title belong to the next screen
   if (d.available === false) {
     mount(el, empty(t("Dossiê ainda não disponível.")));
     return;
@@ -1694,7 +1699,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
           N_("Pronto"),
         ];
         const job = await waitJob(r.job, (j) => {
-          if (!alive || !el.isConnected) return;
+          if (!alive || !el.isConnected) return false;
           const at = Math.min(j.done || 0, steps.length - 1);
           if (j.status === "running") showStatus(t(steps[at]));
         }, 500).catch((err) => ({ status: "error", error: err.message }));

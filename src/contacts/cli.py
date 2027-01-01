@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import i18n
+from . import i18n, settings
 from .i18n import N_, NX_, t
 
 # Modules that bring their own commands: each defines `register(sub) -> list[str]`
@@ -432,7 +432,8 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict, dict[str, dict[str, s
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
 
     sub.add_parser("identify", help=t("descobre quais endereços são seus e calcula números por contato"))
-    sub.add_parser("import", help=t("importa as outras fontes em sources/ (agenda, redes, mensageiros)"))
+    imp = sub.add_parser("import", help=t("importa as outras fontes em sources/ (agenda, redes, mensageiros)"))
+    imp.add_argument("--force", action="store_true", help=t("lê de novo também as fontes cujos arquivos não mudaram"))
     p = sub.add_parser("accents", help=t("recupera acentos que a exportação do Gmail perdeu (roda sozinho após importar)"))
     p.add_argument("--force", action="store_true", help=t("refaz mesmo sem mensagens novas"))
     p.add_argument("--ai", action="store_true", help=t("pergunta ao modelo local o que as palavras do arquivo não resolvem (usa a GPU)"))
@@ -534,7 +535,7 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
 
         from . import accents
 
-        import_all()
+        import_all(force=args.force)
         accents.report()
     elif args.cmd == "accents":
         from . import accents
@@ -606,7 +607,7 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     lang = _peek_lang(argv)
     ctx = i18n.using(lang) if lang else contextlib.nullcontext()
-    with ctx:
+    with settings.held(), ctx:
         parser, owners, canon = build_parser()
         args = parser.parse_args(argv)
         _canonicalize(args, canon)

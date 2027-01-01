@@ -83,7 +83,7 @@ class Workplaces:
                 d for (d,) in con.execute(
                     "SELECT DISTINCT lower(substr(value, instr(value, '@') + 1))"
                     " FROM identities WHERE kind = 'email' AND instr(value, '@') > 0")
-                if d and not _free_mail(d) and base_domain(d) in wanted_domains
+                if d and base_domain(d) in wanted_domains and not _free_mail(d)   # the slow question last
             ]
             if matched_domains:
                 for pid, domain in con.execute(
@@ -140,7 +140,7 @@ def listing(con, q: str = "", sort: str = "volume", desc: bool = True, limit: in
     """One page of organisations, and their counts apart from the people's."""
     if "people" not in data.tables(con):
         return {"total": 0, "all": 0, "with_messages": 0, "lists": 0, "rows": []}
-    con.create_function("plain", 1, lambda s: data.plain(s or ""), deterministic=True)
+    data.register_plain(con)
     where, args = [ORG_WHERE], []
     if q.strip():
         clause, found = data.search_clause(q.strip(), "name_auto" in data.columns(con, "people"))
@@ -194,7 +194,7 @@ def detail(con, uid: str) -> dict:
             "shut": reason is not None, "shut_reason": reason}
 
 
-@route("GET", "/api/companies")
+@route("GET", "/api/companies", kept=True)
 def get_orgs(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
@@ -203,7 +203,7 @@ def get_orgs(con, query, body):
     return {**out, "page": page, "size": size}
 
 
-@route("GET", r"/api/companies/(?P<uid>[\w-]{1,40})")
+@route("GET", r"/api/companies/(?P<uid>[\w-]{1,40})", kept=True)
 def get_org(con, query, body, uid):
     return detail(con, uid)
 

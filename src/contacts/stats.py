@@ -21,9 +21,8 @@ def _table(rows, headers) -> None:
 
 
 PEOPLE = "s.is_machine = 0 AND s.n_out_small >= 1 AND s.n_in_personal >= 1"
-ERA = """CASE WHEN {col} < 946684800 THEN '1998-1999' WHEN {col} < 1104537600 THEN '2000-2004'
-              WHEN {col} < 1262304000 THEN '2005-2009' WHEN {col} < 1420070400 THEN '2010-2014'
-              WHEN {col} < 1577836800 THEN '2015-2019' ELSE '2020-2026' END"""
+# The five years a date falls in ("2020-2024"); the last ones are never a fixed list that gets old.
+ERA = """CAST(strftime('%Y', {col}, 'unixepoch') / 5 * 5 AS TEXT) || '-' || (strftime('%Y', {col}, 'unixepoch') / 5 * 5 + 4)"""
 
 
 def summary(con) -> None:
@@ -192,7 +191,7 @@ def report() -> None:
         _table(
             con.execute(
                 f"SELECT {ERA.format(col=col)} AS era, COUNT(*), SUM(s.n_out_small + s.n_in_personal >= 20) "
-                f"FROM address_stats s WHERE {PEOPLE} GROUP BY era ORDER BY era"
+                f"FROM address_stats s WHERE {PEOPLE} AND {col} IS NOT NULL GROUP BY era ORDER BY era"
             ).fetchall(),
             (t("período"), t("endereços"), t("com 20+ mensagens")),
         )

@@ -1,8 +1,8 @@
 // People: saved views, filter chips, "Mais filtros", sortable headers, quick row actions,
 // Shift+click batch bar, side-panel drawer, and persistent filter/sort/page/scroll memory.
 import {
-  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, link, mount, N_,
-  num, NX_, pagerHtml, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
+  $, $$, ago, api, bar, bindPager, channelIcon, CHANNEL_LABEL, date, debounce, empty, hashQuery, html, icon, initials, languageName, latestOnly, link, mount, mountSorted, N_,
+  num, NX_, pagerHtml, remount, renderMsg, ROLE_LABEL, ROLES, roleChip, roleKey, score, setHashQuery, sortClick, sortDir, sortHead, statusBadge, STATUS, t, tempBar, tempKey, tn, toast,
 } from "../lib.js";
 import { activeDrawerUid, bindDrawer, closeDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
 
@@ -87,38 +87,52 @@ export function closeRoleMenu() {
   document.querySelectorAll("tr.menu-open").forEach((r) => r.classList.remove("menu-open"));
 }
 
-/** Floating role picker anchored to `anchor`. Calls `onPick(roleKey | "" | "__reset__")`. */
-export function openRoleMenu(anchor, currentRole, onPick) {
-  const wasSame = rolePop && rolePop._anchor === anchor;
+/** Close the menu that is open; true when it was this button's (then the click only closes it). */
+function closesMenuOf(anchor) {
+  const wasSame = rolePop?._anchor === anchor;
   closeRoleMenu();
-  if (wasSame) return;
+  return wasSame;
+}
 
+/** A menu next to `anchor`, above it when there is no room below, one at a time: a click
+ *  outside or Escape closes it (and scrolling, when `scrollCloses`). `end`: both end together. */
+function openMenu(anchor, cls, content, { end = false, scrollCloses = false } = {}) {
+  closeRoleMenu();
   const pop = document.createElement("div");
-  pop.className = "role-popover";
+  pop.className = cls;
   pop.setAttribute("role", "menu");
   pop._anchor = anchor;
+  mount(pop, content);
+  document.body.append(pop);
+  rolePop = pop;
+  const rect = anchor.getBoundingClientRect();
+  const below = rect.bottom + 4;
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, end ? rect.right - pop.offsetWidth : rect.left))}px`;
+  pop.style.top = `${below + pop.offsetHeight <= window.innerHeight - 8 ? below : Math.max(8, rect.top - pop.offsetHeight - 4)}px`;
+  const ac = new AbortController();
+  rolePopCleanup = () => ac.abort();
+  const on = (target, type, run, opts = {}) => target.addEventListener(type, run, { capture: true, signal: ac.signal, ...opts });
+  setTimeout(() => {   // not the click that opened it
+    on(document, "click", (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu(); });
+    on(document, "keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); } });
+    if (scrollCloses) on(window, "scroll", closeRoleMenu, { passive: true });
+  }, 0);
+  return pop;
+}
+
+/** Floating role picker anchored to `anchor`. Calls `onPick(roleKey | "" | "__reset__")`. */
+export function openRoleMenu(anchor, currentRole, onPick) {
+  if (closesMenuOf(anchor)) return;
   const personRoles = ROLES.filter((r) => r !== "nao_pessoa");
-  mount(pop, html`
+  const pop = openMenu(anchor, "role-popover", html`
     <div class="role-pop-title">${t("Papel principal")}</div>
     ${personRoles.map((r) => html`<button type="button" role="menuitem" class="role-pop-item ${currentRole === r ? "on" : ""}" data-pick-role="${r}">
       <i class="dot r-${r}"></i><span>${ROLE_LABEL[r]}</span>${currentRole === r ? icon("check") : ""}</button>`)}
     <hr class="role-pop-sep">
     <button type="button" role="menuitem" class="role-pop-item muted" data-pick-role="">${t("Nenhum destes papéis")}</button>
     <button type="button" role="menuitem" class="role-pop-item muted" data-pick-role="__reset__">${t("Voltar ao palpite do modelo")}</button>
-  `);
-  document.body.append(pop);
-  rolePop = pop;
+  `, { end: true, scrollCloses: true });
   anchor.closest("tr")?.classList.add("menu-open");
-
-  const rect = anchor.getBoundingClientRect();
-  const pw = pop.offsetWidth || 210;
-  const ph = pop.offsetHeight || 320;
-  const left = Math.max(8, Math.min(window.innerWidth - pw - 8, rect.right - pw));
-  const below = rect.bottom + 4 + ph <= window.innerHeight - 8;
-  const top = below ? rect.bottom + 4 : Math.max(8, rect.top - ph - 4);
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
-
   pop.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pick-role]");
     if (!btn) return;
@@ -126,37 +140,15 @@ export function openRoleMenu(anchor, currentRole, onPick) {
     closeRoleMenu();
     onPick(picked);
   });
-  const onOutside = (e) => {
-    if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); }
-  };
-  const onScroll = () => closeRoleMenu();
-  setTimeout(() => {
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
-  }, 0);
-  rolePopCleanup = () => {
-    document.removeEventListener("click", onOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("scroll", onScroll, true);
-  };
 }
 
 /** A menu of the owner's lists (and a new one) next to `anchor`; `onPick(listId, name)`. */
 export async function openListMenu(anchor, onPick) {
-  const wasSame = rolePop && rolePop._anchor === anchor;
-  closeRoleMenu();
-  if (wasSame) return;
+  if (closesMenuOf(anchor)) return;
   let lists = [];
   try { lists = (await api.get("/api/lists")).lists; } catch (err) { toast(err.message, "bad"); return; }
-  const pop = document.createElement("div");
-  pop.className = "role-popover list-popover";
-  pop.setAttribute("role", "menu");
-  pop._anchor = anchor;
-  mount(pop, html`
+  if (!anchor.isConnected || rolePop) return;   // the button went away, or a menu opened meanwhile
+  const pop = openMenu(anchor, "role-popover list-popover", html`
     <div class="role-pop-title">${t("Pôr na lista")}</div>
     ${lists.map((l) => html`<button type="button" role="menuitem" class="role-pop-item" data-pick-list="${l.id}">
       ${icon("list")}<span>${l.name}</span><span class="muted small">${num(l.n)}</span></button>`)}
@@ -164,13 +156,6 @@ export async function openListMenu(anchor, onPick) {
     <form class="list-pop-new"><input type="text" name="name" maxlength="60" required autocomplete="off" placeholder="${t("Nova lista")}"
       aria-label="${t("Nome da nova lista")}"><button class="btn sm" type="submit">${icon("plus")}</button></form>
   `);
-  document.body.append(pop);
-  rolePop = pop;
-  const rect = anchor.getBoundingClientRect();
-  const pw = pop.offsetWidth || 230;
-  const ph = pop.offsetHeight || 200;
-  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pw - 8, rect.left))}px`;
-  pop.style.top = `${rect.bottom + 4 + ph <= window.innerHeight - 8 ? rect.bottom + 4 : Math.max(8, rect.top - ph - 4)}px`;
   if (!lists.length) $("input", pop)?.focus();
   pop.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pick-list]");
@@ -187,16 +172,6 @@ export async function openListMenu(anchor, onPick) {
       onPick(made.id, made.name);
     } catch (err) { toast(err.message, "bad"); }
   });
-  const onOutside = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu(); };
-  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); } };
-  setTimeout(() => {
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-  }, 0);
-  rolePopCleanup = () => {
-    document.removeEventListener("click", onOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-  };
 }
 
 export function rowActionsHtml(p, { circle = false } = {}) {
@@ -266,7 +241,144 @@ export function batchToastLabel(payload, count) {
   return t("Salvo");
 }
 
-function options(list, selected) {
+/** The rows of a table of people (People, one circle): which are picked (checkbox, Shift+click for a
+ *  range), the quick actions of each row and the bar of actions for the picked ones.
+ *  `list()`: the people on screen, in order. `act(uids, payload)`: does one action and draws again.
+ *  `circle`: the key of the circle they are in, when it is one (it can be left). */
+export function personRows(el, { list, act, allBox, bar: barSel, circle = null }) {
+  const picked = new Set();
+  let last = null;   // the person of the last click: a Shift+click picks from there
+  const allPicked = () => { const people = list(); return people.length > 0 && people.every((r) => picked.has(r.uid)); };
+  const drawBar = () => { const wrap = $(barSel, el); if (wrap) mount(wrap, batchBarHtml(picked.size, { circle: Boolean(circle), list: !circle })); };
+  const clear = () => { picked.clear(); last = null; };
+
+  function sync() {
+    for (const box of $$("input.row-check", el)) {
+      const on = picked.has(box.dataset.check);
+      box.checked = on;
+      box.closest("tr")?.classList.toggle("row-selected", on);
+    }
+    const all = $(allBox, el);
+    if (all) {
+      all.checked = allPicked();
+      all.indeterminate = !all.checked && list().some((r) => picked.has(r.uid));
+    }
+    drawBar();
+  }
+
+  function pick(uid, on, range) {
+    const people = list();
+    const at = people.findIndex((r) => r.uid === uid);
+    if (at < 0) return;
+    const from = range ? people.findIndex((r) => r.uid === last) : -1;
+    const chosen = from < 0 ? [people[at]] : people.slice(Math.min(from, at), Math.max(from, at) + 1);
+    for (const r of chosen) on ? picked.add(r.uid) : picked.delete(r.uid);
+    last = uid;
+    sync();
+  }
+
+  /** A click on the page; true when it was for a checkbox, a quick action or the bar. */
+  function click(e) {
+    const hit = (sel) => e.target.closest(sel);
+    const all = hit(allBox);
+    if (all) {
+      clear();
+      if (all.checked) list().forEach((r) => picked.add(r.uid));
+      sync();
+      return true;
+    }
+    const cell = hit("td.col-check");
+    if (cell) {
+      const box = $("input.row-check", cell);
+      if (box && e.target !== box) box.checked = !box.checked;
+      if (box) pick(box.dataset.check, box.checked, e.shiftKey);
+      return true;
+    }
+    if (hit("[data-batch-clear]")) { clear(); sync(); return true; }
+    const button = hit("[data-quick-role], [data-quick-dnc], [data-quick-kind], [data-quick-remove], [data-batch-role], [data-batch-list], "
+      + "[data-batch-dnc], [data-batch-kind], [data-batch-circle-remove]");
+    if (!button) return false;
+    const d = button.dataset, uids = [...picked];
+    const person = (uid) => list().find((r) => r.uid === uid);
+    if ("quickRole" in d) openRoleMenu(button, person(d.quickRole)?.main_role || null, (value) => act([d.quickRole], { action: "role", value }));
+    else if ("quickDnc" in d) handleQuickDnc(person(d.quickDnc), (value) => act([d.quickDnc], { action: "dnc", value }));
+    else if ("quickKind" in d) act([d.uidAct], { action: "kind", value: d.quickKind });
+    else if ("quickRemove" in d) act([d.quickRemove], { action: "circle_remove", circle_key: circle });
+    else if ("batchRole" in d) openRoleMenu(button, null, (value) => act(uids, { action: "role", value }));
+    else if ("batchList" in d) openListMenu(button, (value, name) => act(uids, { action: "list", value, name }));
+    else if ("batchDnc" in d) act(uids, { action: "dnc", value: d.batchDnc === "1" });
+    else if ("batchKind" in d) act(uids, { action: "kind", value: d.batchKind });
+    else act(uids, { action: "circle_remove", circle_key: circle });
+    return true;
+  }
+
+  /** The person whose row was clicked (not one of its links or buttons), or null. With Shift it
+   *  is picked instead. */
+  function row(e) {
+    const tr = e.target.closest("tr[data-uid]");
+    if (!tr || e.target.closest("a, button, input, select")) return null;
+    if (!e.shiftKey) return tr.dataset.uid;
+    e.preventDefault();
+    window.getSelection?.()?.removeAllRanges();
+    pick(tr.dataset.uid, !picked.has(tr.dataset.uid), true);
+    return null;
+  }
+
+  /** Say what the batch `r` did, with "Desfazer" when it can be taken back (`again` reads the list). */
+  function say(payload, r, again) {
+    const keepY = window.scrollY;
+    const stillShut = payload.action === "dnc" && !payload.value && r.updated.length === 1 && r.updated[0].shut;
+    const label = stillShut
+      ? t("Sua marca foi retirada, mas continua como não contatar ({reason})", { reason: renderMsg(r.updated[0].shut_reason) || t("bloqueado num app") })
+      : batchToastLabel(payload, r.count);
+    toast(label, "", r.undo?.length ? {
+      label: t("Desfazer"),
+      run: async () => {
+        try {
+          await api.post("/api/people/batch-undo", { undo: r.undo });
+          await again();
+          if (el.isConnected) window.scrollTo(0, keepY);
+          toast(t("Desfeito"));
+        } catch (err) {
+          toast(err.message, "bad");
+        }
+      },
+    } : null);
+  }
+
+  const onKey = (e) => {
+    if (e.key === "Escape" && picked.size && !activeDrawerUid() && !document.querySelector(".role-popover")) { clear(); sync(); }
+  };
+  document.addEventListener("keydown", onKey);
+  return { picked, allPicked, clear, drawBar, click, row, say, stop: () => { closeRoleMenu(); document.removeEventListener("keydown", onKey); } };
+}
+
+/** The closeness chips of a filter (`on`: the circle chosen). */
+export function circleChips(on) {
+  return html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
+    const hasDot = k !== "ranking";
+    return html`<button type="button" class="filter-chip${hasDot ? ` temp-pill temp-${k}` : ""} ${on === k ? "on" : ""}" data-circle="${k}"
+      aria-pressed="${on === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
+  })}`;
+}
+
+/** Who a list leaves out, or brings in, for never having talked with the owner, and the button
+ *  that changes it; "" when there is nothing to say. */
+export function scopeNote({ all, storedIn, storedOut }) {
+  if (all) {
+    const lead = storedIn > 0
+      ? tn(storedIn, "Incluindo {n} pessoa guardada sem conversa:", "Incluindo {n} pessoas guardadas sem conversa:")
+      : t("Mostrando todas as pessoas da base:");
+    return html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`;
+  }
+  return storedOut > 0 ? html`${tn(
+    storedOut,
+    "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
+    "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
+  )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>` : "";
+}
+
+export function options(list, selected) {
   return list.map(([v, label]) => html`<option value="${v}" ${v === selected ? "selected" : ""}>${label}</option>`);
 }
 
@@ -431,12 +543,12 @@ export async function render(el, _params, ctx) {
     <div id="batch-wrap"></div>
   </div>`);
 
-  let seq = 0;
+  const newestList = latestOnly(el);
+  const newestPlaces = latestOnly(el);
   let rows = [];
   let total = 0;
   let genderCounts = ctx.meta?.gender_enabled === false ? null : undefined;
-  const selected = new Set();
-  let lastCheckedIdx = null;
+  const picks = personRows(el, { list: () => rows, act: applyAction, allBox: "#check-all", bar: "#batch-wrap" });
   let scrollReady = false;
 
   function saveScroll() {
@@ -448,14 +560,9 @@ export async function render(el, _params, ctx) {
   const debouncedSaveScroll = debounce(saveScroll, 100);
 
   function drawFilterControls() {
-    mount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
+    remount($("#saved-views", el), html`<span class="filter-group-label">${t("Visão")}</span>${VIEWS.map(([k, label]) => html`<button type="button"
       class="filter-chip view-chip ${state.view === k ? "on" : ""}" data-view="${k}" aria-pressed="${state.view === k}">${t(label)}</button>`)}`);
-    mount($("#circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, label]) => {
-      const hasDot = k !== "ranking";
-      const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
-      return html`<button type="button"
-        class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(label)}</button>`;
-    })}`);
+    remount($("#circle-chips", el), circleChips(state.circle));
     const gBox = $("#gender-chips", el);
     if (gBox) {
       if (genderCounts === null) {
@@ -463,7 +570,7 @@ export async function render(el, _params, ctx) {
         mount(gBox, "");
       } else {
         gBox.hidden = false;
-        mount(gBox, html`<span class="filter-group-label">${t("Gênero")}</span>${GENDERS.map(([k, label]) => html`<button type="button"
+        remount(gBox, html`<span class="filter-group-label">${t("Gênero")}</span>${GENDERS.map(([k, label]) => html`<button type="button"
           class="filter-chip ${state.gender === k ? "on" : ""}" data-gender="${k}" aria-pressed="${state.gender === k}">${t(label)}${genderCounts && genderCounts[k] != null ? html` <span class="chip-count">${num(genderCounts[k])}</span>` : ""}</button>`)}`);
       }
     }
@@ -500,113 +607,50 @@ export async function render(el, _params, ctx) {
     if (layerFirstOpt) layerFirstOpt.textContent = defaultLayerLabel();
 
     const anyActive = Boolean(state.q || state.view || state.circle || state.gender || secondary.length);
-    mount($("#active-chips", el), secondary.length || anyActive ? html`
+    remount($("#active-chips", el), secondary.length || anyActive ? html`
       ${secondary.map(([key, name, val]) => html`<button type="button" class="chip active-filter-chip" data-drop-filter="${key}" title="${t("Remover filtro")}">
         <span>${name}: <b>${labelOf[key]?.[val] || val}</b></span>${icon("x")}</button>`)}
       ${anyActive ? html`<button class="btn ghost sm" id="clear" type="button">${t("Limpar filtros")}</button>` : ""}
     ` : "");
   }
 
-  function drawBatchBar() {
-    const wrap = $("#batch-wrap", el);
-    if (wrap) mount(wrap, batchBarHtml(selected.size, { list: true }));
-  }
-
-  function syncChecks() {
-    const allBox = $("#check-all", el);
-    const boxes = $$("input.row-check", el);
-    for (const box of boxes) {
-      const on = selected.has(box.dataset.check);
-      box.checked = on;
-      box.closest("tr")?.classList.toggle("row-selected", on);
-    }
-    if (allBox) {
-      allBox.checked = rows.length > 0 && rows.every((r) => selected.has(r.uid));
-      allBox.indeterminate = !allBox.checked && rows.some((r) => selected.has(r.uid));
-    }
-    drawBatchBar();
-  }
-
   function drawScopeNote() {
     const note = $("#scope-note", el);
     if (!note) return;
-    if (everyonePref || state.layer) {
-      note.hidden = true;
-      mount(note, "");
-      return;
-    }
-    if (state.q.trim()) {
-      if (storedIn > 0) {
-        note.hidden = false;
-        mount(note, html`${tn(
-          storedIn,
-          "Inclui {n} pessoa guardada sem conversa direta.",
-          "Inclui {n} pessoas guardadas sem conversa direta.",
-        )}`);
-      } else {
-        note.hidden = true;
-        mount(note, "");
-      }
-      return;
-    }
-    if (state.scope === "all") {
-      note.hidden = false;
-      const lead = storedIn > 0
-        ? tn(
-          storedIn,
-          "Incluindo {n} pessoa guardada sem conversa:",
-          "Incluindo {n} pessoas guardadas sem conversa:",
-        )
-        : t("Mostrando todas as pessoas da base:");
-      mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
-      return;
-    }
-    if (storedOut > 0) {
-      note.hidden = false;
-      mount(note, html`${tn(
-        storedOut,
-        "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
-        "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
-      )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
-      return;
-    }
-    note.hidden = true;
-    mount(note, "");
+    const text = everyonePref || state.layer ? ""
+      : !state.q.trim() ? scopeNote({ all: state.scope === "all", storedIn, storedOut })
+        : storedIn > 0 ? tn(storedIn, "Inclui {n} pessoa guardada sem conversa direta.", "Inclui {n} pessoas guardadas sem conversa direta.") : "";
+    note.hidden = !text;
+    mount(note, html`${text}`);
   }
 
   function drawTable() {
     $("#count", el).textContent = tn(total, "{n} pessoa", "{n} pessoas");
     $("#table", el).dataset.loadedScope = state.scope === "all" ? "all" : "known";
     drawScopeNote();
-    const head = COLUMNS.map(([key, label]) => {
-      const on = state.sort === key;
-      const arrow = on ? ((state.dir || (key === "name" ? "asc" : "desc")) === "asc" ? "▲" : "▼") : "";
-      return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
-    });
-    const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.uid));
-    mount($("#table", el), rows.length ? html`<table class="data">
-      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${allChecked ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${head}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
-      <tbody>${rows.map((r) => row(r, selected.has(r.uid)))}</tbody></table>`
+    mountSorted($("#table", el), rows.length ? html`<table class="data">
+      <thead><tr><th class="col-check"><input type="checkbox" id="check-all" ${picks.allPicked() ? "checked" : ""} aria-label="${t("Selecionar todas desta página")}"></th>${sortHead(COLUMNS, state)}<th>${t("Papéis")}</th><th>${t("Canais")}</th><th>${t("E-mail")}</th></tr></thead>
+      <tbody>${rows.map((r) => row(r, picks.picked.has(r.uid)))}</tbody></table>`
       : empty(t("Ninguém com esses filtros."), t("Tente tirar algum filtro ou buscar outro nome.")));
-    mount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
-    drawBatchBar();
+    remount($("#pager", el), pagerHtml({ page: state.page, size: SIZE, total, count: rows.length }));
+    picks.drawBar();
     refreshDrawerNav();
   }
 
   async function load() {
-    const mine = ++seq;
+    if (!el.isConnected) return;   // typed just before leaving: the address is another screen's now
     drawFilterControls();
     const p = activeDrawerUid() || hashQuery().get("p") || "";
     setHashQuery("/people", { ...listParams(state), p });
-    const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const data = await api.get("/api/people", {
+    const dir = sortDir(state);
+    const data = await newestList(api.get("/api/people", {
       ...state,
       scope: state.scope === "all" ? "all" : "",
       list_out: state.list && state.list_out ? "1" : "",
       dir,
       size: SIZE,
-    });
-    if (mine !== seq || !el.isConnected) return;  // a newer search already answered, or the screen is gone
+    }));
+    if (!data) return;  // a newer search already answered, or the screen is gone
     rows = data.rows;
     total = data.total;
     storedOut = Number(data.stored_out || 0);
@@ -617,12 +661,13 @@ export async function render(el, _params, ctx) {
       ctx.meta.gender_enabled = genderCounts !== null;
       ctx.meta.people_list_everyone = everyonePref;
     }
-    selected.clear();
-    lastCheckedIdx = null;
+    picks.clear();
     drawFilterControls();
     drawTable();
     saveScroll();
   }
+
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
 
   async function applyAction(uids, payload) {
     if (!uids.length) return;
@@ -657,49 +702,12 @@ export async function render(el, _params, ctx) {
         total = Math.max(0, total - gone.size);
         if (gone.has(activeDrawerUid())) closeDrawer();
       }
-      selected.clear();
-      lastCheckedIdx = null;
+      picks.clear();
       drawTable();
-      const keepY = window.scrollY;
-      const stillShut = payload.action === "dnc" && !payload.value && r.updated.length === 1 && r.updated[0].shut;
-      const label = stillShut
-        ? t("Sua marca foi retirada, mas continua como não contatar ({reason})", { reason: renderMsg(r.updated[0].shut_reason) || t("bloqueado num app") })
-        : batchToastLabel(payload, r.count);
-      toast(label, "", r.undo?.length ? {
-        label: t("Desfazer"),
-        run: async () => {
-          try {
-            await api.post("/api/people/batch-undo", { undo: r.undo });
-            await load();
-            window.scrollTo(0, keepY);
-            toast(t("Desfeito"));
-          } catch (err) {
-            toast(err.message, "bad");
-          }
-        },
-      } : null);
+      picks.say(payload, r, load);
     } catch (err) {
       toast(err.message, "bad");
     }
-  }
-
-  function toggleRowSelection(uid, checked, shiftKey) {
-    const idx = rows.findIndex((r) => r.uid === uid);
-    if (idx < 0) return;
-    if (shiftKey && lastCheckedIdx != null) {
-      const a = Math.min(lastCheckedIdx, idx);
-      const b = Math.max(lastCheckedIdx, idx);
-      for (let i = a; i <= b; i++) {
-        if (checked) selected.add(rows[i].uid);
-        else selected.delete(rows[i].uid);
-      }
-    } else if (checked) {
-      selected.add(uid);
-    } else {
-      selected.delete(uid);
-    }
-    lastCheckedIdx = idx;
-    syncChecks();
   }
 
   function syncPlaceSelects() {
@@ -735,8 +743,8 @@ export async function render(el, _params, ctx) {
   }
 
   function refreshPlaceFilters() {
-    api.get("/api/places/filters", { scope: state.scope === "all" ? "all" : "known" }).then((r) => {
-      if (!el.isConnected) return;
+    newestPlaces(api.get("/api/places/filters", { scope: state.scope === "all" ? "all" : "known" })).then((r) => {
+      if (!r) return;
       placeFilters = { countries: r.countries || [], cities: r.cities || [] };
       labelOf.country = {
         none: t("Sem lugar conhecido"),
@@ -751,7 +759,7 @@ export async function render(el, _params, ctx) {
     }).catch(() => {});
   }
 
-  const reload = () => { state.page = 1; window.scrollTo(0, 0); load(); };
+  const reload = () => { if (!el.isConnected) return; state.page = 1; window.scrollTo(0, 0); refresh(); };
   $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
   $("#word", el)?.addEventListener("input", debounce((e) => { state.word = e.target.value.trim(); reload(); }, 400));
   refreshPlaceFilters();
@@ -789,7 +797,7 @@ export async function render(el, _params, ctx) {
     getPage: () => state.page,
     getTotal: () => total,
     size: SIZE,
-    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); refresh(); },
   });
 
   el.addEventListener("click", (e) => {
@@ -859,118 +867,14 @@ export async function render(el, _params, ctx) {
       return;
     }
 
-    const checkAll = e.target.closest("#check-all");
-    if (checkAll) {
-      if (checkAll.checked) rows.forEach((r) => selected.add(r.uid));
-      else selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
-    const rowCheck = e.target.closest("input.row-check");
-    if (rowCheck) {
-      toggleRowSelection(rowCheck.dataset.check, rowCheck.checked, e.shiftKey);
-      return;
-    }
-    const checkCell = e.target.closest("td.col-check");
-    if (checkCell) {
-      const box = $("input.row-check", checkCell);
-      if (box) {
-        box.checked = !box.checked;
-        toggleRowSelection(box.dataset.check, box.checked, e.shiftKey);
-      }
-      return;
-    }
-
-    // Quick row actions
-    const qRole = e.target.closest("[data-quick-role]");
-    if (qRole) {
-      e.stopPropagation();
-      const uid = qRole.dataset.quickRole;
-      const item = rows.find((r) => r.uid === uid);
-      openRoleMenu(qRole, item?.main_role || null, (picked) => applyAction([uid], { action: "role", value: picked }));
-      return;
-    }
-    const qDnc = e.target.closest("[data-quick-dnc]");
-    if (qDnc) {
-      e.stopPropagation();
-      const uid = qDnc.dataset.quickDnc;
-      const item = rows.find((r) => r.uid === uid);
-      handleQuickDnc(item, (val) => applyAction([uid], { action: "dnc", value: val }));
-      return;
-    }
-    const qKind = e.target.closest("[data-quick-kind]");
-    if (qKind) {
-      e.stopPropagation();
-      applyAction([qKind.dataset.uidAct], { action: "kind", value: qKind.dataset.quickKind });
-      return;
-    }
-
-    // Batch bar actions
-    const bRole = e.target.closest("[data-batch-role]");
-    if (bRole) {
-      e.stopPropagation();
-      const uids = [...selected];
-      openRoleMenu(bRole, null, (picked) => applyAction(uids, { action: "role", value: picked }));
-      return;
-    }
-    const bList = e.target.closest("[data-batch-list]");
-    if (bList) {
-      e.stopPropagation();
-      const uids = [...selected];
-      openListMenu(bList, (listId, name) => applyAction(uids, { action: "list", value: listId, name }));
-      return;
-    }
-    const bDnc = e.target.closest("[data-batch-dnc]");
-    if (bDnc) {
-      applyAction([...selected], { action: "dnc", value: bDnc.dataset.batchDnc === "1" });
-      return;
-    }
-    const bKind = e.target.closest("[data-batch-kind]");
-    if (bKind) {
-      applyAction([...selected], { action: "kind", value: bKind.dataset.batchKind });
-      return;
-    }
-    if (e.target.closest("[data-batch-clear]")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-      return;
-    }
-
-    const sort = e.target.closest("[data-sort]");
-    if (sort) {
-      const key = sort.dataset.sort;
-      const natural = key === "name" ? "asc" : "desc";
-      if (state.sort === key) state.dir = (state.dir || natural) === "asc" ? "desc" : "asc";
-      else { state.sort = key; state.dir = ""; }
-      if (state.dir === natural) state.dir = "";
-      return reload();
-    }
-    const tr = e.target.closest("tr[data-uid]");
-    if (tr && !e.target.closest("a, button, input, select")) {
-      if (e.shiftKey) {
-        e.preventDefault();
-        window.getSelection?.()?.removeAllRanges();
-        toggleRowSelection(tr.dataset.uid, !selected.has(tr.dataset.uid), true);
-        return;
-      }
-      if (e.ctrlKey || e.metaKey) {
-        window.open(`#/p/${tr.dataset.uid}`, "_blank", "noopener");
-        return;
-      }
-      openDrawer(tr.dataset.uid);
-    }
+    if (picks.click(e)) return;
+    if (sortClick(e, state)) return reload();
+    const uid = picks.row(e);
+    if (!uid) return;
+    if (e.ctrlKey || e.metaKey) window.open(`#/p/${uid}`, "_blank", "noopener");
+    else openDrawer(uid);
   });
 
-  const onKey = (e) => {
-    if (e.key === "Escape" && selected.size && !activeDrawerUid() && !document.querySelector(".role-popover")) {
-      selected.clear();
-      lastCheckedIdx = null;
-      syncChecks();
-    }
-  };
-  document.addEventListener("keydown", onKey);
   window.addEventListener("scroll", debouncedSaveScroll, { passive: true });
   window.addEventListener("pagehide", saveScroll);
 
@@ -989,7 +893,8 @@ export async function render(el, _params, ctx) {
   } catch { /* storage off */ }
 
   await load();   // always fresh from the server: roles or names changed in a dossier show up here
-  if (el.isConnected) {
+  let unbindDrawer = () => {};
+  if (el.isConnected) {   // left meanwhile: the side panel belongs to the next screen
     if (targetScroll > 0) {
       window.scrollTo(0, targetScroll);
       requestAnimationFrame(() => { if (el.isConnected) window.scrollTo(0, targetScroll); });
@@ -997,15 +902,14 @@ export async function render(el, _params, ctx) {
       $("#q", el).focus({ preventScroll: true });
     }
     scrollReady = true;
+    unbindDrawer = bindDrawer({
+      path: "/people",
+      param: "p",
+      ctx,
+      label: N_("Pessoas"),
+      getList: () => rows.map((r) => r.uid),
+    });
   }
-
-  const unbindDrawer = bindDrawer({
-    path: "/people",
-    param: "p",
-    ctx,
-    label: N_("Pessoas"),
-    getList: () => rows.map((r) => r.uid),
-  });
   const onPersonChanged = (e) => {
     const det = e.detail || {};
     const idx = rows.findIndex((r) => r.uid === det.uid);
@@ -1014,7 +918,7 @@ export async function render(el, _params, ctx) {
     if (det.kind && det.kind !== "pessoa") {
       rows.splice(idx, 1);
       total = Math.max(0, total - 1);
-      selected.delete(det.uid);
+      picks.picked.delete(det.uid);
       drawTable();
       return;
     }
@@ -1027,7 +931,7 @@ export async function render(el, _params, ctx) {
       if (leavesRole || r.not_person) {
         rows.splice(idx, 1);
         total = Math.max(0, total - 1);
-        selected.delete(det.uid);
+        picks.picked.delete(det.uid);
         drawTable();
         return;
       }
@@ -1037,11 +941,11 @@ export async function render(el, _params, ctx) {
       r.dnc = Boolean(det.dnc || r.shut);
     }
     if (det.name !== undefined) {
-      if (state.q || state.sort === "name") { load(); return; }
+      if (state.q || state.sort === "name") { refresh(); return; }
       r.name = det.name;
       if (det.name) r.hint = "";
     }
-    if (det.email_changed || det.gender !== undefined || det.place !== undefined) { load(); return; }
+    if (det.email_changed || det.gender !== undefined || det.place !== undefined) { refresh(); return; }
     drawTable();
   };
   const onHashChange = () => {
@@ -1058,15 +962,14 @@ export async function render(el, _params, ctx) {
     }
     syncPlaceSelects();
     if (scopeChanged) refreshPlaceFilters();
-    load();
+    refresh();
   };
   window.addEventListener("hashchange", onHashChange);
   window.addEventListener("person-changed", onPersonChanged);
   return () => {
     saveScroll();
-    closeRoleMenu();
+    picks.stop();
     unbindDrawer();
-    document.removeEventListener("keydown", onKey);
     window.removeEventListener("scroll", debouncedSaveScroll);
     window.removeEventListener("pagehide", saveScroll);
     window.removeEventListener("hashchange", onHashChange);

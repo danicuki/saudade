@@ -84,6 +84,17 @@ def test_suggestions_come_from_what_was_said_and_from_circles_closest_first(con)
     assert lists.suggestions(con, 404) is None
 
 
+def test_a_circle_suggests_its_members_after_the_people_got_new_numbers(con):
+    """`contacts people` renumbers everyone and the circles are built later: a member is found by uid."""
+    gil, other = (con.execute("SELECT id FROM people WHERE uid = ?", (uid,)).fetchone()[0]
+                  for uid in ("pgil000001", "peva000001"))
+    con.execute("CREATE TABLE circles (id INTEGER PRIMARY KEY, key TEXT, name TEXT, auto_name TEXT)")
+    con.execute("CREATE TABLE circle_members (circle_id INTEGER, person_id INTEGER, uid TEXT, weight REAL, core INTEGER)")
+    con.execute("INSERT INTO circles VALUES (1, 'c1', NULL, 'Grupo Vipassana Sul')")
+    con.execute("INSERT INTO circle_members VALUES (1, ?, 'pgil000001', 1.0, 1)", (other,))   # his old number, hers now
+    assert lists._circles_with(con, ["vipassana"]) == {gil: ["Grupo Vipassana Sul"]}
+
+
 def test_the_lists_are_in_the_backup_of_the_owners_word(con):
     lst = lists.create(con, "Vôlei")["id"]
     lists.set_member(con, lst, pid_of(con, "pana000001"), True)

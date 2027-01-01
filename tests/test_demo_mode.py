@@ -644,3 +644,23 @@ def test_sample_demo_populates_coherent_genders_matching_invented_names(tmp_path
     finally:
         con.close()
 
+
+
+def test_leaving_the_program_does_not_wait_for_a_demo_being_built(tmp_path):
+    """The window says that leaving interrupts the work: the process building the examples
+    ends with the program, which does not stay behind, unseen, until they are ready."""
+    script = tmp_path / "leave.py"
+    script.write_text(
+        "import threading, time\n"
+        "from contacts import demo_mode\n"
+        "def slow(queue):\n"
+        "    queue.put(('progress', 1, 6, 'people'))\n"
+        "    time.sleep(90)\n"
+        "if __name__ == '__main__':\n"
+        "    started = threading.Event()\n"
+        "    threading.Thread(target=demo_mode._run_child, args=(slow, (), lambda *a: started.set()), daemon=True).start()\n"
+        "    assert started.wait(60)\n", encoding="utf-8")
+    began = time.monotonic()
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert time.monotonic() - began < 60

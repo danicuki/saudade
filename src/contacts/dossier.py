@@ -347,7 +347,9 @@ def _optional(con, sql: str, args=()) -> list:
 
 
 def _free_mail(domain: str) -> bool:
-    return domain in FREE_MAIL or any(domain.endswith("." + d) for d in FREE_MAIL)
+    while domain and domain not in FREE_MAIL:   # the domain, then each one it is under
+        domain = domain.partition(".")[2]
+    return bool(domain)
 
 
 def _birthday(raw: str | None) -> str | None:
@@ -1402,103 +1404,6 @@ def shared_groups(con, person_id: int) -> list[dict]:
 def by_uid(con, uid: str, now: int | None = None) -> dict | None:
     row = con.execute("SELECT id FROM people WHERE uid = ?", (uid,)).fetchone()
     return build(con, row[0], now) if row else None
-
-
-# --- the people list ------------------------------------------------------------------
-
-# Bands of closeness for the list: the circles every screen uses, plus "no contact".
-def _circles() -> dict[str, str]:
-    return {**closeness.circles_sql(), "sem_contato": "c.person_id IS NULL"}
-
-
-def __getattr__(name: str):
-    if name == "CIRCLES":
-        return _circles()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-SORTS = {
-    "today": "c.today DESC NULLS LAST, c.peak DESC NULLS LAST, volume DESC",
-    "peak": "c.peak DESC NULLS LAST, c.today DESC NULLS LAST, volume DESC",
-    "last": "last_ts DESC NULLS LAST",
-    "name": "p.name = '', p.name COLLATE NOCASE",
-    "volume": "volume DESC",
-}
-
-
-def _with_role(con, tables: set[str], role: str) -> list[int]:
-    """People whose roles (tags.effective_roles, as the dossier shows them) include this one.
-    SQL finds everyone who might (a model tag or an owner's word under any of the names),
-    then the shared rule decides, so a guess the owner replaced does not match."""
-    tag = OWNER_TO_TAG.get(role, role)
-    names = sorted({tag} | {k for k, v in OWNER_TO_TAG.items() if v == tag})
-    maybe: set[int] = set()
-    if "person_tags" in tables:
-        maybe |= {r[0] for r in con.execute(
-            "SELECT DISTINCT pi.person_id FROM person_tags t JOIN person_identities pi ON pi.identity_id = t.anchor"
-            f" WHERE t.p >= 0.5 AND t.tag IN ({_marks(names)})", names)}
-    if "profile_overrides" in tables:
-        likes = " OR ".join(["o.roles LIKE ?"] * len(names))
-        maybe |= {r[0] for r in con.execute(
-            "SELECT DISTINCT pi.person_id FROM profile_overrides o JOIN person_identities pi ON pi.identity_id = o.anchor"
-            f" WHERE o.relation IN ({_marks(names)}) OR {likes}", names + [f'%"{n}"%' for n in names])}
-    maybe |= {pid for pid, by_tag in tags.estimates_by_person(con).items() if tag in by_tag}
-    return sorted(pid for pid in maybe if any(r["tag"] == tag for r in tags.effective_roles(con, pid)))
-
-
-def list_people(con, q: str | None = None, role: str | None = None, channel: str | None = None,
-                circle: str | None = None, sort: str = "today", limit: int = 50, offset: int = 0) -> tuple[int, list[dict]]:
-    """One page of the people list -> (total matching, rows). Each row: uid, person_id, name,
-    today, peak, last_day, roles (top three), channels (most recent first), email_status
-    (of the address one would write to), is_org."""
-    interactions.ensure(con)
-    tables = _tables(con)
-    where, args = ["p.is_me = 0", kinds.PERSON_ONLY], []
-    if q and q.strip():
-        # By name (accents and case ignored) or by any address, number or profile.
-        con.create_function("contacts_norm", 1, lambda s: norm_name(s or ""), deterministic=True)
-        by_name = "contacts_norm(p.name) LIKE ? OR " if norm_name(q) else ""
-        where.append(f"({by_name}p.id IN (SELECT pi.person_id FROM person_identities pi"
-                     " JOIN identities i ON i.id = pi.identity_id WHERE i.value LIKE ?))")
-        args += ([f"%{norm_name(q)}%"] if by_name else []) + [f"%{q.strip().lower()}%"]
-    if role:
-        matching = _with_role(con, tables, role)
-        where.append(f"p.id IN ({','.join(str(int(pid)) for pid in matching)})" if matching else "0")
-    if channel:
-        where.append("p.id IN (SELECT person_id FROM interaction_channels WHERE channel = ?)")
-        args.append(channel)
-    if circle:
-        circles = _circles()
-        if circle not in circles:
-            raise ValueError(f"circle must be one of {', '.join(circles)}")
-        where.append(circles[circle])
-    if sort not in SORTS:
-        raise ValueError(f"sort must be one of {', '.join(SORTS)}")
-    closeness = "LEFT JOIN closeness c ON c.person_id = p.id" if "closeness" in tables else \
-        "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS last_day) c ON 0"
-    base = f"FROM people p {closeness} WHERE {' AND '.join(where)}"
-    total = con.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
-    rows = con.execute(
-        f"""SELECT p.id, p.uid, p.name, c.today, c.peak, c.last_day, p.is_me, p.merged_by,
-                   COALESCE(p.n_in_personal, 0) + COALESCE(p.n_out, 0) + p.chat_in + p.chat_out AS volume,
-                   (SELECT MAX(last_ts) FROM interaction_channels WHERE person_id = p.id) AS last_ts
-            {base} ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?""",
-        (*args, limit, offset),
-    ).fetchall()
-    now = int(time.time())
-    out = []
-    for pid, uid, name, today, peak, last_day, is_me, merged_by, _volume, last_ts in rows:
-        person = _Person(con, (pid, uid, name, is_me, merged_by), now, tables)
-        best = person.best_email()
-        out.append({
-            "uid": uid, "person_id": pid, "name": name or "", "today": today, "peak": peak,
-            "last_day": last_day or _day(last_ts),
-            "roles": [{"tag": r["tag"], "label": r["label"], "when": r["when"], "source": r["source"]}
-                      for r in person.roles()[:3]],
-            "channels": [c for (c,) in con.execute(
-                "SELECT channel FROM interaction_channels WHERE person_id = ? ORDER BY last_ts DESC", (pid,))],
-            "email_status": best[1] if best else None,
-            "is_org": person.is_org(), "kind": person.kind(),
-        })
-    return total, out
 
 
 # --- command line ---------------------------------------------------------------------

@@ -41,7 +41,7 @@ from datetime import date, datetime, timezone
 
 import numpy as np
 
-from . import db, i18n, kinds, lexicon, settings, tags
+from . import db, i18n, kinds, lexicon, mailfacts, settings, tags
 from .evaluate import EVIDENCE_QUESTIONS
 from .identity import norm_name
 
@@ -253,7 +253,7 @@ def owner_workplaces(con, positions=None, now_year: int | None = None) -> dict[s
         for domain, first, last in con.execute(
                 "SELECT ad.domain, MIN(m.ts), MAX(m.ts) FROM me JOIN addresses ad ON ad.email = me.email"
                 " JOIN message_addresses a ON a.address_id = ad.id AND a.role = 'from'"
-                " JOIN messages m ON m.id = a.message_id WHERE me.confirmed = 1 AND m.ts > 0 GROUP BY ad.domain"):
+                f" JOIN {mailfacts.lines(con)} m ON m.id = a.message_id WHERE me.confirmed = 1 AND m.ts > 0 GROUP BY ad.domain"):
             keep(domain, _year(first), _year(last), "seu endereço")
     if positions is None:
         from . import owner
@@ -586,13 +586,15 @@ def fit_role(X: np.ndarray, y: np.ndarray, w: np.ndarray, folds: int = FOLDS, se
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
     from sklearn.model_selection import StratifiedKFold
+    from threadpoolctl import threadpool_limits
 
     pos, neg = int(y.sum()), int(len(y) - y.sum())
     k = min(folds, pos, neg)
     oof = np.zeros(len(y))
-    for train, test in StratifiedKFold(k, shuffle=True, random_state=seed).split(X, y):
-        model = _classifier().fit(X[train], y[train], logisticregression__sample_weight=w[train])
-        oof[test] = model.predict_proba(X[test])[:, 1]
+    with threadpool_limits(1):   # so small a table takes longer spread over every core
+        for train, test in StratifiedKFold(k, shuffle=True, random_state=seed).split(X, y):
+            model = _classifier().fit(X[train], y[train], logisticregression__sample_weight=w[train])
+            oof[test] = model.predict_proba(X[test])[:, 1]
     platt = LogisticRegression(C=1.0).fit(_logit(oof), y, sample_weight=w)
     metrics = {"pos": pos, "neg": neg, "auc": float(roc_auc_score(y, oof)),
                "ap": float(average_precision_score(y, oof)), "base": pos / len(y),

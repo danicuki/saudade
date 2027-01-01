@@ -504,7 +504,6 @@ a.tile:hover { text-decoration: none; border-color: var(--border-strong); }
 .tile .label { color: var(--text-2); font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
 .tile .value { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
 .tile .foot { color: var(--muted); font-size: 12px; }
-.hero { display: flex; align-items: baseline; gap: 10px; }
 
 .todo { display: flex; flex-direction: column; }
 .todo-item { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
@@ -1053,11 +1052,6 @@ a.circle-name:hover { text-decoration: none; color: var(--accent); }
 .circle-top h1 { font-size: 26px; overflow-wrap: anywhere; }
 .circle-top .flag .icon { width: 13px; height: 13px; }
 @media (max-width: 980px) { .circle-top { grid-template-columns: minmax(0, 1fr); } }
-.year-bars { display: flex; align-items: flex-end; gap: 2px; height: 48px; margin-top: 16px; }
-.year-bars span { flex: 1; height: 100%; display: flex; align-items: flex-end; border-radius: 2px; }
-.year-bars span:hover { background: var(--surface-2); }
-.year-bars i { display: block; width: 100%; background: var(--accent); opacity: .7; border-radius: 2px 2px 0 0; }
-.year-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .circle-sources .src-line { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
 .circle-sources .src-line > span { display: flex; flex-direction: column; min-width: 0; }
 .circle-sources .t { overflow-wrap: anywhere; }
@@ -1153,15 +1147,11 @@ a.rel-chip:hover { text-decoration: none; border-color: var(--accent); color: va
 .list-plain li.mutual { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px 6px; }
 .list-plain li.mutual > span:first-child { flex: 1 1 auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .list-plain li.mutual > .meta { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.rel-tools { display: inline-flex; align-items: center; gap: 4px; }
-.rel-tools .btn { padding: 0 5px; height: 24px; min-height: 24px; min-width: 24px; }
-.rel-tools select { font-size: 12px; height: 24px; min-height: 24px; padding: 0 4px; max-width: 120px; }
 .rel-card.done { opacity: .55; }
 .rel-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
 .rel-person { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .rel-buttons { margin-top: 8px; flex-wrap: wrap; gap: 6px; }
 .rel-conflict { font-size: 11px; color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 0 6px; }
-.rel-card select.rel-pick { font-size: 12.5px; height: 26px; min-height: 26px; padding: 0 6px; }
 /* One-click relation chips: the likeliest first, "mais…" opens every kind; quiet trigger on People in common */
 .list-plain li.mutual > .rel-picker { flex-basis: 100%; }
 .list-plain li.mutual > .rel-picker.rel-picker-quiet { flex-basis: auto; margin-left: auto; }

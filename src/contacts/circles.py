@@ -64,7 +64,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 
-from . import closeness, db, i18n, lexicon, settings, surface
+from . import closeness, db, i18n, lexicon, mailfacts, settings, surface
 from .i18n import N_, t
 
 
@@ -232,7 +232,7 @@ def base_domain(domain: str) -> str:
 
 def org_key(org: str) -> str:
     """An organisation name made comparable: accents, case, punctuation and legal suffixes go."""
-    from .evidence import plain
+    from .text import plain
 
     words = "".join(ch if ch.isalnum() else " " for ch in plain(org or "").lower()).split()
     while words and words[-1] in ORG_SUFFIXES:
@@ -300,6 +300,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
             "SELECT ad.id, MIN(pi.person_id) FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"
             " JOIN person_identities pi ON pi.identity_id = i.id GROUP BY ad.id") if p not in out}
         lists = dict(con.execute("SELECT address_id, email FROM email_lists")) if _has(con, "email_lists") else {}
+        lines = mailfacts.lines(con)
 
         # E-mail lists: whoever wrote to them or was copied with them.
         members = defaultdict(set)
@@ -315,7 +316,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
         for list_id, year, n in con.execute(
                 "SELECT l.address_id, CAST(strftime('%Y', m.ts, 'unixepoch') AS INTEGER), COUNT(DISTINCT m.id)"
                 " FROM email_lists l JOIN message_addresses a ON a.address_id = l.address_id"
-                " JOIN messages m ON m.id = a.message_id WHERE m.ts > 0 GROUP BY 1, 2") if lists else ():
+                f" JOIN {lines} m ON m.id = a.message_id WHERE m.ts > 0 GROUP BY 1, 2") if lists else ():
             years[list_id][year] = n
         own = dict(con.execute(
             "SELECT l.address_id, COUNT(DISTINCT a.message_id) FROM email_lists l"
@@ -332,7 +333,7 @@ def collect(con) -> tuple[list[dict], list[list[int]]]:
         by_thread: defaultdict[str, set] = defaultdict(set)
         for thread, address_id in con.execute(
                 f"SELECT COALESCE(m.gm_thrid, 'm' || m.id), a.address_id FROM message_flags f"
-                f" JOIN messages m ON m.id = f.message_id"
+                f" JOIN {lines} m ON m.id = f.message_id"
                 f" JOIN message_addresses a ON a.message_id = f.message_id AND a.role IN ('from', 'to', 'cc')"
                 f" WHERE f.is_bulk = 0 AND f.is_spam = 0 AND f.is_draft = 0 AND f.n_rcpt <= {THREAD_MAX}"):
             if address_id not in lists and (pid := person_of_address.get(address_id)) is not None:
@@ -508,13 +509,8 @@ def _span(years: Counter, trim: float = 0.03) -> tuple[int | None, int | None]:
     return first, last
 
 
-def _tie_strength(con) -> dict[int, dict[int, float]] | None:
-    """Every tie between two people (ties.compute, before pruning), by person; None without people."""
-    if not _has(con, "people"):
-        return None
-    from . import ties
-
-    strength = ties.compute(con)[0]
+def _by_person(strength: dict[tuple[int, int], float]) -> dict[int, dict[int, float]]:
+    """Every tie between two people (ties.compute, before pruning), by person."""
     adj: defaultdict[int, dict[int, float]] = defaultdict(dict)
     for (a, b), w in strength.items():
         adj[a][b] = w
@@ -536,14 +532,20 @@ def _supported(members: set, tie: dict[int, dict[int, float]], min_share: float 
 
 
 def compute(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT, join: float = JOIN,
-            cap: int = CAP, tie_support: bool = True) -> dict:
+            cap: int = CAP, tie_support: bool = True, collected=None, strength: dict | None = None) -> dict:
     """Everything `build` writes, read-only: {"circles": [...], "stats": {...}}. Each circle has
     `parent` (the index of the circle it is part of, or None) and `n_sub`; a parent comes right
-    before its sub-circles."""
+    before its sub-circles. `collected` and `strength` are what `collect` and `ties.compute`
+    gave, when the caller already has them."""
     if min_size is None:
         min_size = _min_size()
     started = time.monotonic()
-    groups, threads = collect(con)
+    groups, threads = collected or collect(con)
+    tie = None
+    if tie_support and _has(con, "people"):
+        from . import ties
+
+        tie = _by_person(ties.compute(con, (groups, threads))[0] if strength is None else strength)
     weigh(groups, threads, thread_weight)
     sources = sorted((g for g in groups if g["factor"] >= MIN_FACTOR and len(g["members"]) <= MAX_GROUP),
                      key=lambda g: g["ref"])
@@ -582,7 +584,6 @@ def compute(con, min_size: int | None = None, thread_weight: float = THREAD_WEIG
     kept = [i for i in range(len(leaves)) if len(core[i]) >= min_size]
     for pid, i in main_circle(kept).items():   # whoever's main circle was too small joins their next best
         core[i].add(pid)
-    tie = _tie_strength(con) if tie_support else None
     if tie is not None:
         core = [_supported(c, tie) for c in core]
         kept = [i for i in kept if len(core[i]) >= min_size]
@@ -789,11 +790,15 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
     if min_size is None:
         min_size = _min_size()
     out_lang = _output_lang(lang)
+    collected = collect(con)
+    strength = None
     if _has(con, "people"):   # the ties between people (the graph screen's, and what members need)
         from . import ties
 
-        ties.build(con)
-    result = compute(con, min_size, thread_weight, join, cap)
+        computed = ties.compute(con, collected)
+        ties.build(con, computed)
+        strength = computed[0]
+    result = compute(con, min_size, thread_weight, join, cap, collected=collected, strength=strength)
     found = result["circles"]
     old_members: dict[str, set] = {}
     old_model: dict[str, tuple] = {}
@@ -810,13 +815,11 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
     ensure_overrides(con)
     ensure_names(con)
     known_names = _stored_names(con)
-    owner = {key: (name, hidden) for key, name, hidden in con.execute("SELECT key, name, hidden FROM circle_overrides")}
     keys = _match([{m[1] for m in c["members"] if m[3] and m[1]} for c in found], old_members)
-    used = set(old_members) | set(owner) | {k for k in keys if k}
+    used = set(old_members) | {k for k in keys if k} | {key for (key,) in con.execute("SELECT key FROM circle_overrides")}
     for c, key in zip(found, keys):
         c["key"] = key or _new_key(used)
         c["kept"] = key is not None
-    _apply_owner(con, found)
     for c in found:
         parent = found[c["parent"]] if c["parent"] is not None else None
         c["parent_key"] = parent["key"] if parent else None
@@ -854,6 +857,7 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
         from . import ollama
 
         todo = [c for c in found if c["_needs_model"] and c["sources"]]
+        con.commit()   # nothing is held while the model thinks, and a name it gave is kept at once
         if on_progress and todo:
             on_progress(0, len(todo))
         with (ollama.logged_step("circulos", con) if todo else contextlib.nullcontext()):
@@ -874,12 +878,15 @@ def build(con, min_size: int | None = None, thread_weight: float = THREAD_WEIGHT
                         " VALUES (?, ?, ?, ?, ?)",
                         (c["key"], out_lang, th, named, NAME_MODEL),
                     )
+                    con.commit()
                     known_names.setdefault(c["key"], {})[out_lang] = (th, named)
                 if on_progress:
                     on_progress(idx, len(todo))
     for c in found:
         c.pop("_needs_model", None)
     con.commit()
+    _apply_owner(con, found)   # after the naming, which takes minutes: his word may have changed meanwhile
+    owner = {key: (name, hidden) for key, name, hidden in con.execute("SELECT key, name, hidden FROM circle_overrides")}
     db.reset(con, ("circles", "circle_members"), SCHEMA)
     for n, c in enumerate(found, start=1):
         said = owner.get(c["key"], (None, 0))[0]

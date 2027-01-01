@@ -216,6 +216,39 @@ def _clip(text: str, limit: int | None = None) -> str:
     return text if len(text) <= cap else text[:cap] + "…"
 
 
+def chat_snippets(con, person_id: int, cap: int) -> list[tuple[int, str]]:
+    """Chat messages are short: each day's run by the same author is joined into one snippet.
+    Each one-to-one chat counts for one person only (interactions.chat_pairs): a number two people
+    share does not hand one of them the other's conversation. What was said in a transcribed voice
+    message counts like what was typed."""
+    out: list[tuple[int, str]] = []
+    run: list[str] = []
+    run_ts, key = 0, None
+    said = interactions.said_sql(con)
+    rows = con.execute(
+        f"""
+        SELECT pr.source, m.ts, m.from_me, {said} AS said
+        FROM ({interactions.chat_pairs(con, ":person_id")}) pr
+        JOIN chat_messages m ON m.thread_id = pr.thread_id
+        WHERE pr.person_id = :person_id AND said IS NOT NULL
+        ORDER BY pr.thread_id, m.ts
+        """,
+        {"person_id": person_id},
+    ).fetchall()
+    for source, ts, from_me, text in [*rows, (None, None, None, None)]:
+        this = (source, _day(ts), from_me) if source else None
+        if this != key and run:
+            who = markers.who(key[2])
+            out.append((run_ts, f"[{key[1]} {key[0]}] {who}: {_clip(' / '.join(run), cap)}"))
+            run = []
+        if source:
+            if not run:
+                run_ts = ts or 0
+            run.append(text)
+            key = this
+    return out
+
+
 def snippets(con, person_id: int, snippet_chars: int | None = None) -> list[tuple[int, str]]:
     """Everything exchanged with the person, as (timestamp, one-line text)."""
     cap = SNIPPET_CHARS if snippet_chars is None else snippet_chars
@@ -240,34 +273,7 @@ def snippets(con, person_id: int, snippet_chars: int | None = None) -> list[tupl
             who = markers.who(from_me)
             out.append((ts or 0, f"[{_day(ts)} e-mail] {who}: {markers.subject(_clip(subject or '', cap)[:120])} {_clip(body, cap)}"))
 
-    # Chat messages are short: join each day's run by the same author into one snippet.
-    # Each one-to-one chat counts for one person only (interactions.chat_pairs): a number
-    # two people share does not hand one of them the other's conversation.
-    # What was said in a transcribed voice message counts like what was typed.
-    run: list[str] = []
-    key = None
-    said = interactions.said_sql(con)
-    rows = con.execute(
-        f"""
-        SELECT pr.source, m.ts, m.from_me, {said} AS said
-        FROM ({interactions.chat_pairs(con, ":person_id")}) pr
-        JOIN chat_messages m ON m.thread_id = pr.thread_id
-        WHERE pr.person_id = :person_id AND said IS NOT NULL
-        ORDER BY pr.thread_id, m.ts
-        """,
-        {"person_id": person_id},
-    ).fetchall()
-    for source, ts, from_me, text in [*rows, (None, None, None, None)]:
-        this = (source, _day(ts), from_me) if source else None
-        if this != key and run:
-            who = markers.who(key[2])
-            out.append((run_ts, f"[{key[1]} {key[0]}] {who}: {_clip(' / '.join(run), cap)}"))
-            run = []
-        if source:
-            if not run:
-                run_ts = ts or 0
-            run.append(text)
-            key = this
+    out += chat_snippets(con, person_id, cap)
     out.sort()
     return out
 
@@ -370,10 +376,9 @@ def build_prompt(con, person_id: int) -> tuple[str, int]:
 
 
 def ask(model: str, prompt: str) -> dict:
-    if "cloud" in model.lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
     from . import ollama
 
+    ollama.check_local(model)
     body = json.dumps({
         "model": model,
         "stream": False,

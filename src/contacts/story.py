@@ -241,11 +241,6 @@ def length_spec(history_chars: int, n_years: int = 1, lang: str = "pt") -> tuple
     return (300, 450), (225, 510), ("3 a 5 parágrafos curtos" if pt else "3 to 5 short paragraphs")
 
 
-def word_bounds(history_chars: int, n_years: int = 1) -> tuple[int, int]:
-    """Validation `(min_words, max_words)` for a person with `history_chars` across `n_years`."""
-    return length_spec(history_chars, n_years)[1]
-
-
 _PROMPT_RANGE_RE = re.compile(
     r"(?:de\s+(\d{2,3})\s+a\s+(\d{2,3})\s+palavras|in\s+(\d{2,3})\s+to\s+(\d{2,3})\s+words)"
 )

@@ -71,6 +71,7 @@ function place(people, counts, hideUntagged) {
 
 export async function render(el, _params, ctx) {
   const data = await api.get("/api/map");
+  if (!el.isConnected) return;   // left meanwhile: the side panel belongs to the next screen
   if (!data.points.length) {
     mount(el, html`<div class="page"><h1>${t("Mapa")}</h1><div class="card">${html`<div class="empty"><p>${t("Ainda não há proximidade calculada.")}</p><p class="muted">${t("Atualize a base para calcular a proximidade das pessoas.")}</p></div>`}</div></div>`);
     return;

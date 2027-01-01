@@ -3,6 +3,8 @@
   "Quem trocou pelo menos este número de mensagens individuais num mesmo ano ganha notas datadas para o Perguntar, começando pelas pessoas mais próximas.": "Anyone who exchanged at least this many one-to-one messages in a single year gets dated notes for Ask, starting with your closest contacts.",
   "Minutos por atualização para ler fichas": "Minutes per update to read sheets",
   "Quanto tempo cada atualização completa pode gastar lendo blocos novos e fichas anuais para o Perguntar. O que faltar fica para a próxima atualização.": "How much time each full update may spend reading new blocks and yearly sheets for Ask. Anything left waits for the next update.",
+  "Pedidos ao modelo ao mesmo tempo": "Requests to the model at the same time",
+  "Quantos blocos de conversa ler ao mesmo tempo nas fichas do Perguntar. Aumente só se o seu Ollama responde a vários pedidos juntos (OLLAMA_NUM_PARALLEL acima de 1); cada um ocupa mais memória.": "How many blocks of conversation to read at the same time in the sheets for Ask. Raise it only if your Ollama answers several requests together (OLLAMA_NUM_PARALLEL above 1); each one takes more memory.",
   "notas datadas e fichas do ano para o Perguntar": "dated notes and year sheets for Ask",
   "lê notas datadas das conversas e fichas de cada ano para o Perguntar (retomável)": "read dated conversation notes and yearly sheets for Ask (resumable)",
   "no máximo N blocos novos nesta rodada": "at most N new blocks in this run",

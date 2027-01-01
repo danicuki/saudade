@@ -272,7 +272,8 @@ export async function render(el) {
   }
 
   async function loadMore(which) {
-    if (busyMore || !state.data) return;
+    const shown = state.data;
+    if (busyMore || !shown) return;
     busyMore = true;
     draw();
     try {
@@ -281,7 +282,7 @@ export async function render(el) {
       else if (which === "conv") params.conv_offset = state.convItems.length;
       else if (which === "groups") params.groups_offset = state.groupItems.length;
       const res = await api.get("/api/news", params);
-      if (!alive) return;
+      if (!alive || state.data !== shown) return;   // another period is on screen now: not its rows
       if (which === "people") {
         state.peopleItems = [...state.peopleItems, ...(res.new_people.items || [])];
         state.peopleTotal = res.new_people.total;

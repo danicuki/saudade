@@ -1,6 +1,6 @@
 [project]
 name = "saudade"
-version = "0.1.9"
+version = "0.1.10"
 description = "A private, local-first personal relationship manager: a map of the people in your life, built from your email and chat archives"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -49,6 +49,3 @@ desktop = [
     "av<19",
     "onnxruntime<1.24; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
-# Only evaluate.evaluate_laya uses it (it brings torch and CUDA, ~5 GB); not installed by default:
-# HF_HUB_OFFLINE=1 uv run --group eval ...
-eval = ["laya==0.5.0"]

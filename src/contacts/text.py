@@ -4,7 +4,9 @@ actually wrote from quoted replies and signatures. Stdlib only."""
 from __future__ import annotations
 
 import codecs
+import json
 import re
+import unicodedata
 from html.parser import HTMLParser
 
 # Declared charsets lie often in old mail. Treat Latin-1 as its Windows superset
@@ -28,6 +30,18 @@ _LOST = b"\xef\xbf\xbd"
 _WIDE = ("utf", "ucs", "iso-2022", "iso2022", "hz", "gb", "big5", "euc", "shift", "sjis", "cp932", "cp936", "cp949", "cp950")
 
 
+def plain(text: str | None) -> str:
+    """Lowercase and without accents, as FTS5 sees words. Every name and every message read goes
+    through here: plain English letters have nothing to drop and take the short way, and the
+    accents leave one kind at a time, not letter by letter in Python."""
+    text = text or ""
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        for mark in [c for c in set(text) if unicodedata.combining(c)]:
+            text = text.replace(mark, "")
+    return text.lower()
+
+
 def smart_decode(data: bytes, charset: str | None = None) -> str:
     """Decode bytes using the declared charset when it works, else guess."""
     if _LOST in data and charset and not charset.strip().strip("\"'").lower().startswith(_WIDE):
@@ -44,6 +58,43 @@ def smart_decode(data: bytes, charset: str | None = None) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         return data.decode("cp1252", "replace")
+
+
+# Half of an emoji: a text cut in the middle of one, or a header that spells it wrong. UTF-8, and
+# so the database, refuses it.
+_HALVES = re.compile("[\ud800-\udfff]+")
+
+
+def mend_halves(s: str) -> str:
+    """`s` with the two halves of an emoji joined, and a half alone replaced by U+FFFD."""
+    return _HALVES.sub(lambda m: m[0].encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace"), s)
+
+
+def _mended(value):
+    if isinstance(value, str):
+        return mend_halves(value)
+    if isinstance(value, list):
+        return [_mended(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _mended(v) for k, v in value.items()}
+    return value
+
+
+def json_lines(path) -> list[dict]:
+    """The rows of a .jsonl file (one JSON object per line), [] when there is no such file. A line
+    cut by a crash mid-write is left out; only a line feed ends a line, never the other line
+    marks a text may carry inside (U+2028)."""
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_bytes().split(b"\n"):
+        try:
+            row = json.loads(line.decode("utf-8-sig", "replace"))
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            out.append(_mended(row) if b"\\ud" in line.lower() else row)
+    return out
 
 
 _SPACES = re.compile(r"[ \t ​﻿]+")

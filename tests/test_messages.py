@@ -1011,3 +1011,27 @@ def test_transcript_search_uses_sql_folded_and_reads_only_matching_rows(msg_con,
         assert list(hits_empty_fold) == [sha_comb]
     finally:
         con.text_factory = orig_factory
+
+
+def test_the_list_of_conversations_keeps_only_what_the_page_needs(tmp_path):
+    """Many conversations, some at the same second and some without Gmail's number: the pages
+    put together are the whole list, in order, and the total counts every conversation."""
+    con = db.connect(tmp_path / "c.db")
+    for schema in (db.RAW_SCHEMA, db.RAW_INDEXES, identity._DERIVED_SCHEMA):
+        con.executescript(schema)
+    con.execute("INSERT INTO addresses(id, email, domain) VALUES (1, 'nina@mail.example', 'mail.example')")
+    when = 1_600_000_000
+    for i in range(1, 61):
+        thread = None if i % 6 == 0 else "" if i % 10 == 1 else f"t{i % 25}"
+        con.execute("INSERT INTO messages(id, message_id, ts, subject, gm_thrid) VALUES (?, ?, ?, ?, ?)",
+                    (i, f"<{i}@mail.example>", when + (i // 4) * 60, f"Assunto {i % 7}", thread))
+        con.execute("INSERT INTO message_addresses(message_id, address_id, role) VALUES (?, 1, 'from')", (i,))
+        con.execute("INSERT INTO message_flags VALUES (?, 0, 0, 0, 0, 0, 0, 0, 1)", (i,))
+    con.commit()
+    whole = messages_api.list_threads(con, size=100)
+    assert whole["total"] == len(whole["threads"]) > 20
+    assert sum(thr["count"] for thr in whole["threads"]) == 60
+    pages = [messages_api.list_threads(con, page=n, size=4) for n in range(1, whole["total"] // 4 + 2)]
+    assert [thr["id"] for page in pages for thr in page["threads"]] == [thr["id"] for thr in whole["threads"]]
+    assert {page["total"] for page in pages} == {whole["total"]}
+    con.close()

@@ -406,41 +406,24 @@ def owner_kept(con) -> set[int]:
                 kept.add(pid)
 
     if _has(con, "owner_identities"):
-        has_idents = _has(con, "identities")
-        for o_kind, o_val, o_anchor in con.execute("SELECT kind, value, anchor FROM owner_identities").fetchall():
-            holders = (
-                [
-                    r[0]
-                    for r in con.execute(
-                        "SELECT DISTINCT pi.person_id FROM identities i"
-                        " JOIN person_identities pi ON pi.identity_id = i.id"
-                        " WHERE i.kind = ? AND lower(i.value) = lower(?)",
-                        (o_kind, o_val),
-                    )
-                ]
-                if has_idents
-                else []
-            )
-            if holders:
-                kept.update(holders)
-            else:
-                kept.update(
-                    r[0]
-                    for r in con.execute(
-                        "SELECT DISTINCT person_id FROM person_identities WHERE identity_id = ?",
-                        (o_anchor,),
-                    )
-                )
+        # One reading of the identities for all his rows: comparing in lower case uses no index.
+        holders: dict[tuple[str, str], list[int]] = defaultdict(list)
+        if _has(con, "identities"):
+            for kind, value, pid in con.execute(
+                "SELECT i.kind, lower(i.value), pi.person_id FROM identities i"
+                " JOIN person_identities pi ON pi.identity_id = i.id"
+                " WHERE i.kind IN (SELECT kind FROM owner_identities)"
+                "   AND (i.kind, lower(i.value)) IN (SELECT kind, lower(value) FROM owner_identities)"
+            ):
+                holders[(kind, value)].append(pid)
+        for kind, value, anchor in con.execute("SELECT kind, lower(value), anchor FROM owner_identities").fetchall():
+            kept.update(holders.get((kind, value)) or (r[0] for r in con.execute(
+                "SELECT person_id FROM person_identities WHERE identity_id = ?", (anchor,))))
 
     if _has(con, "email_owner") and _has(con, "identities"):
-        for (pid,) in con.execute(
-            "SELECT DISTINCT pi.person_id"
-            " FROM email_owner eo"
-            " JOIN identities i ON i.kind = 'email' AND lower(i.value) = lower(eo.email)"
-            " JOIN person_identities pi ON pi.identity_id = i.id"
-            " WHERE eo.verdict = 'ok'"
-        ):
-            kept.add(pid)
+        kept.update(r[0] for r in con.execute(
+            "SELECT pi.person_id FROM identities i JOIN person_identities pi ON pi.identity_id = i.id"
+            " WHERE i.kind = 'email' AND lower(i.value) IN (SELECT lower(email) FROM email_owner WHERE verdict = 'ok')"))
 
     if not kept:
         return set()

@@ -276,11 +276,13 @@ def generate_from_shape(
                 return cand
         raise shape_mod.ShapeExhaustedError("email")
 
+    clean_names: dict[bool, list[list[str]]] = {}   # the filter says the same of a name every time: asked once
+
     def pick_person_name(p_lang: str, is_family: bool = False, owner_surname: str = "") -> tuple[str, str, str]:
-        f_list = base_demo.FIRST["it"] if p_lang == "it" else first_pool
-        l_list = base_demo.LAST["it"] if p_lang == "it" else last_pool
-        clean_f = [w for w in f_list if not is_bad(w)]
-        clean_l = [w for w in l_list if not is_bad(w)]
+        if (p_lang == "it") not in clean_names:
+            lists_of_names = (base_demo.FIRST["it"], base_demo.LAST["it"]) if p_lang == "it" else (first_pool, last_pool)
+            clean_names[p_lang == "it"] = [[w for w in names if not is_bad(w)] for names in lists_of_names]
+        clean_f, clean_l = clean_names[p_lang == "it"]
         if clean_f and clean_l:
             for attempt in range(400):
                 f_c = rnd.choice(clean_f)

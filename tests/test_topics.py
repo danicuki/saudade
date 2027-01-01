@@ -178,6 +178,36 @@ def test_interrupted_labelling_keeps_what_was_done(monkeypatch):
     assert con.execute("SELECT COUNT(*) FROM topic_clusters WHERE label IS NULL").fetchone()[0] == 0
 
 
+def test_naming_topics_holds_no_write_lock_and_an_interruption_leaves_no_half_fit(monkeypatch):
+    """What the clusters were fitted on is stored with the clusters, never before: naming them takes
+    minutes of model work, and a run stopped in the middle must fit again, not keep the old clusters."""
+    con = archive()
+    topics.build(con, labels=False, k=3, now=NOW)
+    before = con.execute("SELECT id, centroid FROM topic_clusters ORDER BY id").fetchall()
+    fitted = db.get_meta(con, "topics_fit_space"), db.get_meta(con, "topics_fit_units")
+    monkeypatch.setattr(embed, "SPACE", "another-model:64")
+    open_transaction = []
+
+    def stopped(model, system, prompt, **kw):
+        open_transaction.append(con.in_transaction)
+        if len(open_transaction) == 2:
+            raise KeyboardInterrupt
+        return "Assunto"
+
+    monkeypatch.setattr(topics, "generate", stopped)
+    monkeypatch.setattr(evaluate, "noul", lambda m, state, q, n=0, system=None: 0.9)
+    with pytest.raises(KeyboardInterrupt):
+        topics.build(con, labels=True, k=2, now=NOW)
+    con.rollback()
+    assert open_transaction == [False, False]
+    assert con.execute("SELECT id, centroid FROM topic_clusters ORDER BY id").fetchall() == before
+    assert (db.get_meta(con, "topics_fit_space"), db.get_meta(con, "topics_fit_units")) == fitted
+    monkeypatch.setattr(topics, "choose_k", lambda X: 2)
+    topics.build(con, labels=False, now=NOW)           # still the old model's clusters: fitted again
+    assert con.execute("SELECT COUNT(*) FROM topic_clusters").fetchone()[0] == 2
+    assert db.get_meta(con, "topics_fit_space") == "another-model:64"
+
+
 def test_match_ranks_by_subject(monkeypatch):
     con = archive()
     monkeypatch.setattr(topics, "generate", lambda *a, **k: "Futebol" if "gol" in a[2] else "Física" if "Bell" in a[2] else "Conversa")
@@ -193,6 +223,20 @@ def test_match_ranks_by_subject(monkeypatch):
     assert topics.match(con, "um texto sobre futebol")[0][1] == "pana"
     con.execute("UPDATE people SET id = id + 100")  # `contacts people` renumbers; uids stay
     assert topics.match(con, "um texto sobre futebol")[0][:2] == (102, "pana")
+
+
+def test_a_request_keeps_its_own_topics_while_another_loads_new_ones():
+    """Two web requests read the same cache: loading a new build must not change, or empty, the data
+    the first one is still scoring."""
+    con = archive()
+    topics.build(con, labels=False, k=3, now=NOW)
+    held = topics._load(con)
+    assert topics._load(con) is held                    # nothing changed: kept
+    people, shape = list(held["uid"]), held["shares"].shape
+    con.execute("DELETE FROM person_vectors WHERE uid = 'pana'")
+    db.set_meta(con, "topics_built_at", NOW + 1)
+    assert "pana" not in topics._load(con)["uid"]
+    assert held["uid"] == people and held["shares"].shape == shape
 
 
 def test_unit_text_rebuilds_what_was_embedded():

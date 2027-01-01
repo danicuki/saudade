@@ -144,6 +144,26 @@ def test_gravatar_sends_only_hashes_and_keeps_the_public_profile():
         ("pana", "found"), ("pbeto", "none")]
 
 
+def test_what_the_owner_says_during_a_run_holds_for_whoever_is_still_to_come(monkeypatch, capsys):
+    con, t = limits_db(), FakeTime()
+
+    def first_answer(url):                  # while Iara is looked up, the owner says no to Ana
+        con.execute("INSERT INTO do_not_contact(identity_id, reason) VALUES (1, 'pediu')")
+        return ok({})
+
+    web = FakeWeb({f"https://api.gravatar.com/v3/profiles/{sha('iara@example.com')}": first_answer})
+    enrich.enrich(con, "gravatar", limit=3, config=ON, fetch=web, sleep=t.sleep, clock=t.clock)
+    assert [u for (u,) in con.execute("SELECT person_uid FROM outbound_log")] == ["piara", "pjoao"]
+    # And the provider turned off in Preferences stops the run.
+    con, config = make_db(), dict(ON)
+    monkeypatch.setattr(enrich, "load_config", lambda: dict(config))
+    web = FakeWeb({"https://api.gravatar.com/": lambda _url: config.pop("online") and ok({})})
+    counts = enrich.enrich(con, "gravatar", uid=None, fetch=web, sleep=t.sleep, clock=t.clock)
+    assert counts["to_query"] == 2
+    assert [u for (u,) in con.execute("SELECT DISTINCT person_uid FROM outbound_log")] == ["pana"]
+    assert "foi desligado" in capsys.readouterr().out
+
+
 def test_people_already_looked_up_are_not_asked_again_until_something_changes():
     con, t = make_db(), FakeTime()
     web = FakeWeb({f"https://api.gravatar.com/v3/profiles/{sha('ana.souza@example.org')}": ok(GRAVATAR_ANA)})

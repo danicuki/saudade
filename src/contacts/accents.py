@@ -147,6 +147,16 @@ def _state(con, tables: set[str]) -> str:
     return f"{VERSION}:{broken}:{names}" + (f":{(newest or 0) // 5000}:{(chats or 0) // 50_000}" if broken or names else "")
 
 
+def _mail_mark(con, tables: set[str]) -> str:
+    """Cheap to read, and the same while no mail came in and the chats grew little: then the
+    archive need not be searched for marks again (seconds on a large one). Empty: cannot tell."""
+    if (ingested := db.get_meta(con, "ingested_at")) is None:
+        return ""
+    newest = con.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+    chats = con.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0] if "chat_messages" in tables else 0
+    return f"{ingested}:{newest}:{db.get_meta(con, 'body_new_langs')}:{(chats or 0) // 50_000}"
+
+
 def run(con=None, force: bool = False) -> dict:
     """Repair the archive in place -> {"messages", "names", "lost", "restored"} (counts)."""
     own = con is None
@@ -156,8 +166,13 @@ def run(con=None, force: bool = False) -> dict:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         if not {"messages", "message_addresses", "meta"} <= tables:
             return out
-        state = _state(con, tables)
-        if not force and db.get_meta(con, META) == state:
+        done, _, seen = (db.get_meta(con, META) or "").partition("|")
+        mark = _mail_mark(con, tables)
+        if not force and mark and seen == mark:
+            return out
+        if not force and done == _state(con, tables):
+            db.set_meta(con, META, f"{done}|{mark}")
+            con.commit()
             return out
         mail = con.execute(f"SELECT id, {', '.join(COLUMNS)} FROM messages WHERE {_DAMAGED}").fetchall()
         names = [n for (n,) in con.execute(f"SELECT DISTINCT name FROM message_addresses WHERE {_DAMAGED_NAME}")]
@@ -182,9 +197,14 @@ def run(con=None, force: bool = False) -> dict:
                     changed.append((*new, mid))
             renamed = [(new, old) for old in names if (new := restore(old, words, name=True)) != old]
             con.executemany(f"UPDATE messages SET {', '.join(f'{col} = ?' for col in COLUMNS)} WHERE id = ?", changed)
-            con.executemany("UPDATE message_addresses SET name = ? WHERE name = ?", renamed)
+            if renamed:  # all in one pass: no index finds an address line by its name
+                con.execute("CREATE TEMP TABLE IF NOT EXISTS mended_names (old TEXT PRIMARY KEY, new TEXT) WITHOUT ROWID")
+                con.executemany("INSERT OR REPLACE INTO mended_names(new, old) VALUES (?, ?)", renamed)
+                con.execute("UPDATE message_addresses SET name = (SELECT new FROM mended_names WHERE old = name)"
+                            " WHERE name IN (SELECT old FROM mended_names)")
+                con.execute("DROP TABLE mended_names")
             out["messages"], out["names"] = len(changed), len(renamed)
-        db.set_meta(con, META, _state(con, tables))
+        db.set_meta(con, META, f"{_state(con, tables)}|{mark}")
         con.commit()
         if out["messages"]:
             text_index.sync_if_present(con, chat=False)

@@ -380,7 +380,80 @@ def test_recognize_rejections_and_reason_codes(tmp_path):
     assert intake.recognize(other)["reason"] == "unknown"
 
 
+def test_a_whatsapp_chat_is_recognized_wherever_its_first_bytes_are_cut(tmp_path):
+    """Only the start of the file is looked at, and it may end inside an accented letter."""
+    chat = tmp_path / "Conversa do WhatsApp com Clara.txt"
+    for pad in range(0, 60, 3):
+        chat.write_text("x" * pad + "".join(
+            f"12/03/2020 10:{i % 60:02d} - Clara Inventada: não é ação 😀\n" for i in range(400)), encoding="utf-8")
+        assert intake.recognize(chat)["kind"] == "whatsapp", pad
+
+
+def test_a_long_telegram_export_is_recognized_by_its_start(tmp_path, monkeypatch):
+    """Over WHOLE_JSON only the start of result.json is read: not valid JSON by itself, and with
+    a long address book the chats come later."""
+    monkeypatch.setattr(intake, "WHOLE_JSON", 1000)
+    payload = {"about": "", "personal_information": {"user_id": 1}, "contacts": {"list": ["x" * 300_000]},
+               "chats": {"list": []}}
+    whole = tmp_path / "result.json"
+    whole.write_text(json.dumps(payload), encoding="utf-8")
+    zipped = tmp_path / "telegram.zip"
+    with zipfile.ZipFile(zipped, "w") as z:
+        z.write(whole, "export/result.json")
+    for path in (whole, zipped):
+        assert intake.recognize(path)["kind"] == "telegram"
+    whole.write_text(json.dumps({"other": "x" * 2000}), encoding="utf-8")
+    assert intake.recognize(whole)["kind"] is None
+
+
+def test_a_zip_with_a_password_or_an_unknown_compression_is_refused_not_an_error(tmp_path):
+    path = tmp_path / "chats.zip"
+    for flag_at, code in ((6, 1), (8, 95)):   # bit 0 of the flags: a password; 95: xz
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("result.json", "{}")
+        raw = bytearray(path.read_bytes())
+        for mark, shift in ((b"PK\x03\x04", 0), (b"PK\x01\x02", 2)):
+            raw[raw.index(mark) + flag_at + shift] = code
+        path.write_bytes(raw)
+        res = intake.recognize(path)
+        assert (res["ok"], res["reason"]) == (False, "unknown")
+
+
+def test_vcards_are_counted_once_where_two_reads_meet(tmp_path):
+    path = tmp_path / "agenda.vcf"
+    card = b"BEGIN:VCARD\r\nEND:VCARD\r\n"
+    mega = 1024 * 1024
+    for end in (mega - 3, mega, mega + 5):   # the second BEGIN:VCARD ends around the end of the first read
+        path.write_bytes(card + b"X" * (end - len(card) - 11) + card)
+        assert intake._count_vcards(path) == 2
+    path.write_text("BEGIN:VCARD\r\nFN:Zoé\r\nEND:VCARD\r\n", encoding="utf-16")
+    assert intake.recognize(path)["kind"] == "contacts"
+
+
 # ---------------------------------------------------------------- placement & hostile filenames
+
+
+@pytest.mark.parametrize("kind, old, make", [
+    ("contacts", "contacts/antiga.vcf", make_vcard),
+    ("linkedin", "linkedin/antigo.zip", make_linkedin_zip),
+    ("whatsapp", "whatsapp/ChatStorage.sqlite", lambda p: make_whatsapp_chats(p)),
+    ("gmail", "../data/takeout/all-mail.mbox", lambda p: make_gmail_zip(p)),
+])
+def test_a_move_that_fails_keeps_the_old_file(workspace, tmp_path, monkeypatch, kind, old, make):
+    """The disk fills up while the new export comes in: what was there must still be there."""
+    before = paths.SOURCES / old
+    before.parent.mkdir(parents=True, exist_ok=True)
+    before.write_bytes(b"old")
+    src = tmp_path / "chegou"
+    make(src)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(intake.shutil, "move", full)
+    with pytest.raises(OSError):
+        intake.place(src, kind, account="primary")
+    assert before.read_bytes() == b"old" and src.is_file()
 
 
 def test_place_rules_replacement_versus_alongside_and_hostile_names(workspace, tmp_path):
@@ -1205,3 +1278,29 @@ def test_a_media_only_instagram_file_copied_into_the_folder_shows_as_a_problem_n
     finally:
         con.close()
 
+
+
+def test_exported_chats_are_read_once_and_again_when_one_changes(workspace, monkeypatch):
+    """Every visit to the first steps read all the exported chats from start to end."""
+    from contacts import whatsapp_export
+
+    folder = workspace / "sources" / "whatsapp" / "exports"
+    folder.mkdir(parents=True)
+    one = folder / "a.txt"
+    one.write_text("10/03/2024 10:00 - Dono Exemplo: Oi\n10/03/2024 10:01 - Ana Exemplo: Olá\n")
+    reads = []
+    parse = whatsapp_export.parse
+    monkeypatch.setattr(whatsapp_export, "parse", lambda path, **kw: reads.append(path.name) or parse(path, **kw))
+
+    def seen():
+        disk = intake._inspect_source_disk("whatsapp")
+        return disk["problem"], disk["extra"]["whatsapp_files"]["exports"], sorted(disk["extra"]["whatsapp_candidates"])
+
+    unsure = ("whatsapp_who_is_me", 1, ["Ana Exemplo", "Dono Exemplo"])
+    assert seen() == seen() == unsure and reads == ["a.txt"]
+    (folder / "b.txt").write_text("11/03/2024 10:00 - Dono Exemplo: Oi\n11/03/2024 10:01 - Beto Exemplo: Olá\n")
+    assert seen() == seen() == (None, 2, []) and reads == ["a.txt", "a.txt", "b.txt"]   # in both: the owner
+    (folder / "b.txt").write_text("not a chat")
+    assert seen()[0] == "corrupt_file"
+    (folder / "b.txt").unlink()
+    assert seen() == unsure

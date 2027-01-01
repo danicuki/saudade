@@ -33,13 +33,13 @@ from pathlib import Path
 import re
 import time
 from typing import NamedTuple
-import unicodedata
 
 import phonenumbers
 from phonenumbers import geocoder
 
 from . import db, i18n, kinds, settings
 from .i18n import N_, t
+from .text import plain
 
 VERSION = "1"
 SURE_CONFIDENCE = 0.80
@@ -433,9 +433,7 @@ def _norm_token(raw: str | None) -> str:
         ("đ", "d"), ("Đ", "d"), ("æ", "ae"), ("Æ", "ae"), ("œ", "oe"), ("Œ", "oe"),
     ):
         text = text.replace(src, dst)
-    text = unicodedata.normalize("NFKD", text)
-    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    return " ".join(re.findall(r"[a-z0-9]+", text))
+    return " ".join(re.findall(r"[a-z0-9]+", plain(text)))
 
 
 def _extract_flag_countries(raw: str, valid_countries: dict[str, dict]) -> list[str]:

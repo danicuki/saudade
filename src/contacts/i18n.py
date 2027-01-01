@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import json
 import os
 import re
@@ -68,11 +69,14 @@ def offered() -> tuple[str, ...]:
     return OFFERED
 
 
-def _codes(value) -> list[str]:
+def _codes(value) -> tuple[str, ...]:
     """Language codes in a candidate, best first: "en-US,en;q=0.9,pt;q=0.8" (Accept-Language),
     "pt_BR.UTF-8" (a POSIX locale), "en", "auto" (nothing: the next candidate decides)."""
-    if not value or not isinstance(value, str):
-        return []
+    return _parse_codes(value) if value and isinstance(value, str) else ()
+
+
+@functools.lru_cache(maxsize=64)   # every message asks for the language, and the answers are few
+def _parse_codes(value: str) -> tuple[str, ...]:
     found = []
     for i, part in enumerate(value.split(",")):
         tag, _, params = part.strip().partition(";")
@@ -86,7 +90,7 @@ def _codes(value) -> list[str]:
         code = re.split(r"[-_.@]", tag.strip().lower(), maxsplit=1)[0]
         if q > 0 and re.fullmatch(r"[a-z]{2,3}", code):
             found.append((-q, i, code))
-    return [code for _, _, code in sorted(found)]
+    return tuple(code for _, _, code in sorted(found))
 
 
 def negotiate(*candidates, among=None) -> str:
@@ -117,7 +121,10 @@ def current() -> str:
     lang = _LANG.get()
     if lang:
         return lang
-    return negotiate(os.environ.get("CONTACTS_LANG"), preferred())
+    asked = os.environ.get("CONTACTS_LANG")
+    if any(code in offered() for code in _codes(asked)):   # the preferences are not read for nothing
+        return negotiate(asked)
+    return negotiate(preferred())
 
 
 @contextlib.contextmanager

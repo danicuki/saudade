@@ -15,11 +15,13 @@ relationship today, while the busiest two-year period is kept apart as "peak".
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import math
 from collections import defaultdict
 from datetime import date, datetime, timezone
 
-from . import db, i18n, interactions, settings
+from . import db, i18n, interactions, mailfacts, settings
 from .i18n import N_, NX_, t
 
 PEAK_WINDOW_DAYS = 730
@@ -32,6 +34,8 @@ BROADCAST_CAP_CHARS = 1800   # about 300 words a message, when judging who only 
 ONE_SIDED = 0.05             # below this share it is a broadcast, not a relationship: left out
 CALL_CHARS = 180             # a call (no text) weighs as much as a short note
 MEDIA_CHARS = 30             # a photo, untranscribed audio or sticker as a few words
+# Messages both ways, by email or in a one-to-one chat (people aliased as p).
+TWO_WAY = "((p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1))"
 
 
 def message_cap_chars() -> int:
@@ -163,28 +167,78 @@ def chars_sql(length: str, kind: str = "'text'", cap: int | None = None) -> str:
             f" + CASE {kind} WHEN 'call' THEN {CALL_CHARS} WHEN 'text' THEN 0 ELSE {MEDIA_CHARS} END")
 
 
-def days_sql(con, cap: int | None = None) -> str:
+def days_sql(con) -> str:
     """(person_id, day, chars, from_me) for every message, on the pairs the interaction stream
     uses: an email once per person however many of their addresses it reached, and a
     one-to-one chat for the one person it is with (see interactions)."""
+    return f"SELECT person_id, day, chars, from_me FROM ({_messages_sql(con)})"
+
+
+def _messages_sql(con, after: int | None = None) -> str:
+    """The rows of `days_sql` and, as `whole`, each text up to BROADCAST_CAP_CHARS. `after`: only
+    messages dated later than this."""
+    dated = "m.ts IS NOT NULL" if after is None else f"m.ts > {int(after)}"
     email = f"""
 SELECT h.person_id, date(m.ts, 'unixepoch') AS day,
-       {chars_sql("COALESCE(LENGTH(m.body_new), 0)", cap=cap)} AS chars, f.from_me
+       {chars_sql("m.chars")} AS chars, f.from_me, {chars_sql("m.chars", cap=BROADCAST_CAP_CHARS)} AS whole
 FROM ({interactions.EMAIL_HITS}) h
-JOIN messages m ON m.id = h.message_id
+JOIN {mailfacts.lines(con)} m ON m.id = h.message_id
 JOIN message_flags f ON f.message_id = h.message_id
-WHERE m.ts IS NOT NULL
+WHERE {dated}
 UNION ALL"""
     has_mail = all(_has(con, table) for table in ("messages", "message_addresses", "addresses", "message_flags"))
     chat_length, vt_join = interactions.voice_chars_sql(con, "m")
     return (email if has_mail else "") + f"""
 SELECT pr.person_id, date(m.ts, 'unixepoch') AS day,
-       {chars_sql(chat_length, "m.kind", cap=cap)} AS chars,
-       m.from_me AS from_me
+       {chars_sql(chat_length, "m.kind")} AS chars,
+       m.from_me AS from_me, {chars_sql(chat_length, "m.kind", cap=BROADCAST_CAP_CHARS)} AS whole
 FROM ({interactions.chat_pairs(con)}) pr
 JOIN chat_messages m ON m.thread_id = pr.thread_id{vt_join}
-WHERE m.ts IS NOT NULL
+WHERE {dated}
 """
+
+
+def _stream_until(con) -> int | None:
+    """The latest date the interaction stream holds, when it is of these people and messages;
+    None when it is not (a changed mail removes `interactions_until`)."""
+    until = db.get_meta(con, "interactions_until") if mailfacts.facts_ready(con) else None
+    return int(until) if until and interactions.is_fresh(con) else None
+
+
+def _day_sums(con):
+    """(person_id, day, from_me, chars, whole), summed over the messages of each day, as
+    `days_sql` gives them, and the sum of `whole`. Read from the interaction stream when it can
+    be: it holds the same rows but for the broken dates in the future, added here. Only people
+    with messages both ways: nobody else is ranked."""
+    source = _messages_sql(con)
+    if (until := _stream_until(con)) is not None:
+        source = (f"SELECT person_id, day, {chars_sql('chars', 'kind')} AS chars, direction = 'out' AS from_me,"
+                  f" {chars_sql('chars', 'kind', BROADCAST_CAP_CHARS)} AS whole FROM interactions")
+        if any(con.execute(f"SELECT 1 FROM {table} WHERE ts > ? LIMIT 1", (until,)).fetchone()
+               for table in ("messages", "chat_messages")):
+            source += " UNION ALL " + _messages_sql(con, after=until)
+    return con.execute(f"SELECT person_id, day, from_me, SUM(chars), SUM(whole) FROM ({source})"
+                       f" WHERE day >= '1990-01-01' AND person_id IN (SELECT id FROM people p WHERE is_me = 0 AND {TWO_WAY})"
+                       " GROUP BY 1, 2, 3")
+
+
+def _stamp(con, today: date) -> str | None:
+    """What the ranking stands on, in a few letters: messages, people, who is an organisation,
+    preferences and the day. None when the stream is not of these messages."""
+    if (until := _stream_until(con)) is None:
+        return None
+    from . import kinds
+
+    rules = sorted(item for item in settings.values().items() if item[0].startswith("closeness_"))
+    people = con.execute(f"SELECT id, is_me, name, {TWO_WAY} FROM people p ORDER BY id").fetchall()
+    parts = (interactions.fingerprint(con), until, today.isoformat(), rules, people, sorted(kinds.decide_all(con).items()))
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def is_current(con, today: date | None = None) -> bool:
+    """Would `build` store the ranking that is already there?"""
+    stamp = _stamp(con, today or datetime.now(timezone.utc).date())
+    return stamp is not None and _has(con, "closeness") and db.get_meta(con, "closeness_stamp") == stamp
 
 
 def person_days(con, person_id: int) -> tuple[dict[int, list[int]], list[int]]:
@@ -331,21 +385,15 @@ def build(con=None, today: date | None = None) -> None:
     today = today or datetime.now(timezone.utc).date()
     days: defaultdict[int, defaultdict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
     written: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])  # person -> [their chars, owner's chars]
-    for person_id, day, chars, from_me in con.execute(days_sql(con)):
-        if day and day >= "1990-01-01":
-            side = 1 if from_me else 0
-            days[person_id][date.fromisoformat(day).toordinal()][side] += chars
-            written[person_id][side] += chars
     # Who is a broadcast is judged on the whole text (each message up to BROADCAST_CAP_CHARS):
     # the lower cap of the score would make a sender of long notices look like a conversation.
     whole: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])
-    for person_id, from_me, chars in con.execute(
-            f"SELECT person_id, from_me, SUM(chars) FROM ({days_sql(con, cap=BROADCAST_CAP_CHARS)})"
-            " WHERE day >= '1990-01-01' GROUP BY 1, 2"):
-        whole[person_id][1 if from_me else 0] += chars
-    me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
-    two_way = {r[0] for r in con.execute(
-        "SELECT id FROM people p WHERE (p.n_out >= 1 AND p.n_in_personal >= 1) OR (p.chat_in >= 1 AND p.chat_out >= 1)")}
+    ordinal = functools.lru_cache(maxsize=None)(lambda day: date.fromisoformat(day).toordinal())
+    for person_id, day, from_me, chars, whole_chars in _day_sums(con):
+        side = 1 if from_me else 0
+        days[person_id][ordinal(day)][side] += chars
+        written[person_id][side] += chars
+        whole[person_id][side] += whole_chars
     # The ranking is of people: organisations (the owner's word first, then the model and the
     # name rules; see kinds.py) leave it. The decision is stored here, for every screen.
     from . import kinds
@@ -369,7 +417,7 @@ def build(con=None, today: date | None = None) -> None:
     full_swing = steady()
     raw = {}
     for person_id, by_day in days.items():
-        if person_id in me or person_id not in two_way or person_id in not_people:
+        if person_id in not_people:
             continue
         ordinals, weights = _weights(by_day, now)
         if not ordinals:
@@ -394,6 +442,7 @@ def build(con=None, today: date | None = None) -> None:
     # The scale and the day it was taken on, for the yearly series of each dossier (`yearly`).
     db.set_meta(con, "closeness_reference", repr(reference))
     db.set_meta(con, "closeness_built_on", today.isoformat())
+    db.set_meta(con, "closeness_stamp", _stamp(con, today) or "")
     con.executemany(
         "INSERT INTO closeness VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
