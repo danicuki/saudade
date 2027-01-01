@@ -11,10 +11,11 @@ read from here.
 - `FACTS`: what is asked of the addresses. Triggers on the mail tables forget them (the
   `mail_facts` mark in `meta`) at the first change, and a table dropped and made again (an
   ingest, `identify`) takes its triggers along: `facts_ready` sees both.
-- `mail_told`: what one rule (`resolve.mentions`) found in each text, read once per message.
+- `mail_told`: what each of the `READERS` found in a text (contacts, languages, gender), so that
+  a text is read once and not at every mail that arrives.
 
 Where the tables are not ready (a base made by hand, a screen open right after an import),
-`lines` and `rows` ask the mail tables the same questions directly. Nothing here commits.
+the same questions go to the mail tables themselves. Only `told` commits.
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ from . import db
 
 VERSION = "1"        # bump when a table below changes, so they are made again
 BIG_THREAD = 8       # a conversation with more addresses than this is a community (resolve.MAX_PARTIES)
+BATCH = 2000         # texts read at a time, about a second of holding the base
+# Who reads the texts, each a bit of `mail_lines.told`: resolve.mentions, languages, gender (what
+# people say of themselves, how the owner greets them).
+CONTACTS, LANGUAGES, GENDER_SELF, GENDER_GREETING = READERS = (1, 2, 4, 8)
 MAIL_TABLES = ("messages", "message_addresses", "message_flags", "meta")
 
 _LINE = "id, ts, gm_thrid, list_id, COALESCE(LENGTH(body_new), 0) AS chars"
@@ -38,13 +43,18 @@ CREATE TABLE mail_lines (
     id INTEGER PRIMARY KEY,      -- messages.id
     ts INTEGER, gm_thrid TEXT, list_id TEXT,
     chars INTEGER NOT NULL,      -- length of body_new
-    told INTEGER NOT NULL        -- 1: its text was read for mail_told
+    told INTEGER NOT NULL        -- the READERS that read its text
 );
 INSERT INTO mail_lines SELECT {_LINE}, 0 FROM messages;
 DROP TABLE IF EXISTS mail_told;
-CREATE TABLE mail_told (message_id INTEGER PRIMARY KEY, said TEXT NOT NULL);
+CREATE TABLE mail_told (
+    reader INTEGER NOT NULL, message_id INTEGER NOT NULL,
+    said TEXT NOT NULL,          -- JSON; a text that says nothing has no row
+    PRIMARY KEY (reader, message_id)
+) WITHOUT ROWID;
 """
-_DROP_LINE = "DELETE FROM mail_lines WHERE id = {row}.id; DELETE FROM mail_told WHERE message_id = {row}.id;"
+_DROP_LINE = ("DELETE FROM mail_lines WHERE id = {row}.id;"
+              f" DELETE FROM mail_told WHERE reader IN {READERS} AND message_id = {{row}}.id;")
 _OLD_LINE = _DROP_LINE.format(row="OLD")
 _NEW_LINE = _DROP_LINE.format(row="NEW") + """ INSERT INTO mail_lines
     VALUES (NEW.id, NEW.ts, NEW.gm_thrid, NEW.list_id, COALESCE(LENGTH(NEW.body_new), 0), 0);"""
@@ -53,7 +63,7 @@ _FORGET = "DELETE FROM meta WHERE key IN ('mail_facts', 'interactions_until');"
 LINE_TRIGGERS = {
     "trg_mail_line_ai": f"AFTER INSERT ON messages BEGIN {_NEW_LINE} {_FORGET} END",
     "trg_mail_line_ad": f"AFTER DELETE ON messages BEGIN {_OLD_LINE} {_FORGET} END",
-    "trg_mail_line_au": ("AFTER UPDATE OF id, ts, gm_thrid, list_id, body, body_new ON messages"
+    "trg_mail_line_au": ("AFTER UPDATE OF id, ts, subject, gm_thrid, list_id, body, body_new ON messages"
                          f" BEGIN {_OLD_LINE} {_NEW_LINE} {_LATE} END"),
 }
 FACT_TRIGGERS = {"trg_mail_facts_msg": f"AFTER UPDATE OF id, gm_thrid, list_id ON messages BEGIN {_FORGET} END"} | {
@@ -162,6 +172,8 @@ def refresh(con) -> None:
         return
     if not con.in_transaction:
         con.execute("BEGIN IMMEDIATE")
+        if facts_ready(con):      # another job made them while this one waited
+            return
     if not lines_ready(con):
         db.ddl(con, LINES_SCHEMA)
         _watch(con, LINE_TRIGGERS)
@@ -179,31 +191,46 @@ def _watch(con, triggers: dict[str, str]) -> None:
         con.execute(f"CREATE TRIGGER {name} {body}")
 
 
-def told(con, tell, worth: str, rule: str):
-    """(writer's address id, what `tell(body)` gave) for each mail someone else wrote to the
-    owner whose text says something, oldest row first. `worth`: SQL on `m.body`, what a text
-    must hold to be read at all; `rule`: text that changes when `tell` would answer otherwise.
-    With `mail_lines` at hand each text is read once and the answer kept."""
-    writer = "CROSS JOIN message_addresses a ON a.message_id = f.message_id AND a.role = 'from'"
-    if not lines_ready(con):
-        for address_id, body in con.execute(
-                "SELECT a.address_id, m.body FROM message_flags f CROSS JOIN messages m ON m.id = f.message_id"
-                f" {writer} WHERE {_PERSONAL} AND ({worth})"):
-            if (said := tell(body)) is not None:
-                yield address_id, said
-        return
-    mark = str(zlib.crc32(f"{VERSION}|{worth}|{rule}".encode()))
-    if db.get_meta(con, "mail_told") != mark:
-        con.execute("DELETE FROM mail_told")
-        con.execute("UPDATE mail_lines SET told = 0 WHERE told = 1")
-        db.set_meta(con, "mail_told", mark)
-    unread = "message_flags f CROSS JOIN mail_lines l ON l.id = f.message_id AND l.told = 0"
-    found = [(mid, json.dumps(said, ensure_ascii=False)) for mid, body in con.execute(
-        f"SELECT m.id, m.body FROM {unread} CROSS JOIN messages m ON m.id = f.message_id WHERE {_PERSONAL} AND ({worth})")
-        if (said := tell(body)) is not None]
-    con.executemany("INSERT INTO mail_told VALUES (?, ?)", found)
-    con.execute(f"UPDATE mail_lines SET told = 1 WHERE id IN (SELECT f.message_id FROM {unread} WHERE {_PERSONAL})")
-    for address_id, said in con.execute(
-            "SELECT a.address_id, t.said FROM mail_told t CROSS JOIN message_flags f ON f.message_id = t.message_id"
-            f" {writer} WHERE {_PERSONAL}"):
-        yield address_id, json.loads(said)
+def told(con, reader: int, tell, *, of: str, where: str, cols: str, text: str, rule: str, worth: str = "1",
+         args=(), keep: bool = True):
+    """(*cols, what `tell(subject, text)` gave) for each row of `of` whose mail says something,
+    by message. `of` names the mail's line `m` (see `lines`); `text` and `worth` (which texts are
+    read at all) are SQL on `messages m`; `rule` changes when `tell` would answer otherwise.
+    With `mail_lines` at hand each text is read once and the answer kept. With `keep`, the new
+    texts are read first, a batch at a time, and each batch is committed: the first reading of a
+    whole archive takes minutes and holds nobody. Without it nothing is written."""
+    ready = lines_ready(con)
+    mark = str(zlib.crc32(f"{VERSION}|{text}|{worth}|{rule}".encode()))
+    if ready and keep:
+        if db.get_meta(con, f"mail_told:{reader}") != mark:
+            con.execute("DELETE FROM mail_told WHERE reader = ?", (reader,))
+            con.execute("UPDATE mail_lines SET told = told - ? WHERE told & ?", (reader, reader))
+            db.set_meta(con, f"mail_told:{reader}", mark)
+        unread = [mid for (mid,) in con.execute(
+            f"SELECT DISTINCT m.id FROM {of} WHERE {where} AND NOT m.told & {reader}", args)]
+        for start in range(0, len(unread), BATCH):
+            batch = (json.dumps(unread[start:start + BATCH]),)
+            con.commit()
+            con.execute("BEGIN IMMEDIATE")      # a text changed after it was read would keep the old answer
+            found = [(reader, mid, json.dumps(said, ensure_ascii=False, separators=(",", ":"))) for mid, *read in con.execute(
+                f"SELECT m.id, m.subject, {text} FROM messages m JOIN mail_lines l ON l.id = m.id"     # another job may have
+                f" WHERE m.id IN (SELECT value FROM json_each(?)) AND NOT l.told & {reader} AND ({worth})",  # read it meanwhile
+                batch) if (said := tell(*read)) is not None]
+            con.executemany("INSERT INTO mail_told VALUES (?, ?, ?)", found)
+            con.execute(f"UPDATE mail_lines SET told = told | {reader} WHERE id IN (SELECT value FROM json_each(?))", batch)
+        con.commit()
+    kept, answers = "0, NULL", ""
+    if ready and db.get_meta(con, f"mail_told:{reader}") == mark:
+        kept, answers = f"m.told & {reader}, t.said", f"LEFT JOIN mail_told t ON t.reader = {reader} AND t.message_id = m.id"
+    last, said = None, None
+    for mid, read, answer, *row in con.execute(
+            f"SELECT m.id, {kept}, {cols} FROM {of} {answers} WHERE {where} ORDER BY m.id", args):
+        if mid != last:
+            last = mid
+            if read:
+                said = json.loads(answer) if answer else None
+            else:
+                found = con.execute(f"SELECT m.subject, {text} FROM messages m WHERE m.id = ? AND ({worth})", (mid,)).fetchone()
+                said = tell(*found) if found else None
+        if said is not None:
+            yield (*row, said)

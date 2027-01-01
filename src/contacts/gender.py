@@ -33,11 +33,11 @@ from pathlib import Path
 
 import phonenumbers
 
-from . import db, i18n, interactions, kinds, languages, lexicon, relations, settings
+from . import db, i18n, interactions, kinds, languages, lexicon, mailfacts, relations, settings
 from .i18n import N_, t
 from .text import plain
 
-VERSION = "1"
+VERSION = "1"            # bump when the rows change meaning or a text is read otherwise, so the table is redone
 
 FEMALE, MALE, NONE = "f", "m", "none"
 GENDERS = (FEMALE, MALE)
@@ -478,6 +478,9 @@ class _TextRules:
         else:
             self.greet_re = None
             self.fast_greet = None
+        # What a text is read by, to read the mails again when it changes.
+        self.patterns = ([(p.pattern, *rest) for p, *rest in self.self_entries], sorted(greet_map.items()),
+                         self.greet_re.pattern if self.greet_re else "")
 
 
 _TITLE_ONLY_GREETINGS = frozenset({
@@ -578,23 +581,17 @@ def _scan_greeting_text(raw_text: str, rules: _TextRules) -> str | None:
     return g
 
 
-MAIL_SCAN_SQL = f"""
-SELECT pi.person_id, m.id, f.from_me, f.n_rcpt, m.subject, substr(m.body_new, 1, {MAIL_CHARS})
-FROM person_identities pi
+# The personal e-mail of each person: what they wrote (read for what they say of themselves) and
+# what the owner wrote to them alone (read for how he greets them).
+MAIL_FROM = """person_identities pi
 JOIN people p ON p.id = pi.person_id AND p.is_me = 0
 JOIN identities i ON i.id = pi.identity_id AND i.kind = 'email'
 JOIN addresses ad ON ad.email = i.value
 JOIN message_addresses a ON a.address_id = ad.id
 CROSS JOIN message_flags f ON f.message_id = a.message_id
-JOIN messages m ON m.id = a.message_id
-WHERE f.is_spam = 0
-  AND m.ts BETWEEN :min_ts AND :max_ts
-  AND m.body_new IS NOT NULL AND m.body_new != ''
-  AND (
-      (a.role = 'from' AND f.from_me = 0 AND f.is_bulk = 0)
-   OR (a.role = 'to' AND f.from_me = 1 AND f.n_rcpt = 1 AND f.is_draft = 0)
-  )
-"""
+JOIN {lines} m ON m.id = a.message_id"""
+THEIR_MAIL = "a.role = 'from' AND f.from_me = 0 AND f.is_bulk = 0"
+MAIL_TO_THEM = "a.role = 'to' AND f.from_me = 1 AND f.n_rcpt = 1 AND f.is_draft = 0"
 
 
 def _person_signatures(con) -> dict[int, str]:
@@ -626,7 +623,10 @@ def _scan_messages(
     *,
     only: set[int] | None = None,
 ) -> dict[int, list[int]]:
-    """Scan personal emails and chats once -> `{person_id: [fs, fw, ms, mw, fg, mg]}`."""
+    """Scan personal emails and chats once -> `{person_id: [fs, fw, ms, mw, fg, mg]}`. With `only`
+    (a few people, maybe in the middle of a click) nothing is written."""
+    from .text import footer
+
     counts: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
     qparams = {**params, "only": json.dumps(sorted(only))} if only is not None else params
 
@@ -638,29 +638,30 @@ def _scan_messages(
         if g in (FEMALE, MALE):
             counts[pid][4 if g == FEMALE else 5] += 1
 
+    def mails(reader: int, which: str, tell):
+        """(person, what `tell` read) once per mail; each text is read once (mailfacts.told)."""
+        texts = (rules.patterns, _PASSIVE_OBRIGAD.pattern, _ADJ_GRAT.pattern, _GRAT_1P.pattern, footer().pattern,
+                 languages.MACHINE_SUBJECT.pattern, languages.NOTICE_STEMS, languages.NOTICE_CUES)
+        seen: set[tuple[int, int]] = set()
+        for pid, mid, found in mailfacts.told(
+                con, reader, lambda subject, body: None if languages.MACHINE_SUBJECT.search(subject or "") else tell(body),
+                cols="pi.person_id, m.id", of=MAIL_FROM.format(lines=mailfacts.lines(con)),
+                where=f"f.is_spam = 0 AND m.ts BETWEEN :min_ts AND :max_ts AND {which}"
+                      + ("" if only is None else " AND pi.person_id IN (SELECT value FROM json_each(:only))"),
+                text=f"substr(m.body_new, 1, {MAIL_CHARS})", worth="m.body_new IS NOT NULL AND m.body_new != ''",
+                rule=f"{VERSION}|{texts!r}", args=qparams, keep=only is None):
+            if (pid, mid) not in seen:
+                seen.add((pid, mid))
+                yield pid, found
+
+    def self_told(body: str) -> tuple[bool, ...] | None:
+        return found if any(found := _scan_self_text(body, rules, is_mail=True)) else None
+
     if all(_has(con, tbl) for tbl in ("messages", "message_addresses", "addresses", "message_flags", "identities")):
-        mail_sql = MAIL_SCAN_SQL
-        if only is not None:
-            mail_sql += "\n  AND pi.person_id IN (SELECT value FROM json_each(:only))"
-        seen_pairs: set[tuple[int, int, int]] = set()
-        last_mid: int | None = None
-        cached_res: tuple | None = None
-        for pid, mid, from_me, _n_rcpt, subject, body in con.execute(mail_sql + "\nORDER BY m.id", qparams):
-            pair_key = (pid, mid, int(from_me))
-            if pair_key in seen_pairs:
-                continue
-            seen_pairs.add(pair_key)
-            if mid != last_mid:
-                last_mid = mid
-                if languages.MACHINE_SUBJECT.search(subject or ""):
-                    cached_res = None
-                elif from_me:
-                    cached_res = ("g", _scan_greeting_text(body, rules))
-                else:
-                    cached_res = ("s", _scan_self_text(body, rules, is_mail=True))
-            if not cached_res:
-                continue
-            (add_greeting if cached_res[0] == "g" else add_self)(pid, cached_res[1])
+        for pid, found in mails(mailfacts.GENDER_SELF, THEIR_MAIL, self_told):
+            add_self(pid, found)
+        for pid, g in mails(mailfacts.GENDER_GREETING, MAIL_TO_THEM, lambda body: _scan_greeting_text(body, rules)):
+            add_greeting(pid, g)
 
     if _has(con, "chat_messages") and _has(con, "chat_threads") and _has(con, "chat_members"):
         chat_1to1 = (
