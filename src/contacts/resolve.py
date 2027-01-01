@@ -1218,8 +1218,8 @@ def generate(con) -> Counter:
     pending pairs not found again are dropped. Returns aggregate counts."""
     ensure_schema(con)
     mailfacts.refresh(con)
-    con.commit()   # nothing is held while the pairs are weighed
     written = mentions(con)
+    con.commit()   # what was read of the mail is kept, and nothing is held while the pairs are weighed
     people = load(con)
     matcher = Matcher(people, written, communities(con, people))
     matcher.generate()

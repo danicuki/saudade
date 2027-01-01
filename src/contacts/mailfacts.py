@@ -172,6 +172,8 @@ def refresh(con) -> None:
         return
     if not con.in_transaction:
         con.execute("BEGIN IMMEDIATE")
+        if facts_ready(con):      # another job made them while this one waited
+            return
     if not lines_ready(con):
         db.ddl(con, LINES_SCHEMA)
         _watch(con, LINE_TRIGGERS)
@@ -211,7 +213,8 @@ def told(con, reader: int, tell, *, of: str, where: str, cols: str, text: str, r
             con.commit()
             con.execute("BEGIN IMMEDIATE")      # a text changed after it was read would keep the old answer
             found = [(reader, mid, json.dumps(said, ensure_ascii=False, separators=(",", ":"))) for mid, *read in con.execute(
-                f"SELECT m.id, m.subject, {text} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?)) AND ({worth})",
+                f"SELECT m.id, m.subject, {text} FROM messages m JOIN mail_lines l ON l.id = m.id"     # another job may have
+                f" WHERE m.id IN (SELECT value FROM json_each(?)) AND NOT l.told & {reader} AND ({worth})",  # read it meanwhile
                 batch) if (said := tell(*read)) is not None]
             con.executemany("INSERT INTO mail_told VALUES (?, ?, ?)", found)
             con.execute(f"UPDATE mail_lines SET told = told | {reader} WHERE id IN (SELECT value FROM json_each(?))", batch)

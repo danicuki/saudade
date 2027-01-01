@@ -152,6 +152,32 @@ def test_each_text_is_read_once(mailbox, monkeypatch):
     assert read == ["beto@lima.dev"]
 
 
+def test_two_jobs_reading_the_mail_at_once_keep_each_answer_once(mailbox, tmp_path):
+    mailfacts.refresh(mailbox)
+    mailbox.commit()
+    path = tmp_path / "two.db"
+    copy = sqlite3.connect(path)
+    mailbox.backup(copy)
+    copy.execute("PRAGMA journal_mode = WAL")      # as db.connect leaves every base
+    copy.close()
+    first = resolve.mentions(mailbox)
+
+    other = sqlite3.connect(path)
+
+    class Slow(sqlite3.Connection):
+        def commit(self):                  # the other job goes first, after this one chose what to read
+            super().commit()
+            if not other.execute("SELECT 1 FROM mail_told").fetchone():
+                resolve.mentions(other)
+                other.commit()
+
+    con = sqlite3.connect(path, factory=Slow)
+    assert resolve.mentions(con) == first
+    assert other.execute("SELECT COUNT(*) FROM mail_told").fetchone()[0] > 9
+    con.close()
+    other.close()
+
+
 def _ranking(con) -> list:
     return con.execute("SELECT * FROM closeness ORDER BY person_id").fetchall()
 
