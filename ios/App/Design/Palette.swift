@@ -49,6 +49,36 @@ extension Band {
     }
 }
 
+extension EnvironmentValues {
+    private struct BandsKey: EnvironmentKey { static let defaultValue = Bands.usual }
+
+    /// From how much closeness each step starts, as the owner set it on the computer.
+    var bands: Bands {
+        get { self[BandsKey.self] }
+        set { self[BandsKey.self] = newValue }
+    }
+}
+
+extension RoleCode {
+    /// The colours of the roles on the web page, where only the map uses them without their name.
+    var color: Color {
+        switch self {
+        case .family: Color(light: 0xd95f8c, dark: 0xdf6593)
+        case .friend: Color(light: 0xdf6430, dark: 0xe46a38)
+        case .partner: Color(light: 0xd64242, dark: 0xea6c6c)
+        case .business: Color(light: 0x3b6fd4, dark: 0x6b96f2)
+        case .team: Color(light: 0x2474c7, dark: 0x4992eb)
+        case .colleague: Color(light: 0x128b9e, dark: 0x35bad0)
+        case .academic: Color(light: 0x199e6e, dark: 0x2cb585)
+        case .deals: Color(light: 0x8a5e36, dark: 0xbb8f64)
+        case .service: Color(light: 0xc98600, dark: 0xdb9614)
+        case .acquaintance: Color(light: 0x9c958c, dark: 0x807a72)
+        }
+    }
+
+    static func color(_ role: RoleCode?) -> Color { role?.color ?? Color(light: 0xcbc3b7, dark: 0x5a544e) }
+}
+
 extension View {
     /// Names of people and stories are set in a serif, as in the rest of Saudade.
     func bookish() -> some View { fontDesign(.serif) }

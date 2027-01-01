@@ -223,6 +223,16 @@ public struct API: Sendable {
     /// Names them again in the language of the app, with the model on the computer.
     public func rewriteCircles() async throws -> Started { try await ask(Request(post: "/api/circles/rewrite")) }
 
+    // MARK: Maps
+
+    /// Where people live. The codes of closeness and role are the ones of the list of people.
+    public func placesPage(circle: String = "", role: String = "") async throws -> PlacesPage {
+        try await ask(Request(get: "/api/places", [("circle", circle), ("role", role)].filter { !$0.1.isEmpty }))
+    }
+
+    public func world() async throws -> WorldShapes { try await ask(Request(get: "/api/places/world")) }
+    public func closenessMap() async throws -> ClosenessMap { try await ask(Request(get: "/api/map")) }
+
     // MARK: Messages
 
     public func conversations(_ query: MessagesQuery, page: Int = 1) async throws -> ConversationsPage {
@@ -435,6 +445,9 @@ extension Contract {
          "life_proof": fields(of: Proof.self),
          "circles": fields(of: CirclesPage.self),
          "circle": fields(of: CirclePage.self),
+         "places_page": fields(of: PlacesPage.self),
+         "world": fields(of: WorldShapes.self),
+         "closeness_map": fields(of: ClosenessMap.self),
          "conversations": fields(of: ConversationsPage.self),
          "conversation": fields(of: Conversation.self),
          "ask": fields(of: Started.self),

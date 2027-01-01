@@ -541,6 +541,46 @@
         }
       }
     },
+    "%lld found" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld found"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld found"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoa encontrada"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoas encontradas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld groups in common" : {
       "localizations" : {
         "en" : {
@@ -831,6 +871,56 @@
         }
       }
     },
+    "%lld of 100 today, %lld at the peak in %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld de 100 hoje, %lld no auge em %@"
+          }
+        }
+      }
+    },
+    "%lld only likely" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld only likely"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld only likely"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld só provável"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld só prováveis"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld pairs may be the same person" : {
       "localizations" : {
         "en" : {
@@ -957,6 +1047,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld pessoas de %@"
+          }
+        }
+      }
+    },
+    "%lld people with a known place" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld person with a known place"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld people with a known place"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoa com lugar conhecido"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoas com lugar conhecido"
+                }
+              }
+            }
           }
         }
       }
@@ -1411,6 +1541,16 @@
         }
       }
     },
+    "Any role" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualquer papel"
+          }
+        }
+      }
+    },
     "Any year" : {
       "localizations" : {
         "pt" : {
@@ -1781,6 +1921,16 @@
         }
       }
     },
+    "Cities" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cidades"
+          }
+        }
+      }
+    },
     "City, country" : {
       "localizations" : {
         "pt" : {
@@ -2042,6 +2192,16 @@
         }
       }
     },
+    "Countries" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Países"
+          }
+        }
+      }
+    },
     "Country" : {
       "localizations" : {
         "pt" : {
@@ -2179,6 +2339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        }
+      }
+    },
+    "Drawn on this iPhone from outlines your computer keeps: no map service is asked. Cities: GeoNames (CC BY 4.0). Outlines: Natural Earth." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desenhado neste iPhone com os contornos guardados no seu computador: nenhum serviço de mapas é consultado. Cidades: GeoNames (CC BY 4.0). Contornos: Natural Earth."
           }
         }
       }
@@ -2333,6 +2503,16 @@
         }
       }
     },
+    "Find somebody on the map" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achar alguém no mapa"
+          }
+        }
+      }
+    },
     "First contact" : {
       "localizations" : {
         "pt" : {
@@ -2479,6 +2659,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ocultar"
+          }
+        }
+      }
+    },
+    "Hide who has no role" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esconder quem não tem papel"
           }
         }
       }
@@ -2963,6 +3153,16 @@
         }
       }
     },
+    "Likely places" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lugares prováveis"
+          }
+        }
+      }
+    },
     "List" : {
       "localizations" : {
         "pt" : {
@@ -3069,6 +3269,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vários com o mesmo nome"
+          }
+        }
+      }
+    },
+    "Map" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mapa"
+          }
+        }
+      }
+    },
+    "Map of closeness, with %lld people" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Map of closeness, with %lld person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Map of closeness, with %lld people"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mapa de proximidade, com %lld pessoa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mapa de proximidade, com %lld pessoas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Map of the world" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mapa do mundo"
           }
         }
       }
@@ -3333,6 +3593,16 @@
         }
       }
     },
+    "No closeness yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda não há proximidade"
+          }
+        }
+      }
+    },
     "No conversation of an earlier year falls on this date." : {
       "localizations" : {
         "pt" : {
@@ -3359,6 +3629,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhuma conversa ainda"
+          }
+        }
+      }
+    },
+    "No known place" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem lugar conhecido"
           }
         }
       }
@@ -3713,6 +3993,16 @@
         }
       }
     },
+    "Only likely" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só provável"
+          }
+        }
+      }
+    },
     "Only some of the invented people have a page." : {
       "localizations" : {
         "pt" : {
@@ -3819,6 +4109,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir seu mapa de pessoas"
+          }
+        }
+      }
+    },
+    "Opens it large. The lists below say the same in words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre o mapa grande. As listas abaixo dizem o mesmo em palavras."
           }
         }
       }
@@ -4120,6 +4420,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lugar"
+          }
+        }
+      }
+    },
+    "Places" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lugares"
           }
         }
       }
@@ -4616,6 +4926,16 @@
         }
       }
     },
+    "See all of it" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver tudo"
+          }
+        }
+      }
+    },
     "See it with examples" : {
       "localizations" : {
         "pt" : {
@@ -5046,6 +5366,16 @@
         }
       }
     },
+    "The list of people, in the order of closeness, says the same in words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A lista de pessoas, na ordem de proximidade, diz o mesmo em palavras."
+          }
+        }
+      }
+    },
     "The messages behind it" : {
       "localizations" : {
         "pt" : {
@@ -5176,6 +5506,16 @@
         }
       }
     },
+    "The screen before says the same in words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A tela anterior diz o mesmo em palavras."
+          }
+        }
+      }
+    },
     "The search is not ready yet. Until then only questions about counts and dates have an answer." : {
       "localizations" : {
         "pt" : {
@@ -5202,6 +5542,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A conversa inteira está à mostra."
+          }
+        }
+      }
+    },
+    "The whole world" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O mundo inteiro"
           }
         }
       }
@@ -5796,6 +6146,16 @@
         }
       }
     },
+    "Where people are" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onde as pessoas estão"
+          }
+        }
+      }
+    },
     "Where this comes from" : {
       "localizations" : {
         "pt" : {
@@ -6373,6 +6733,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seu computador sugere quem escreveu uma destas palavras com você e quem está num círculo com uma delas no nome. Sem palavras, vale o nome da lista."
+          }
+        }
+      }
+    },
+    "Your computer works it out when it reads your messages." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador calcula quando lê suas mensagens."
           }
         }
       }
@@ -7066,6 +7436,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sem conversa direta"
+          }
+        }
+      }
+    },
+    "no role" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sem papel"
           }
         }
       }

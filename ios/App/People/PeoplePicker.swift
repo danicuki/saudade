@@ -80,11 +80,12 @@ struct SomeoneRow<End: View>: View {
     let person: Someone
     var details: String?
     @ViewBuilder let end: End
+    @Environment(\.bands) private var bands
 
     var body: some View {
         HStack(spacing: 8) {
             FaceRow {
-                Avatar(uid: person.uid, name: person.name, band: .none, hasPhoto: person.hasPhoto)
+                Avatar(uid: person.uid, name: person.name, band: bands.band(person), hasPhoto: person.hasPhoto)
             } content: {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {

@@ -229,6 +229,15 @@
     "n_other_language": "number",
     "n_people": "number"
   },
+  "closeness_map": {
+    "circles": "object",
+    "circles.close": "number",
+    "circles.past_peak": "number",
+    "circles.present": "number",
+    "points": "list",
+    "points[]": "list",
+    "points[][]": "any?"
+  },
   "conversation": {
     "focus_id": "number?",
     "hidden_other_people": "number",
@@ -725,6 +734,10 @@
   "meta": {
     "channels": "list",
     "channels[]": "string",
+    "circles": "object",
+    "circles.close": "number",
+    "circles.past_peak": "number",
+    "circles.present": "number",
     "gender_enabled": "bool",
     "person_langs": "list",
     "person_langs[]": "string"
@@ -1024,6 +1037,27 @@
     "countries[].country": "string",
     "countries[].name": "string"
   },
+  "places_page": {
+    "cities": "list",
+    "cities[]": "object",
+    "cities[].city": "string",
+    "cities[].count": "number",
+    "cities[].country": "string",
+    "cities[].label": "string",
+    "cities[].lat": "number",
+    "cities[].likely": "number",
+    "cities[].lon": "number",
+    "countries": "list",
+    "countries[]": "object",
+    "countries[].count": "number",
+    "countries[].country": "string",
+    "countries[].likely": "number",
+    "countries[].name": "string",
+    "likely_count": "number",
+    "total_people": "number",
+    "unknown_count": "number",
+    "with_place": "number"
+  },
   "preview": {
     "items": "list",
     "items[]": "object",
@@ -1211,5 +1245,15 @@
     "items[].hub.work[].title": "string?",
     "items[].hub.work[].when": "string?",
     "items[].key": "string"
+  },
+  "world": {
+    "countries": "list",
+    "countries[]": "object",
+    "countries[].id": "string",
+    "countries[].p": "list",
+    "countries[].p[]": "list",
+    "countries[].p[][]": "list",
+    "countries[].p[][][]": "list",
+    "countries[].p[][][][]": "number"
   }
 }

@@ -130,6 +130,25 @@ final class ScreensTests: XCTestCase {
             back()
         }
 
+        // The maps: of closeness, with somebody found in it, and of the world.
+        if tapText("Map") {
+            shot("15-map", when: screen("closeness-map"))
+            screen("closeness-map").tap()
+            shot("15-map-tapped")
+            back()
+        }
+        if tapText("Places") {
+            shot("15-places", when: screen("places"))
+            screen("world").tap()
+            shot("15-world", when: screen("world-map"))
+            screen("world-map").pinch(withScale: 2, velocity: 2)
+            shot("15-world-near")
+            back()
+            app.swipeUp()
+            shot("15-places-2", when: screen("place-row"))
+            back()
+        }
+
         // Lists: one with its people, who may belong, and the emails of nobody.
         if tapText("Lists") {
             shot("13-lists", when: screen("lists"))

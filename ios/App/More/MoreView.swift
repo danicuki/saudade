@@ -16,6 +16,8 @@ struct MoreView: View {
                 Section {
                     NavigationLink(value: Route.review) { Label("Review", systemImage: "checklist") }
                     NavigationLink(value: Route.circles) { Label("Circles", systemImage: "circle.hexagongrid") }
+                    NavigationLink(value: Route.closenessMap) { Label("Map", systemImage: "scope") }
+                    NavigationLink(value: Route.places) { Label("Places", systemImage: "globe.americas") }
                     NavigationLink(value: Route.lists) { Label("Lists", systemImage: "list.bullet.rectangle") }
                 }
                 if session.phase == .examples { examples } else { computer }

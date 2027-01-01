@@ -124,6 +124,7 @@ struct CirclesView: View {
 /// One circle of the list: its name, its years, and the faces closest today.
 private struct CircleRow: View {
     let circle: SocialCircle
+    @Environment(\.bands) private var bands
     @Environment(\.dynamicTypeSize) private var letters
 
     var body: some View {
@@ -144,7 +145,7 @@ private struct CircleRow: View {
             }
             HStack(spacing: -10) {
                 ForEach(circle.faces.prefix(letters.isAccessibilitySize ? 4 : 6)) { face in
-                    Avatar(uid: face.uid, name: face.name, band: .none, hasPhoto: face.hasPhoto, side: 34)
+                    Avatar(uid: face.uid, name: face.name, band: bands.band(face), hasPhoto: face.hasPhoto, side: 34)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: .circle)
                 }
             }

@@ -83,6 +83,7 @@ struct Tabs: View {
     @State private var photos: Photos
     /// Here, so that a question asked in one tab is followed in all of them.
     @State private var questions: AskStore
+    @State private var bands = Bands.usual
 
     /// `remembers`: the questions come back the next time; not the ones to the examples.
     init(api: API, remembers: Bool) {
@@ -111,6 +112,13 @@ struct Tabs: View {
         }
         .environment(\.photos, photos)
         .environment(questions)
+        .environment(\.bands, bands)
+        .task {
+            while !Task.isCancelled {
+                if let known = try? await api.meta().bands { return bands = known }
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
     }
 }
 
@@ -133,6 +141,9 @@ enum Route: Hashable {
     case joined
     case circles
     case circle(key: String, name: String)
+    case closenessMap
+    case places
+    case worldMap(PlacesFilter)
     case lists
     case list(id: Int, name: String)
     case listSuggestions(Int)
@@ -160,6 +171,9 @@ extension View {
             case .joined: JoinedView(api: api)
             case .circles: CirclesView(api: api)
             case .circle(let key, let name): CircleView(key: key, name: name, api: api)
+            case .closenessMap: ClosenessMapView(api: api)
+            case .places: PlacesView(api: api)
+            case .worldMap(let filter): WorldMapView(api: api, filter: filter)
             case .lists: ListsView(api: api)
             case .list(let id, let name): ListView(id: id, name: name, api: api)
             case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)

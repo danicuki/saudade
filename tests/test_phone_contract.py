@@ -35,6 +35,14 @@ def test_the_kept_answers_have_what_the_app_reads():
         assert lost == [], "run: python tools/ios_fixtures.py"
 
 
+def test_a_line_of_the_map_of_closeness_has_its_parts_in_order():
+    """The app reads these by their place: uid, name, today, peak, year of the peak, role, topics."""
+    kept = json.loads((ios_fixtures.CONTRACT / "closeness_map.json").read_text(encoding="utf-8"))
+    for uid, name, today, peak, year, role, *_topics in kept["calls"][0]["answer"]["points"]:
+        assert uid.startswith("p") and isinstance(name, str) and 0 <= today <= 100 and 0 <= peak <= 100
+        assert year.isdigit() and (role is None or role.isalpha())
+
+
 def test_a_lost_a_null_and_a_changed_field_are_told():
     reads = {"rows": "list", "rows[]": "object", "rows[].name": "string", "rows[].today": "number?", "years{}": "number", "why": "text?"}
     good = {"rows": [{"name": "Ana", "today": None}, {"name": "Rui", "today": 2.5}], "years": {"2020": 3}, "why": {"k": "x", "a": {}}}

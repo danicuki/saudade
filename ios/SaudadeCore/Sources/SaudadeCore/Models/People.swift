@@ -184,6 +184,8 @@ public struct PeopleQuery: Hashable, Sendable {
     public var language = ""
     public var country = ""
     public var city = ""
+    /// "likely": only the ones whose place is a guess.
+    public var placeIs = ""
     public var list: Int?
     public var view = ""
     public var sort = Sort.closeness
@@ -203,7 +205,7 @@ public struct PeopleQuery: Hashable, Sendable {
 
     /// The filters in use, apart from the words and the order.
     public var filterCount: Int {
-        [circle, role, channel, email, gender, layer, language, country.isEmpty ? city : country, view]
+        [circle, role, channel, email, gender, layer, language, country.isEmpty ? city : country, placeIs, view]
             .filter { !$0.isEmpty }.count + (list == nil ? 0 : 1) + (everyone ? 1 : 0)
     }
 
@@ -218,7 +220,7 @@ public struct PeopleQuery: Hashable, Sendable {
     func items(page: Int, size: Int) -> [(String, String)] {
         [("q", words.trimmingCharacters(in: .whitespacesAndNewlines)), ("circle", circle), ("role", role),
          ("channel", channel), ("email", email), ("gender", gender), ("layer", layer), ("lang", language),
-         ("country", country), ("city", city), ("list", list.map(String.init) ?? ""), ("view", view),
+         ("country", country), ("city", city), ("place_sure", placeIs), ("list", list.map(String.init) ?? ""), ("view", view),
          ("scope", everyone ? "all" : ""), ("sort", sort.rawValue), ("dir", sort.direction),
          ("page", String(page)), ("size", String(size))].filter { !$0.1.isEmpty }
     }
@@ -287,10 +289,12 @@ public struct Meta: Model {
     public let channels: [String]
     public let languages: [String]
     public let asksGender: Bool
+    public let bands: Bands
 
     public init(_ reader: Reader) {
         channels = reader["channels"]
         languages = reader["person_langs"]
         asksGender = reader["gender_enabled"]
+        bands = reader["circles"]
     }
 }
