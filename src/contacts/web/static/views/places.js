@@ -32,15 +32,15 @@ const B2 = -0.044475;
 const B3 = 0.028874;
 const B4 = -0.005916;
 
-function project(latDeg, lonDeg) {
+export function project(latDeg, lonDeg) {
   const lat = Math.max(-89.5, Math.min(89.5, Number(latDeg) || 0));
   const lon = Math.max(-180, Math.min(180, Number(lonDeg) || 0));
   const phi = (lat * Math.PI) / 180;
   const lam = (lon * Math.PI) / 180;
   const phi2 = phi * phi;
   const phi4 = phi2 * phi2;
-  const x = lam * (A0 + phi2 * (A1 + phi2 * (A2 + phi4 * (A3 + phi2 * A4))));
-  const y = phi * (B0 + phi2 * (B1 + phi2 * (B2 + phi4 * (B3 + phi2 * B4))));
+  const x = lam * (A0 + phi2 * (A1 + phi2 * (A2 + phi4 * (A3 * phi2 + A4 * phi4))));
+  const y = phi * (B0 + phi2 * (B1 + phi4 * (B2 + phi2 * (B3 + phi2 * B4))));
   return [
     MAP_W * 0.5 + (x / 2.7354) * (MAP_W * 0.475),
     MAP_H * 0.52 - (y / 1.425) * (MAP_H * 0.455),

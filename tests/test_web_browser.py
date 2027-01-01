@@ -6179,6 +6179,24 @@ def test_people_known_default_scope_toggle_search_home_and_preference(app):
         browser.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
 
 
+def test_the_world_is_drawn_by_the_published_formula(app):
+    """Natural Earth I (Savric and others, 2011): two exponents were wrong, and everything above 75
+    degrees came out stretched."""
+    from math import radians
+
+    def published(lat, lon):
+        f, g = radians(lat), radians(lon)
+        x = g * (0.8707 - 0.131979 * f**2 - 0.013791 * f**4 + 0.003971 * f**10 - 0.001529 * f**12)
+        y = f * (1.007226 + 0.015085 * f**2 - 0.044475 * f**6 + 0.028874 * f**8 - 0.005916 * f**10)
+        return [480 + x / 2.7354 * 456, 260 - y / 1.425 * 227.5]
+
+    spots = [[0, 0], [-23.5, -46.6], [41.2, -8.6], [60, 25], [78, 15], [-85, 170]]
+    browser, _, _ = app
+    drawn = browser.run(f"import('/static/views/places.js').then((m) => {spots}.map(([a, b]) => m.project(a, b)))")
+    for spot, got in zip(spots, drawn):
+        assert got == pytest.approx(published(*spot), abs=1e-6), spot
+
+
 def test_places_world_map_people_filters_profile_override_english_and_mobile(app):
     """Places (#/places) draws the embedded world map offline with shaded countries and
     area-proportional city circles, matches People's scope and counts to the single person,
