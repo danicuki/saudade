@@ -97,7 +97,7 @@ def _circle(browser):
     return got["circles"][0]["key"]
 
 
-@pytest.mark.parametrize("which", ["people", "circle", "map", "ties", "person"])
+@pytest.mark.parametrize("which", ["people", "circle", "list", "map", "ties", "person"])
 def test_a_screen_left_while_loading_does_not_close_the_side_panel_of_the_next_one(app, which):
     browser, _, _ = app
     uid = api(browser, "/api/people?size=1&circle=ranking")["rows"][0]["uid"]
@@ -169,6 +169,94 @@ def test_people_city_filter_follows_the_last_scope_chosen(app):
         shown = browser.run(options)
         release(browser)
         assert browser.run(options) == shown
+
+
+def _a_list(browser, name):
+    """A list with suggestions to answer: words that the demo's conversations use."""
+    made = api(browser, "/api/lists", {"name": name, "words": "viagem, vôlei, projeto"})
+    for _ in range(40):
+        got = api(browser, f"/api/lists/{made['id']}/suggestions")
+        if len(got["items"]) >= 4:
+            return made["id"], [x["uid"] for x in got["items"]]
+        time.sleep(0.25)
+    raise AssertionError("the demo should suggest people for this list")
+
+
+MEMBERS = "[...document.querySelectorAll('.members li')].map((li) => li.dataset.uid)"
+SUGGESTED = "[...document.querySelectorAll('.suggest > li')].map((li) => li.dataset.uid)"
+
+
+def test_two_quick_answers_on_a_list_both_stay_in_it(app):
+    browser, _, _ = app
+    lid, uids = _a_list(browser, "Turma do rio")
+    show(browser, f"#/lists/{lid}", "document.querySelectorAll('.suggest > li').length >= 4")
+    with holding(browser, f"/api/lists/{lid}", exactly=True):   # the list read again after the first yes
+        click(browser, f"[data-yes={json.dumps(uids[0])}]")
+        held(browser)
+        click(browser, f"[data-yes={json.dumps(uids[1])}]")
+        browser.wait(f"{MEMBERS}.length === 2")
+        time.sleep(0.4)
+        release(browser)
+        assert set(browser.run(MEMBERS)) == set(uids[:2])
+
+
+def test_an_answered_suggestion_does_not_come_back_with_a_late_answer(app):
+    browser, _, _ = app
+    lid, uids = _a_list(browser, "Turma da serra")
+    show(browser, f"#/lists/{lid}", "document.querySelectorAll('.suggest > li').length >= 4")
+    with holding(browser, f"/api/lists/{lid}/suggestions"):
+        # Changing the words asks for the suggestions again; while they come, one is answered.
+        click(browser, "#list-edit")
+        browser.wait("document.querySelector('#list-form')")
+        browser.run("document.querySelector('#list-form').requestSubmit()")
+        held(browser)
+        click(browser, f"[data-no={json.dumps(uids[0])}]")
+        browser.wait("document.querySelector('#toast.show')?.textContent.includes('não está na lista')")
+        release(browser)
+        browser.wait(f"{SUGGESTED}.length >= 3")
+        assert uids[0] not in browser.run(SUGGESTED)
+
+
+def test_a_name_being_typed_to_add_survives_what_arrives_meanwhile(app):
+    browser, _, _ = app
+    lid, uids = _a_list(browser, "Turma do parque")
+    show(browser, f"#/lists/{lid}", "document.querySelectorAll('.suggest > li').length >= 4")
+    with holding(browser, f"/api/lists/{lid}", exactly=True):
+        click(browser, f"[data-yes={json.dumps(uids[0])}]")
+        held(browser)
+        type_in(browser, "#add-q", "a")
+        browser.run("window.__field = document.querySelector('#add-q')")
+        release(browser)   # the list arrives while a name is being typed
+        assert browser.run("document.querySelector('#add-q').value") == "a"
+        assert browser.run("document.activeElement?.id") == "add-q"
+        browser.wait("document.querySelector('#add-results [data-add]')")
+        assert browser.run("document.querySelector('#add-q') === window.__field"), "the field itself was replaced"
+
+
+def test_adding_by_name_shows_the_last_search_and_clears_it_after_the_choice(app):
+    browser, _, _ = app
+    made = api(browser, "/api/lists", {"name": "Grupo do violão"})
+    names = [r["name"] for r in api(browser, "/api/people?size=40&circle=ranking")["rows"] if r["name"]]
+    first, second = names[0], next(n for n in names if n.split()[0] != names[0].split()[0])
+    show(browser, f"#/lists/{made['id']}", "document.querySelector('#add-q')")
+    with holding(browser, "/api/people?q="):
+        type_in(browser, "#add-q", first)
+        held(browser)
+        type_in(browser, "#add-q", second)
+        browser.wait(f"document.querySelector('#add-results .name')?.textContent === {json.dumps(second)}")
+        release(browser)
+        assert text(browser, "#add-results .name") == second
+    click(browser, "#add-results [data-add]")
+    browser.wait(f"{MEMBERS}.length === 1 && !document.querySelector('#add-results li')")
+    assert browser.run("document.querySelector('#add-q').value") == ""
+    # A search that failed says so, and nothing breaks.
+    errors(browser)
+    with holding(browser, "/api/people?q=", status=500):
+        type_in(browser, "#add-q", first)
+        held(browser)
+        release(browser)
+        browser.wait("document.querySelector('#toast.show')?.textContent.includes('falhou de propósito')")
+    assert errors(browser) == []
 
 
 def test_news_more_rows_of_one_period_never_join_another(app):
