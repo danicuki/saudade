@@ -137,6 +137,21 @@ def test_pair_and_read_the_same_answers_as_the_page(base, door):
     assert "hash" not in listed["phones"][0]
 
 
+def test_the_phones_own_answers_have_what_the_app_reads(base, door):
+    """`ios/Contract/hello.json` and `pair.json` are written by hand: this is the listener itself."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import ios_fixtures
+
+    reads = json.loads(ios_fixtures.READS.read_text(encoding="utf-8"))
+    app = App(opened(base)["link"])
+    answers = {"pair": app.pair()[1], "hello": app.ask("/api/phone/hello")[1]}
+    for name, answer in answers.items():
+        assert ios_fixtures.problems(name, [answer], reads[name]) == []
+
+
 def test_the_words_of_the_interface_reach_a_paired_phone_only(base, door):
     app = App(opened(base)["link"])
     assert app.ask("/api/i18n?lang=en")[0] == 401

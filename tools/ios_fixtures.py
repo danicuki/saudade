@@ -45,7 +45,7 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "people": {"rows[].shut_reason"},
     "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason"},
     "preview": {"items[].seconds"},
-    "reconnect": {"items[].circle", "items[].roles[].reason"},      # `circle`: asked for, not sent yet
+    "reconnect": {"items[].roles[].reason"},
     "uncertain_roles": {"items[].tags[].reason", "items[].tags[].source"},
 }
 
