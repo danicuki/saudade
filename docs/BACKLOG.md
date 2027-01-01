@@ -137,10 +137,11 @@ and content-hashed year summaries grounded in passages, fed chronologically into
 relationship questions while citing only the underlying messages) are built. What remains for
 Memory and Ask:
 
-- **Research mode across several searches, and lists by subject with proof (layer 4, next).** A
-  research mode that runs many searches for one broad question and shows its path (taking minutes
-  when asked for), and lists of people by subject built on passages and backed notes where every
-  suggestion carries the passage that justifies it.
+- **Research mode across several searches (layer 4, next).** A research mode that runs many
+  searches for one broad question and shows its path (taking minutes when asked for).
+- **Lists by subject (`subject_people.py`): what is left.** "Women who like wine" reads the subject
+  and not the gender; the people a list finds cannot be kept as a list yet (**Lists** could start
+  from it); and the backed notes of each person are not searched beside the messages.
 - **Leftovers of the notes in Ask (`sheet_proof.py`, `sheets.py`).** A "not" in a line with several
   short clauses ("Oi, não vou, desculpa") can still prove the opposite, and "Meu visto foi negado"
   loses the note "did not get the visa"; "como conheci e como evoluiu", "os melhores momentos com"

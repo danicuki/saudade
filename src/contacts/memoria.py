@@ -1609,7 +1609,12 @@ def _filters(filt: dict, memoria: Memoria | None = None) -> tuple[list[str], lis
     if filt.get("end") is not None:
         where.append("p.ts < ?")
         args.append(filt["end"])
-    if filt.get("channel"):
+    if filt.get("uids") is not None:        # a list of people, by every uid they ever had
+        where.append("p.id IN (SELECT passage_id FROM passage_people WHERE uid IN (SELECT value FROM json_each(?)))")
+        args.append(json.dumps(filt["uids"]))
+    if filt.get("channel") == "conversas":
+        where.append("p.channel != 'email'")
+    elif filt.get("channel"):
         where.append("p.channel = ?")
         args.append(filt["channel"])
     if filt.get("groups") is False:
@@ -3250,6 +3255,18 @@ def understand(memoria: Memoria, question: str, uid: str | None = None, groups: 
     return u
 
 
+def _by_subject(question: str, u: dict) -> bool:
+    """Whether the question asks for people by something only their messages tell ("quem entende de vinho",
+    "amigos que gostam de escalada"): a word no filter could place, or no list the rules know."""
+    from . import subject_people
+
+    if u["match"] or u["refuse"] or not subject_people.asks_who(question):
+        return False
+    if u["intent"] == "people_list":
+        return bool(subject_people.subject(u)) and not u["reading"]["thresholds"] and not u["filters"].get("calls")
+    return u["intent"] is None and bool(subject_people.subject(u))
+
+
 def _searched(plan: dict, lang: str | None = None) -> str:
     """What the search looked for, said back, so the owner can rephrase: 'Procurei: ...'."""
     with _in_lang(lang):
@@ -3268,11 +3285,12 @@ def _searched(plan: dict, lang: str | None = None) -> str:
 
 
 def ask(question: str, uid: str | None = None, groups: bool = True, model: str = ANSWER_MODEL, con=None,
-        memoria: Memoria | None = None, progress=None, chat=None, now: int | None = None, check=None) -> dict:
+        memoria: Memoria | None = None, progress=None, chat=None, now: int | None = None, check=None, who_check=None) -> dict:
     """Answer one question from the archive (see the module docstring) -> a dict with the
     answer, whether something was found, the route taken, the cited passages, the notes said
     about the reading ("Não usei", "Lido pelo modelo local") and who planned it. `chat` and `check`
-    stand in for the local model (`check`: do these passages say the answer?)."""
+    stand in for the local model (`check`: do these passages say the answer? `who_check`: do they show
+    this person answers it?)."""
     check = check or (answers_it if chat is None else None)
     _local_model(model)
     started = time.monotonic()
@@ -3297,7 +3315,14 @@ def ask(question: str, uid: str | None = None, groups: bool = True, model: str =
                 u["filters"] = people_query.normalize({**u["filters"], list_key: addresses})
             intent = u["intent"]
             out = None
-            if intent == "people_list":
+            if (who_check or chat is None) and _by_subject(question, u):
+                from . import subject_people
+
+                out = subject_people.answer(memoria, question, lang, u, model, progress,
+                                            who_check or subject_people.shows_it)
+            if out is not None:
+                pass
+            elif intent == "people_list":
                 out = _people_list(memoria, question, lang, u)
             elif intent:
                 # The rules' own owed list and latest conversations only say what they left over.

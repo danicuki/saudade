@@ -575,6 +575,16 @@ cite at least one of the same passages — reporting citationless right ones apa
 wrong ones changed their answer, counting model failures separately) and prints aggregate counts
 only.
 
+Questions for people by something only their messages tell ("who has done a silent retreat",
+"friends who like jazz", "people who work in film and live in Lisbon") go to `subject_people.py`:
+`memoria._by_subject` sends there a question that asks who and has words no filter of `people_query`
+could place. Words and meaning rank the passages with the same weight, each person keeps their three
+closest ones (in a group, only who wrote about the subject counts), the filters that were read still
+apply (`people_query.find(uids=…)`), and the local model answers one yes/no question for each of the
+40 closest people. Whoever it confirms is listed with the message that says it and the line to
+read; whoever only used the words is named apart. When nobody is confirmed, a question that was not
+plainly for a list goes back to the usual answer, after 20 people.
+
 People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
 sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person
 in my life today") route to a dedicated fixed tool, `people_query.find`, backed by typed
