@@ -1,0 +1,88 @@
+"""A small stand-in for the computer, so the tests try the real thing: HTTPS with a certificate nobody
+signed, recognised only by its fingerprint. Standard library and openssl only.
+
+    python3 ios/ci/tls_server.py <folder>      makes two certificates in <folder> and serves until stopped
+
+It listens on every address, on free ports, and writes <folder>/server.json once it answers:
+{"port": <the computer>, "stranger": <another certificate>, "fingerprint": "<43 characters>"}.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import ssl
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TOKEN = "test-token"
+
+
+class Computer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _answer(self, status: int, body: dict, **headers: str) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in {"Content-Type": "application/json", "Content-Length": str(len(data)), **headers}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _hello(self) -> dict:
+        address = "%s:%d" % self.connection.getsockname()[:2]
+        return {"api": 1, "version": "0.0.0", "name": "Test computer", "lang": "en", "demo": True, "addresses": [address]}
+
+    def do_GET(self) -> None:
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            return self._answer(401, {"error": "removed", "code": "key"})
+        if self.path == "/api/phone/hello":
+            return self._answer(200, self._hello())
+        if self.path == "/away":
+            return self._answer(302, {}, Location="https://elsewhere.example/")
+        self._answer(200, {"path": self.path, "lang": self.headers.get("X-Contatos-Lang"), "cookie": self.headers.get("Cookie")},
+                     **{"Set-Cookie": "kept=1"})
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path != "/api/phone/pair":
+            return self._answer(404, {"error": "", "code": "not_found"})
+        if body.get("code") != "good" or self.headers.get("Authorization"):
+            return self._answer(403, {"error": "This code is no longer good.", "code": "pair"})
+        self._answer(200, {"token": TOKEN, "device": {"id": "1", "name": body.get("name")}, "server": self._hello()})
+
+    def log_message(self, *_args) -> None:
+        pass
+
+
+def _serve(folder: Path, name: str) -> tuple[int, str]:
+    key, cert = folder / f"{name}.key", folder / f"{name}.pem"
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], check=True)
+    subprocess.run(["openssl", "req", "-new", "-x509", "-key", key, "-out", cert, "-days", "3650", "-subj", f"/CN={name}"], check=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    server = ThreadingHTTPServer(("0.0.0.0", 0), Computer)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    return server.server_address[1], base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode().rstrip("=")
+
+
+def main() -> None:
+    folder = Path(sys.argv[1])
+    folder.mkdir(parents=True, exist_ok=True)
+    port, fingerprint = _serve(folder, "computer")
+    stranger, _ = _serve(folder, "stranger")
+    made = folder / "server.json.new"
+    made.write_text(json.dumps({"port": port, "stranger": stranger, "fingerprint": fingerprint}))
+    made.rename(folder / "server.json")
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

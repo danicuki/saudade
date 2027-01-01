@@ -1,0 +1,139 @@
+name: iPhone app
+
+# Builds the iPhone app on a Mac, runs its tests and keeps a picture of every screen: nobody needs a
+# Mac to see what a change did. Nothing is signed and no account is used.
+
+on:
+  push:
+    paths: ["ios/**", "docs/IPHONE.md", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "docs/IPHONE.md", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    env:
+      OUT: ${{ github.workspace }}/ios/shots
+    steps:
+      - uses: actions/checkout@v7
+
+      # A step that fails does not hide what the next ones have to say: the run fails in the end.
+      - name: Tools
+        run: |
+          xcodebuild -version
+          swift --version
+          mkdir -p "$OUT/log" "$OUT/screens"
+
+      - name: A stand-in for the computer
+        run: |
+          nohup python3 ios/ci/tls_server.py "$RUNNER_TEMP/tls" > "$OUT/log/server.txt" 2>&1 &
+          for _ in $(seq 50); do [ -f "$RUNNER_TEMP/tls/server.json" ] && break; sleep 0.2; done
+          cat "$RUNNER_TEMP/tls/server.json"
+          # The kinds of address an app may meet: this machine, its own on the network, its local name.
+          hosts="127.0.0.1,localhost"
+          for card in en0 en1; do
+            ip=$(ipconfig getifaddr "$card" || true)
+            if echo "$ip" | grep -qE '^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.'; then hosts="$hosts,$ip"; fi
+          done
+          hosts="$hosts,$(scutil --get LocalHostName || hostname -s).local"
+          # And a full name, as a private network gives: iOS may refuse it, and we want to know.
+          echo "127.0.0.1 computer.test-network.ts.net" | sudo tee -a /etc/hosts
+          echo "addresses to try: $hosts"
+          {
+            echo "SAUDADE_TLS=$RUNNER_TEMP/tls/server.json"
+            echo "TEST_RUNNER_SAUDADE_TLS=$RUNNER_TEMP/tls/server.json"
+            echo "TEST_RUNNER_SAUDADE_HOSTS=$hosts"
+            echo "TEST_RUNNER_SAUDADE_FULL_NAME=computer.test-network.ts.net"
+          } >> "$GITHUB_ENV"
+
+      - name: Core tests
+        run: swift test --package-path ios/SaudadeCore 2>&1 | tee "$OUT/log/core.txt"
+
+      - name: Phones
+        if: ${{ !cancelled() }}
+        run: |
+          runtime=$(xcrun simctl list runtimes -j | python3 -c "
+          import json, sys
+          ready = [r for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r.get('platform', 'iOS') == 'iOS']
+          print(max(ready, key=lambda r: [int(n) for n in r['version'].split('.')])['identifier'])")
+          echo "$runtime"
+          # The smallest and the largest iPhone this Xcode knows and that runtime runs.
+          types=$(xcrun simctl list devicetypes | sed -n 's/.*(\(com.apple.CoreSimulator.SimDeviceType.iPhone[^)]*\)).*/\1/p' | sort -Vr)
+          make() {
+            for type in $(echo "$types" | grep -E "$2"); do
+              if id=$(xcrun simctl create "Saudade $1" "$type" "$runtime" 2>/dev/null); then echo "$1: $type" >&2; echo "$id"; return; fi
+            done
+          }
+          small=$(make small 'iPhone-SE|iPhone-[0-9]+e$|mini')
+          large=$(make large 'Pro-Max')
+          [ -n "$small" ] && [ -n "$large" ]
+          { echo "SMALL=$small"; echo "LARGE=$large"; } >> "$GITHUB_ENV"
+
+      - name: Build for the simulator
+        id: build
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild build-for-testing -project ios/Saudade.xcodeproj -scheme Saudade \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/build" \
+            2>&1 | tee "$OUT/log/build.txt" | grep -E "error:|warning:|BUILD|\*\*" | sort -u
+
+      - name: Tests and pictures, small phone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
+            -destination "id=$SMALL" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/small.xcresult" \
+            2>&1 | tee "$OUT/log/small.txt" | grep -E "error:|Test [Cc]ase|Test run|✘|known issue|AUDIT|\*\*"
+
+      - name: Pictures, large phone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
+            -only-testing:SaudadeUITests/ScreensTests/testLight -only-testing:SaudadeUITests/ScreensTests/testDark \
+            -destination "id=$LARGE" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/large.xcresult" \
+            2>&1 | tee "$OUT/log/large.txt" | grep -E "error:|Test [Cc]ase|✘|\*\*"
+
+      - name: Take the pictures out
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          for phone in small large; do
+            [ -d "$RUNNER_TEMP/$phone.xcresult" ] || continue
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$phone.xcresult" --output-path "$RUNNER_TEMP/$phone"
+            python3 ios/ci/shots.py "$RUNNER_TEMP/$phone" "$OUT/screens" "$phone"
+          done
+
+      # What Xcode itself finds to translate, against the catalog: a sentence without Portuguese, or
+      # with the wrong kind of value in it, shows here.
+      - name: Sentences
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          xcodebuild -exportLocalizations -project ios/Saudade.xcodeproj -localizationPath "$RUNNER_TEMP/words" -exportLanguage pt \
+            > "$OUT/log/words.txt" 2>&1
+          python3 ios/ci/untranslated.py "$RUNNER_TEMP/words/pt.xcloc/Localized Contents/pt.xliff"
+
+      - name: Build for a real iPhone, not signed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          xcodebuild build -project ios/Saudade.xcodeproj -scheme Saudade -configuration Release \
+            -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/release" CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$OUT/log/release.txt" | grep -E "error:|warning:|BUILD|\*\*" | sort -u
+
+      - name: Keep the pictures and the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: iphone-screens
+          path: ios/shots
+          if-no-files-found: warn
+          retention-days: 14
