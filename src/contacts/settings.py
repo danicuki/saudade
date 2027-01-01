@@ -427,6 +427,15 @@ def _decode(blob: bytes) -> str:
         return blob.decode(locale.getpreferredencoding(False))
 
 
+def read_file(file: Path) -> dict | None:
+    """The preferences written in this file; None when there is none or it cannot be read."""
+    try:
+        data = json.loads(_decode(file.read_bytes()))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def raw() -> dict:
     """The whole file as a dict ({} when missing or unreadable), cached until it changes."""
     with _lock:
@@ -439,12 +448,8 @@ def raw() -> dict:
             return _cache["data"]
         key = (str(file), info.st_ino, info.st_mtime_ns, info.st_size)
         if _cache["key"] != key:
-            try:
-                data = json.loads(_decode(file.read_bytes()))
-            except (OSError, ValueError):
-                data = None
-            known = isinstance(data, dict)
-            _cache.update(key=key, data=data if known else {}, values=None, unreadable=not known)
+            data = read_file(file)
+            _cache.update(key=key, data=data or {}, values=None, unreadable=data is None)
         return _cache["data"]
 
 

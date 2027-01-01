@@ -756,3 +756,16 @@ def test_preferences_with_any_letter_are_saved_where_the_system_is_not_utf8(tmp_
     out = subprocess.run([sys.executable, "-c", code], env=env, text=True, capture_output=True)
     assert out.returncode == 0, out.stderr[-400:]
     assert out.stdout.strip() == ascii(["кооператив", "armazém"])
+
+
+def test_the_check_of_disguised_data_reads_a_file_saved_by_notepad(tmp_path):
+    """The same rule reads the preferences everywhere: the check that nothing private is in the
+    disguised data looks for the owner's addresses and keys however the file was saved."""
+    from contacts import shape
+
+    file = tmp_path / "config.json"
+    wanted = {"language": "en", "default_region": "GB", "my_emails": ["nina@owner.example"]}
+    for encoding in ("utf-8", "utf-8-sig"):
+        file.write_text(json.dumps(wanted), encoding=encoding)
+        assert ("my_emails", "nina@owner.example") in list(shape._iter_config_secrets(file)), encoding
+        assert shape._read_owner_codes(file, None, None) == ("en", "GB"), encoding

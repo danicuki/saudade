@@ -42,7 +42,7 @@ import time
 import unicodedata
 from typing import Callable
 
-from . import i18n, story_notes
+from . import i18n, settings, story_notes
 from .i18n import N_, t
 
 SHAPE_VERSION = 1
@@ -524,14 +524,12 @@ def _person_layer(wrote: int, got: int, n_groups: int, n_cards: int, n_emails: i
 def _read_owner_codes(config_path: Path | None, owner_lang: str | None, owner_region: str | None) -> tuple[str, str]:
     raw_lang = owner_lang
     raw_region = owner_region
-    if (raw_lang is None or raw_region is None) and config_path is not None and config_path.is_file():
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            cfg = json.loads(config_path.read_text(encoding="utf-8"))
-            if isinstance(cfg, dict):
-                if raw_lang is None and isinstance(cfg.get("language"), str):
-                    raw_lang = cfg["language"]
-                if raw_region is None and isinstance(cfg.get("default_region"), str):
-                    raw_region = cfg["default_region"]
+    if (raw_lang is None or raw_region is None) and config_path is not None:
+        cfg = settings.read_file(config_path) or {}
+        if raw_lang is None and isinstance(cfg.get("language"), str):
+            raw_lang = cfg["language"]
+        if raw_region is None and isinstance(cfg.get("default_region"), str):
+            raw_region = cfg["default_region"]
     lang = raw_lang if raw_lang in LANG_CODES else "pt"
     default_reg = "BR" if lang == "pt" else ("IT" if lang == "it" else ("ES" if lang == "es" else "GB"))
     region = raw_region if raw_region in REGION_CODES else default_reg
@@ -1239,15 +1237,18 @@ def _iter_long_sentences(text: str):
             yield line[:120]
 
 
+def _subject_sentence(subject: str | None) -> str | None:
+    """An e-mail's subject when it is long enough to be somebody's own sentence, else None."""
+    cs = _clean_subject(subject)
+    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
+        return cs[:120]
+    return None
+
+
 def _iter_config_secrets(config_path: Path | None):
     """Yield personal strings (emails, names, hosts, API keys, custom word lists) from real config.json."""
-    if config_path is None or not config_path.is_file():
-        return
-    try:
-        cfg = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return
-    if not isinstance(cfg, dict):
+    cfg = settings.read_file(config_path) if config_path is not None else None
+    if cfg is None:
         return
 
     def _walk_cfg(key_path: str, val: object) -> None:
@@ -1335,6 +1336,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
         else:
             _add_raw(sent, min_len=25)
 
+    def _add_sentences(text: str | None) -> None:
+        for sent in _iter_long_sentences(text):
+            _add_sentence(sent)
+
     def _add_handle(val: str | None) -> None:
         if not val:
             return
@@ -1417,8 +1422,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 _add_word_phrase(country, min_words=1, min_len=3)
                 _add_raw(country, min_len=3)
             if note:
-                for sent in _iter_long_sentences(note):
-                    _add_sentence(sent)
+                _add_sentences(note)
     if "owner_place" in have:
         op_cols = {r[1] for r in source_con.execute("PRAGMA table_info(owner_place)")}
         op_sel = [c for c in ("text", "city", "region") if c in op_cols]
@@ -1428,24 +1432,21 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     if val and not _public_place(val):
                         _add_word_phrase(val, min_words=1, min_len=3)
                         _add_raw(val, min_len=3)
-                        for sent in _iter_long_sentences(val):
-                            _add_sentence(sent)
+                        _add_sentences(val)
     if "owner_life_fact" in have:
         for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
             for val in row:
                 if val and not _public_place(val) and not _is_single_common_word(val):
                     _add_word_phrase(val, min_words=1, min_len=3)
                     _add_raw(val, min_len=3)
-                    for sent in _iter_long_sentences(val):
-                        _add_sentence(sent)
+                    _add_sentences(val)
     if "owner_name" in have:
         for (oname,) in source_con.execute("SELECT name FROM owner_name WHERE name IS NOT NULL AND name != ''"):
             _add_word_phrase(oname, min_words=2, min_len=5)
             if not _is_single_common_word(oname):
                 _add_word_phrase(oname, min_words=1, min_len=3)
                 _add_raw(oname, min_len=3)
-            for sent in _iter_long_sentences(oname):
-                _add_sentence(sent)
+            _add_sentences(oname)
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):
             if "@" in raw_val:
@@ -1540,56 +1541,44 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                 if not _public_place(rec.get("location")):
                     _add_word_phrase(rec.get("location"), min_words=1, min_len=3)
                 _add_raw(rec.get("website"), min_len=5)
-                for sent in _iter_long_sentences(rec.get("bio") or ""):
-                    _add_sentence(sent)
+                _add_sentences(rec.get("bio"))
 
     # 5. Long texts (>= 25 chars): subjects, bodies, chats, notes, stories, comments, campaigns, meta
     if "messages" in have:
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
-            if subj:
-                cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
-                    _add_sentence(cs[:120])
+            _add_sentence(_subject_sentence(subj))
             txt = b_new if b_new else body
             if txt:
-                for sent in _iter_long_sentences(txt):
-                    _add_sentence(sent)
+                _add_sentences(txt)
     if "chat_messages" in have:
         for (ctxt,) in source_con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL AND LENGTH(text) >= 25"):
-            for sent in _iter_long_sentences(ctxt):
-                _add_sentence(sent)
+            _add_sentences(ctxt)
     if "voice_transcripts" in have:
         for vsha, vtxt in source_con.execute("SELECT sha256, text FROM voice_transcripts"):
             if vsha:
                 _add_raw(vsha, min_len=16)
             if vtxt and len(vtxt) >= 25:
-                for sent in _iter_long_sentences(vtxt):
-                    _add_sentence(sent)
+                _add_sentences(vtxt)
     if "chat_media" in have:
         for (csha,) in source_con.execute("SELECT DISTINCT sha256 FROM chat_media WHERE sha256 IS NOT NULL AND sha256 != ''"):
             _add_raw(csha, min_len=16)
     if "profile_overrides" in have:
         for (note,) in source_con.execute("SELECT note FROM profile_overrides WHERE note IS NOT NULL AND note != ''"):
             _add_raw(note[:120], min_len=6)
-            for sent in _iter_long_sentences(note):
-                _add_sentence(sent)
+            _add_sentences(note)
     if "person_story" in have:
         for (stxt,) in source_con.execute("SELECT text FROM person_story WHERE text IS NOT NULL"):
-            for sent in _iter_long_sentences(stxt):
-                _add_sentence(sent)
+            _add_sentences(stxt)
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
-            for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
-                _add_sentence(sent)
+            _add_sentences(story_notes.without_refs(ntxt))
             for line in story_notes.without_refs(ntxt).splitlines():
                 stripped = _NOTE_DATE_PREFIX.sub("", line)
                 if stripped != line:
-                    for sent in _iter_long_sentences(stripped):
-                        _add_sentence(sent)
+                    _add_sentences(stripped)
     if "year_sheets" in have:
         for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
-            for sent in _iter_long_sentences(ytxt):
-                _add_sentence(sent)
+            _add_sentences(ytxt)
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
         if {"field", "value"} <= pe_cols:
@@ -1605,8 +1594,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     _add_word_phrase(val, min_words=1, min_len=4)
                     _add_raw(val, min_len=4)
                 elif fld == "bio":
-                    for sent in _iter_long_sentences(val or ""):
-                        _add_sentence(sent)
+                    _add_sentences(val)
                 else:
                     _add_raw(val, min_len=5)
                 if url_v:
@@ -1617,8 +1605,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
     if "system_feedback" in have:
         for (ftxt,) in source_con.execute("SELECT text FROM system_feedback WHERE text IS NOT NULL"):
             _add_raw(ftxt[:120], min_len=6)
-            for sent in _iter_long_sentences(ftxt):
-                _add_sentence(sent)
+            _add_sentences(ftxt)
     if "ask_verdict" in have:
         av_cols = [c for c in ("question", "answer", "expected") if c in {r[1] for r in source_con.execute("PRAGMA table_info(ask_verdict)")}]
         if av_cols:
@@ -1628,8 +1615,7 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                         s_vt = str(vtxt).strip()
                         _add_raw(s_vt[:120], min_len=6)
                         _add_word_phrase(s_vt, min_words=1, min_len=6)
-                        for sent in _iter_long_sentences(s_vt):
-                            _add_sentence(sent)
+                        _add_sentences(s_vt)
     for camp_tbl in ("campaigns", "campaign_versions"):
         if camp_tbl in have:
             usable = [c for c in ("title", "url", "body") if c in {r[1] for r in source_con.execute(f"PRAGMA table_info({camp_tbl})")}]
@@ -1639,15 +1625,13 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     _add_word_phrase(rec.get("title"), min_words=1, min_len=4)
                     _add_raw(rec.get("title"), min_len=4)
                     _add_raw(rec.get("url"), min_len=6)
-                    for sent in _iter_long_sentences(rec.get("body") or ""):
-                        _add_sentence(sent)
+                    _add_sentences(rec.get("body"))
     for note_tbl, note_col in (("do_not_contact", "reason"), ("contact_log", "note")):
         if note_tbl in have and note_col in {r[1] for r in source_con.execute(f"PRAGMA table_info({note_tbl})")}:
             for (nt,) in source_con.execute(f"SELECT {note_col} FROM {note_tbl} WHERE {note_col} IS NOT NULL AND {note_col} != ''"):
                 if not str(nt).startswith("code:"):
                     _add_raw(str(nt)[:120], min_len=6)
-                    for sent in _iter_long_sentences(str(nt)):
-                        _add_sentence(sent)
+                    _add_sentences(str(nt))
     if "campaign_people" in have:
         cp_cols = {r[1] for r in source_con.execute("PRAGMA table_info(campaign_people)")}
         sel = [c for c in ("address", "subscribe_email", "subject", "draft", "note") if c in cp_cols]
@@ -1663,12 +1647,10 @@ def build_avoid(source_con: sqlite3.Connection, *, config_path: Path | None = No
                     if len(cs) >= 25:
                         _add_sentence(cs[:120])
                 for tk in ("draft", "note"):
-                    for sent in _iter_long_sentences(rec.get(tk) or ""):
-                        _add_sentence(sent)
+                    _add_sentences(rec.get(tk))
     if "campaign_groups" in have:
         for (gdraft,) in source_con.execute("SELECT draft FROM campaign_groups WHERE draft IS NOT NULL"):
-            for sent in _iter_long_sentences(gdraft):
-                _add_sentence(sent)
+            _add_sentences(gdraft)
     if "meta" in have:
         for mkey, mval in source_con.execute("SELECT key, value FROM meta WHERE value IS NOT NULL AND value != ''"):
             s = str(mval).strip()
@@ -2351,6 +2333,11 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         if stripped != norm and not _is_single_common_word(stripped) and (it2 := _emit("word", stripped)):
             yield it2
 
+    def _from_sentences(text: str | None):
+        for sent in _iter_long_sentences(text):
+            if it := _emit("sub", sent):
+                yield it
+
     def _from_email(em: str | None):
         if not em or "@" not in em:
             return
@@ -2432,17 +2419,13 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             if not _public_place(country):
                 yield from _from_title_or_org(country, min_len=5)
             if note:
-                for sent in _iter_long_sentences(note):
-                    if it := _emit("sub", sent):
-                        yield it
+                yield from _from_sentences(note)
 
     if "owner_life_fact" in have:
         for row in source_con.execute("SELECT what, place, json_extract(fact, '$.what'), json_extract(fact, '$.place') FROM owner_life_fact"):
             for val in row:
                 if val and not _public_place(val):
-                    for sent in _iter_long_sentences(val):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(val)
                     yield from _from_title_or_org(val, min_len=5)
 
     if "owner_place" in have:
@@ -2452,9 +2435,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
             for row in source_con.execute(f"SELECT {', '.join(op_sel)} FROM owner_place"):
                 for val in row:
                     if val and not _public_place(val):
-                        for sent in _iter_long_sentences(val):
-                            if it := _emit("sub", sent):
-                                yield it
+                        yield from _from_sentences(val)
                         if len(str(val).strip()) < 25:
                             yield from _from_title_or_org(val, min_len=5)
 
@@ -2462,9 +2443,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
         for (oname,) in source_con.execute("SELECT name FROM owner_name WHERE name IS NOT NULL AND name != ''"):
             yield from _from_full_name(oname)
             yield from _from_title_or_org(oname, min_len=4)
-            for sent in _iter_long_sentences(oname):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(oname)
 
     if "card_identities" in have:
         for (raw_val,) in source_con.execute("SELECT DISTINCT raw FROM card_identities WHERE raw IS NOT NULL AND raw != ''"):
@@ -2560,28 +2539,19 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 if rec.get("website") and len(rec["website"].strip()) >= 6:
                     if it := _emit("sub", rec["website"].strip()):
                         yield it
-                for sent in _iter_long_sentences(rec.get("bio") or ""):
-                    if it := _emit("sub", sent):
-                        yield it
+                yield from _from_sentences(rec.get("bio"))
 
     if texts and "messages" in have:
         for subj, b_new, body in source_con.execute("SELECT subject, body_new, body FROM messages"):
-            if subj:
-                cs = _clean_subject(subj)
-                if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
-                    if it := _emit("sub", cs[:120]):
-                        yield it
+            if (own := _subject_sentence(subj)) and (it := _emit("sub", own)):
+                yield it
             txt = b_new if b_new else body
             if txt:
-                for sent in _iter_long_sentences(txt):
-                    if it := _emit("sub", sent):
-                        yield it
+                yield from _from_sentences(txt)
 
     if texts and "chat_messages" in have:
         for (ctxt,) in source_con.execute("SELECT text FROM chat_messages WHERE text IS NOT NULL AND LENGTH(text) >= 25"):
-            for sent in _iter_long_sentences(ctxt):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(ctxt)
 
     if "voice_transcripts" in have:
         for vsha, vtxt in source_con.execute("SELECT sha256, text FROM voice_transcripts"):
@@ -2604,35 +2574,25 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
 
     if "profile_overrides" in have:
         for (note,) in source_con.execute("SELECT note FROM profile_overrides WHERE note IS NOT NULL AND note != ''"):
-            for sent in _iter_long_sentences(note):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(note)
             if len(note.strip()) < 25:
                 yield from _from_title_or_org(note, min_len=6)
 
     if "person_story" in have:
         for (stxt,) in source_con.execute("SELECT text FROM person_story WHERE text IS NOT NULL"):
-            for sent in _iter_long_sentences(stxt):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(stxt)
 
     if "story_notes" in have:
         for (ntxt,) in source_con.execute("SELECT notes FROM story_notes WHERE notes IS NOT NULL"):
-            for sent in _iter_long_sentences(story_notes.without_refs(ntxt)):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(story_notes.without_refs(ntxt))
             for line in story_notes.without_refs(ntxt).splitlines():
                 stripped = _NOTE_DATE_PREFIX.sub("", line)
                 if stripped != line:
-                    for sent in _iter_long_sentences(stripped):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(stripped)
 
     if "year_sheets" in have:
         for (ytxt,) in source_con.execute("SELECT text FROM year_sheets WHERE text IS NOT NULL"):
-            for sent in _iter_long_sentences(ytxt):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(ytxt)
 
     if "person_enrichment" in have:
         pe_cols = {r[1] for r in source_con.execute("PRAGMA table_info(person_enrichment)")}
@@ -2648,9 +2608,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                 elif fld in ("org", "title", "location"):
                     yield from _from_title_or_org(val, min_len=5)
                 elif fld == "bio":
-                    for sent in _iter_long_sentences(val or ""):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(val)
                 elif val and len(val.strip()) >= 6 and not _is_single_common_word(val):
                     if it := _emit("sub", val.strip()[:120]):
                         yield it
@@ -2671,9 +2629,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
 
     if "system_feedback" in have:
         for (ftxt,) in source_con.execute("SELECT text FROM system_feedback WHERE text IS NOT NULL"):
-            for sent in _iter_long_sentences(ftxt):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(ftxt)
             if len(ftxt.strip()) < 25:
                 yield from _from_title_or_org(ftxt, min_len=6)
 
@@ -2685,9 +2641,7 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                     if not vtxt:
                         continue
                     s_vt = str(vtxt).strip()
-                    for sent in _iter_long_sentences(s_vt):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(s_vt)
                     if len(s_vt) < 25:
                         yield from _from_title_or_org(s_vt, min_len=6)
                     for tok in re.findall(r"[^\W_]{6,}", s_vt):
@@ -2703,18 +2657,14 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                     if rec.get("url") and len(rec["url"].strip()) >= 6:
                         if it := _emit("sub", rec["url"].strip()):
                             yield it
-                    for sent in _iter_long_sentences(rec.get("body") or ""):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(rec.get("body"))
 
     for note_tbl, note_col in (("do_not_contact", "reason"), ("contact_log", "note")):
         if note_tbl in have and note_col in {r[1] for r in source_con.execute(f"PRAGMA table_info({note_tbl})")}:
             for (nt,) in source_con.execute(f"SELECT {note_col} FROM {note_tbl} WHERE {note_col} IS NOT NULL AND {note_col} != ''"):
                 s_nt = str(nt).strip()
                 if not s_nt.startswith("code:"):
-                    for sent in _iter_long_sentences(s_nt):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(s_nt)
                     if len(s_nt) < 25:
                         yield from _from_title_or_org(s_nt, min_len=6)
 
@@ -2731,21 +2681,14 @@ def _iter_source_needles(source_con: sqlite3.Connection, config_path: Path | Non
                             yield from _from_email(val)
                         else:
                             yield from _from_phone(val)
-                if rec.get("subject"):
-                    cs = _clean_subject(rec["subject"])
-                    if len(cs) >= 25 and sum(c.isalnum() for c in cs) >= 12 and sum(c.isalpha() for c in cs) >= _SENTENCE_LETTERS:
-                        if it := _emit("sub", cs[:120]):
-                            yield it
+                if (own := _subject_sentence(rec.get("subject"))) and (it := _emit("sub", own)):
+                    yield it
                 for tk in ("draft", "note"):
-                    for sent in _iter_long_sentences(rec.get(tk) or ""):
-                        if it := _emit("sub", sent):
-                            yield it
+                    yield from _from_sentences(rec.get(tk))
 
     if "campaign_groups" in have:
         for (gdraft,) in source_con.execute("SELECT draft FROM campaign_groups WHERE draft IS NOT NULL"):
-            for sent in _iter_long_sentences(gdraft):
-                if it := _emit("sub", sent):
-                    yield it
+            yield from _from_sentences(gdraft)
 
     if "meta" in have:
         for mkey, mval in source_con.execute("SELECT key, value FROM meta WHERE value IS NOT NULL AND value != ''"):
