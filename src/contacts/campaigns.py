@@ -910,13 +910,17 @@ def _exempt_from_rest(con, pid: int | None) -> bool:
 
 # --- what the system knows about each person -------------------------------------
 
-def _people(con) -> dict[int, dict]:
+def _people(con, least_peak: float | None = None) -> dict[int, dict]:
+    """Everyone who is a person, with their closeness; only those who were once at least
+    `least_peak` close, when given."""
     from . import kinds
 
     if not _has(con, "people"):
         return {}
     kinds.ensure(con)
     has_closeness = _has(con, "closeness")
+    if least_peak is not None and not has_closeness:
+        return {}
     columns = ("c.today, c.peak, c.peak_from, c.peak_to, c.last_day, c.days" if has_closeness
                else "NULL, NULL, NULL, NULL, NULL, NULL")
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else ""
@@ -925,6 +929,8 @@ def _people(con) -> dict[int, dict]:
         "SELECT p.id, p.uid, p.is_me, p.in_agenda, COALESCE(p.n_in_personal, 0) + COALESCE(p.chat_in, 0),"
         f" COALESCE(p.n_out, 0) + COALESCE(p.chat_out, 0), {columns} FROM people p {join}"
         f" WHERE p.uid IS NOT NULL AND {kinds.PERSON_ONLY}"   # organisations are another product, not campaigns
+        + (" AND c.peak >= ?" if least_peak is not None else "") + " ORDER BY p.id",
+        () if least_peak is None else (least_peak,)
     ):
         out[pid] = {"uid": uid, "is_me": bool(is_me), "in_agenda": bool(in_agenda), "tied": today is not None,
                     "today": today or 0.0, "peak": peak or 0.0, "peak_from": peak_from, "peak_to": peak_to,
@@ -1068,8 +1074,11 @@ class _Roles:
         # Estimates (roles_estimate) are never permission: they give no role here, so no family
         # tier, no fatigue exemption, no "friend" to lift anything. Only the cautious side
         # counts: a likely past romance keeps the person out, a doubtful one waits for the owner.
-        romance = {pid: by_tag["romance"] for pid, by_tag in
-                   tags.estimates_by_person(con, only, tags.ESTIMATE_DOUBT[0]).items() if "romance" in by_tag}
+        # Asked of its table: everybody's other estimates would come with their reasons written out.
+        romance = {pid: (p, when) for pid, p, when in con.execute(
+            'SELECT p.id, e.p, e."when" FROM role_estimates e JOIN people p ON p.uid = e.uid'
+            " WHERE e.tag = 'romance' AND e.p >= ? ORDER BY e.p", (tags.ESTIMATE_DOUBT[0],))
+                   if only is None or pid in only} if _has(con, "role_estimates") else {}
         pids = set(romance)
         if tables:
             anchors = " UNION ".join(f"SELECT anchor FROM {t}" for t in tables)
@@ -1597,14 +1606,19 @@ def _coverage(con) -> float | None:
 
 # --- choosing people ---------------------------------------------------------------
 
+def _faded(person: dict, bands: tuple[int, int, int]) -> bool:
+    """Once close and no longer: within the "passado" circle."""
+    _, present, past_peak = bands
+    today, peak = person["today"], person["peak"]
+    return peak >= past_peak and today < present and today < FADED_RATIO * peak
+
+
 def _tier(kind: str, person: dict, rel: float, family: bool, said: int | None, service: bool,
           known: bool, bands: tuple[int, int, int]) -> str | None:
-    today, peak = person["today"], person["peak"]
-    _, present, past_peak = bands
-    faded = peak >= past_peak and today < present and today < FADED_RATIO * peak   # within the "passado" circle
+    faded = _faded(person, bands)
     if kind == "reconectar":
         return "reconectar" if faded else None
-    present = today >= CLOSE_TODAY and not service and (said is None or said >= 3)
+    present = person["today"] >= CLOSE_TODAY and not service and (said is None or said >= 3)
     if family or (said or 0) >= 4 or present:
         return "proximos"
     if faded and rel >= RECONNECT_TOPIC:
@@ -1742,32 +1756,41 @@ def _evaluate_candidate(
     return ("pick", tier, score, pid, channel, address, rel, notes)
 
 
+def _identities_by_person(con, pids=None) -> dict[int, list[tuple[int, str, str]]]:
+    """person -> [(identity, kind, value)], for `pids` (None: everyone)."""
+    only, args = ("", ()) if pids is None else (" WHERE pi.person_id IN (SELECT value FROM json_each(?))",
+                                                (json.dumps(sorted(pids)),))
+    found: dict[int, list[tuple[int, str, str]]] = defaultdict(list)
+    for pid, *identity in con.execute("SELECT pi.person_id, i.id, i.kind, i.value FROM person_identities pi"
+                                      f" JOIN identities i ON i.id = pi.identity_id{only}", args):
+        found[pid].append(tuple(identity))
+    return found
+
+
 def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
     """Top people to reconnect with on Home, using the exact same rules and preferences as a
     `reconectar` campaign without writing to campaign tables."""
     ensure_schema(con)
-    people = _people(con)
-    if not people or limit <= 0:
+    if limit <= 0:
+        return []
+    # Only the people who drifted away are looked at: a few hundred of a large archive.
+    bands = closeness.thresholds()
+    people = {pid: person for pid, person in _people(con, least_peak=bands[2]).items()
+              if not person["is_me"] and _faded(person, bands)}
+    if not people:
         return []
     now = int(time.time())
-    identities: dict[int, list] = defaultdict(list)
-    for pid, iid, ident_kind, value in con.execute(
-        "SELECT pi.person_id, i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-    ):
-        identities[pid].append((iid, ident_kind, value))
-    known_roles = _Roles(con)
-    excluded_codes = excluded_people_codes(con, roles=known_roles)
+    identities = _identities_by_person(con, people)
+    known_roles = _Roles(con, set(people))
+    excluded_codes = excluded_people_codes(con, only=set(people), roles=known_roles)
     recently = {uid for (uid,) in con.execute("SELECT DISTINCT uid FROM contact_log WHERE ts >= ?",
                                               (now - fatigue_days() * 86400,))}
     unanswered = _unanswered(con, 0)
     reach = _Reach(con, identities, now)
     allowed = allowed_channels()
     romance_out, never_replied_out = settings.get("exclude_past_romance"), settings.get("exclude_never_replied")
-    bands = closeness.thresholds()
     ranked = []
     for pid, person in people.items():
-        if person["is_me"]:
-            continue
         outcome = _evaluate_candidate(
             "reconectar", pid, person, rel=0.0, identities=identities, known_roles=known_roles,
             excluded_codes=excluded_codes, recently=recently, consented=set(), unanswered=unanswered,
@@ -1829,12 +1852,7 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
     campaign = _campaign(con, campaign_id)
     kind, now = campaign["kind"], int(time.time())
     people = _people(con)
-    identities: dict[int, list] = defaultdict(list)
-    if people:
-        for pid, iid, ident_kind, value in con.execute(
-            "SELECT pi.person_id, i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-        ):
-            identities[pid].append((iid, ident_kind, value))
+    identities = _identities_by_person(con) if people else {}
     known_roles = _Roles(con)
     roles, said_closeness = known_roles.of, known_roles.closeness
     excluded_codes = excluded_people_codes(con, roles=known_roles)
@@ -2145,9 +2163,7 @@ def include(con, campaign_id: int, uid: str, tier: str = "proximos") -> dict:
     if excl and excl[0] != "past_romance":
         raise ValueError(i18n.t("{reason}: não dá para incluir", reason=render_exclusion(*excl)))
     now = int(time.time())
-    identities = {pid: [tuple(r) for r in con.execute(
-        "SELECT i.id, i.kind, i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
-        " WHERE pi.person_id = ?", (pid,))]}
+    identities = _identities_by_person(con, [pid])
     reach = _Reach(con, identities, now)
     options = reach.options(pid) or ([o for o in (reach.sms(pid),) if o] if "sms" in allowed_channels() else [])
     channel, address = (_best_channel(options, tier)[:2] if options else (None, None))
