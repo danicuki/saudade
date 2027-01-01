@@ -11,6 +11,7 @@ No network calls and no model inference happen here.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import json
 import os
@@ -370,12 +371,12 @@ def _decide_day_first(stamps: list[tuple[int, int, int, int, int, int]], region:
 def looks_like_export(lines_or_text: str | bytes | Iterable[str], *, max_non_empty: int = 5) -> str | None:
     """Quick header check: returns `'ios'` or `'android'` when at least 2 of the first 5
     non-empty lines (or 1 when the file only has 1 non-empty line) match WhatsApp's line
-    pattern, else `None`."""
+    pattern, else `None`. Bytes may be just the start of the file, cut inside a letter."""
     if isinstance(lines_or_text, (bytes, bytearray)):
         if b"\x00" in lines_or_text[:8192]:
             return None
         try:
-            text = bytes(lines_or_text).decode("utf-8-sig")
+            text = codecs.getincrementaldecoder("utf-8-sig")().decode(bytes(lines_or_text))
         except UnicodeDecodeError:
             return None
         iterator: Iterable[str] = text.splitlines()
