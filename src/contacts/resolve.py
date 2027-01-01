@@ -518,7 +518,7 @@ def _links_in(text: str) -> dict[str, list[str]]:
             for how, rule in (("x", _X_LINK), ("linkedin", _LINKEDIN_LINK)) if (found := rule.findall(text))}
 
 
-def _told_in_mail(body: str | None) -> dict[str, list[str]] | None:
+def _told_in_mail(_subject: str | None, body: str | None) -> dict[str, list[str]] | None:
     """What the sender's own part of a mail says of contacts, and the profiles it is signed with."""
     own = own_text(body or "")
     return (_contacts_in(own) | _links_in(own[-SIGNATURE_TAIL:])) or None
@@ -570,7 +570,11 @@ def mentions(con) -> Counter:
         "SELECT ad.id, i.id FROM addresses ad JOIN identities i ON i.kind = 'email' AND i.value = ad.email"))
     rules = (_EMAIL_TEXT, _ICQ_TEXT, _X_LINK, _LINKEDIN_LINK, reply_header())
     rule = "|".join((str(SIGNATURE_TAIL), *(r.pattern for r in rules)))
-    for address_id, said in mailfacts.told(con, _told_in_mail, _MAIL_WORTH_READING, rule):
+    for address_id, said in mailfacts.told(
+            con, mailfacts.CONTACTS, _told_in_mail, text="m.body", worth=_MAIL_WORTH_READING, rule=rule, cols="a.address_id",
+            of=f"message_flags f CROSS JOIN {mailfacts.lines(con)} m ON m.id = f.message_id"
+               " CROSS JOIN message_addresses a ON a.message_id = m.id AND a.role = 'from'",
+            where="f.from_me = 0 AND f.is_bulk = 0 AND f.is_spam = 0"):
         writer = address_ident.get(address_id)
         if writer is not None:
             for iid in contacts(said):  # phones: people.py's signature scan
@@ -1214,8 +1218,8 @@ def generate(con) -> Counter:
     pending pairs not found again are dropped. Returns aggregate counts."""
     ensure_schema(con)
     mailfacts.refresh(con)
+    con.commit()   # nothing is held while the pairs are weighed
     written = mentions(con)
-    con.commit()   # what was read of the mail is kept, and nothing is held while the pairs are weighed
     people = load(con)
     matcher = Matcher(people, written, communities(con, people))
     matcher.generate()

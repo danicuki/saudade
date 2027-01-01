@@ -7,13 +7,16 @@ from datetime import date
 
 import pytest
 
-from contacts import closeness, db, identity, interactions, kinds, mailfacts, people, resolve, settings
+from contacts import closeness, db, gender, identity, interactions, kinds, languages, mailfacts, people, resolve, settings
 from test_interactions import synthetic_db
 
 NAMES = ["Ana Souza", "Beto Lima", "Carla Dias via Grupo Teste", "Dora Reis via Grupo Teste", "Davi (via Planilhas)",
          "Lia Prado", None]
 TEXTS = ["Oi, tudo bem?", "Escreva para lia@exemplo.example ou beto@lima.dev", "Meu ICQ: 1234567",
-         "Até logo\nx.com/anasouza\nlinkedin.com/in/ana-souza", "Em 1 de maio, Ana escreveu:\n> beto@lima.dev", None]
+         "Até logo\nx.com/anasouza\nlinkedin.com/in/ana-souza", "Em 1 de maio, Ana escreveu:\n> beto@lima.dev", None, "",
+         "Querida Ana, tudo bem com você?\n\nEstou cansada, mas muito obrigada por tudo, viu?\n\nWe are all in this together",
+         "Hi, how are you? I have not seen this before.\n\nThis is the tagline of all of our mails here\n\nbye",
+         "Prezado Beto, estou cansado. Obrigado!"]
 ORDERED = {"mail_names", "mail_reply_names", "mail_replies"}    # the first answer wins, or the last
 
 
@@ -25,6 +28,9 @@ def _add_mail(con, mid: int, rng) -> None:
     con.execute("INSERT INTO message_flags(message_id, from_me, is_bulk, is_spam, is_draft, n_rcpt)"
                 " VALUES (?, ?, ?, ?, ?, 1)", (mid, *(int(rng.random() < p) for p in (0.2, 0.2, 0.1, 0.1))))
     people_in = rng.sample(range(1, 41), rng.choice([1, 2, 3, 12]))
+    if rng.random() < 0.5:                 # someone of the base, or the owner, writes or is written to
+        people_in = [a for a in people_in if a > 6] + [rng.randint(1, 6)]
+        rng.shuffle(people_in)
     rows = [(mid, people_in[0], "from", rng.choice(NAMES))]
     rows += [(mid, a, rng.choice(["to", "cc", "reply_to", "bcc"]), rng.choice(NAMES)) for a in people_in[1:]]
     con.executemany("INSERT INTO message_addresses VALUES (?, ?, ?, ?)", rows)
@@ -52,6 +58,12 @@ def _answers(con) -> dict:
            for fact in mailfacts.FACTS}
     out["lines"] = con.execute(f"SELECT id, ts, gm_thrid, list_id, chars FROM {mailfacts.lines(con)} ORDER BY id").fetchall()
     out["mentions"] = list(resolve.mentions(con).items())
+    params = {"min_ts": interactions.MIN_TS, "max_ts": 1_700_000_000}
+    boiler = languages._find_boilerplate(con, params)
+    out["languages"] = boiler, languages._units(con, params, boilerplate=boiler)
+    rules = gender._TextRules(("pt", "en"))
+    out["a few people"] = gender._scan_messages(con, params, rules, only={2, 3})
+    out["gender"] = gender._scan_messages(con, params, rules)
     out["lists"] = sorted(people.email_lists(con).items())
     out["communities"] = repr(people.email_communities(con))
     return out
@@ -72,6 +84,7 @@ def _asked_directly(con) -> dict:
 
 def test_the_small_tables_answer_as_the_mail_itself(mailbox):
     asked = _asked_directly(mailbox)
+    assert asked["languages"][0] and len(asked["languages"][1]) > 9 and len(asked["gender"]) > 2 and asked["a few people"]
     assert asked["mentions"] and asked["mail_thread_people"] and asked["mail_via"] and asked["mail_relayed"]
     mailfacts.refresh(mailbox)
     assert mailfacts.facts_ready(mailbox)
@@ -86,6 +99,7 @@ CHANGES = {
     "a mail deleted": lambda con: con.execute("DELETE FROM messages WHERE id % 5 = 0"),
     "texts cut again": lambda con: con.execute("UPDATE messages SET body_new = 'curto' WHERE id % 3 = 0"),
     "accents put back in a text": lambda con: con.execute("UPDATE messages SET body = 'dora@gmail.com é meu' WHERE id % 4 = 0"),
+    "another subject": lambda con: con.execute("UPDATE messages SET subject = 'Convite: almoço @ qui. 1 de maio'"),
     "another thread": lambda con: con.execute("UPDATE messages SET gm_thrid = 't9' WHERE id < 90"),
     "a name corrected": lambda con: con.execute("UPDATE message_addresses SET name = 'Lía Prado' WHERE name = 'Lia Prado'"),
     "an address taken out": lambda con: con.execute("DELETE FROM message_addresses WHERE address_id = 9"),
@@ -130,7 +144,7 @@ def test_each_text_is_read_once(mailbox, monkeypatch):
     first = resolve.mentions(mailbox)
     read = []
     real = resolve._told_in_mail
-    monkeypatch.setattr(resolve, "_told_in_mail", lambda body: read.append(body) or real(body))
+    monkeypatch.setattr(resolve, "_told_in_mail", lambda subject, body: read.append(body) or real(subject, body))
     assert resolve.mentions(mailbox) == first and read == []
     mailbox.execute("UPDATE messages SET body = 'beto@lima.dev' WHERE id = (SELECT MIN(message_id) FROM message_flags"
                     " WHERE from_me = 0 AND is_bulk = 0 AND is_spam = 0)")
