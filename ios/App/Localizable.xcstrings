@@ -91,6 +91,46 @@
         }
       }
     },
+    "%lld addresses copied" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld address copied"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld addresses copied"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld endereço copiado"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld endereços copiados"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld attachments" : {
       "localizations" : {
         "en" : {
@@ -204,6 +244,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld filtros em uso"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld findings" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld finding"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld findings"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld achado"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld achados"
                 }
               }
             }
@@ -661,12 +741,32 @@
         }
       }
     },
+    "A question you asked before" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma pergunta que você já fez"
+          }
+        }
+      }
+    },
     "About" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sobre"
+          }
+        }
+      }
+    },
+    "About %@ left" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faltam cerca de %@"
           }
         }
       }
@@ -761,6 +861,26 @@
         }
       }
     },
+    "Answer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resposta"
+          }
+        }
+      }
+    },
+    "Answers you marked" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Respostas que você marcou"
+          }
+        }
+      }
+    },
     "Any" : {
       "localizations" : {
         "pt" : {
@@ -801,12 +921,72 @@
         }
       }
     },
+    "Ask" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perguntar"
+          }
+        }
+      }
+    },
+    "Ask about %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perguntar sobre %@"
+          }
+        }
+      }
+    },
+    "Ask about your conversations" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perguntar sobre as conversas de vocês"
+          }
+        }
+      }
+    },
+    "Ask again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perguntar de novo"
+          }
+        }
+      }
+    },
+    "Ask anything about your messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pergunte qualquer coisa sobre as suas mensagens"
+          }
+        }
+      }
+    },
     "Ask to open the app" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pedir para abrir o app"
+          }
+        }
+      }
+    },
+    "Asks it again." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pergunta de novo."
           }
         }
       }
@@ -847,6 +1027,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Traga seus arquivos no computador, e as pessoas aparecem aqui."
+          }
+        }
+      }
+    },
+    "Building the search index…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Montando o índice de busca…"
           }
         }
       }
@@ -927,6 +1117,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Veja se este iPhone e o computador estão na mesma rede e se Ajustes > Privacidade e Segurança > Rede Local permite o Saudade."
+          }
+        }
+      }
+    },
+    "Checking the quotes…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferindo as citações…"
           }
         }
       }
@@ -1122,6 +1322,16 @@
         }
       }
     },
+    "Copy the addresses" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar os endereços"
+          }
+        }
+      }
+    },
     "Copy the link on your computer and paste it here." : {
       "localizations" : {
         "pt" : {
@@ -1138,6 +1348,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não deu para carregar esta parte."
+          }
+        }
+      }
+    },
+    "Counted in the archive, in %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contado no arquivo, em %@."
           }
         }
       }
@@ -1343,6 +1563,16 @@
         }
       }
     },
+    "Go on" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuar"
+          }
+        }
+      }
+    },
     "Go on only if this code is on the screen of your own computer." : {
       "localizations" : {
         "pt" : {
@@ -1423,6 +1653,26 @@
         }
       }
     },
+    "If the model on your computer is busy, ask again in a few minutes." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se o modelo do seu computador estiver ocupado, pergunte de novo em alguns minutos."
+          }
+        }
+      }
+    },
+    "In which year did we talk the most?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Em que ano a gente mais conversou?"
+          }
+        }
+      }
+    },
     "In “%@”" : {
       "localizations" : {
         "pt" : {
@@ -1463,12 +1713,52 @@
         }
       }
     },
+    "Is this answer right?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta resposta está certa?"
+          }
+        }
+      }
+    },
+    "It also finds what was said in other words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acha também o que foi dito com outras palavras."
+          }
+        }
+      }
+    },
+    "It also finds what was said in other words. Your computer needs about %@, and you can stop and go on later." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acha também o que foi dito com outras palavras. Seu computador precisa de cerca de %@, e você pode parar e continuar depois."
+          }
+        }
+      }
+    },
     "It did not work" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não deu certo"
+          }
+        }
+      }
+    },
+    "It goes on if you leave. What is already built can be searched meanwhile." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continua se você sair. O que já está pronto pode ser buscado enquanto isso."
           }
         }
       }
@@ -1603,6 +1893,16 @@
         }
       }
     },
+    "Last built" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Última montagem"
+          }
+        }
+      }
+    },
     "Last contact" : {
       "localizations" : {
         "pt" : {
@@ -1673,6 +1973,16 @@
         }
       }
     },
+    "Look in groups too" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Procurar também nos grupos"
+          }
+        }
+      }
+    },
     "Looking for your computer…" : {
       "localizations" : {
         "pt" : {
@@ -1689,6 +1999,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Homem"
+          }
+        }
+      }
+    },
+    "Many searches, with other words, and one answer from all of them. It takes some minutes." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Faz várias buscas, com outras palavras, e junta tudo em uma resposta. Leva alguns minutos."
           }
         }
       }
@@ -1719,6 +2039,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Talvez seja a mesma pessoa que %@"
+          }
+        }
+      }
+    },
+    "Meaning" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Significado"
           }
         }
       }
@@ -1839,6 +2169,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sem acesso à câmera"
+          }
+        }
+      }
+    },
+    "No answer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sem resposta"
+          }
+        }
+      }
+    },
+    "No answer marked yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma resposta marcada ainda"
           }
         }
       }
@@ -2043,6 +2393,16 @@
         }
       }
     },
+    "Nothing found is not a mistake: the archive may not have it, or the question can be said in other words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não achar nada não é erro: pode não estar no arquivo, ou a pergunta pode ser feita com outras palavras."
+          }
+        }
+      }
+    },
     "Nothing is saved here. Pair this iPhone with your computer to use your own map." : {
       "localizations" : {
         "pt" : {
@@ -2203,6 +2563,16 @@
         }
       }
     },
+    "Open the conversation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir a conversa"
+          }
+        }
+      }
+    },
     "Open your map of people" : {
       "localizations" : {
         "pt" : {
@@ -2229,6 +2599,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abre a página da pessoa."
+          }
+        }
+      }
+    },
+    "Opens the whole passage." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abre o trecho inteiro."
           }
         }
       }
@@ -2289,6 +2669,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Falta uma parte dele. Peça outro no computador."
+          }
+        }
+      }
+    },
+    "Passages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trechos"
           }
         }
       }
@@ -2364,6 +2754,16 @@
         }
       }
     },
+    "Period read in the question: %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Período entendido na pergunta: %@."
+          }
+        }
+      }
+    },
     "Phone" : {
       "localizations" : {
         "pt" : {
@@ -2414,6 +2814,16 @@
         }
       }
     },
+    "Prepare the search" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparar a busca"
+          }
+        }
+      }
+    },
     "Present" : {
       "comment" : "The people who are present in daily life (a level of closeness).",
       "localizations" : {
@@ -2455,12 +2865,32 @@
         }
       }
     },
+    "Read the new messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ler as mensagens novas"
+          }
+        }
+      }
+    },
     "Read the whole story" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ler a história inteira"
+          }
+        }
+      }
+    },
+    "Reading the question…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lendo a pergunta…"
           }
         }
       }
@@ -2475,6 +2905,36 @@
         }
       }
     },
+    "Remove" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tirar"
+          }
+        }
+      }
+    },
+    "Research in depth" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pesquisar a fundo"
+          }
+        }
+      }
+    },
+    "Research in depth with %@, in %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pesquisa a fundo com %@, em %@."
+          }
+        }
+      }
+    },
     "Right" : {
       "comment" : "The answer is right.",
       "localizations" : {
@@ -2482,6 +2942,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Certo"
+          }
+        }
+      }
+    },
+    "Right would be: %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O certo seria: %@"
           }
         }
       }
@@ -2536,6 +3006,16 @@
         }
       }
     },
+    "Say under an answer whether it is right or wrong. The questions stay here, to ask again." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diga embaixo de uma resposta se ela está certa ou errada. As perguntas ficam aqui, para perguntar de novo."
+          }
+        }
+      }
+    },
     "Say who these people are to you" : {
       "localizations" : {
         "pt" : {
@@ -2582,6 +3062,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Buscar"
+          }
+        }
+      }
+    },
+    "Search read by %@, in %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busca lida por %@, em %@."
+          }
+        }
+      }
+    },
+    "Searching the archive…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscando no arquivo…"
+          }
+        }
+      }
+    },
+    "See all %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver todas as %lld"
           }
         }
       }
@@ -2736,6 +3246,26 @@
         }
       }
     },
+    "Stop" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar"
+          }
+        }
+      }
+    },
+    "Stop and answer with what was found" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar e responder com o que já achou"
+          }
+        }
+      }
+    },
     "Stop asking to open Saudade" : {
       "localizations" : {
         "pt" : {
@@ -2746,12 +3276,32 @@
         }
       }
     },
+    "Stopping…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parando…"
+          }
+        }
+      }
+    },
     "Take back “right”" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Desfazer “certo”"
+          }
+        }
+      }
+    },
+    "Take the mark off" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tirar a marca"
           }
         }
       }
@@ -2786,6 +3336,16 @@
         }
       }
     },
+    "The answer shows the messages it rests on, or says it found nothing. Your computer does all the work." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A resposta mostra as mensagens em que se apoia, ou diz que não achou nada. Seu computador faz todo o trabalho."
+          }
+        }
+      }
+    },
     "The camera cannot be used" : {
       "localizations" : {
         "pt" : {
@@ -2816,6 +3376,36 @@
         }
       }
     },
+    "The conversation was not found." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A conversa não foi encontrada."
+          }
+        }
+      }
+    },
+    "The emails of the 10 closest people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os e-mails das 10 pessoas mais próximas"
+          }
+        }
+      }
+    },
+    "The first %lld. Ask for fewer people to see the others." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As primeiras %lld. Peça menos pessoas para ver as outras."
+          }
+        }
+      }
+    },
     "The guess below is right" : {
       "localizations" : {
         "pt" : {
@@ -2826,12 +3416,52 @@
         }
       }
     },
+    "The messages behind it" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As mensagens que sustentam a resposta"
+          }
+        }
+      }
+    },
     "The model on your computer compared them." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "O modelo do seu computador as comparou."
+          }
+        }
+      }
+    },
+    "The model on your computer is reading the messages…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador está lendo as mensagens…"
+          }
+        }
+      }
+    },
+    "The model on your computer read the question, and the archive was counted, in %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador leu a pergunta, e o arquivo foi contado, em %@."
+          }
+        }
+      }
+    },
+    "The passages the model read" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os trechos que o modelo leu"
           }
         }
       }
@@ -2866,6 +3496,26 @@
         }
       }
     },
+    "The question as you asked it" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A pergunta como você fez"
+          }
+        }
+      }
+    },
+    "The search is not ready yet. Until then only questions about counts and dates have an answer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A busca ainda não está pronta. Até lá, só perguntas sobre contagens e datas têm resposta."
+          }
+        }
+      }
+    },
     "The sound did not come in the archive." : {
       "localizations" : {
         "pt" : {
@@ -2882,6 +3532,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A conversa inteira está à mostra."
+          }
+        }
+      }
+    },
+    "There is no answer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há resposta"
           }
         }
       }
@@ -2922,6 +3582,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Estas pessoas são inventadas, e nada do que você faz aqui é gravado."
+          }
+        }
+      }
+    },
+    "They answer only a few questions. Your computer answers any question." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eles só respondem a algumas perguntas. O seu computador responde a qualquer pergunta."
           }
         }
       }
@@ -3166,6 +3836,16 @@
         }
       }
     },
+    "Turn on the search by meaning" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ligar a busca por significado"
+          }
+        }
+      }
+    },
     "Uncertain roles" : {
       "localizations" : {
         "pt" : {
@@ -3236,12 +3916,42 @@
         }
       }
     },
+    "Waiting for your computer…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando o seu computador…"
+          }
+        }
+      }
+    },
     "Website" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Site"
+          }
+        }
+      }
+    },
+    "What did we say about" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que a gente falou sobre"
+          }
+        }
+      }
+    },
+    "What it searched for" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que ela procurou"
           }
         }
       }
@@ -3266,6 +3976,26 @@
         }
       }
     },
+    "What the search covers" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que a busca alcança"
+          }
+        }
+      }
+    },
+    "What would be right? (optional)" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que seria o certo? (opcional)"
+          }
+        }
+      }
+    },
     "What you talk about" : {
       "localizations" : {
         "pt" : {
@@ -3276,12 +4006,82 @@
         }
       }
     },
+    "When did I first write to" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando eu escrevi pela primeira vez para"
+          }
+        }
+      }
+    },
+    "When did we first talk?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quando a gente se falou pela primeira vez?"
+          }
+        }
+      }
+    },
     "Where this comes from" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "De onde vem isto"
+          }
+        }
+      }
+    },
+    "Who did I talk to the most in 2020?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com quem eu mais falei em 2020?"
+          }
+        }
+      }
+    },
+    "Who do I owe a reply to for more than 30 days?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A quem estou devendo resposta há mais de 30 dias?"
+          }
+        }
+      }
+    },
+    "Who have I not talked to for over a year?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com quem não falo há mais de 1 ano?"
+          }
+        }
+      }
+    },
+    "Who knows about" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem entende de"
+          }
+        }
+      }
+    },
+    "Who only wrote about the subject" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem só escreveu sobre o assunto"
           }
         }
       }
@@ -3302,6 +4102,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quem vale reencontrar"
+          }
+        }
+      }
+    },
+    "Whoever must not be contacted is left out of the copy." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem não deve ser contatado fica de fora da cópia."
           }
         }
       }
@@ -3342,6 +4152,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mulheres"
+          }
+        }
+      }
+    },
+    "Words" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palavras"
           }
         }
       }
@@ -3476,6 +4296,26 @@
         }
       }
     },
+    "You can ask" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode perguntar"
+          }
+        }
+      }
+    },
+    "You can leave this screen or the app. Your computer goes on, and the answer will be in Ask." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode sair desta tela ou do app. Seu computador continua, e a resposta vai estar em Perguntar."
+          }
+        }
+      }
+    },
     "You confirmed it." : {
       "localizations" : {
         "pt" : {
@@ -3557,6 +4397,16 @@
         }
       }
     },
+    "Your computer does not have the model %@ yet. Download it there, in Ask." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador ainda não tem o modelo %@. Baixe lá, em Perguntar."
+          }
+        }
+      }
+    },
     "Your computer has not prepared this part." : {
       "localizations" : {
         "pt" : {
@@ -3583,6 +4433,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seu computador não está ao alcance"
+          }
+        }
+      }
+    },
+    "Your computer reads your messages. It may take some minutes in a large archive, and uses no model." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seu computador lê as suas mensagens. Pode levar alguns minutos em um arquivo grande, e não usa modelo."
           }
         }
       }
@@ -3637,6 +4497,16 @@
         }
       }
     },
+    "Your questions" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas perguntas"
+          }
+        }
+      }
+    },
     "Your story" : {
       "localizations" : {
         "pt" : {
@@ -3663,6 +4533,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "relacionamento amoroso"
+          }
+        }
+      }
+    },
+    "about %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sobre %@"
           }
         }
       }
@@ -4100,6 +4980,16 @@
         }
       }
     },
+    "nothing new" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nada novo"
+          }
+        }
+      }
+    },
     "out of 100" : {
       "localizations" : {
         "pt" : {
@@ -4181,6 +5071,16 @@
         }
       }
     },
+    "sent: %lld, received: %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "enviadas: %lld, recebidas: %lld"
+          }
+        }
+      }
+    },
     "service provider" : {
       "localizations" : {
         "pt" : {
@@ -4238,6 +5138,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "equipe"
+          }
+        }
+      }
+    },
+    "the model on your computer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "o modelo do seu computador"
           }
         }
       }

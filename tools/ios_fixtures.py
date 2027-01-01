@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import itertools
 import json
 import os
 import re
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,8 +43,12 @@ TONE = ROOT / "ios" / "SaudadeCore" / "Tests" / "SaudadeCoreTests" / "Files" / "
 
 # Fields the app reads when they are there, and that no demo base has: blocks and mutes in an app,
 # facts from a web page, a story in another language or with an unproven claim, a voice message
-# with its length, a role guessed by rules.
+# with its length, a role guessed by rules, a local model that reads the questions and an index that
+# reads the meaning of the messages.
 NOT_IN_DEMO: dict[str, set[str]] = {
+    "answer": {"result.needs_index", "result.planned_by"},
+    "index_job": {"meta.eta_seconds"},
+    "memory": {"eta_seconds", "vector_model_installed", "job.detail", "job.error", "job.meta.eta_seconds", "job.meta.passages_total"},
     "act": {"updated[].roles[].reason", "updated[].shut_reason"},
     "people": {"rows[].shut_reason"},
     "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason"},
@@ -81,9 +87,9 @@ class Site:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
-    def _open(self, path: str, body: dict | None = None) -> bytes:
+    def _open(self, path: str, body: dict | None = None, lang: str = "en") -> bytes:
         ask = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers={
-            "X-Contatos-Key": self.server.key, "X-Contatos-Lang": "en", "Origin": self.base, "Content-Type": "application/json"})
+            "X-Contatos-Key": self.server.key, "X-Contatos-Lang": lang, "Origin": self.base, "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(ask, timeout=120) as answer:
                 return answer.read()
@@ -93,8 +99,14 @@ class Site:
     def get(self, path: str) -> dict:
         return json.loads(self._open(path))
 
-    def post(self, path: str, body: dict) -> dict:
-        return json.loads(self._open(path, body))
+    def post(self, path: str, body: dict, lang: str = "en") -> dict:
+        return json.loads(self._open(path, body, lang))
+
+    def work(self, job: str) -> dict:
+        """The answer of a work, when it ends."""
+        while (found := self.get(f"/api/jobs/{job}"))["status"] == "running":
+            time.sleep(0.05)
+        return found
 
     def file(self, path: str) -> dict:
         return {"path": path, "base64": base64.b64encode(self._open(path)).decode()}
@@ -141,6 +153,42 @@ def _voices() -> list[str]:
     con.commit()
     con.close()
     return sounds
+
+
+# The questions the app offers, each in its two languages, and two that only the local model answers.
+QUESTIONS = (("Who did I talk to the most in 2020?", "Com quem eu mais falei em 2020?"),
+             ("The emails of the 10 closest people", "Os e-mails das 10 pessoas mais próximas"),
+             ("Who do I owe a reply to for more than 30 days?", "A quem estou devendo resposta há mais de 30 dias?"),
+             ("Who have I not talked to for over a year?", "Com quem não falo há mais de 1 ano?"))
+# And on the page of a person.
+ABOUT_ONE = (("When did we first talk?", "Quando a gente se falou pela primeira vez?"),
+             ("What did we say about the cottage?", "O que a gente falou sobre o chalé?"),
+             ("In which year did we talk the most?", "Em que ano a gente mais conversou?"))
+READ = "What did Jessica Elliott say about the cottage?"
+
+
+def _stand_in_model() -> None:
+    """Invented replies in the place of the local model, which is never used here."""
+    from contacts import memoria, research, subject_people
+
+    def reply(_model, _messages, schema, **_more):
+        wanted = schema["properties"]
+        if "frases" in wanted:
+            return {"frases": [{"texto": "Jessica sent the options for the family holiday more than once.", "achados": [1]},
+                               {"texto": "She has checked the dates and will send the directions.", "achados": [2]}], "falta": "how much it cost"}
+        if "achados" in wanted:
+            return {"achados": [{"texto": "Jessica sent options of cottages", "citacoes": ["P1"]}, {"texto": "she will send the directions", "citacoes": ["P2"]}], "buscas": []}
+        if "buscas" in wanted:
+            return {"buscas": [{"texto": "family holiday dates"}, {"texto": "cottage directions", "ano_de": 2020, "ano_ate": 2026}]}
+        if "acao" in wanted:
+            return {"acao": "responder", "consulta": "", "citacoes": ["P1", "P2"],
+                    "resposta": "Jessica compared the cottages for the long weekend [P1] and booked one for the family [P2]."}
+        raise OSError("no model here")
+
+    memoria.ollama_json = reply
+    memoria.answers_it = research.says_it = lambda *_args, **_more: 1.0
+    turn = itertools.count()
+    subject_people.shows_it = lambda *_args, **_more: float(next(turn) < 3)     # the others only wrote about it
 
 
 # ---------------------------------------------------------------- what the app asks
@@ -195,8 +243,43 @@ def ask(site: Site) -> dict[str, dict]:
     catalog["answer"]["catalog"] = dict(list(catalog["answer"]["catalog"].items())[:3])
     out["catalog"] = [catalog]
 
-    # The actions, last: they change the demo base.
     uid = rows[0]["uid"]
+    close = {"question": ABOUT_ONE[1][0], "uid": uid}
+
+    # Ask: each question starts a work, and its answer comes from the work.
+    _stand_in_model()
+    asked = []
+    for body, lang in [*(({"question": words}, lang) for pair in QUESTIONS for words, lang in zip(pair, ("en", "pt"), strict=True)),
+                       *(({"question": words, "uid": uid}, lang) for pair in ABOUT_ONE for words, lang in zip(pair, ("en", "pt"), strict=True)),
+                       (close | {"deep": True}, "en"), ({"question": READ}, "en"), ({"question": READ, "deep": True}, "en"), ({"question": "Who knows about cake?"}, "en"),
+                       ({"question": "When did I first talk to Jessica?"}, "en")]:
+        body = {"uid": None, "groups": True, "deep": False, **body}
+        asked.append({"path": "/api/memory/ask", "body": body, "answer": site.post("/api/memory/ask", body, lang)})
+        site.work(asked[-1]["answer"]["job"])
+    out["answer"] = [got(f"/api/jobs/{call['answer']['job']}") for call in asked]
+    last = asked[-1]["answer"]["job"]
+    judged = [did("/api/memory/verdict", {"job": last, "verdict": verdict, **more})
+              for verdict, more in (("ok", {}), ("errado", {"expected": "An example answer."}), (None, {}))]
+    for call, verdict in zip(asked, ("errado", "ok"), strict=False):
+        site.post("/api/memory/verdict", {"job": call["answer"]["job"], "verdict": verdict, "expected": "An example answer."})
+    out["marked_questions"] = [got("/api/memory/verdicts")]
+    for body in ({"question": QUESTIONS[0][0]}, {"question": "Who is the most important person in my life today?"},
+                 {"question": "When did we first talk?", "uid": uid}):      # answers with a mark, a first person, somebody fixed
+        job = site.post("/api/memory/ask", body)["job"]
+        site.work(job)
+        out["answer"].append({**got(f"/api/jobs/{job}"), "check_only": True})
+    site.post("/api/memory/verdict", {"job": job, "verdict": "ok"})
+    out["marked_questions"].append({**got("/api/memory/verdicts"), "check_only": True})
+    out["memory"] = [got("/api/memory/status")]
+    index = [did("/api/memory/index", {"vectors": False})]
+    out["memory"].append({**got("/api/memory/status"), "check_only": True})     # while it is built
+    site.work(index[0]["answer"]["job"])
+    index.append(did("/api/memory/index", {"vectors": True}))
+    site.work(index[1]["answer"]["job"])        # there is no model: it ends with the reason
+    out["index_job"] = [{**got(f"/api/jobs/{call['answer']['job']}"), "check_only": True} for call in index]
+    out["answer"].append(out["index_job"][-1])
+
+    # The actions, last: they change the demo base.
     topic = next(t for call in out["person"] for t in [*call["answer"]["topics"], *call["answer"]["facts"]] if t.get("ref"))
     person = f"/api/person/{uid}"
     act = [did("/api/people/batch", {"uids": [uid], "action": "dnc", "value": True}),
@@ -209,6 +292,9 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
     made = did("/api/lists", {"name": "Example list"})
     writes = {
+        "ask": asked,
+        "judge_answer": judged,
+        "index": index,
         "act": act,
         "undo": [did("/api/people/batch-undo", {"undo": call["answer"]["undo"]}) for call in reversed(act)],
         "rename": [did(f"{person}/name", {"name": "Another Name"}), did(f"{person}/name", {"name": None})],

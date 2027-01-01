@@ -107,6 +107,8 @@ public struct MessagesQuery: Search {
     /// The first and last year, both included.
     public var from: Int?
     public var to: Int?
+    /// One month instead of the years: "2026-03".
+    var month: String?
 
     public enum Way: String, Sendable, CaseIterable, Identifiable {
         case both = "", sent = "enviadas", received = "recebidas"
@@ -135,7 +137,7 @@ public struct MessagesQuery: Search {
     func items(page: Int, size: Int) -> [(String, String)] {
         [("q", String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))), ("source", channels.sorted().joined(separator: ",")),
          ("person", person ?? ""), ("dir", way.rawValue), ("groups", groups.rawValue), ("voice", voice.rawValue),
-         ("from", from.map(String.init) ?? ""), ("to", to.map(String.init) ?? ""),
+         ("from", month ?? from.map(String.init) ?? ""), ("to", month ?? to.map(String.init) ?? ""),
          ("page", String(page)), ("size", String(size))].filter { !$0.1.isEmpty }
     }
 }

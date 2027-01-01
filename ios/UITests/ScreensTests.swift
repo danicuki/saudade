@@ -29,7 +29,7 @@ final class ScreensTests: XCTestCase {
     @MainActor func testAccessibility() throws {
         open("audit", .light)
         XCTAssertTrue(screen("home").waitForExistence(timeout: 20))
-        for (tab, name) in [(0, "home"), (1, "people"), (2, "messages"), (3, "more")] {
+        for (tab, name) in [(0, "home"), (1, "people"), (2, "ask"), (3, "messages"), (4, "more")] {
             app.tabBars.buttons.element(boundBy: tab).tap()
             _ = screen(name).waitForExistence(timeout: 10)
             try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .elementDetection]) { issue in
@@ -70,8 +70,37 @@ final class ScreensTests: XCTestCase {
             XCTFail("no search field")
         }
 
-        // Messages: an email conversation, and words found in a chat
+        // Ask: a list of people, then a question the model answers with messages, and a research
         app.tabBars.buttons.element(boundBy: 2).tap()
+        if tapText("The emails of the 10") {
+            shot("11-answer-people", when: app.staticTexts["Is this answer right?"])
+            back()
+        }
+        ask("What did Jessica Elliott say about the cottage?")
+        shot("11-answer", when: screen("citation"))
+        screen("citation").tap()
+        shot("11-passage", when: app.buttons["Open the conversation"])
+        app.buttons["Done"].tap()
+        if tapText("Research in depth") {
+            shot("11-research", when: screen("citation"))
+            back()
+        }
+        back()
+        ask("Who knows about cake?")
+        shot("11-answer-subject", when: screen("citation"))
+        back()
+        shot("11-ask-again", when: screen("asked-row"))
+        if tapText("Answers you marked") {
+            shot("11-marked", when: app.navigationBars["Answers you marked"])
+            back()
+        }
+        if tapText("What the search covers") {
+            shot("11-index", when: screen("search-index"))
+            back()
+        }
+
+        // Messages: an email conversation, and words found in a chat
+        app.tabBars.buttons.element(boundBy: 3).tap()
         app.buttons["filters"].tap()
         shot("10-messages-filters", when: app.buttons["show"])
         app.buttons["show"].tap()
@@ -94,7 +123,7 @@ final class ScreensTests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(screen("home").waitForExistence(timeout: 20))
-        app.tabBars.buttons.element(boundBy: 3).tap()
+        app.tabBars.buttons.element(boundBy: 4).tap()
         app.buttons["leave-examples"].tap()
         shot("09-welcome", when: app.buttons["examples"])
         app.buttons["examples"].tap()
@@ -123,6 +152,9 @@ final class ScreensTests: XCTestCase {
         back()
 
         app.tabBars.buttons.element(boundBy: 2).tap()
+        shot("11-ask", when: screen("question"))
+
+        app.tabBars.buttons.element(boundBy: 3).tap()
         shot("10-messages", when: screen("conversation-row"))
         if tapText("Sunday") {
             shot("10-conversation", when: app.buttons["play"].firstMatch)
@@ -131,11 +163,19 @@ final class ScreensTests: XCTestCase {
             back()
         }
 
-        app.tabBars.buttons.element(boundBy: 3).tap()
+        app.tabBars.buttons.element(boundBy: 4).tap()
         shot("04-more", when: screen("more"))
     }
 
     // MARK: Hands and eyes
+
+    @MainActor private func ask(_ question: String) {
+        let field = screen("question")
+        for _ in 0..<4 where !field.isHittable { app.swipeDown() }
+        field.tap()
+        field.typeText(question)
+        app.buttons["send"].tap()
+    }
 
     @MainActor private func open(_ look: String, _ appearance: XCUIDevice.Appearance, _ arguments: [String] = []) {
         self.look = look

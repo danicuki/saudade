@@ -142,6 +142,7 @@ struct PersonView: View {
                 ForEach(Array(recent.items.prefix(3).enumerated()), id: \.offset) { _, item in MessageRow(item: item, name: person.name) }
                 NavigationLink(value: Route.messages(MessagesQuery(person: person.uid), title: Words.name(person.name))) { Text("All the conversations") }
                     .accessibilityIdentifier("all-conversations")
+                NavigationLink(value: Route.ask(PersonLink(uid: person.uid, name: Words.name(person.name)))) { Text("Ask about your conversations") }
             }
         }
     }

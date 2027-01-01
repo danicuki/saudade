@@ -6,6 +6,8 @@ public struct PersonLink: Model, Identifiable, Hashable {
     public let name: String
     public var id: String { uid }
 
+    public init(uid: String, name: String) { (self.uid, self.name) = (uid, name) }
+
     public init(_ reader: Reader) {
         uid = reader["uid"]
         name = reader["name"]

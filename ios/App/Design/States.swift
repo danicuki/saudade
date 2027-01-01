@@ -45,6 +45,10 @@ struct Trouble: Equatable {
             title = String(localized: "Not in the examples")
             detail = String(localized: "Only some of the invented people have a page.")
             symbol = "theatermasks"
+        case .refused(_, Examples.noAnswer):
+            title = String(localized: "Not in the examples")
+            detail = String(localized: "They answer only a few questions. Your computer answers any question.")
+            symbol = "theatermasks"
         case .refused(_, "not_found"):
             title = String(localized: "Not here any more")
             detail = String(localized: "It may have been joined with another person, or left the map.")

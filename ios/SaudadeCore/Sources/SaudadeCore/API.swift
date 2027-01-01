@@ -184,6 +184,47 @@ public struct API: Sendable {
         return VoiceFile.caf(fromOgg: data) ?? data
     }
 
+    /// The conversation a passage comes from, as the list shows it.
+    public func conversation(of passage: Citation) async throws -> ConversationRow? {
+        var query = MessagesQuery(person: passage.isGroup ? nil : passage.people.lazy.compactMap(\.uid).first)
+        query.channels = [passage.channel]
+        query.groups = passage.isGroup ? .only : .without
+        query.month = String(passage.date.prefix(7))
+        let title = passage.title ?? ""
+        let rows = try await conversations(query).rows
+        return rows.first { !title.isEmpty && ($0.title == title || !title.places(of: $0.subject).isEmpty) } ?? (title.isEmpty ? rows.first : nil)
+    }
+
+    // MARK: Ask
+
+    public func ask(_ question: Question) async throws -> Started {
+        try await ask(Request(post: "/api/memory/ask", .object([
+            "question": .text(question.text), "uid": question.person.map { .text($0.uid) } ?? .null,
+            "groups": .bool(question.groups), "deep": .bool(question.deep),
+        ])))
+    }
+
+    public func askJob(_ id: String) async throws -> AskJob { try await ask(Request(get: "/api/jobs/\(id)")) }
+    public func stop(job id: String) async throws { try await tell(Request(post: "/api/jobs/stop", .object(["job": .text(id)]))) }
+
+    /// Right, wrong (with what would be right), or nil to take it back.
+    public func judgeAnswer(job id: String, right: Bool?, expected: String? = nil) async throws -> Answer.Verdict {
+        var body: [String: JSONValue] = ["job": .text(id), "verdict": right.map { .text($0 ? "ok" : "errado") } ?? .null]
+        if let expected { body["expected"] = .text(expected) }
+        return try await ask(Request(post: "/api/memory/verdict", .object(body)))
+    }
+
+    public func markedQuestions() async throws -> MarkedQuestions { try await ask(Request(get: "/api/memory/verdicts")) }
+    public func unmark(_ id: String) async throws {
+        try await tell(Request(post: "/api/memory/verdict", .object(["id": .text(id), "verdict": .null])))
+    }
+
+    public func memoryStatus() async throws -> MemoryStatus { try await ask(Request(get: "/api/memory/status")) }
+    /// Builds or refreshes the index of words, and with `meaning` what the search by meaning needs.
+    public func buildIndex(meaning: Bool) async throws -> Started {
+        try await ask(Request(post: "/api/memory/index", .object(["vectors": .bool(meaning)])))
+    }
+
     // MARK: The phone itself
 
     public func catalog(_ language: String) async throws -> Catalog {
@@ -193,6 +234,28 @@ public struct API: Sendable {
     public func leave() async throws { try await tell(Request(post: "/api/phone/leave", timeout: 8)) }
 
     // MARK: Asking
+
+    /// Asks how a work on the computer goes, until it ends. Out of reach for a while, it goes on trying.
+    /// Fails when the computer no longer knows the work, or when it is cancelled.
+    @MainActor
+    func follow<Job: Work>(_ id: String, every pause: Duration, seen: (Job) -> Void, away: (Failure) -> Void) async throws {
+        var rest = pause
+        while true {
+            do {
+                let job: Job = try await ask(Request(get: "/api/jobs/\(id)"))
+                seen(job)
+                if !job.isRunning { return }
+                rest = pause
+            } catch {
+                let failure = Failure(error)
+                if error.isCancellation || failure == .removed { throw error }
+                if case .refused = failure { throw failure }
+                away(failure)
+                rest = min(rest * 2, .seconds(10))
+            }
+            try await Task.sleep(for: rest)
+        }
+    }
 
     private func tell(_ request: Request) async throws { _ = try await answer(request) }
 
@@ -248,6 +311,13 @@ extension Contract {
          "life_proof": fields(of: Proof.self),
          "conversations": fields(of: ConversationsPage.self),
          "conversation": fields(of: Conversation.self),
+         "ask": fields(of: Started.self),
+         "answer": fields(of: AskJob.self),
+         "judge_answer": fields(of: Answer.Verdict.self),
+         "marked_questions": fields(of: MarkedQuestions.self),
+         "memory": fields(of: MemoryStatus.self),
+         "index": fields(of: Started.self),
+         "index_job": fields(of: IndexJob.self),
          "catalog": fields(of: Catalog.self),
          "hello": fields(of: Hello.self),
          "pair": fields(of: PairAnswer.self)]

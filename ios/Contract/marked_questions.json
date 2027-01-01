@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/memory/verdicts","answer":{"verdicts":[{"id":"a3e1922a80320add","question":"Who did I talk to the most in 2020?","uid":null,"person_name":null,"groups":true,"route":"estrutural","verdict":"errado","expected":"An example answer."},{"id":"a89e292ce0600253","question":"Com quem eu mais falei em 2020?","uid":null,"person_name":null,"groups":true,"route":"estrutural","verdict":"ok","expected":null}],"counts":{"ok":1,"errado":1}}}
+]}

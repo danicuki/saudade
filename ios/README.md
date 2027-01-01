@@ -8,8 +8,13 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 ## What is ready
 
-Pairing, Home, People, a person's page, and Messages: the conversations of every channel, with search,
-filters and voice messages. Ask and the screens of More come next; until then they are on the web page.
+Pairing, Home, People, a person's page, Ask, and Messages: the conversations of every channel, with
+search, filters and voice messages. The screens of More come next; until then they are on the web page.
+
+A question is answered by your computer, so you can leave the app while it works: coming back, the
+app asks for the answer. iOS lets no app wait in the background for minutes, so the phone does not
+ring when a long research ends. The phone keeps only the number of each work; the questions and the
+answers are asked from the computer again.
 
 Voice messages show their words when the computer wrote them down. Their sound plays too: WhatsApp and
 Telegram keep it as Opus in an Ogg file, which the app puts in the kind of file iPhones open, in

@@ -42,7 +42,7 @@ struct RootView: View {
         switch session.phase {
         case .opening: Color.paper.ignoresSafeArea()
         case .unpaired: WelcomeView()
-        case .paired, .examples: Tabs(api: session.api).id(session.generation)
+        case .paired, .examples: Tabs(api: session.api, remembers: session.phase == .paired).id(session.generation)
         }
     }
 
@@ -76,15 +76,19 @@ extension Optional {
 
 /// The tabs. Each keeps its own path, so coming back to one finds it as it was.
 struct Tabs: View {
-    enum Tab: String { case home, people, messages, more }
+    enum Tab: String { case home, people, ask, messages, more }
 
     let api: API
     @State private var tab = Tab.home
     @State private var photos: Photos
+    /// Here, so that a question asked in one tab is followed in all of them.
+    @State private var questions: AskStore
 
-    init(api: API) {
+    /// `remembers`: the questions come back the next time; not the ones to the examples.
+    init(api: API, remembers: Bool) {
         self.api = api
         _photos = State(initialValue: Photos(api: api))
+        _questions = State(initialValue: AskStore(api: api, memory: remembers ? .phone : .none))
     }
 
     var body: some View {
@@ -95,6 +99,9 @@ struct Tabs: View {
             PeopleTab(api: api)
                 .tabItem { Label("People", systemImage: "person.2") }
                 .tag(Tab.people)
+            AskTab(api: api)
+                .tabItem { Label("Ask", systemImage: "sparkle.magnifyingglass") }
+                .tag(Tab.ask)
             MessagesTab(api: api)
                 .tabItem { Label("Messages", systemImage: "bubble.left.and.bubble.right") }
                 .tag(Tab.messages)
@@ -103,6 +110,7 @@ struct Tabs: View {
                 .tag(Tab.more)
         }
         .environment(\.photos, photos)
+        .environment(questions)
     }
 }
 
@@ -112,6 +120,9 @@ enum Route: Hashable {
     case people(PeopleQuery, title: String)
     case messages(MessagesQuery, title: String)
     case conversation(ConversationLink)
+    case ask(PersonLink)
+    case markedAnswers
+    case searchIndex
     case thisDay
     case uncertainRoles
 }
@@ -124,6 +135,9 @@ extension View {
             case .people(let query, let title): PeopleList(api: api, query: query, title: title)
             case .messages(let query, let title): MessagesList(api: api, query: query, title: title)
             case .conversation(let link): ConversationView(link: link, api: api)
+            case .ask(let person): AskView(api: api, about: person).navigationBarTitleDisplayMode(.inline)
+            case .markedAnswers: MarkedAnswersView(api: api)
+            case .searchIndex: SearchIndexView(api: api)
             case .thisDay: ThisDayView(api: api)
             case .uncertainRoles: UncertainRolesView(api: api)
             }

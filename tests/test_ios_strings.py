@@ -9,13 +9,19 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
-APP = Path(__file__).resolve().parents[1] / "ios" / "App"
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import ios_fixtures  # noqa: E402
+
+APP = ROOT / "ios" / "App"
 # The calls whose first argument is a sentence to translate, and how many of their arguments are.
 CALLS = {name: 1 for name in (
-    "Text", "Label", "Button", "Section", "Toggle", "Picker", "TextField", "Menu", "LabeledContent", "ContentUnavailableView",
-    "navigationTitle", "accessibilityLabel", "accessibilityHint", "alert", "confirmationDialog", "value", "String")} | {"waitingRow": 2, "step": 2, "year": 1}
+    "Text", "Label", "Button", "Section", "Toggle", "Picker", "TextField", "Menu", "DisclosureGroup", "LabeledContent", "ContentUnavailableView",
+    "navigationTitle", "accessibilityLabel", "accessibilityHint", "alert", "confirmationDialog", "value", "String")} | {"waitingRow": 2, "step": 2, "year": 1, "mark": 1}
 CALL = re.compile(r"\b(" + "|".join(CALLS) + r")\(")
 
 
@@ -113,3 +119,10 @@ def test_the_reader_of_swift_files_finds_sentences_and_only_them():
         waitingRow("\\(n) people", "See them", "person")
     '''
     assert sentences(source) == {"Hello %, % left", "Yes", "No", "Done “%”", "Role", "Any", "% people", "See them"}
+
+
+def test_the_examples_answer_the_questions_the_app_offers():
+    """The suggestions of Ask are recorded in both languages, word for word."""
+    strings = json.loads((APP / "Localizable.xcstrings").read_text())["strings"]
+    offered = [*ios_fixtures.QUESTIONS, ios_fixtures.ABOUT_ONE[0], ios_fixtures.ABOUT_ONE[2]]
+    assert [(en, strings[en]["localizations"]["pt"]["stringUnit"]["value"]) for en, _ in offered] == offered

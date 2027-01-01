@@ -1,0 +1,5 @@
+{"method": "POST", "calls": [
+  {"path":"/api/memory/verdict","body":{"job":"1b658d9fdc3e","verdict":"ok"},"answer":{"id":"986c0af145a829cc","verdict":"ok","expected":null}},
+  {"path":"/api/memory/verdict","body":{"job":"1b658d9fdc3e","verdict":"errado","expected":"An example answer."},"answer":{"id":"986c0af145a829cc","verdict":"errado","expected":"An example answer."}},
+  {"path":"/api/memory/verdict","body":{"job":"1b658d9fdc3e","verdict":null},"answer":{"id":"986c0af145a829cc","verdict":null,"expected":null}}
+]}
