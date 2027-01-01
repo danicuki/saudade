@@ -13,6 +13,7 @@ dependencies = [
     "protobuf>=7.36.2",
     "scikit-learn>=1.9.1",
     # Windows has no time zone database of its own (dates of exports are read in their zone).
+    "segno>=1.6.6",
     "tzdata>=2025.2; sys_platform == 'win32'",
 ]
 
