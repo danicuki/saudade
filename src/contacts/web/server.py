@@ -1148,6 +1148,7 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     verbose = False
     lang = i18n.DEFAULT
+    _body_read = False      # the body of the request in hand was taken off the connection
 
     # -- plumbing
 
@@ -1358,14 +1359,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.OK, {"lang": self.lang, "tag": i18n.TAG[self.lang], "langs": _langs(),
                                    "catalog": i18n.catalog(self.lang)})
 
-    def _post(self) -> None:
-        if not self._host_ok() or not self._need_key():
-            return
-        origin = self.headers.get("Origin")
-        if origin not in self._allowed_origins():
-            return self._error(HTTPStatus.FORBIDDEN, "origin", t("origem não permitida"))
+    def _origin_ok(self) -> bool:
+        """What changes something must come from the page itself."""
+        if self.headers.get("Origin") in self._allowed_origins():
+            return True
+        self._error(HTTPStatus.FORBIDDEN, "origin", t("origem não permitida"))
+        return False
+
+    def _read_json(self) -> dict | None:
+        """The JSON object of this request, or None once the refusal was answered."""
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            return self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "json", t("envie JSON"))
+            self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "json", t("envie JSON"))
+            return None
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or raw_len == "":
             length = 0
@@ -1373,27 +1378,41 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 length = int(raw_len)
             except ValueError:
-                return self._error(HTTPStatus.BAD_REQUEST, "size", t("tamanho inválido"))
+                self._error(HTTPStatus.BAD_REQUEST, "size", t("tamanho inválido"))
+                return None
             if length < 0:
-                return self._error(HTTPStatus.BAD_REQUEST, "size", t("tamanho inválido"))
+                self._error(HTTPStatus.BAD_REQUEST, "size", t("tamanho inválido"))
+                return None
         if length > MAX_BODY:
-            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "size", t("grande demais"))
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "size", t("grande demais"))
+            return None
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            raw = self.rfile.read(length)
+            self._body_read = True
+            body = json.loads(raw or b"{}")
         except ValueError:
-            return self._error(HTTPStatus.BAD_REQUEST, "json", t("JSON inválido"))
+            self._error(HTTPStatus.BAD_REQUEST, "json", t("JSON inválido"))
+            return None
         if not isinstance(body, dict):
-            return self._error(HTTPStatus.BAD_REQUEST, "json", t("esperava um objeto"))
+            self._error(HTTPStatus.BAD_REQUEST, "json", t("esperava um objeto"))
+            return None
+        return body
+
+    def _post(self) -> None:
+        if not self._host_ok() or not self._need_key() or not self._origin_ok():
+            return
+        body = self._read_json()
+        if body is None:
+            return
         self._api("POST", urlsplit(self.path).path, body)
 
     def _put(self) -> None:
         if not self._host_ok() or not self._need_key():
             self.close_connection = True
             return
-        origin = self.headers.get("Origin")
-        if origin not in self._allowed_origins():
+        if not self._origin_ok():
             self.close_connection = True
-            return self._error(HTTPStatus.FORBIDDEN, "origin", t("origem não permitida"))
+            return
         url = urlsplit(self.path)
         if url.path != "/api/intake/upload":
             self.close_connection = True
@@ -1618,6 +1637,7 @@ def serve(port: int = 8765) -> None:
     server._can_exec_switch = not WINDOWS
     server.key = stored_key(key_file(db.DB))
     actual_port = server.server_address[1]
+    phone_api.DOOR.start()
     print(t("Saudade em {address}", address=server.address()) + "\n  "
           + t("(só nesta máquina; abra este endereço, com a chave, no navegador; Ctrl+C para sair)"), flush=True)
     try:
@@ -1625,6 +1645,7 @@ def serve(port: int = 8765) -> None:
     except KeyboardInterrupt:
         print("\n" + t("Até logo."))
     finally:
+        phone_api.DOOR.stop()
         server.server_close()
     if server.switch_to in ("demo", "real") and not WINDOWS:
         _exec_switched_server(server.switch_to, actual_port)
@@ -1636,6 +1657,7 @@ from . import desktop_api  # noqa: E402,F401  (registers what the pages ask of t
 from . import memoria_api  # noqa: E402,F401  (registers the Ask routes)
 from . import lists_api  # noqa: E402,F401  (registers the Lists routes)
 from . import news_api  # noqa: E402,F401  (registers the What's new routes)
+from . import phone_api  # noqa: E402,F401  (registers the iPhone card's routes; opens its door)
 from . import orgs_api  # noqa: E402,F401  (registers the routes of the organisations' screen)
 from . import relations_api  # noqa: E402,F401  (registers the routes of the relations between people)
 from . import rewind_api  # noqa: E402,F401  (registers the Rewind routes)

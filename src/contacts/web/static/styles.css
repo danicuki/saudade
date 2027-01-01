@@ -2489,3 +2489,14 @@ a.place-val-link:hover { color: var(--accent); }
   .voice-card-info, .voice-strip-main { flex: 0 1 auto; }
   .voice-strip { flex-direction: column; align-items: stretch; }
 }
+
+/* Preferences → iPhone: the door to the app, the code that pairs a phone, the phones with access */
+.phone-card p { margin: var(--sp-2) 0; }
+.phone-code { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); margin: var(--sp-3) 0; }
+.phone-qr { flex: none; width: 220px; max-width: 100%; border-radius: var(--radius-sm); overflow: hidden; }
+.phone-qr svg { display: block; width: 100%; height: auto; }
+.phone-code-text { flex: 1 1 260px; max-width: 460px; }
+.phone-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.phone-list { list-style: none; margin: var(--sp-3) 0 0; padding: 0; max-width: 640px; }
+.phone-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px var(--sp-3); padding: 6px 0; border-bottom: 1px solid var(--border); }
+.phone-row:last-child { border-bottom: 0; }

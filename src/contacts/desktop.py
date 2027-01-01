@@ -613,7 +613,7 @@ def start_address(address: str, at: str | None = None) -> str:
 def run(home: Path, browser: bool = False) -> int:
     """Open the app on `home` (already prepared). Returns the process exit code."""
     from . import db
-    from .web import desktop_api, server
+    from .web import desktop_api, phone_api, server
 
     key = server.stored_key(server.key_file(db.DB))
     port = running_instance(home, key)
@@ -632,6 +632,7 @@ def run(home: Path, browser: bool = False) -> int:
     windowed = not browser and _web_view_ready()
     shell = desktop_api.SHELL = Shell("window" if windowed else "browser")
     threading.Thread(target=srv.serve_forever, daemon=True, name="web").start()
+    phone_api.DOOR.start()
     print(f"{APP}: 127.0.0.1:{port}, {shell.mode}", flush=True)
     try:
         address = start_address(srv.address())
@@ -641,6 +642,7 @@ def run(home: Path, browser: bool = False) -> int:
             _serve_browser(shell, address, server.JOBS)
     finally:
         desktop_api.SHELL = None
+        phone_api.DOOR.stop()
         with contextlib.suppress(OSError):
             state.unlink()
         srv.shutdown()

@@ -1768,6 +1768,7 @@ def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
             "peak_from": person["peak_from"],
             "peak_to": person["peak_to"],
             "last_day": person["last_day"],
+            "circle": closeness.circle(person["today"], person["peak"]),
             "reasons": [localize_reason(r) for r in raw_reasons],
             "reach": {"channel": channel, "value": address, "link": link, "why": reach_why},
         })

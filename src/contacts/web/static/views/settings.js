@@ -3,6 +3,7 @@ import { $, $$, api, html, icon, mount, num, renderMsg, t, tn, toast, waitJob } 
 import { mountDemoCard } from "./demo_card.js";
 import { mountOwnAddresses } from "./own_addresses.js";
 import { mountOwnData } from "./own_data.js";
+import { mountPhoneCard } from "./phone_card.js";
 
 const YES_NO = (v) => (v ? t("ligado") : t("desligado"));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -255,6 +256,12 @@ export async function render(el) {
   mountDemoCard(demoCard, ac.signal, { allowDisguised: true });
   const ownData = document.createElement("div");
   mountOwnData(ownData, ac.signal);
+  const phoneCard = document.createElement("div");
+  let phoneShown = false;
+  mountPhoneCard(phoneCard, ac.signal).then((shown) => {
+    phoneShown = shown;
+    $("#set-toc-phone", el)?.toggleAttribute("hidden", !shown);
+  });
   // The owner's own addresses: written at once, outside the "Salvar" of the other preferences.
   const ownAddresses = document.createElement("div");
   const meSetting = d.settings.find((s) => s.key === "me");
@@ -305,6 +312,9 @@ export async function render(el) {
               <span class="pill set-changed-pill num" data-toc-changed="${g.key}" ${nCh ? "" : "hidden"}>${nCh}</span>
             </button>`;
           })}
+          <button type="button" class="set-toc-item" id="set-toc-phone" data-jump-card="phone-card" ${phoneShown ? "" : "hidden"}>
+            <span class="set-toc-label">iPhone</span>
+          </button>
           <button type="button" class="set-toc-item" data-jump-card="demo-card">
             <span class="set-toc-label">${t("Demonstração")}</span>
           </button>
@@ -332,11 +342,13 @@ export async function render(el) {
             <p>${t("Nenhuma preferência encontrada com esse filtro.")}</p>
             <button class="btn sm" type="button" id="set-clear-filters">${t("Mostrar todas")}</button>
           </div>
+          <div id="set-phone-slot"></div>
           <div id="set-demo-slot"></div>
           <div id="set-own-data-slot"></div>
         </div>
       </div>
     </div>`);
+    $("#set-phone-slot", el).replaceWith(phoneCard);
     $("#set-demo-slot", el).replaceWith(demoCard);
     $("#set-own-data-slot", el).replaceWith(ownData);   // drawn once, kept across redraws
     $("#set-own-addresses-slot", el)?.replaceWith(ownAddresses);
