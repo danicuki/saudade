@@ -649,7 +649,7 @@ def build(con: sqlite3.Connection | None = None, *,
                     "INSERT INTO photos(identity_id, source, file, sha256, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                     rows,
                 )
-            con.commit()
+        con.commit()  # always: looking an identity up opens a transaction, which would hold what follows
 
         used_files = {r[2] for r in rows}
         pruned = _prune_orphans(dest_root, used_files)

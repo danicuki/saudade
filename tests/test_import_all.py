@@ -1,6 +1,7 @@
 """`contacts import`: one bad source neither stops the others nor gets stamped as imported.
 Synthetic files only, in a temporary folder."""
 
+import base64
 import json
 import os
 import sqlite3
@@ -105,6 +106,29 @@ def test_a_bad_source_keeps_its_rows_and_the_others_still_run(root, capsys):
     assert count("SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id"
                  " WHERE t.source = 'telegram'") == telegram_rows
     assert count("SELECT COUNT(*) FROM chat_threads WHERE source = 'twitter'") == 1
+
+
+def test_a_second_import_with_the_same_photos_still_commits_what_follows(root):
+    """Photos that did not change left the transaction open: the search index built next was
+    thrown away when the connection closed."""
+    from contacts import photos, text_index
+
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00photo\xff\xd9"
+    photo = f"PHOTO;ENCODING=b;TYPE=JPEG:{base64.b64encode(jpeg).decode()}\r\nEND:VCARD"
+    (root / "contacts" / "agenda.vcf").write_text(VCARD.replace("END:VCARD", photo))
+    sources.import_all()
+    (root / "telegram" / "result.json").write_text(json.dumps(telegram(
+        {**GOOD_CHAT, "messages": [*GOOD_CHAT["messages"], {"id": 3, "type": "message", "date_unixtime": "1700000300",
+                                                          "from_id": 10, "text": "jabuticaba"}]})))
+    sources.import_all()
+    con = db.connect()
+    try:
+        assert photos.build(con, quiet=True)["total"] == 1 and not con.in_transaction
+        if text_index.supported():
+            assert con.execute("SELECT COUNT(*) FROM text_index_dirty").fetchone()[0] == 0
+            assert con.execute("SELECT COUNT(*) FROM chat_text_fts WHERE chat_text_fts MATCH 'jabuticaba'").fetchone()[0] == 1
+    finally:
+        con.close()
 
 
 def test_standalone_commands_stamp_their_source(root):
