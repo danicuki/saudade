@@ -60,7 +60,6 @@ from __future__ import annotations
 
 import json
 import re
-import time
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
@@ -68,6 +67,7 @@ from datetime import datetime, timezone
 
 from . import db, i18n
 from .paths import SOURCES
+from .text import json_lines
 
 FILES = {  # archive file -> what it holds
     "account": "account", "tweets": "tweets", "tweet": "tweets", "deleted-tweets": "deleted",
@@ -177,16 +177,7 @@ def display_name(raw: str | None) -> str:
 def load_profiles(folder) -> dict[str, dict]:
     """Public profiles by account id (recentes/profiles.jsonl), the last reading of each."""
     out: dict[str, dict] = {}
-    path = folder / "profiles.jsonl"
-    if not path.is_file():
-        return out
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue   # a line cut short by an interrupted collector
-        if not isinstance(row, dict):
-            continue
+    for row in json_lines(folder / "profiles.jsonl"):
         account, handle = _account(row.get("id")), str(row.get("handle") or "").strip().lstrip("@")
         if account and re.fullmatch(r"\w{1,15}", handle):
             out[account] = {"handle": handle, **{k: " ".join(str(row.get(k) or "").split())
@@ -602,6 +593,8 @@ def _owner(data: dict, conversations: list[dict]) -> str | None:
 
 def import_twitter(con, config: dict | None = None) -> dict | None:
     """Import the archive; return the aggregate numbers (also printed)."""
+    from .sources import _done
+
     config = _config() if config is None else config
     paths = sorted((SOURCES / "twitter").glob("*.zip"))
     if not paths:
@@ -786,14 +779,7 @@ def import_twitter(con, config: dict | None = None) -> dict | None:
     con.executemany("INSERT INTO twitter_clients VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         (name, s["n_tweets"], s["n_interactions"], round(s["templated"], 3), round(s["burst"], 3),
          s["first_year"], s["last_year"], int(s["bot"]), s["reason"]) for name, s in clients.items()])
-    now = int(time.time())
-    db.set_meta(con, "imported_at:twitter", now)
-    db.record_seen(con, now)
-    con.commit()
-    from . import sources as _sources, text_index
-
-    if not _sources._IN_IMPORT_ALL:
-        text_index.sync_if_present(con, chat=True, email=False)
+    _done(con, "twitter")
 
     by_kind = Counter((e[1], e[4]) for e in events)
     auto_kind = Counter((e[1], e[4]) for e in events if e[5])

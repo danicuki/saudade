@@ -5,9 +5,24 @@ from __future__ import annotations
 import quopri
 import re
 
+from .text import smart_decode
+
 _CARD = re.compile(r"^BEGIN:VCARD\s*$(.*?)^END:VCARD\s*$", re.S | re.M | re.I)
 _SPLIT = re.compile(r"(?<!\\);")
 _ESCAPE = re.compile(r"\\([nN,;\\])")
+_LINE_END = re.compile(r"\r\n|\r|\n")   # not splitlines(): a note may hold other line marks (U+2028)
+# Bytes that were not UTF-8, and a letter some programs cut in two when they fold a long line.
+_STRAY = re.compile("[\udc80-\udcff](?:(?:\r?\n[ \t])?[\udc80-\udcff])*")
+
+
+def read_text(raw: bytes) -> str:
+    """The text of a .vcf file. Most are UTF-8; old address books write UTF-16 (marked as such),
+    and Outlook and old phones write accents in Windows-1252."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    text = raw.decode("utf-8-sig", "surrogateescape")
+    return _STRAY.sub(lambda m: smart_decode(
+        re.sub(r"\r?\n[ \t]", "", m[0]).encode("utf-8", "surrogateescape")), text)
 
 
 def _unescape(value: str) -> str:
@@ -33,6 +48,10 @@ def _is_qp(params: list[str]) -> bool:
     return any(p.upper() in ("ENCODING=QUOTED-PRINTABLE", "QUOTED-PRINTABLE") for p in params)
 
 
+def _charset(params: list[str]) -> str | None:
+    return next((p[8:] for p in params if p.upper().startswith("CHARSET=")), None)
+
+
 def _logical_lines(text: str) -> list[str]:
     """Physical lines -> logical lines, in one pass. A line starting with a space or tab
     continues the previous one (RFC folding). A line ending in '=' continues on the next
@@ -42,7 +61,7 @@ def _logical_lines(text: str) -> list[str]:
     parts: list[str] = []  # the physical pieces of the logical line being built (a photo has hundreds)
     qp = None  # whether its property is quoted-printable, once its header (up to ':') is complete
     soft = False  # the piece before ended in a quoted-printable soft break
-    for line in text.splitlines():
+    for line in _LINE_END.split(text):
         if parts and soft:
             parts[-1] = parts[-1][:-1]
             parts.append(line)
@@ -72,7 +91,7 @@ def parse_vcards(text: str) -> list[dict]:
         }
         labels: dict[str, str] = {}
         pending: list[tuple[str, dict]] = []  # entries waiting for their itemN label
-        for line in block.splitlines():
+        for line in block.split("\n"):
             head, sep, value = line.partition(":")
             if not sep:
                 continue
@@ -80,7 +99,7 @@ def parse_vcards(text: str) -> list[dict]:
             group, _, name = name.rpartition(".")
             name = name.upper()
             if _is_qp(params):
-                value = quopri.decodestring(value.encode()).decode("utf-8", "replace")
+                value = smart_decode(quopri.decodestring(value.encode()), _charset(params))
             if name == "FN":
                 card["name"] = _unescape(value)
             elif name == "N":

@@ -202,6 +202,8 @@ def run(con=None, model: str | None = None, show=None) -> dict:
             if new != old:
                 changed.append((*new, mid))
         con.executemany(f"UPDATE messages SET {', '.join(f'{col} = ?' for col in accents.COLUMNS)} WHERE id = ?", changed)
+        if changed and con.execute("SELECT 1 FROM sqlite_master WHERE name = 'meta'").fetchone():
+            con.execute("DELETE FROM meta WHERE key = ?", (accents.META,))  # the words put back may help others
         con.commit()
         out["messages"] = len(changed)
         if changed:

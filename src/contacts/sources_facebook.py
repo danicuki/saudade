@@ -36,10 +36,10 @@ Console output is aggregate numbers only.
 
 from __future__ import annotations
 
+import functools
 import json
 import posixpath
 import re
-import time
 import unicodedata
 import zipfile
 from collections import Counter
@@ -138,9 +138,7 @@ def parse_html(raw: bytes | str) -> Node:
 _MOJIBAKE = re.compile("[ÂÃ][\u0080-¿]|â€")
 
 
-def fix_text(text: str) -> str:
-    if not _MOJIBAKE.search(text):
-        return text
+def _reread(text: str) -> str:
     for codec in ("latin-1", "cp1252"):
         try:
             return text.encode(codec).decode("utf-8")
@@ -149,6 +147,25 @@ def fix_text(text: str) -> str:
     return text
 
 
+def fix_text(text: str) -> str:
+    return _reread(text) if _MOJIBAKE.search(text) else text
+
+
+# The same damage wherever it shows: a letter, a curly quote, an emoji alone.
+_META_JSON = re.compile("[\u00c2-\u00df][\u0080-\u00bf]|[\u00e0-\u00ef][\u0080-\u00bf]{2}"
+                        "|[\u00f0-\u00f4][\u0080-\u00bf]{3}|â€")
+
+
+def fix_json_text(text: str | None) -> str:
+    """`fix_text` for Meta's JSON files, where every text is damaged ("\\u00f0\\u009f\\u0098\\u0080"
+    for an emoji), also the ones without an accented letter that `fix_text` looks for."""
+    if not text:
+        return ""
+    out = fix_text(text)
+    return _reread(out) if _META_JSON.search(out) else out
+
+
+@functools.lru_cache(maxsize=65536)   # asked several times for each message, of few distinct names
 def fb_key(name: str) -> str:
     """Display name -> identity value: lowercase, no accents, dots and commas as spaces,
     whitespace collapsed."""
@@ -242,29 +259,42 @@ class Export:
         self.path = paths[0]
         self.zips: list[zipfile.ZipFile] = []
         self.skipped = 0  # zips that repeat a newer one's files: another download
-        self._where: dict[str, zipfile.ZipFile] = {}
-        for path in paths:  # newest first: a file is read from the newest zip holding it
-            z = zipfile.ZipFile(path)
-            files = [n for n in z.namelist() if not n.endswith("/")]
-            if self.zips and sum(n in self._where for n in files) > PART_OVERLAP * len(files):
-                self.skipped += 1
-                z.close()
-                continue
-            self.zips.append(z)
-            for name in files:
-                self._where.setdefault(name, z)
-        self.names = list(self._where)
-        self.tz = self._timezone()
+        self._where: dict[str, tuple[zipfile.ZipFile, str]] = {}   # path in the export -> (zip, its name there)
+        self._by_end: dict[str, str] | None = None
+        try:
+            for path in paths:  # newest first: a file is read from the newest zip holding it
+                z = zipfile.ZipFile(path)
+                files = [n for n in z.namelist() if not n.endswith("/")]
+                if self.zips and sum(n in self._where for n in files) > PART_OVERLAP * len(files):
+                    self.skipped += 1
+                    z.close()
+                    continue
+                self.zips.append(z)
+                for name in files:
+                    self._where.setdefault(name, (z, name))
+            self.names = list(self._where)
+            self.tz = self._timezone()
+        except BaseException:   # a part that does not open: let go of the others
+            self.close()
+            raise
+
+    def read_bytes(self, name: str) -> bytes | None:
+        hit = self._where.get(name)
+        return hit[0].read(hit[1]) if hit is not None else None
 
     def page(self, name: str) -> Node | None:
-        z = self._where.get(name)
-        return parse_html(z.read(name)) if z is not None else None
+        raw = self.read_bytes(name)
+        return parse_html(raw) if raw is not None else None
 
     def read_json(self, name: str):
-        z = self._where.get(name)
-        if z is None:
-            return None
-        return json.loads(z.read(name).decode("utf-8-sig"))
+        raw = self.read_bytes(name)
+        return json.loads(raw.decode("utf-8-sig")) if raw is not None else None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
     def close(self) -> None:
         while self.zips:
@@ -277,7 +307,8 @@ class Export:
     def store_voice_uri(
         self, uri: str | None, page_name: str | None, sources_dir: Path
     ) -> tuple[str, str, str, int] | None:
-        """Resolve an audio `uri` (from HTML `<audio src>` or JSON `audio_files`) inside the export zip."""
+        """Resolve an audio `uri` (from HTML `<audio src>` or JSON `audio_files`) inside the export's
+        zips and keep its file: `(sha256, ext, mime, bytes)`, or None."""
         if not isinstance(uri, str) or not uri.strip() or "\x00" in uri:
             return None
         raw = uri.strip().split("?", 1)[0].split("#", 1)[0].replace("\\", "/")
@@ -289,34 +320,38 @@ class Export:
         norm = posixpath.normpath(raw).lstrip("/")
         if not norm or norm == "." or norm.startswith("../"):
             return None
-
-        candidates: list[str] = [norm]
-        if norm.startswith("your_facebook_activity/"):
-            candidates.append(norm.removeprefix("your_facebook_activity/"))
-        else:
-            candidates.append(f"your_facebook_activity/{norm}")
+        candidates = self._voice_places(norm)
         if page_name:
             rel_to_page = posixpath.normpath(posixpath.join(posixpath.dirname(page_name), raw)).lstrip("/")
-            if rel_to_page and not rel_to_page.startswith("../") and rel_to_page not in candidates:
+            if rel_to_page and not rel_to_page.startswith("../"):
                 candidates.append(rel_to_page)
-
-        hit_name: str | None = None
-        for cand in candidates:
-            if cand in self._where:
-                hit_name = cand
-                break
-        if hit_name is None:
-            suffix = "/" + norm
-            hit_name = next((k for k in self._where if k.endswith(suffix)), None)
-        if hit_name is None:
+        hit = next((self._where[c] for c in candidates if c in self._where), None) or self._voice_elsewhere(norm, candidates)
+        if hit is None:
             return None
-
-        z = self._where[hit_name]
+        z, member = hit
         try:
-            info = z.getinfo(hit_name)
+            info = z.getinfo(member)
         except KeyError:
             return None
         return voice.try_store_member(z, info, ext, sources_dir=sources_dir)
+
+    def _voice_places(self, norm: str) -> list[str]:
+        """Where a file the export calls `norm` may be: as said, with or without the activity folder."""
+        folder = "your_facebook_activity/"
+        return [norm, norm.removeprefix(folder) if norm.startswith(folder) else folder + norm]
+
+    def _voice_elsewhere(self, norm: str, _candidates: list[str]) -> tuple[zipfile.ZipFile, str] | None:
+        """The first file whose path ends in `norm`, under any folder."""
+        if self._by_end is None:   # every ending of every audio path, made once: an export has many thousands
+            self._by_end = {}
+            for name in self.names:
+                if voice.ext_for(name=name) is not None:
+                    at = name.find("/")
+                    while at >= 0:
+                        self._by_end.setdefault(name[at + 1:], name)
+                        at = name.find("/", at + 1)
+        name = self._by_end.get(norm)
+        return self._where[name] if name is not None else None
 
     def _timezone(self):
         root = self.page("logged_information/location/timezone.html")
@@ -352,11 +387,11 @@ class Export:
                 if isinstance(prof, dict):
                     nm = prof.get("name")
                     if isinstance(nm, dict):
-                        full = fix_text(str(nm.get("full_name") or "")).strip()
+                        full = fix_json_text(str(nm.get("full_name") or "")).strip()
                         if full:
                             return full
                     elif isinstance(nm, str) and nm.strip():
-                        return fix_text(nm).strip()
+                        return fix_json_text(nm).strip()
         return ""
 
 
@@ -391,7 +426,8 @@ def owner_facts(path: Path | None = None) -> str:
     if not paths:
         return ""
     try:
-        rows = Export(paths).profile()
+        with Export(paths) as export:
+            rows = export.profile()
     except (zipfile.BadZipFile, OSError):  # a zip still downloading: no facts rather than no prompt
         return ""
     lines = []
@@ -513,35 +549,41 @@ def _message(section: Node) -> tuple[str, str | None, int] | None:
     return parsed[:3] if parsed is not None else None
 
 
+def json_message_parts(m: dict) -> tuple[str, str | None, bool, str | None, int, bool | None]:
+    """What a message of Meta's JSON (Messenger and Instagram write the same) holds: its text, the
+    link shared, whether it is audio, the audio's path, how many files, and for a call whether it
+    lasted (None when it is not a call)."""
+    text = fix_json_text(str(m.get("content") or "")).strip()
+    share = m.get("share") if isinstance(m.get("share"), dict) else {}
+    share_link = fix_json_text(str(share.get("link") or "")).strip() or None
+    audio = m.get("audio_files") if isinstance(m.get("audio_files"), list) else []
+    voice_uri = next((a["uri"].strip() for a in audio
+                      if isinstance(a, dict) and isinstance(a.get("uri"), str) and a["uri"].strip()), None)
+    n_att = sum(len(m[k]) for k in ("photos", "videos", "audio_files", "gifs", "files") if isinstance(m.get(k), list))
+    lasted = None
+    if m.get("call_duration") is not None:
+        try:
+            lasted = int(m["call_duration"]) > 0
+        except (TypeError, ValueError):
+            lasted = False
+    return text, share_link, bool(audio), voice_uri, n_att, lasted
+
+
+def json_thread_head(data: dict, title: str, participants: dict[str, None]) -> str:
+    """The title of a thread's JSON page (the one already known wins), its people added to `participants`."""
+    for p in data.get("participants") or ():
+        if name := fix_json_text(str(p.get("name") if isinstance(p, dict) else p or "")).strip():
+            participants.setdefault(name)
+    return title or fix_json_text(str(data.get("title") or "")).strip()
+
+
 def _classify_fb_json_msg(m: dict) -> tuple[str, str | None, int, str | None] | None:
     """Classify a Facebook JSON message (`audio_files: [{"uri": "…/audio/….mp4"}]`)."""
     if m.get("is_unsent"):
         return "deleted", None, 0, None
-    text = fix_text(str(m.get("content") or "")).strip()
-    share = m.get("share") if isinstance(m.get("share"), dict) else {}
-    share_link = fix_text(str(share.get("link") or "")).strip() or None
-    audio_list = m.get("audio_files") if isinstance(m.get("audio_files"), list) else []
-    voice_uri = next(
-        (
-            str(a.get("uri")).strip()
-            for a in audio_list
-            if isinstance(a, dict) and isinstance(a.get("uri"), str) and a.get("uri").strip()
-        ),
-        None,
-    )
-    n_att = sum(
-        len(m.get(k) or ())
-        for k in ("photos", "videos", "audio_files", "gifs", "files")
-        if isinstance(m.get(k), list)
-    )
-    if "call_duration" in m and m.get("call_duration") is not None:
-        try:
-            dur = int(m.get("call_duration") or 0)
-        except (TypeError, ValueError):
-            dur = 0
-        if dur > 0 and not (text and _MISSED.match(text)):
-            return "call", None, 0, None
-        return "other", None, 0, None
+    text, share_link, audio, voice_uri, n_att, lasted = json_message_parts(m)
+    if lasted is not None:
+        return ("call" if lasted and not (text and _MISSED.match(text)) else "other"), None, 0, None
     if text and len(text) < 300:
         if _MISSED.match(text):
             return "other", None, 0, None
@@ -550,14 +592,14 @@ def _classify_fb_json_msg(m: dict) -> tuple[str, str | None, int, str | None] | 
         if _SYSTEM.match(text):
             return None
         if _SENT.match(text):
-            if audio_list or voice_uri is not None or (n_att == 0 and _SENT_VOICE.match(text)):
+            if audio or (n_att == 0 and _SENT_VOICE.match(text)):
                 return "voice", None, max(n_att, 1), voice_uri
             return "media", share_link, max(n_att, 1), None
     if text:
         return "text", text, n_att, None
     if m.get("sticker"):
         return "sticker", None, max(n_att, 1), None
-    if audio_list or voice_uri is not None:
+    if audio:
         return "voice", None, max(n_att, 1), voice_uri
     if n_att:
         return "media", None, n_att, None
@@ -582,6 +624,30 @@ def parse_threads(
     def person(name: str) -> bool:
         return fb_key(name) not in PLACEHOLDERS and fb_key(name) not in ("", owner_key)
 
+    def voice_of(uri: str | None, page_name: str) -> tuple:
+        stored = export.store_voice_uri(uri, page_name, store_voice_dir) if store_voice_dir is not None and uri else None
+        return (*stored, None) if stored is not None else (None, None, None, None, None)
+
+    def add_thread(ext_id: str, title: str, listed, is_group: bool, messages: list, voice_media: dict) -> None:
+        """Say who is who in a thread read from either format, and keep it."""
+        listed = [n for n in listed if person(n)]
+        others = list(dict.fromkeys(listed + [m[1] for m in messages if not m[2] and person(m[1])]))
+        if is_group or len(listed) > 1:
+            is_group, members = True, others
+        else:
+            partner = title if person(title) else (others[0] if len(others) == 1 else None)
+            if partner is None:
+                counts["conversas sem pessoa identificável"] += 1
+                return
+            members = [partner]
+            # In a one-to-one chat everyone but the owner is the partner (renamed, deactivated).
+            messages = [(ts, None if me else partner, me, kind, text, n) for ts, _s, me, kind, text, n in messages]
+            title = ""
+        messages = [(ts, s if s is None or person(s) else None, me, kind, text, n)
+                    for ts, s, me, kind, text, n in messages]
+        threads.append({"ext_id": ext_id, "title": title or None, "is_group": int(is_group),
+                        "members": members, "messages": messages, "voice_media": voice_media})
+
     threads, counts = [], Counter()
     for ext_id, pages in sorted(files.items()):
         title, participants, is_group, sections = "", None, False, []
@@ -604,7 +670,6 @@ def parse_threads(
                     is_group = True
         messages = []
         voice_media: dict[int, tuple] = {}
-        senders = []
         for page_name, section in sections:
             sender = section.child("h2").text().strip()
             parsed = _message_with_voice(section)
@@ -614,58 +679,23 @@ def parse_threads(
             kind, text, n_att, v_uri = parsed
             from_me = int(fb_key(sender) == owner_key)
             if kind == "voice":
-                stored_v = (
-                    export.store_voice_uri(v_uri, page_name, store_voice_dir)
-                    if (store_voice_dir is not None and v_uri)
-                    else None
-                )
-                voice_media[len(messages)] = (*stored_v, None) if stored_v is not None else (None, None, None, None, None)
+                voice_media[len(messages)] = voice_of(v_uri, page_name)
             messages.append((_footer_ts(section, export.tz), sender, from_me, kind, text, n_att))
-            if not from_me:
-                senders.append(sender)
         if title.startswith(("Participantes:", "Participants:")):  # an unnamed thread is titled by its people
             participants = participants or _participants(title)
             title = ""
-        listed = [n for n in participants or [] if person(n)]
-        is_group = is_group or len(listed) > 1
-        if is_group:
-            members = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
-        else:
-            others = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
-            partner = title if person(title) else (others[0] if len(others) == 1 else None)
-            if partner is None:
-                counts["conversas sem pessoa identificável"] += 1
-                continue
-            members = [partner]
-            # In a one-to-one chat everyone but the owner is the partner (renamed, deactivated).
-            messages = [(ts, None if me else partner, me, kind, text, n) for ts, _s, me, kind, text, n in messages]
-            title = ""
-        messages = [(ts, s if s is None or person(s) else None, me, kind, text, n)
-                    for ts, s, me, kind, text, n in messages]
-        threads.append({"ext_id": ext_id, "title": title or None, "is_group": int(is_group),
-                        "members": members, "messages": messages, "voice_media": voice_media})
+        add_thread(ext_id, title, participants or [], is_group, messages, voice_media)
 
     # Optional JSON Messenger threads (`messages/<thread>/message_<n>.json`) when absent in HTML
     for ext_id, pages in sorted(json_files.items()):
         if ext_id in files:
             continue
-        title = ""
-        participants_j: list[str] = []
-        seen_pj: set[str] = set()
-        messages = []
-        voice_media = {}
-        senders = []
+        title, people, messages, voice_media = "", {}, [], {}
         for _n, page_name in sorted(pages):
             data = export.read_json(page_name)
             if not isinstance(data, dict):
                 continue
-            if not title and data.get("title"):
-                title = fix_text(str(data["title"])).strip()
-            for p in data.get("participants") or ():
-                pname = fix_text(str(p.get("name") if isinstance(p, dict) else p or "")).strip()
-                if pname and pname not in seen_pj:
-                    seen_pj.add(pname)
-                    participants_j.append(pname)
+            title = json_thread_head(data, title, people)
             raw_list = data.get("messages") or ()
             for m_obj in reversed(raw_list) if isinstance(raw_list, list) else ():
                 if not isinstance(m_obj, dict):
@@ -675,37 +705,13 @@ def parse_threads(
                     counts["avisos de grupo"] += 1
                     continue
                 kind, text, n_att, v_uri = parsed_j
-                sender = fix_text(str(m_obj.get("sender_name") or "")).strip()
-                from_me = int(fb_key(sender) == owner_key)
+                sender = fix_json_text(str(m_obj.get("sender_name") or "")).strip()
                 raw_ms = m_obj.get("timestamp_ms")
                 ts = int(raw_ms) // 1000 if isinstance(raw_ms, (int, float)) and raw_ms > 0 else None
                 if kind == "voice":
-                    stored_v = (
-                        export.store_voice_uri(v_uri, page_name, store_voice_dir)
-                        if (store_voice_dir is not None and v_uri)
-                        else None
-                    )
-                    voice_media[len(messages)] = (*stored_v, None) if stored_v is not None else (None, None, None, None, None)
-                messages.append((ts, sender, from_me, kind, text, n_att))
-                if not from_me:
-                    senders.append(sender)
-        listed = [n for n in participants_j if person(n)]
-        is_group = len(listed) > 1
-        if is_group:
-            members = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
-        else:
-            others = list(dict.fromkeys(listed + [n for n in senders if person(n)]))
-            partner = title if person(title) else (others[0] if len(others) == 1 else None)
-            if partner is None:
-                counts["conversas sem pessoa identificável"] += 1
-                continue
-            members = [partner]
-            messages = [(ts, None if me else partner, me, kind, text, n) for ts, _s, me, kind, text, n in messages]
-            title = ""
-        messages = [(ts, s if s is None or person(s) else None, me, kind, text, n)
-                    for ts, s, me, kind, text, n in messages]
-        threads.append({"ext_id": ext_id, "title": title or None, "is_group": int(is_group),
-                        "members": members, "messages": messages, "voice_media": voice_media})
+                    voice_media[len(messages)] = voice_of(v_uri, page_name)
+                messages.append((ts, sender, int(fb_key(sender) == owner_key), kind, text, n_att))
+        add_thread(ext_id, title, people, False, messages, voice_media)
     return threads, counts
 
 
@@ -842,7 +848,7 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
     """Rebuild every 'facebook' row (cards, chats, social events) from the export, in one
     transaction: if anything stops it halfway, the previous import stays whole.
     Everything is parsed first, so the shared database is locked only while writing."""
-    from .sources import _region
+    from .sources import _done, _region
 
     paths = [path] if path else find_export()
     if not paths:
@@ -961,14 +967,7 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
         db.add_card(con, "facebook", "contacts_uploaded", found, name=name)
         n_phone += any(k == "phone" for k, *_ in found)
         n_email += any(k == "email" for k, *_ in found)
-    now = int(time.time())
-    db.set_meta(con, "imported_at:facebook", now)
-    db.record_seen(con, now)
-    con.commit()
-    from . import sources as _sources, text_index
-
-    if not _sources._IN_IMPORT_ALL:
-        text_index.sync_if_present(con, chat=True, email=False)
+    _done(con, "facebook")
 
     n_people = sum(1 for i in ids.values() if i is not None)
     calls = sum(1 for r in rows if r[4] == "call")

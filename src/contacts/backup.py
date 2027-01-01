@@ -159,15 +159,15 @@ def _ensure_owner_tables(con: sqlite3.Connection, wanted: set[str]) -> None:
     if "owner_kind" in missing:
         from . import kinds
 
-        kinds.ensure(con)
+        kinds.ensure_schema(con)
     if "owner_gender" in missing:
         from . import gender
 
-        gender.ensure_schema(con)
+        gender.ensure_owner_schema(con)
     if "owner_place" in missing:
         from . import places
 
-        places.ensure_schema(con)
+        places.ensure_owner_schema(con)
     if "owner_life_fact" in missing:
         from . import life_facts
 
