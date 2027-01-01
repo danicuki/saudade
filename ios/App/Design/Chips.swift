@@ -36,6 +36,22 @@ struct Flow: Layout {
     }
 }
 
+/// A remark under the words of a row. A label would keep its text far from a small symbol in a list.
+struct SmallNote: View {
+    let text: LocalizedStringKey
+    let symbol: String
+
+    init(_ text: LocalizedStringKey, systemImage symbol: String) { (self.text, self.symbol) = (text, symbol) }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: symbol).imageScale(.small).accessibilityHidden(true)
+            Text(text)
+        }
+        .font(.footnote)
+    }
+}
+
 struct Chip: View {
     let text: String
     var symbol: String?

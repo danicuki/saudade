@@ -146,6 +146,7 @@ struct HomeView: View {
                         Text(counts.count(band), format: .number).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
+                .accessibilityIdentifier("band-row")
             }
         }
     }
@@ -172,8 +173,9 @@ private struct ReconnectRow: View {
 
     var body: some View {
         NavigationLink(value: Route.person(uid: person.uid, name: person.name)) {
-            HStack(spacing: 12) {
+            FaceRow {
                 Avatar(uid: person.uid, name: person.name, band: Band(code: person.circleCode), hasPhoto: person.hasPhoto)
+            } content: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: Words.name(person.name)).font(.headline).bookish()
                     ForEach(Array(person.reasons.prefix(2).enumerated()), id: \.offset) { _, reason in
@@ -203,8 +205,9 @@ struct MomentRow: View {
 
     var body: some View {
         NavigationLink(value: Route.person(uid: moment.uid, name: moment.name)) {
-            HStack(alignment: .top, spacing: 12) {
+            FaceRow(alignment: .top) {
                 Avatar(uid: moment.uid, name: moment.name, band: Band(code: moment.circleCode), hasPhoto: moment.hasPhoto)
+            } content: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: Words.name(moment.name)).font(.headline).bookish()
                     if let words = moment.words, !words.text.isEmpty {

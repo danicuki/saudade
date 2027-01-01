@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// The top of the page: the face, the name, and the ways to reach the person.
 struct PersonHeader: View {
     let person: Person
+    @ScaledMetric(relativeTo: .title3) private var symbolHeight: CGFloat = 26
     @Environment(Session.self) private var session
 
     var body: some View {
@@ -18,7 +19,9 @@ struct PersonHeader: View {
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                 if !summary.isEmpty {
-                    Text(verbatim: summary).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    // Smaller than the name at every size: the largest letters make all styles alike.
+                    Text(verbatim: summary).font(.subheadline).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 Chip(text: person.band.title, symbol: "circle.fill", color: person.band.color)
                     .accessibilityLabel(Text("Closeness: \(person.band.title)"))
@@ -26,7 +29,7 @@ struct PersonHeader: View {
             }
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
             .listRowSeparator(.hidden)
         }
         if person.said.keptOut {
@@ -63,7 +66,8 @@ struct PersonHeader: View {
     private func button(_ reach: Reach) -> some View {
         ReachButton(reach: reach, name: person.name) {
             VStack(spacing: 4) {
-                Image(systemName: Words.channelSymbol(reach.channel)).font(.title3)
+                // The symbols have different heights: the same room for each keeps the buttons alike.
+                Image(systemName: Words.channelSymbol(reach.channel)).font(.title3).frame(height: symbolHeight)
                 Text(verbatim: Words.channel(reach.channel)).font(.caption).lineLimit(1)
             }
             .frame(minWidth: 68, maxWidth: .infinity)

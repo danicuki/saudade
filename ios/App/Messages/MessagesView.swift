@@ -119,18 +119,18 @@ private struct ConversationLine: View {
     var body: some View {
         NavigationLink(value: Route.conversation(ConversationLink(id: row.id, title: name, source: row.source, words: query.words,
                                                                  person: query.person ?? row.person?.uid, voice: query.voice))) {
-            HStack(alignment: .top, spacing: 12) {
+            FaceRow(alignment: .top) {
                 face
+            } content: {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: name).font(.headline).bookish().lineLimit(1)
+                        Text(verbatim: name).font(.headline).bookish().lineLimit(2)
                         Spacer(minLength: 4)
                         if let day = Day(row.lastDay) { Text(verbatim: day.brief()).font(.footnote).foregroundStyle(.secondary) }
                     }
                     if !row.subject.isEmpty { Text(row.subject.marked(query.words)).font(.subheadline.weight(.medium)).lineLimit(1) }
                     Text(snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                    Label { Text("\(row.count) messages") } icon: { Image(systemName: Words.channelSymbol(row.source)) }
-                        .font(.footnote)
+                    SmallNote("\(row.count) messages", systemImage: Words.channelSymbol(row.source))
                         .foregroundStyle(.secondary)
                         .accessibilityLabel(Text(verbatim: "\(Words.channel(row.source)), \(String(localized: "\(row.count) messages"))"))
                 }

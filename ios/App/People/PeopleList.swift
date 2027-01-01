@@ -202,8 +202,9 @@ struct PersonLine: View {
 
     var body: some View {
         NavigationLink(value: Route.person(uid: person.uid, name: person.name)) {
-            HStack(spacing: 12) {
+            FaceRow {
                 Avatar(uid: person.uid, name: person.name, band: person.band, hasPhoto: person.hasPhoto)
+            } content: {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(verbatim: Words.name(person.name)).font(.headline).bookish()
@@ -213,7 +214,7 @@ struct PersonLine: View {
                     }
                     if !details.isEmpty { Text(verbatim: details).font(.subheadline).foregroundStyle(.secondary) }
                     if let other = person.duplicate?.other {
-                        Label("May be the same as \(other)", systemImage: "person.2").font(.footnote).foregroundStyle(.tint)
+                        SmallNote("May be the same as \(other)", systemImage: "person.2").foregroundStyle(.tint)
                     }
                     Text(verbatim: times).font(.footnote).foregroundStyle(.secondary)
                 }

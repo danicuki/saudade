@@ -48,6 +48,8 @@ struct Avatar: View {
     let band: Band
     let hasPhoto: Bool
     var side: CGFloat = 44
+    /// How wide the face of a row is, with its ring.
+    static let width: CGFloat = 50
 
     @Environment(\.photos) private var photos
     @State private var image: UIImage?
@@ -80,5 +82,26 @@ struct Avatar: View {
         let words = name.split { !$0.isLetter }
         let letters = [words.first?.first, words.count > 1 ? words.last?.first : nil].compactMap { $0 }
         return letters.isEmpty ? "?" : String(letters).localizedUppercase
+    }
+}
+
+/// A face and the words beside it; under it when the letters are so large that a column would hold
+/// one word a line.
+struct FaceRow<Face: View, Content: View>: View {
+    var alignment: VerticalAlignment = .center
+    @ViewBuilder let face: Face
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var letters
+
+    var body: some View {
+        // The line between two rows starts under the names. Left alone it starts under the first
+        // text of the row, which can be the initials of the face.
+        if letters.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) { face; content }
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+        } else {
+            HStack(alignment: alignment, spacing: 12) { face; content }
+                .alignmentGuide(.listRowSeparatorLeading) { _ in Avatar.width + 12 }
+        }
     }
 }

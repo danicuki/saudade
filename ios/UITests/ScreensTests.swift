@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Goes through every screen with the invented people and keeps a picture of each. The workflow runs
@@ -45,8 +46,13 @@ final class ScreensTests: XCTestCase {
         open(look, appearance)
         mainScreens()
 
-        // Home and what it opens
+        // Home and what it opens. At its end, the last line must be free of the tab bar.
         app.tabBars.buttons.element(boundBy: 0).tap()
+        for _ in 0..<5 { app.swipeUp() }
+        let bands = app.buttons.matching(identifier: "band-row")
+        let last = bands.element(boundBy: max(0, bands.count - 1))
+        XCTAssertTrue(last.exists && last.isHittable, "\(look): the end of Home is under the tab bar")
+        shot("01-home-3")
         if tapText("See the whole day") {
             shot("05-this-day", when: screen("this-day"))
             back()
@@ -183,24 +189,52 @@ final class ScreensTests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-demo"] + arguments
         app.launch()
+        XCTAssertTrue(screen("home").waitForExistence(timeout: 20), "\(look): Home did not open")
+        checkLook(appearance)
     }
 
     @MainActor private func screen(_ name: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: name).firstMatch }
     @MainActor private var row: XCUIElement { screen("person-row") }
     @MainActor private func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
 
-    /// Taps a line by part of its text, going down the list to find it.
+    /// Taps a line by part of its text, going through the list to find it: down first, then up.
     @MainActor private func tapText(_ text: String) -> Bool {
         let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-        for _ in 0..<8 {
-            if line.exists, line.isHittable {
-                line.tap()
-                return true
+        for turn in 0..<30 {
+            if line.exists {
+                if line.isHittable {
+                    line.tap()
+                    return true
+                }
+                scroll(down: line.frame.midY > app.frame.midY)
+            } else {
+                scroll(down: turn < 12)
             }
-            app.swipeUp()
         }
         XCTFail("no “\(text)” on the screen")
         return false
+    }
+
+    /// Moves the list by a third of the screen and holds it there. A swipe would go on by itself, and
+    /// on a small phone carry a line from under the tab bar to under the title without showing it.
+    @MainActor private func scroll(down: Bool) {
+        let (low, high) = (app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)), app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.37)))
+        (down ? low : high).press(forDuration: 0.05, thenDragTo: down ? high : low, withVelocity: .default, thenHoldForDuration: 0.2)
+    }
+
+    /// The picture must have the look asked for: a dark page means the app follows the phone.
+    @MainActor private func checkLook(_ appearance: XCUIDevice.Appearance) {
+        guard let picture = XCUIScreen.main.screenshot().image.cgImage else { return XCTFail("no picture") }
+        var dot: [UInt8] = [0, 0, 0, 0]   // the whole screen in one dot: its mean colour
+        let space = CGColorSpaceCreateDeviceRGB()
+        dot.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.interpolationQuality = .high
+            context?.draw(picture, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        let light = (Int(dot[0]) + Int(dot[1]) + Int(dot[2])) / 3
+        XCTAssertEqual(light < 110, appearance == .dark, "\(look): the screen has a mean light of \(light) of 255")
     }
 
     /// Keeps a picture, once what it must show is there.

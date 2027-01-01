@@ -94,6 +94,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
+            -skip-testing:SaudadeUITests/ScreensTests/testDark \
             -destination "id=$SMALL" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/small.xcresult" \
             2>&1 | tee "$OUT/log/small.txt" | grep -E "error:|Test [Cc]ase|Test run|✘|known issue|AUDIT|\*\*"
 
@@ -101,17 +102,33 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
-            -only-testing:SaudadeUITests/ScreensTests/testLight -only-testing:SaudadeUITests/ScreensTests/testDark \
+            -only-testing:SaudadeUITests/ScreensTests/testLight \
             -destination "id=$LARGE" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/large.xcresult" \
             2>&1 | tee "$OUT/log/large.txt" | grep -E "error:|Test [Cc]ase|✘|\*\*"
+
+      # The phones are made dark from outside: asked by the test itself, the simulator stays light.
+      - name: Dark pictures, both phones
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          status=0
+          for phone in small large; do
+            [ "$phone" = small ] && id=$SMALL || id=$LARGE
+            xcrun simctl bootstatus "$id" -b > /dev/null
+            xcrun simctl ui "$id" appearance dark
+            xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
+              -only-testing:SaudadeUITests/ScreensTests/testDark \
+              -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/$phone-dark.xcresult" \
+              2>&1 | tee "$OUT/log/$phone-dark.txt" | grep -E "error:|Test [Cc]ase|✘|\*\*" || status=1
+          done
+          exit $status
 
       - name: Take the pictures out
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          for phone in small large; do
-            [ -d "$RUNNER_TEMP/$phone.xcresult" ] || continue
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$phone.xcresult" --output-path "$RUNNER_TEMP/$phone"
-            python3 ios/ci/shots.py "$RUNNER_TEMP/$phone" "$OUT/screens" "$phone"
+          for run in small large small-dark large-dark; do
+            [ -d "$RUNNER_TEMP/$run.xcresult" ] || continue
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$run.xcresult" --output-path "$RUNNER_TEMP/$run"
+            python3 ios/ci/shots.py "$RUNNER_TEMP/$run" "$OUT/screens" "${run%-dark}"
           done
 
       # What Xcode itself finds to translate, against the catalog: a sentence without Portuguese, or

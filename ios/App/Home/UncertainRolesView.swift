@@ -33,8 +33,9 @@ struct UncertainRolesView: View {
     private func row(_ person: UncertainRoles.Item) -> some View {
         let guess = person.uncertain.first.flatMap(RoleCode.init(rawValue:))
         return NavigationLink(value: Route.person(uid: person.uid, name: person.name)) {
-            HStack(spacing: 12) {
+            FaceRow {
                 Avatar(uid: person.uid, name: person.name, band: .none, hasPhoto: person.hasPhoto)
+            } content: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: Words.name(person.name)).font(.headline).bookish()
                     if let last = Day(person.last) {

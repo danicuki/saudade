@@ -56,15 +56,16 @@ private struct TraditionRow: View {
 
     var body: some View {
         NavigationLink(value: Route.person(uid: person.uid, name: person.name)) {
-            HStack(spacing: 12) {
+            FaceRow {
                 Avatar(uid: person.uid, name: person.name, band: Band(code: person.circleCode), hasPhoto: person.hasPhoto)
+            } content: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: Words.name(person.name)).font(.headline).bookish()
                     Text("in \(person.seasons) years since \(person.firstYear.formatted(.number.grouping(.never)))")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if person.talkedThisYear {
-                        Label("You already talked this year", systemImage: "checkmark").font(.footnote).foregroundStyle(.secondary)
+                        SmallNote("You already talked this year", systemImage: "checkmark").foregroundStyle(.secondary)
                     }
                 }
             }
