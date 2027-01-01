@@ -84,7 +84,8 @@ class Jobs:
         self.lock = threading.Lock()
 
     def running(self) -> dict | None:
-        return next((j for j in self.items.values() if j["status"] == "running"), None)
+        # a copy: screens ask this without the lock, while another request adds its job
+        return next((j for j in list(self.items.values()) if j["status"] == "running"), None)
 
     def start(self, label: str, work, poll=None, meta: dict | None = None,
               *, total: int | None = None, stop_event: threading.Event | None = None,
@@ -111,14 +112,16 @@ class Jobs:
                 job["detail"] = detail
 
         def target() -> None:
-            con = db.connect()
+            con = None
             try:
+                con = db.connect()
                 # While `contacts atualizar` writes, a job that read first and writes later can
                 # find its snapshot stale ("database is locked" at once, no waiting): start over.
                 for attempt in range(8):
                     began = time.monotonic()
                     try:
-                        job["result"] = work(con, progress)
+                        with settings.held():
+                            job["result"] = work(con, progress)
                         break
                     except sqlite3.OperationalError as exc:
                         # Only the instant stale-snapshot conflict is worth a new try; a lock held
@@ -137,7 +140,13 @@ class Jobs:
                 traceback.print_exc()
             finally:
                 job["finished"] = time.time()
-                con.close()
+                if con is not None:
+                    with contextlib.suppress(Exception):
+                        from .. import pipeline
+
+                        con.rollback()   # what the job did not commit is not kept, as when closing
+                        pipeline.shrink_log(con, data.log)
+                    con.close()
                 if on_finish is not None:
                     with contextlib.suppress(Exception):
                         on_finish(job)
@@ -261,11 +270,35 @@ def _parse_byte_range(raw: str | None, total: int) -> tuple[int, int] | str | No
 ROUTES: list[tuple[str, re.Pattern, object]] = []
 
 
-def route(method: str, pattern: str):
+def route(method: str, pattern: str, *, kept: bool = False):
+    """Register a handler. `kept`: its answer comes only from the database and the preferences,
+    and is expensive: the same question gets the same answer until one of them changes (memo)."""
     def register(fn):
-        ROUTES.append((method, re.compile(f"^{pattern}$"), fn))
+        ROUTES.append((method, re.compile(f"^{pattern}$"), _keeping(pattern, fn) if kept else fn))
         return fn
     return register
+
+
+def _keeping(pattern: str, fn):
+    from . import memo
+
+    @functools.wraps(fn)
+    def handler(con, query, body, **groups):
+        def work() -> bytes:
+            result = fn(con, query, body, **groups)
+            _mark_uid_photos(con, pattern, result)
+            return _encoded(result)
+
+        asked = (tuple(sorted(query.items())), tuple(sorted(groups.items())))
+        return RawResponse(memo.value(con, pattern, asked, work), JSON_TYPE)
+    return handler
+
+
+JSON_TYPE = "application/json; charset=utf-8"
+
+
+def _encoded(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, default=str).encode()
 
 
 def _int(query: dict, key: str, default: int, low: int = 0, high: int = 10_000) -> int:
@@ -275,7 +308,7 @@ def _int(query: dict, key: str, default: int, low: int = 0, high: int = 10_000) 
         return default
 
 
-@route("GET", "/api/home")
+@route("GET", "/api/home", kept=True)
 def get_home(con, query, body):
     out = data.home(con)
     out["matches"] = _optional_count(lambda: actions.match_count(con))
@@ -283,7 +316,7 @@ def get_home(con, query, body):
     return out
 
 
-@route("GET", "/api/home/reconnect")
+@route("GET", "/api/home/reconnect", kept=True)
 def get_home_reconnect(con, query, body):
     """Home's "who to reconnect with". It weighs every person with the campaign rules, so the
     screen asks for it after the rest of Home has drawn instead of waiting for it."""
@@ -335,7 +368,7 @@ def _langs() -> list[dict]:
     return [{"code": code, "name": i18n.AUTONYM[code]} for code in i18n.offered()]
 
 
-@route("GET", "/api/people")
+@route("GET", "/api/people", kept=True)
 def get_people(con, query, body):
     size = _int(query, "size", 50, 1, 500)
     page = _int(query, "page", 1, 1, 100_000)
@@ -356,12 +389,12 @@ def get_people(con, query, body):
     return out
 
 
-@route("GET", "/api/map")
+@route("GET", "/api/map", kept=True)
 def get_map(con, query, body):
     return data.map_points(con)
 
 
-@route("GET", "/api/places")
+@route("GET", "/api/places", kept=True)
 def get_places(con, query, body):
     from . import places_api
 
@@ -373,7 +406,7 @@ def get_places(con, query, body):
     )
 
 
-@route("GET", "/api/places/filters")
+@route("GET", "/api/places/filters", kept=True)
 def get_places_filters(con, query, body):
     from . import places_api
 
@@ -414,7 +447,7 @@ def _with_roles(con, people: list[dict]) -> list[dict]:
     return people
 
 
-@route("GET", "/api/circles")
+@route("GET", "/api/circles", kept=True)
 def get_circles(con, query, body):
     out = actions.need("circles", "listing").listing(con, include_hidden=query.get("hidden") == "1")
     _with_roles(con, [face for c in out["circles"] for face in c["faces"]])
@@ -480,7 +513,7 @@ def post_topics_rewrite(con, query, body):
     return {"job": job["id"]}
 
 
-@route("GET", r"/api/circles/(?P<key>[\w-]{1,40})")
+@route("GET", r"/api/circles/(?P<key>[\w-]{1,40})", kept=True)
 def get_circle(con, query, body, key):
     found = actions.need("circles", "detail").detail(con, key)
     if found is None:
@@ -533,7 +566,7 @@ def get_sources(con, query, body):
     return out
 
 
-@route("GET", "/api/messages/threads")
+@route("GET", "/api/messages/threads", kept=True)
 def get_messages_threads(con, query, body):
     from . import messages_api
 
@@ -571,7 +604,7 @@ def get_messages_thread(con, query, body):
     )
 
 
-@route("GET", r"/api/person/(?P<uid>[\w-]{1,40})")
+@route("GET", r"/api/person/(?P<uid>[\w-]{1,40})", kept=True)
 def get_person(con, query, body, uid):
     return actions.dossier(con, uid)
 
@@ -780,6 +813,12 @@ def _me_needs_identify(con) -> bool:
     """True when what `me` says is not yet reflected in `message_flags`/`address_stats`: an
     address of the owner whose messages do not count as his yet, or an address he said is
     not his whose messages still do."""
+    from . import memo
+
+    return memo.value(con, "needs identify", (), lambda: _mine_not_counted(con))
+
+
+def _mine_not_counted(con) -> bool:
     tables = data.tables(con)
     if not {"messages", "addresses", "message_addresses", "me"} <= tables:
         return False
@@ -832,20 +871,12 @@ def post_rebuild(con, query, body):
         raise actions.BadRequest(t("identify inválido"))
 
     def work(job_con, progress):
-        from .. import cli, identity, people, story, tags
+        from .. import cli, people, story, tags
+        from . import updates_api
         progress(0, 4, t("reconstruindo as pessoas…"))
         tables = data.tables(job_con)
         if "messages" in tables and (run_identify or _me_needs_identify(job_con)):
-            try:
-                cli.main(["identify"])
-            except SystemExit:
-                # Demo or seedless DB where `me` lives in SQLite without config.json: still recompute flags/stats.
-                if (db.get_meta(job_con, "ingest_state") in (None, "done")
-                        and "label_kinds" in tables
-                        and job_con.execute(f"SELECT 1 FROM me WHERE {identity.MINE} LIMIT 1").fetchone()):
-                    identity._derive(job_con)
-                else:
-                    raise
+            updates_api._run_identify(job_con)
         cli.main(["people"])
         try:
             from .. import resolve
@@ -907,13 +938,13 @@ def get_decisions_pending(con, query, body):
     return {"waiting": actions.decisions_waiting(con)}
 
 
-@route("GET", "/api/review/matches")
+@route("GET", "/api/review/matches", kept=True)
 def get_matches(con, query, body):
     par = _int(query, "pair", 0, 0, 1_000_000_000) or None
     return actions.matches(con, _int(query, "limit", 20, 1, 200), par=par)
 
 
-@route("GET", "/api/review/likely")
+@route("GET", "/api/review/likely", kept=True)
 def get_likely(con, query, body):
     return actions.likely(con, _int(query, "limit", 30, 1, 100))
 
@@ -928,7 +959,7 @@ def post_match(con, query, body, cid):
     return actions.decide_match(con, int(cid), body.get("same"), body.get("idents"))
 
 
-@route("GET", "/api/review/stars")
+@route("GET", "/api/review/stars", kept=True)
 def get_stars(con, query, body):
     return actions.stars(con, _int(query, "limit", 20, 1, 100))
 
@@ -938,7 +969,7 @@ def post_star(con, query, body):
     return actions.decide_star(con, body.get("pairs"), body.get("chosen"))
 
 
-@route("GET", "/api/review/homonyms")
+@route("GET", "/api/review/homonyms", kept=True)
 def get_homonyms(con, query, body):
     return actions.homonyms(con, _int(query, "limit", 20, 1, 100))
 
@@ -953,7 +984,7 @@ def post_undo(con, query, body):
     return actions.undo_decisions(con, body.get("pairs"))
 
 
-@route("GET", "/api/review/merged")
+@route("GET", "/api/review/merged", kept=True)
 def get_merged(con, query, body):
     return actions.merged_for_review(con, _int(query, "limit", 30, 1, 200), query.get("evidence") or None)
 
@@ -963,7 +994,7 @@ def post_merged(con, query, body, a, b):
     return actions.decide_merged(con, int(a), int(b), body.get("same"))
 
 
-@route("GET", "/api/review/counts")
+@route("GET", "/api/review/counts", kept=True)
 def get_review_counts(con, query, body):
     matches = _optional_count(lambda: actions.match_count(con))
     merged = _optional_count(lambda: actions.merged_count(con))
@@ -972,7 +1003,7 @@ def get_review_counts(con, query, body):
             "merged": merged["n"] if merged["available"] else None}
 
 
-@route("GET", "/api/review/roles")
+@route("GET", "/api/review/roles", kept=True)
 def get_review_roles(con, query, body):
     return {"items": data.uncertain_roles(con, limit=_int(query, "limit", 30, 1, 200))}
 
@@ -1170,11 +1201,10 @@ class Handler(BaseHTTPRequestHandler):
         return {f"http://{h}" for h in local} | {f"{s}://{h}" for h in self._allowed_hosts() - local
                                                     for s in ("http", "https")}
 
-    def _send(self, status: int, payload: bytes, ctype: str, cache: str = "no-store",
-              headers: dict[str, str] | None = None) -> None:
+    def _head(self, status: int, ctype: str, length: int, cache: str, headers: dict[str, str] | None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Content-Language", i18n.TAG.get(self.lang, self.lang))
         self.send_header("Cache-Control", cache)
         for hk, hv in (headers or {}).items():
@@ -1186,8 +1216,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(payload)
+
+    def _send(self, status: int, payload: bytes, ctype: str, cache: str = "no-store",
+              headers: dict[str, str] | None = None) -> None:
+        try:
+            self._head(status, ctype, len(payload), cache, headers)
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+        except ConnectionError:  # the page left before its answer (Windows: ConnectionAbortedError)
+            self.close_connection = True
 
     def _send_file(self, result: FileResponse) -> None:
         try:
@@ -1224,25 +1261,12 @@ class Handler(BaseHTTPRequestHandler):
                 start, end = parsed
                 out_headers = {**base_headers, "Content-Range": f"bytes {start}-{end}/{total}"}
             length = max(0, end - start + 1) if total > 0 else 0
-            self.send_response(status)
-            self.send_header("Content-Type", result.content_type)
-            self.send_header("Content-Length", str(length))
-            self.send_header("Content-Language", i18n.TAG.get(self.lang, self.lang))
-            self.send_header("Cache-Control", result.cache)
-            for hk, hv in out_headers.items():
-                self.send_header(hk, hv)
-            self.send_header("Content-Security-Policy", CSP)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.end_headers()
-            if self.command == "HEAD" or length <= 0:
-                return
-            fh.seek(start)
-            remaining = length
             try:
+                self._head(status, result.content_type, length, result.cache, out_headers)
+                if self.command == "HEAD" or length <= 0:
+                    return
+                fh.seek(start)
+                remaining = length
                 while remaining > 0:
                     chunk = fh.read(min(65536, remaining))
                     if not chunk:
@@ -1253,7 +1277,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def _json(self, status: int, obj) -> None:
-        self._send(status, json.dumps(obj, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
+        self._send(status, _encoded(obj), JSON_TYPE)
 
     def _error(self, status: int, code: str, text: str, **extra) -> None:
         """An error the page shows (`error`, in the request's language) and may act on (`code`)."""
@@ -1319,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- verbs
 
     def _dispatch(self, fn) -> None:
-        with surface.screen(), i18n.using(self._negotiate()):
+        with settings.held(), surface.screen(), i18n.using(self._negotiate()):
             fn()
 
     def do_HEAD(self) -> None:
@@ -1534,6 +1558,12 @@ class Server(ThreadingHTTPServer):
         # for the answer. The address is this computer's own; its name is never needed.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def server_close(self) -> None:
+        from . import memo
+
+        super().server_close()
+        memo.clear()   # lets go of the database file (Windows cannot replace an open one)
 
     def address(self) -> str:
         """The address to open, with the key (shown once, in the terminal)."""

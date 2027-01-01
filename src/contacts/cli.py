@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import i18n
+from . import i18n, settings
 from .i18n import N_, NX_, t
 
 # Modules that bring their own commands: each defines `register(sub) -> list[str]`
@@ -607,7 +607,7 @@ def _dispatch(args: argparse.Namespace, owners: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     lang = _peek_lang(argv)
     ctx = i18n.using(lang) if lang else contextlib.nullcontext()
-    with ctx:
+    with settings.held(), ctx:
         parser, owners, canon = build_parser()
         args = parser.parse_args(argv)
         _canonicalize(args, canon)

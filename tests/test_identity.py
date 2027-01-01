@@ -93,3 +93,15 @@ def test_an_interrupted_identification_keeps_the_tables_it_found(tmp_path, monke
         identity._derive(con)
     assert con.execute("SELECT SUM(from_me) FROM message_flags").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM address_stats").fetchone()[0] == 1
+
+
+def test_the_owners_addresses_are_read_from_a_file_saved_by_notepad(tmp_path, monkeypatch):
+    file = tmp_path / "config.json"
+    monkeypatch.setattr(identity, "CONFIG", file)
+    with pytest.raises(SystemExit):
+        identity.load_seeds()
+    file.write_bytes(b'\xef\xbb\xbf{"me": [" Ana@Exemplo.example ", "", 7]}')   # the mark Notepad puts first
+    assert identity.load_seeds() == ["ana@exemplo.example"]
+    file.write_text('{"me": ["ana@exemplo.example"')   # a typing mistake: asks for the address, no traceback
+    with pytest.raises(SystemExit):
+        identity.load_seeds()

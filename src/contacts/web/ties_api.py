@@ -54,7 +54,7 @@ def _named(tie: dict | None, labels: dict[str, str]) -> dict | None:
     return tie
 
 
-@route("GET", "/api/ties")
+@route("GET", "/api/ties", kept=True)
 def get_graph(con, query, body):
     """The people to draw and their ties: the `n` closest to the owner, a circle's members
     (`circle`), or a person with their strongest ties (`uid`)."""
@@ -87,7 +87,7 @@ def get_person(con, query, body, uid):
     return {**found, "built": ties.built(con)}
 
 
-@route("GET", "/api/ties/path")
+@route("GET", "/api/ties/path", kept=True)
 def get_path(con, query, body):
     """How two people are tied: {found, direct, chain, links}, each link with what they share."""
     ties = _module("path")

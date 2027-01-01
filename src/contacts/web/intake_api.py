@@ -9,11 +9,11 @@ identify -> fast chain), owner email confirmation, and local AI readiness info.
 from __future__ import annotations
 
 import contextlib
-import inspect
 import json
 import os
 import re
 import secrets
+import threading
 import time
 from datetime import date
 
@@ -498,111 +498,40 @@ def post_intake_build(con, query, body):
         ordered.append("identificar")
     ordered.extend(updates_api.FAST_CHAIN)
 
-    import threading
-
-    from .. import i18n
-    from . import desktop_api
-
     stop_event = threading.Event()
+    should_stop = updates_api.stop_asked(stop_event)
 
-    def _build_should_stop() -> bool:
-        if stop_event.is_set():
-            return True
-        return bool(desktop_api.SHELL is not None and desktop_api.SHELL.leaving.is_set())
+    def after_step(key: str) -> None:
+        if key == "extrair":
+            intake.prune_extracted_zips()
 
     def work(job_con, progress):
-        total = len(ordered) + 1
+        last = len(ordered)           # the search index, after the steps
+        total = last + 1
         progress(0, total, t("Cópia de segurança…"))
-        try:
-            updates_api.run_backup()
-        except SystemExit as exc:
-            if exc.code not in (0, None):
-                reason = exc.code if isinstance(exc.code, str) else t("código {code}", code=exc.code)
-                raise SystemExit(t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=reason)) from None
-        except Exception as exc:
-            raise SystemExit(
-                t("A cópia de segurança falhou ({reason}); nada foi mudado.", reason=type(exc).__name__)
-            ) from None
-
-        done_labels: list[str] = []
-        warnings: list[str] = []
-        takes_progress = "on_progress" in inspect.signature(updates_api.run_step).parameters
-        for idx, key in enumerate(ordered):
-            if _build_should_stop():
-                break
-            step_label = t(updates_api.STEP_INFO[key][0])
-            progress(idx, total, t("Etapa {step}/{total}: {label}…", step=idx + 1, total=total, label=step_label))
-
-            def _sub(frac: float, detail_text: str, base_idx: int = idx) -> None:
-                clamped = max(0.0, min(0.99, float(frac)))
-                progress(round(base_idx + clamped, 3), total, detail_text)
-
-            call_kw = {"on_progress": _sub} if takes_progress else {}
-            if key == "importar":
-                try:
-                    updates_api.run_step(job_con, key, **call_kw)
-                except SystemExit as exc:
-                    warnings.append(str(exc))
-                    continue
-            else:
-                updates_api.run_step(job_con, key, **call_kw)
-            if key == "extrair":
-                intake.prune_extracted_zips()
-            done_labels.append(step_label)
-
-        intake.mark_imported_fingerprints(job_con)
+        updates_api.backup_first()
+        done_labels, warnings = updates_api.run_steps(job_con, progress, ordered, total, should_stop,
+                                                      allow_import_warn=True, after_step=after_step)
         job_con.commit()
-        if settings.get("voice_auto") and not _build_should_stop():
-            progress(len(ordered), total, t("Transcrevendo mensagens de voz novas…"))
-
-            def _voice_prog(done_n: int, total_n: int) -> None:
-                progress(
-                    len(ordered),
-                    total,
-                    t(
-                        "Transcrevendo mensagens de voz novas ({done} de {total})…",
-                        done=i18n.fmt_num(done_n),
-                        total=i18n.fmt_num(total_n),
-                    ),
-                )
-
-            updates_api._auto_transcribe_voice(job_con, on_progress=_voice_prog, should_stop=_build_should_stop)
-        idx_step = len(ordered)
+        updates_api.transcribe_new_voice(job_con, progress, last, total, should_stop)
+        if should_stop():
+            return updates_api.job_result(ordered, done_labels, warnings, stopped=True)
         index_label = t("Índice de busca")
-        progress(
-            idx_step,
-            total,
-            t("Etapa {step}/{total}: {label}…", step=idx_step + 1, total=total, label=index_label),
-        )
+        progress(last, total, t("Etapa {step}/{total}: {label}…", step=total, total=total, label=index_label))
         try:
             from .. import memoria
 
             def _idx_prog(_n_passages: int, _tot=None, detail_text: str | None = None) -> None:
                 if detail_text:
-                    progress(
-                        idx_step,
-                        total,
-                        t(
-                            "Etapa {step}/{total}: {label} ({detail})",
-                            step=idx_step + 1,
-                            total=total,
-                            label=index_label,
-                            detail=detail_text,
-                        ),
-                    )
+                    progress(last, total, t("Etapa {step}/{total}: {label} ({detail})", step=total, total=total,
+                                            label=index_label, detail=detail_text))
 
             memoria.index(con=job_con, quiet=True, progress=_idx_prog)
             done_labels.append(index_label)
         except (Exception, SystemExit) as exc:
             data.log(t("índice de busca ao fim da montagem falhou ({error})", error=type(exc).__name__))
-
         progress(total, total, t("Pronto."))
-        done_text = ", ".join(done_labels) if done_labels else t("concluído")
-        if warnings:
-            summary = t("Pronto: {done}. Aviso na importação ({warning}).", done=done_text, warning=warnings[0])
-        else:
-            summary = t("Pronto: {done}.", done=done_text)
-        return {"steps": ordered, "message": summary, "warnings": warnings}
+        return updates_api.job_result(ordered, done_labels, warnings, stopped=False)
 
     job = JOBS.start(t("montar meu mapa"), work, meta={"kind": "intake_build", "steps": ordered}, stop_event=stop_event)
     return {"job": job["id"], "steps": ordered}

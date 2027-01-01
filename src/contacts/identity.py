@@ -105,10 +105,17 @@ def norm_name(name: str) -> str:
     return " ".join(_LETTERS.findall(plain(name)))
 
 
-def load_seeds() -> list[str]:
+def _seeds() -> tuple[Path, list[str]]:
+    """(the preferences file, the owner's addresses written in it)."""
     from . import settings
 
     cfg = Path(CONFIG) if CONFIG != _CONFIG_AT_IMPORT else settings.path()
+    said = (settings.read_file(cfg) or {}).get("me")
+    return cfg, [x.strip().lower() for x in said if isinstance(x, str) and x.strip()] if isinstance(said, list) else []
+
+
+def load_seeds() -> list[str]:
+    cfg, seeds = _seeds()
     if not cfg.exists():
         raise SystemExit(surface.say(
             terminal=N_('Crie {cfg} com seu endereço principal, por exemplo: {"me": ["voce@exemplo.com"]}'),
@@ -118,7 +125,6 @@ def load_seeds() -> list[str]:
             ),
             cfg=cfg,
         ))
-    seeds = [s.strip().lower() for s in json.loads(cfg.read_text()).get("me", [])]
     if not seeds:
         raise SystemExit(surface.say(
             terminal=N_('{cfg} precisa de pelo menos um endereço em "me"'),
@@ -391,19 +397,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_stats_address ON address_stats(address_id)
 """
 
 
-def _optional_seeds() -> list[str]:
-    from . import settings
-
-    cfg = Path(CONFIG) if CONFIG != _CONFIG_AT_IMPORT else settings.path()
-    if not cfg.is_file():
-        return []
-    try:
-        raw = json.loads(cfg.read_text()).get("me", [])
-    except (OSError, ValueError):
-        return []
-    return [s.strip().lower() for s in raw if isinstance(s, str) and s.strip()]
-
-
 def _update_signature_phones_incremental(con, new_mids: set[int], prev_ingested_at: str | None) -> None:
     if not prev_ingested_at or not new_mids:
         return
@@ -472,7 +465,7 @@ def identify_incremental(
             prev_mine = {
                 r[0] for r in con.execute(f"SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email WHERE {MINE}")
             }
-            for email in _optional_seeds():
+            for email in _seeds()[1]:
                 con.execute(
                     "INSERT INTO me(email, source, confirmed) VALUES (?, 'seed', 1) "
                     "ON CONFLICT(email) DO UPDATE SET confirmed = 1",

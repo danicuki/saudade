@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 
 from .. import closeness, i18n, kinds, settings
 from .. import tags as rule
-from ..evidence import plain
+from ..text import plain
 from ..i18n import N_, t, tn
 
 # The roles the page edits, in its order. The older CLI vocabulary is mapped onto them.
@@ -58,6 +58,9 @@ def __getattr__(name: str):
 
 
 def log(message: str) -> None:
+    from . import memo
+
+    memo.doubt()   # an answer given in spite of a failure is not kept for the next request
     print(f"[web] {message}", file=sys.stderr, flush=True)
 
 
@@ -360,6 +363,11 @@ PHONE_KINDS = ("phone", "whatsapp", "signal")
 _PHONE_TEXT = re.compile(r"[\d\s()+.\-/]+")   # what a number looks like when typed or pasted
 
 
+def register_plain(con) -> None:
+    """The SQL function plain(name) of `search_clause`."""
+    con.create_function("plain", 1, plain, deterministic=True)
+
+
 def search_clause(term: str, original: bool = False) -> tuple[str, list]:
     """Name, e-mail or any identity containing the text. A phone typed the usual way
     ("(11) 90000-0001", "+55 11 90000-0001", "011 900000001") also matches its stored
@@ -449,6 +457,21 @@ def people_list(con, q: str = "", role: str = "", channel: str = "", circle_key:
     return total, rows
 
 
+def _ensured(con, module, have: set[str]) -> set[str]:
+    """The tables, once `module` has worked out its own; the same as before while the base is
+    busy: the page goes without them, and the next visit tries again."""
+    import sqlite3
+
+    from . import memo
+
+    try:
+        module.ensure(con)
+    except sqlite3.OperationalError:
+        memo.doubt()
+        return have
+    return tables(con)
+
+
 def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle_key: str = "", email: str = "",
                      sort: str = "rank", desc: bool = True, limit: int = 50, offset: int = 0,
                      layer: str = "", view: str = "", lang: str = "", word: str = "",
@@ -460,9 +483,6 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     facet counts `{'f': int, 'm': int, 'none': int}` over all non-gender filters (within the
     same scope) when `include_genders` and `estimate_gender` are enabled, and `scope_info`
     `{'scope': 'known'|'all', 'stored_out': int, 'stored_in': int, 'everyone_pref': bool}`."""
-    import contextlib
-    import sqlite3
-
     from .. import people_query
 
     pref_everyone = bool(settings.get("people_list_everyone"))
@@ -479,23 +499,19 @@ def people_list_page(con, q: str = "", role: str = "", channel: str = "", circle
     if gender_on and "person_gender" not in have:
         gender_mod = optional("gender")
         if gender_mod is not None and hasattr(gender_mod, "ensure"):
-            with contextlib.suppress(sqlite3.OperationalError):
-                gender_mod.ensure(con)
-                have = tables(con)
+            have = _ensured(con, gender_mod, have)
     places_mod = optional("places")
     if "person_place" not in have and places_mod is not None and hasattr(places_mod, "ensure"):
-        with contextlib.suppress(sqlite3.OperationalError):
-            places_mod.ensure(con)
-            have = tables(con)
+        have = _ensured(con, places_mod, have)
     has_closeness = "closeness" in have
     join = "LEFT JOIN closeness c ON c.person_id = p.id" if has_closeness else \
         "LEFT JOIN (SELECT NULL AS person_id, NULL AS today, NULL AS peak, NULL AS peak_from, NULL AS last_day) c ON 0"
     other_where, other_args = ["p.is_me = 0", PERSON_ONLY], []
-    con.create_function("plain", 1, lambda s: plain(s or ""), deterministic=True)
-    if has_q:
+    register_plain(con)   # the order by name needs it too
+    if has_q:   # found once: the counts and the page below each ask again for the same people
         clause, found = search_clause(q.strip(), "name_auto" in columns(con, "people"))
-        other_where.append(clause)
-        other_args += found
+        other_where.append("p.id IN (SELECT value FROM json_each(?))")
+        other_args.append(_ids(pid for (pid,) in con.execute(f"SELECT p.id FROM people p WHERE {clause}", found)))
     circles_map = closeness.circles_sql()
     if circle_key in circles_map:
         other_where.append(circles_map[circle_key])
@@ -784,9 +800,17 @@ def _people_of(con, have: set[str], identity_sql: str, args: tuple) -> int:
 
 
 def sources(con, now: int | None = None) -> dict:
-    """Per source: how many messages, threads and people, the date range and import age."""
+    """Per source: how many messages, threads and people, the date range and import age. Home,
+    Sources (twice) and its status all ask for it, and it counts the whole archive."""
+    from . import memo
+
+    if now is None:
+        return memo.value(con, "sources", (), lambda: _sources(con, int(time.time())))
+    return _sources(con, now)
+
+
+def _sources(con, now: int) -> dict:
     have = tables(con)
-    now = int(time.time()) if now is None else now
     out = []
     if "messages" in have:
         from .. import db
@@ -885,6 +909,12 @@ def _imported(con, source: str) -> str | None:
 def home(con) -> dict:
     """The headline numbers: people only (as layers that add up, with a one-line hint each),
     organisations and mailing lists apart; the circles of the closeness ranking."""
+    from . import memo
+
+    return memo.value(con, "home", (), lambda: _home(con))
+
+
+def _home(con) -> dict:
     have = tables(con)
     layers = kinds.layers(con)
     circles_map = closeness.circles_sql()

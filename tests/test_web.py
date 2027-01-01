@@ -2,6 +2,7 @@
 actions, the campaign flow with the model replaced by a stub, and the safety checks
 (127.0.0.1 only, Origin and JSON on POST, nothing loaded from outside)."""
 
+import contextlib
 import json
 import re
 import threading
@@ -447,6 +448,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
     """The dossier can undo a weak merge (resolve.split), instead of sending the owner to a screen
     that never shows the pair."""
     from contacts import db, resolve
+    from contacts.web import memo
 
     con = db.connect()
     uid = con.execute(
@@ -479,6 +481,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
 
     monkeypatch.delattr(resolve, "split")
     assert call(base, f"/api/person/{uid}/split", {"identities": [one]})[2] == {"available": False}
+    memo.clear()   # only a test changes the program itself between two requests
     assert get(base, f"/api/person/{uid}")["web"]["can_split"] is False
     js = (STATIC / "views" / "person.js").read_text()
     assert "/split" in js and "#/review/duplicates" not in js   # no more pointing at a screen that cannot split
@@ -486,6 +489,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
 
 def test_weak_merges_listed_for_review(base, monkeypatch):
     from contacts import resolve
+    from contacts.web import memo
 
     monkeypatch.delattr(resolve, "merged_pairs_for_review", raising=False)
     monkeypatch.delattr(resolve, "merged_pairs_count", raising=False)
@@ -500,6 +504,7 @@ def test_weak_merges_listed_for_review(base, monkeypatch):
          "ident_b": 9, "closeness": 3.0, "a": side(7, "email", "a@demo.example", "Pessoa Inventada"),
          "b": side(9, "phone", "+5511900000000", "Pessoa I."), "candidate": None}], raising=False)
     monkeypatch.setattr(resolve, "merged_pairs_count", lambda con, evidence=None: 1234, raising=False)
+    memo.clear()
     r = get(base, "/api/review/merged")
     assert r["available"] and r["items"][0]["uid"] == uid and "person_id" not in json.dumps(r)
     assert r["items"][0]["a"]["identities"][0]["value"] == "a@demo.example" and r["items"][0]["b"]["names"] == ["Pessoa I."]
@@ -1853,6 +1858,7 @@ def test_the_quick_steps_bring_the_ask_index_in_line(monkeypatch):
     monkeypatch.setattr(text_index, "sync", lambda *a, **k: seen.append("messages index"))
     monkeypatch.setattr(memoria, "refresh", lambda **k: seen.append(("ask index", k)))
     monkeypatch.setattr(updates_api, "_main_base", lambda: True)
+    monkeypatch.setattr(updates_api, "_marking_imported", lambda con: contextlib.nullcontext())
     monkeypatch.setattr(updates_api, "_run_identify", lambda con: seen.append("identify"))
     monkeypatch.setattr(updates_api.data, "tables", lambda con: set())
     monkeypatch.setattr(updates_api.data, "optional", lambda name: object())

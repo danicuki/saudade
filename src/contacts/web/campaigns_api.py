@@ -66,7 +66,7 @@ def list_campaigns(con) -> dict:
     return out
 
 
-@route("GET", "/api/campaigns")
+@route("GET", "/api/campaigns", kept=True)
 def get_campaigns(con, query, body):
     return list_campaigns(con)
 
@@ -256,6 +256,14 @@ def post_include(con, query, body, cid):
     return _public(campaigns, _full(campaigns, con, cid), entry)
 
 
+def _note(body) -> str | None:
+    """Why the owner skipped someone or a group."""
+    note = body.get("note")
+    if note is not None and (not isinstance(note, str) or len(note) > 300):
+        raise actions.BadRequest(i18n.t("motivo inválido (até 300 letras)"), code="invalid_note")
+    return (note or "").strip() or None
+
+
 @route("POST", r"/api/campaigns/(?P<cid>\d{1,9})/people/(?P<uid>[\w-]{1,40})")
 def post_campaign_person(con, query, body, cid, uid):
     """The owner's edit (`draft`, `subject`), decision (`status`, with an optional `note`: why
@@ -265,10 +273,7 @@ def post_campaign_person(con, query, body, cid, uid):
     cid = int(cid)
     if not con.execute("SELECT 1 FROM campaign_people WHERE campaign_id = ? AND uid = ?", (cid, uid)).fetchone():
         raise actions.NotFound(uid)
-    note = body.get("note")
-    if note is not None and (not isinstance(note, str) or len(note) > 300):
-        raise actions.BadRequest(i18n.t("motivo inválido (até 300 letras)"), code="invalid_note")
-    note = (note or "").strip() or None
+    note = _note(body)
     address = body.get("subscribe_email")
     if address is not None:
         if not isinstance(address, str) or (address.strip() and not campaigns.valid_email(address.strip())):
@@ -320,9 +325,7 @@ def post_campaign_group(con, query, body, cid):
     cid = int(cid)
     _campaign(con, cid)
     key = _group_key(con, cid, body.get("key"))
-    note = body.get("note")
-    if note is not None and (not isinstance(note, str) or len(note) > 300):
-        raise actions.BadRequest(i18n.t("motivo inválido (até 300 letras)"), code="invalid_note")
+    note = _note(body)
     out = {}
     try:
         if "draft" in body:
@@ -334,7 +337,7 @@ def post_campaign_group(con, query, body, cid):
                 raise actions.BadRequest(i18n.t("estado inválido"), code="invalid_status")
             if demo_mode.active() and body["status"] == "enviado":
                 raise actions.BadRequest(demo_mode.campaign_send_error(), code="demo_mode")
-            out = module.set_status(con, cid, key, body["status"], (note or "").strip() or None)
+            out = module.set_status(con, cid, key, body["status"], note)
     except ValueError as exc:   # someone in the group may no longer be reached: only skipping
         raise actions.BadRequest(str(exc), code="invalid_change")
     group = next(g for g in module.entries(con, cid) if g["key"] == key)

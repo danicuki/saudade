@@ -157,19 +157,19 @@ def _only(query: dict, allowed: frozenset) -> None:
         raise actions.BadRequest(t("parâmetro inválido"), code="invalid_param")
 
 
-@route("GET", "/api/rewind/life")
+@route("GET", "/api/rewind/life", kept=True)
 def http_get_life(con, query, body):
     _only(query, frozenset())
     return get_life(con)
 
 
-@route("GET", "/api/rewind/year")
+@route("GET", "/api/rewind/year", kept=True)
 def http_get_year(con, query, body):
     _only(query, frozenset({"year"}))
     return get_year(con, year=query.get("year"))
 
 
-@route("GET", "/api/rewind/today")
+@route("GET", "/api/rewind/today", kept=True)
 def http_get_today(con, query, body):
     _only(query, frozenset({"day", "tz"}))
     return get_today(con, day=query.get("day"), tz=query.get("tz"))

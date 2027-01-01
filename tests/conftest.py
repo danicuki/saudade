@@ -4,6 +4,7 @@ archives or the base of whoever runs the suite: the program's folder is an empty
 they never talk to a real Ollama: a test that needs an answer brings its own stand-in."""
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -34,3 +35,5 @@ def _default_settings(tmp_path, monkeypatch):
     settings.reset_cache()
     yield
     settings.reset_cache()
+    if "contacts.web.memo" in sys.modules:   # lets go of the test's database file
+        sys.modules["contacts.web.memo"].clear()

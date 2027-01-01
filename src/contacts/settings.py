@@ -11,7 +11,9 @@ kept as it is.
 Reading never fails: a missing file means every default, and a value of the wrong type
 or out of range is ignored (its default is used) and listed by `problems()`. Writing
 (`save`) checks every value first and replaces the file atomically, readable by the
-owner only (0600).
+owner only (0600). A file that is not valid JSON (a comma lost while editing by hand) is
+copied to `config.unreadable-<when>.json` before it is replaced. Work that asks for
+settings in loops runs inside `held()`: requests, background jobs and commands do.
 
 Where the file is: `paths.CONFIG` (data/config.json; the CONTACTS_CONFIG environment
 variable points it elsewhere, as tests and the demo do). When CONTACTS_CONFIG is unset
@@ -27,16 +29,19 @@ when a change affects stored derived tables (None: already live with no recomput
 
 from __future__ import annotations
 
+import contextlib
 import json
+import locale
 import os
 import re
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import paths
-from .i18n import N_, t
+from .i18n import DEFAULT, N_, t, using
 
 CHANNELS = ("email", "whatsapp", "signal", "telegram", "linkedin", "sms")
 APPS = ("whatsapp", "signal", "telegram", "facebook", "linkedin", "twitter", "instagram")
@@ -353,7 +358,10 @@ SETTINGS: tuple[Setting, ...] = (
 BY_KEY = {s.key: s for s in SETTINGS}
 
 _lock = threading.RLock()
-_cache: dict = {"key": None, "data": {}, "values": None}
+_cache: dict = {"key": None, "data": {}, "values": None, "unreadable": False}
+_held = threading.local()     # what this thread saw last, while inside held()
+_changes = 0                  # how many times this program wrote the file or forgot it
+HELD_SECONDS = 1.0
 
 
 _PATH_CACHE: dict[tuple, Path] = {}
@@ -395,6 +403,42 @@ def _path() -> Path:
     return cfg
 
 
+@contextlib.contextmanager
+def held():
+    """Inside, this thread looks at the file when it starts and then at most once a second:
+    `get` is called tens of thousands of times in loops, and each look asks the disk. What
+    this program saves, and another base opened inside, show at once; a change made by
+    another program shows within that second, and always in the next request or job."""
+    depth = getattr(_held, "depth", 0)
+    if not depth:
+        _held.seen = None
+    _held.depth = depth + 1
+    try:
+        yield
+    finally:
+        _held.depth = depth
+        if not depth:
+            _held.seen = None
+
+
+def _decode(blob: bytes) -> str:
+    """The text of the file: UTF-8, with the mark Notepad puts first or without it; else in
+    the system's own encoding, as older versions wrote it on Windows."""
+    try:
+        return blob.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return blob.decode(locale.getpreferredencoding(False))
+
+
+def read_file(file: Path) -> dict | None:
+    """The preferences written in this file; None when there is none or it cannot be read."""
+    try:
+        data = json.loads(_decode(file.read_bytes()))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def raw() -> dict:
     """The whole file as a dict ({} when missing or unreadable), cached until it changes."""
     with _lock:
@@ -403,15 +447,12 @@ def raw() -> dict:
             info = file.stat()
         except OSError:
             if _cache["key"] != (str(file), None):
-                _cache.update(key=(str(file), None), data={}, values=None)
+                _cache.update(key=(str(file), None), data={}, values=None, unreadable=False)
             return _cache["data"]
         key = (str(file), info.st_ino, info.st_mtime_ns, info.st_size)
         if _cache["key"] != key:
-            try:
-                data = json.loads(file.read_text())
-            except (OSError, ValueError):
-                data = {}
-            _cache.update(key=key, data=data if isinstance(data, dict) else {}, values=None)
+            data = read_file(file)
+            _cache.update(key=key, data=data or {}, values=None, unreadable=data is None)
         return _cache["data"]
 
 
@@ -516,10 +557,33 @@ def get(key: str):
 
 def values() -> dict:
     """{key: value} of every setting, worked out once per version of the file."""
+    if not getattr(_held, "depth", 0):
+        return _values_now()
+    from . import db
+
+    where = (_changes, paths.CONFIG, paths.DATA, db.DB)
+    seen = _held.seen
+    now = time.monotonic()
+    if seen is None or now >= seen[0] or seen[1] != where:
+        _held.seen = seen = (now + HELD_SECONDS, where, _values_now())
+    return seen[2]
+
+
+def version() -> tuple:
+    """Another one as soon as this thread reads other preferences (or anything else in the file)."""
+    with _lock:
+        raw()
+        file = (_changes, _cache["key"])
+    return file, json.dumps(values(), sort_keys=True, default=str)
+
+
+def _values_now() -> dict:
     with _lock:
         data = raw()
         if _cache["values"] is None:
-            _cache["values"] = {s.key: _value(data, s)[0] for s in SETTINGS}
+            # in a fixed language: asking for the interface's own would ask for these values again
+            with using(DEFAULT):
+                _cache["values"] = {s.key: _value(data, s)[0] for s in SETTINGS}
         return _cache["values"]
 
 
@@ -528,7 +592,7 @@ def problems() -> list[tuple[str, str]]:
     with _lock:
         data = raw()
         out = [(s.key, message) for s in SETTINGS if (message := _value(data, s)[1])]
-        current = values()
+        current = _values_now()
     try:
         _check_together(current)
     except ValueError as exc:
@@ -565,7 +629,7 @@ def save(updates: dict) -> dict:
         raise ValueError(t("esperava {preferência: valor}"))
     checked = {key: validate(key, value) for key, value in updates.items()}
     with _lock:
-        current = values()
+        current = _values_now()
         merged = {**current, **checked}
         _check_together(merged)
         changed = [key for key, value in checked.items() if value != current[key]]
@@ -592,10 +656,17 @@ def write(data: dict) -> None:
     with _lock:
         file = path()
         file.parent.mkdir(parents=True, exist_ok=True)
+        raw()
+        if _cache["unreadable"]:   # a typing mistake made by hand: his text is kept beside it
+            kept = file.with_name(f"{file.stem}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}{file.suffix}")
+            with os.fdopen(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                out.write(file.read_bytes())
+        # a program that reads the file in a system encoding other than UTF-8 still reads ASCII
+        ascii_only = locale.getpreferredencoding(False).lower().replace("-", "") != "utf8"
         tmp = file.with_name(f".{file.name}.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}.tmp")
         try:
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-                out.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+                out.write(json.dumps(data, ensure_ascii=ascii_only, indent=2) + "\n")
                 out.flush()
                 os.fsync(out.fileno())
             os.chmod(tmp, 0o600)
@@ -607,5 +678,7 @@ def write(data: dict) -> None:
 
 
 def reset_cache() -> None:
+    global _changes
     with _lock:
-        _cache.update(key=None, data={}, values=None)
+        _changes += 1
+        _cache.update(key=None, data={}, values=None, unreadable=False)
