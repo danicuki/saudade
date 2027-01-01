@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import socket
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,18 @@ from contacts import (
 
 def _ts(day: str, hour: int = 12) -> int:
     return int(datetime.fromisoformat(f"{day}T{hour:02d}:00:00").replace(tzinfo=timezone.utc).timestamp())
+
+
+@pytest.fixture(autouse=True)
+def _same_day(monkeypatch):
+    """The open year is cut on its own: a test written in one year must not change in the next."""
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 30)
+
+    monkeypatch.setattr(sheets, "date", Day)
+    monkeypatch.setattr(story_notes, "date", Day)
 
 
 def _build_base(db_path: Path) -> sqlite3.Connection:
