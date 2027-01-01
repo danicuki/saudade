@@ -85,6 +85,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -1074,15 +1075,20 @@ class _Roles:
             anchors = " UNION ".join(f"SELECT anchor FROM {t}" for t in tables)
             pids |= {p for (p,) in con.execute(
                 f"SELECT DISTINCT person_id FROM person_identities WHERE identity_id IN ({anchors})")}
-        for pid in pids if only is None else pids & set(only):
-            told = tags.owner_said(con, pid) if tables else None
+        if only is not None:
+            pids &= set(only)
+        said = tags.owner_said_all(con, pids) if tables else {}
+        models = tags.model_tags_all(con, pids) if tables else {}
+        effective = tags.effective_roles_all(con, {pid for pid in pids if pid in models or (said.get(pid) or {}).get("roles")})
+        for pid in pids:
+            told = said.get(pid)
             if told and told["closeness"]:
                 self.closeness[pid] = int(told["closeness"])
             if told and told["roles"]:
                 self.told.add(pid)
                 self.assessed.add(pid)
-                (self.not_person if tags.is_not_a_person(con, pid) else self.person).add(pid)
-            elif model := (tags.model_tags(con, pid) if tables else []):
+                (self.not_person if any(tag in tags.NOT_A_PERSON for tag in told["roles"]) else self.person).add(pid)
+            elif model := models.get(pid):
                 self.assessed.add(pid)
                 if any(tag == "romance" and p >= MAYBE_EX and (pc or 0) < 0.5 for tag, p, pc in model):
                     self.maybe_ex.add(pid)
@@ -1090,7 +1096,7 @@ class _Roles:
                 if pid in romance and romance[pid][1] == "passado":
                     (self.estimated_ex if romance[pid][0] >= tags.ESTIMATE_SHOW else self.maybe_ex).add(pid)
                 continue
-            if found := [r for r in tags.effective_roles(con, pid) if r["source"] != "estimado"]:
+            if found := [r for r in effective.get(pid, ()) if r["source"] != "estimado"]:
                 self.of[pid] = {r["tag"]: "passado" if r["when"] == "passado" else "hoje" for r in found}
                 self.guessed[pid] = {r["tag"] for r in found if r["source"] != "owner"}
 
@@ -1212,20 +1218,12 @@ class _Reach:
             ):
                 self.sources[iid].add(origin)
         self.chat_last: dict[int, dict[str, int]] = defaultdict(dict)  # identity -> source -> last 1:1 message
-        for iid, source, last in con.execute(
-            "SELECT cm.identity_id, t.source, MAX(m.ts) FROM chat_threads t JOIN chat_members cm ON cm.thread_id = t.id"
-            " JOIN chat_messages m ON m.thread_id = t.id WHERE t.is_group = 0 GROUP BY cm.identity_id, t.source"
+        for iid, source, last in con.execute(   # the last message of each chat comes straight from its index
+            "SELECT cm.identity_id, t.source, MAX((SELECT MAX(ts) FROM chat_messages WHERE thread_id = t.id))"
+            " FROM chat_threads t JOIN chat_members cm ON cm.thread_id = t.id"
+            " WHERE t.is_group = 0 GROUP BY cm.identity_id, t.source"
         ):
             self.chat_last[iid][source] = last or 0
-        self.mail: dict[str, tuple] = {}  # address -> (last exchange, is a machine)
-        if _has(con, "address_stats"):
-            for email, last_ts, machine in con.execute(
-                "SELECT ad.email, s.last_ts, s.is_machine FROM address_stats s JOIN addresses ad ON ad.id = s.address_id"
-            ):
-                self.mail[email] = (last_ts, machine)
-        self.status: dict[str, str] = {}  # address -> active | valid | stale | dead | unknown (deliverability)
-        if _has(con, "email_status"):
-            self.status = dict(con.execute("SELECT email, status FROM email_status"))
         self.deliverability = _optional("deliverability")
         if not hasattr(self.deliverability, "best_email"):
             self.deliverability = None
@@ -1247,6 +1245,27 @@ class _Reach:
                 self.unregistered[source].add(iid)
                 self.unregistered_values.add((source, value))
 
+    @cached_property
+    def mail(self) -> dict[str, tuple]:
+        """address -> (last exchange, is a machine)"""
+        if not _has(self.con, "address_stats"):
+            return {}
+        return {email: (last_ts, machine) for email, last_ts, machine in self.con.execute(
+            "SELECT ad.email, s.last_ts, s.is_machine FROM address_stats s JOIN addresses ad ON ad.id = s.address_id")}
+
+    @cached_property
+    def status(self) -> dict[str, str]:
+        """address -> active | valid | stale | dead | unknown (deliverability)"""
+        return dict(self.con.execute("SELECT email, status FROM email_status")) if _has(self.con, "email_status") else {}
+
+    @cached_property
+    def best(self) -> dict[int, tuple[str, str] | None] | None:
+        """Everybody's best address, asked once; None when it has to be asked person by person."""
+        try:
+            return self.deliverability.best_emails(self.con, list(self.identities))
+        except Exception:
+            return None
+
     def email_status(self, address: str | None) -> str:
         return self.found.get(address) or self.status.get(address, "unknown")
 
@@ -1267,7 +1286,7 @@ class _Reach:
     def _email(self, pid: int, idents) -> tuple | None:
         if self.deliverability:  # its verdict: the best live address, or None when all are dead
             try:
-                found = self.deliverability.best_email(self.con, pid)
+                found = self.best.get(pid) if self.best is not None else self.deliverability.best_email(self.con, pid)
             except Exception:
                 found = None
             if not found or found[1] == "dead":
@@ -1341,6 +1360,32 @@ def _best_channel(options, tier: str) -> tuple:
     return max(options, key=weight)
 
 
+def _dossier_ways(con):
+    """-> f(pid, **now): the part of a dossier `_dossier_reach` reads (addresses and ways to reach
+    the person; the rest of the page, such as its year by year rhythm, is most of its cost).
+    None without the dossier module."""
+    dossier = _optional("dossier")
+    if not hasattr(dossier, "build"):
+        return None
+    if not hasattr(dossier, "_Person"):
+        return lambda pid, **now: dossier.build(con, pid, **now)
+    tables: set[str] = set()
+
+    def ways(pid: int, now: int | None = None) -> dict | None:
+        from . import interactions
+
+        if not tables:
+            interactions.ensure(con)
+            tables.update(dossier._tables(con))
+        row = con.execute("SELECT id, uid, name, is_me, merged_by FROM people WHERE id = ?", (pid,)).fetchone()
+        if row is None:
+            return None
+        person = dossier._Person(con, row, int(now or time.time()), tables)
+        return {"identities": person.identities(), "reach": person.reach()}
+
+    return ways
+
+
 def _dossier_reach(d: dict | None, tier: str, reach: _Reach | None = None) -> dict | None:
     """Best allowed reach entry from an already-built dossier (`{channel, value, score, why, link}`),
     using the same rules as `_Reach`: no dead address, no app the person left, WhatsApp only with
@@ -1364,13 +1409,13 @@ def _dossier_reach(d: dict | None, tier: str, reach: _Reach | None = None) -> di
     return {"channel": channel, "value": address, "score": score, "why": why, "link": link}
 
 
-def _dossier_channel(dossier, con, pid: int, tier: str, reach: _Reach | None = None):
+def _dossier_channel(ways, pid: int, tier: str, reach: _Reach | None = None):
     """The dossier's best allowed channel, or None when it has nothing to say. The same
     rules as `_Reach`: no dead address, no app the person left, WhatsApp only with a phone
     number to open it on, and for a weak tie no e-mail without proof of life; SMS is never
-    the dossier's to pick."""
+    the dossier's to pick. `ways` comes from `_dossier_ways`."""
     try:
-        d = dossier.build(con, pid)
+        d = ways(pid)
     except Exception:
         return None
     picked = _dossier_reach(d, tier, reach)
@@ -1553,9 +1598,9 @@ def _coverage(con) -> float | None:
 # --- choosing people ---------------------------------------------------------------
 
 def _tier(kind: str, person: dict, rel: float, family: bool, said: int | None, service: bool,
-          known: bool) -> str | None:
+          known: bool, bands: tuple[int, int, int]) -> str | None:
     today, peak = person["today"], person["peak"]
-    _, present, past_peak = closeness.thresholds()
+    _, present, past_peak = bands
     faded = peak >= past_peak and today < present and today < FADED_RATIO * peak   # within the "passado" circle
     if kind == "reconectar":
         return "reconectar" if faded else None
@@ -1645,7 +1690,7 @@ def _unanswered(con, campaign_id: int) -> Counter:
 def _evaluate_candidate(
     kind: str, pid: int, person: dict, *, rel: float, identities: dict[int, list], known_roles: _Roles,
     excluded_codes: dict, recently: set[str], consented: set[str], unanswered: Counter, reach: _Reach,
-    allowed: set[str], romance_out: bool, never_replied_out: bool,
+    allowed: set[str], romance_out: bool, never_replied_out: bool, bands: tuple[int, int, int],
 ):
     """Apply the single set of outreach/reconnect eligibility, preference, fatigue, and channel
     rules to one person. Returns None (outside tiers), ('skip', uid, tier, reason), or
@@ -1656,7 +1701,7 @@ def _evaluate_candidate(
     known = person["tied"] or person["in_agenda"] or any(
         k in ("linkedin", "signal", "telegram") for _, k, _ in identities.get(pid, []))
     said = known_roles.closeness.get(pid)
-    tier = _tier(kind, person, rel, family, said, service, known)
+    tier = _tier(kind, person, rel, family, said, service, known, bands)
     if tier is None:
         return None
     uid, options, reason = person["uid"], [], None
@@ -1718,6 +1763,7 @@ def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
     reach = _Reach(con, identities, now)
     allowed = allowed_channels()
     romance_out, never_replied_out = settings.get("exclude_past_romance"), settings.get("exclude_never_replied")
+    bands = closeness.thresholds()
     ranked = []
     for pid, person in people.items():
         if person["is_me"]:
@@ -1725,7 +1771,7 @@ def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
         outcome = _evaluate_candidate(
             "reconectar", pid, person, rel=0.0, identities=identities, known_roles=known_roles,
             excluded_codes=excluded_codes, recently=recently, consented=set(), unanswered=unanswered,
-            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out,
+            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out, bands=bands,
         )
         if outcome and outcome[0] == "pick":
             ranked.append(outcome[1:])
@@ -1735,18 +1781,16 @@ def reconnect_suggestions(con, limit: int = 5) -> list[dict]:
     pool = ranked[: max(limit * 2, limit + 4)]
     pool_pids = [c[2] for c in pool]
     names = dict(con.execute(f"SELECT id, name FROM people WHERE id IN ({','.join('?' * len(pool_pids))})", pool_pids))
-    dossier = _optional("dossier")
-    if dossier is not None and not hasattr(dossier, "build"):
-        dossier = None
+    ways = _dossier_ways(con)
     out = []
     for tier, _score_val, pid, channel, address, _rel, notes in pool:
         if len(out) >= limit:
             break
         reach_why = ""
         link = None
-        if dossier is not None:
+        if ways is not None:
             try:
-                d = dossier.build(con, pid, now=now)
+                d = ways(pid, now=now)
             except Exception:
                 d = None
             if picked := _dossier_reach(d, tier, reach):
@@ -1840,6 +1884,7 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
     reach = _Reach(con, identities, now)
     allowed = allowed_channels()
     romance_out, never_replied_out = settings.get("exclude_past_romance"), settings.get("exclude_never_replied")
+    bands = closeness.thresholds()
     candidates: dict[str, list] = defaultdict(list)
     left_out: Counter[str] = Counter()
     left: list[tuple[str, str, str]] = []   # (uid, tier, canonical reason)
@@ -1849,7 +1894,7 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
         outcome = _evaluate_candidate(
             kind, pid, person, rel=relevance.get(pid, 0.0), identities=identities, known_roles=known_roles,
             excluded_codes=excluded_codes, recently=recently, consented=consented, unanswered=unanswered,
-            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out,
+            reach=reach, allowed=allowed, romance_out=romance_out, never_replied_out=never_replied_out, bands=bands,
         )
         if outcome is None:
             continue
@@ -1885,13 +1930,11 @@ def suggest(con, campaign_id: int, limit: int = 300, caps: dict[str, int] | None
 
     from . import languages
 
-    dossier = _optional("dossier")
-    if dossier is not None and not hasattr(dossier, "build"):
-        dossier = None
+    ways = _dossier_ways(con)
     several = len(campaign["versions"]) > 1   # only then does the person's language pick anything
     rows, tiers, channels = [], Counter(), Counter()
     for tier, score, pid, channel, address, rel, notes in picked:
-        if dossier is not None and (better := _dossier_channel(dossier, con, pid, tier, reach)):
+        if ways is not None and (better := _dossier_channel(ways, pid, tier, reach)):
             channel, address = better[0], better[1]
         person = people[pid]
         reasons = _reasons(kind, tier, person, rel, labels.get(pid), years.get(pid), roles.get(pid, {}),
@@ -2108,8 +2151,8 @@ def include(con, campaign_id: int, uid: str, tier: str = "proximos") -> dict:
     reach = _Reach(con, identities, now)
     options = reach.options(pid) or ([o for o in (reach.sms(pid),) if o] if "sms" in allowed_channels() else [])
     channel, address = (_best_channel(options, tier)[:2] if options else (None, None))
-    dossier = _optional("dossier")
-    if hasattr(dossier, "build") and (better := _dossier_channel(dossier, con, pid, tier, reach)):
+    ways = _dossier_ways(con)
+    if ways is not None and (better := _dossier_channel(ways, pid, tier, reach)):
         channel, address = better[0], better[1]
     con.execute(
         "INSERT INTO campaign_people(campaign_id, uid, tier, score, reasons, channel, address, status, updated_at,"

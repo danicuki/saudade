@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import email
+import json
 import re
 import subprocess
 import time
@@ -936,9 +937,9 @@ def best_emails(con, person_ids) -> dict[int, tuple[str, str] | None]:
     """best_email for many people at once."""
     wanted = set(person_ids)
     by_person: dict[int, list] = defaultdict(list)
-    for person_id, *option in con.execute(_options_sql(con, "1")):
-        if person_id in wanted:
-            by_person[person_id].append(tuple(option))
+    for person_id, *option in con.execute(_options_sql(con, "pi.person_id IN (SELECT value FROM json_each(?))"),
+                                          (json.dumps(sorted(wanted)),)):
+        by_person[person_id].append(tuple(option))
     return {p: _best(by_person.get(p, [])) for p in wanted}
 
 
