@@ -37,6 +37,7 @@ _RUN_STATE_LOCK = threading.Lock()
 _SCREEN_TRANSCRIBE_ACTIVE = 0
 _AUTO_TRANSCRIBE_ACTIVE = 0
 _DISK_EPOCH = 0
+_UNSAVED = 0  # audio files an import could not read or write (a full disk, no permission)
 
 
 def bump_disk_epoch() -> None:
@@ -49,6 +50,11 @@ def bump_disk_epoch() -> None:
 def disk_epoch() -> int:
     with _RUN_STATE_LOCK:
         return _DISK_EPOCH
+
+
+def unsaved_files() -> int:
+    """How many audio files could not be kept so far for a reason that may pass: worth another try."""
+    return _UNSAVED
 
 
 @contextlib.contextmanager
@@ -403,10 +409,12 @@ def try_store(
     """Tolerant helper for importers -> `(sha256, ext, mime, bytes)` or `None` if unreadable/rejected."""
     if not ext:
         return None
+    global _UNSAVED
     try:
         clean_ext = normalize_ext(ext)
         sha, size = store(source, clean_ext, sources_dir=sources_dir, max_bytes=max_bytes)
-    except UNREADABLE:
+    except UNREADABLE as exc:
+        _UNSAVED += isinstance(exc, OSError)
         return None
     return sha, clean_ext, MIME_BY_EXT[clean_ext], size
 

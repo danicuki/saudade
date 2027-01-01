@@ -9,12 +9,16 @@ Console output is aggregate numbers only.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import os
+import sys
 import time
 import uuid
 import zipfile
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from . import db, i18n, markers, voice
 from .i18n import N_, t
@@ -52,18 +56,87 @@ def _email(value: str) -> str | None:
 _IN_IMPORT_ALL = False
 
 
-def _done(con, origin: str) -> bool:
-    """Stamp and commit a rebuilt source: Sources shows the date, and it must not move
-    when an import kept the old rows (no file, no key, a zip that does not open)."""
+def _stamp(con, origin: str) -> None:
     now = int(time.time())
     db.set_meta(con, f"imported_at:{origin}", now)
     db.record_seen(con, now)
     con.commit()
+
+
+def _done(con, origin: str) -> bool:
+    """Stamp and commit a rebuilt source: Sources shows the date, and it must not move
+    when an import kept the old rows (no file, no key, a zip that does not open)."""
+    con.execute("DELETE FROM meta WHERE key = ?", (_MARK + origin,))  # import_all writes the new one
+    _stamp(con, origin)
     if origin != "agenda" and not _IN_IMPORT_ALL:
         from . import text_index
 
         text_index.sync_if_present(con, chat=True, email=False)
     return True
+
+
+# --- a source whose files did not change ---------------------------------------
+# An update runs every importer, and most days most files are the same as yesterday's. Reading
+# them again gives the same rows under new ids, and then everything kept by id (the search index)
+# is done again too. So `import_all` keeps, next to the rows, a mark of all they were made from.
+
+_MARK = "intake_fp:import:"  # + the source, in `meta`
+_FOLDERS = {"agenda": ("contacts",), "signal": ("signal", "relay/signal"), "whatsapp": ("whatsapp", "relay/whatsapp")}
+
+
+def _stat_line(path: str) -> bytes:
+    st = os.stat(path)
+    return os.fsencode(path) + f"\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}\n".encode()
+
+
+@functools.lru_cache(maxsize=1)
+def _code_mark() -> bytes:
+    """This version of the program: another one may read the same files differently."""
+    code = sorted(Path(__file__).parent.glob("*.py")) or [Path(sys.executable)]  # one file when packed as an app
+    return b"".join(_stat_line(str(p)) for p in code)
+
+
+def _inputs_mark(con, origin: str) -> str | None:
+    """A hash of all an import of `origin` is made from: its files, the settings, the program and
+    what it looks up in the database. None when it has no files or one cannot be looked at."""
+    from . import settings
+
+    digest, n_files, seen = hashlib.sha256(), 0, set()
+    try:
+        for folder in _FOLDERS.get(origin, (origin,)):
+            for root, folders, names in os.walk(SOURCES / folder, followlinks=True):
+                here = os.stat(root)
+                if (here.st_dev, here.st_ino) in seen:  # a link back to a folder above
+                    folders.clear()
+                    continue
+                seen.add((here.st_dev, here.st_ino))
+                folders.sort()
+                for name in sorted(names):
+                    if not name.endswith("-shm"):  # SQLite's own, touched by reading
+                        digest.update(_stat_line(os.path.join(root, name)))
+                        n_files += 1
+        digest.update(_code_mark())
+    except OSError:
+        return None
+    if not n_files:
+        return None
+    looked_up: list = [_region()]
+    if origin == "whatsapp":  # a blocked number is linked when any source knows it
+        looked_up += con.execute("SELECT COUNT(*), MAX(id) FROM identities WHERE kind IN ('phone', 'whatsapp')").fetchone()
+    elif origin == "icq":  # whose database is whose
+        from .sources_icq import _owner_emails, _owner_uins
+
+        looked_up += [sorted(_owner_emails(con)), sorted(_owner_uins(con))]
+    digest.update(json.dumps([settings.raw(), looked_up], sort_keys=True, default=str).encode())
+    return digest.hexdigest()
+
+
+def _audio_is_there(con, origin: str) -> bool:
+    """Every voice file the source's messages point at is still on disk (an import brings a lost one back)."""
+    voice.ensure_schema(con)
+    return all(voice.path(sha, ext, sources_dir=SOURCES).is_file() for sha, ext in con.execute(
+        "SELECT DISTINCT cm.sha256, cm.ext FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id"
+        " JOIN chat_media cm ON cm.message_id = m.id WHERE t.source = ? AND cm.sha256 IS NOT NULL", (origin,)))
 
 
 # --- address book -------------------------------------------------------------
@@ -518,8 +591,6 @@ def _signal_attachment_seconds(att: dict) -> int | None:
 
 def _store_signal_desktop_audio(base_dir, att: dict) -> tuple[str, str, str, int] | None:
     """Store a Signal Desktop voice file if it sits unencrypted inside `base_dir`."""
-    from pathlib import Path
-
     # Newer Signal Desktop versions encrypt attachments on disk (`localKey` / random ciphertext):
     # never attempt decryption here and never store unreadable ciphertext bytes as audio.
     if att.get("localKey") or att.get("encryptionKey"):
@@ -1319,14 +1390,16 @@ def import_linkedin(con) -> bool | None:
     if not files and not has_recent:
         print(t("LinkedIn: nenhum zip em sources/linkedin/"))
         return None
-    z, label = None, "recentes"
+    connections, messages, label = [], [], "recentes"
     if files:
         newest = files[-1]
         if len(files) > 1:  # export names hold no personal data
             print(t("LinkedIn: {n} zips em sources/linkedin/; lido só o mais recente, {name}.",
                     n=len(files), name=newest.name))
-        try:
-            z = zipfile.ZipFile(newest)
+        try:  # all of it read before the first change, so the database is not held while reading
+            with zipfile.ZipFile(newest) as z:
+                connections = _linkedin_rows(z, "Connections.csv")
+                messages = [r for r in _linkedin_rows(z, "messages.csv") if r.get("FOLDER") != "SPAM"]
         except (zipfile.BadZipFile, OSError):
             print(t("LinkedIn: o zip não abre (download incompleto?); mantendo o que já foi importado"))
             return None
@@ -1343,7 +1416,7 @@ def import_linkedin(con) -> bool | None:
         return cards[slug]
 
     n_email = 0
-    for r in (_linkedin_rows(z, "Connections.csv") if z else []):
+    for r in connections:
         slug = _linkedin_slug(r.get("URL"))
         if not slug:
             continue
@@ -1359,7 +1432,6 @@ def import_linkedin(con) -> bool | None:
         cards[slug] = db.identity_id(con, "linkedin", slug)
     n_connections = len(cards)
 
-    messages = [r for r in (_linkedin_rows(z, "messages.csv") if z else []) if r.get("FOLDER") != "SPAM"]
     senders = Counter(_linkedin_slug(r.get("SENDER PROFILE URL")) for r in messages)
     senders.pop(None, None)
     owner = senders.most_common(1)[0][0] if senders else None
@@ -1761,9 +1833,10 @@ SOURCE_NAMES = {"agenda": N_("Agenda"), "signal": "Signal", "whatsapp": "WhatsAp
                 "icq": "ICQ"}
 
 
-def import_all() -> None:
+def import_all(force: bool = False) -> None:
     """Every source in turn. One that fails (a corrupt export, a zip still copying) keeps
-    what it had and does not stop the others; `contacts import` then exits with an error."""
+    what it had and does not stop the others; `contacts import` then exits with an error.
+    One made from exactly the same files and settings as last time keeps its rows, unless `force`."""
     global _IN_IMPORT_ALL
     from .sources_facebook import import_facebook
     from .sources_icq import import_icq
@@ -1778,12 +1851,22 @@ def import_all() -> None:
                                  ("linkedin", import_linkedin), ("telegram", import_telegram),
                                  ("facebook", import_facebook), ("instagram", import_instagram),
                                  ("twitter", import_twitter), ("icq", import_icq)):
+            source_label = t(SOURCE_NAMES[origin]) if origin == "agenda" else SOURCE_NAMES[origin]
             try:
-                importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
+                mark = _inputs_mark(con, origin)
+                if (not force and mark is not None and db.get_meta(con, _MARK + origin) == mark
+                        and _audio_is_there(con, origin)):
+                    _stamp(con, origin)
+                    print(t("{source}: nada mudou desde a última importação; mantido como está.", source=source_label))
+                    continue
+                unsaved = voice.unsaved_files()
+                done = importer(con)  # rebuilds, stamps imported_at and commits, or leaves its rows alone
+                if done is not None and mark is not None and voice.unsaved_files() == unsaved:
+                    db.set_meta(con, _MARK + origin, mark)
+                    con.commit()
             except Exception as exc:
                 con.rollback()  # whatever it had started: its previous rows stay
                 # the error type only: a parse error's message can quote names or text from the export
-                source_label = t(SOURCE_NAMES[origin]) if origin == "agenda" else SOURCE_NAMES[origin]
                 print(t("{source}: falhou ({error}); mantendo o que já foi importado",
                         source=source_label, error=type(exc).__name__))
                 failed.append(origin)

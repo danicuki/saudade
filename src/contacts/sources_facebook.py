@@ -40,7 +40,6 @@ import functools
 import json
 import posixpath
 import re
-import time
 import unicodedata
 import zipfile
 from collections import Counter
@@ -849,7 +848,7 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
     """Rebuild every 'facebook' row (cards, chats, social events) from the export, in one
     transaction: if anything stops it halfway, the previous import stays whole.
     Everything is parsed first, so the shared database is locked only while writing."""
-    from .sources import _region
+    from .sources import _done, _region
 
     paths = [path] if path else find_export()
     if not paths:
@@ -968,14 +967,7 @@ def import_facebook(con, path: Path | None = None) -> dict | None:
         db.add_card(con, "facebook", "contacts_uploaded", found, name=name)
         n_phone += any(k == "phone" for k, *_ in found)
         n_email += any(k == "email" for k, *_ in found)
-    now = int(time.time())
-    db.set_meta(con, "imported_at:facebook", now)
-    db.record_seen(con, now)
-    con.commit()
-    from . import sources as _sources, text_index
-
-    if not _sources._IN_IMPORT_ALL:
-        text_index.sync_if_present(con, chat=True, email=False)
+    _done(con, "facebook")
 
     n_people = sum(1 for i in ids.values() if i is not None)
     calls = sum(1 for r in rows if r[4] == "call")

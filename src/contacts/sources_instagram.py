@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import functools
 import re
-import time
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
@@ -1836,7 +1835,7 @@ def measure_archive(target: Path | list[Path] | None = None, *, region: str = "B
 
 def import_instagram(con, path: Path | None = None) -> dict | None:
     """Rebuild every `'instagram'` row (cards, chats, social events) in a single transaction."""
-    from . import sources as _sources, text_index
+    from . import sources as _sources
 
     folder = _sources_dir() / "instagram"
     zip_paths = [path] if path is not None else find_export(folder)
@@ -2022,13 +2021,7 @@ def import_instagram(con, path: Path | None = None) -> dict | None:
     if owner_u := parsed["profile"]["username"]:
         db.set_meta(con, "instagram_owner_username", owner_u)
 
-    now = int(time.time())
-    db.set_meta(con, "imported_at:instagram", now)
-    db.record_seen(con, now)
-    con.commit()
-
-    if not _sources._IN_IMPORT_ALL:
-        text_index.sync_if_present(con, chat=True, email=False)
+    _sources._done(con, "instagram")
 
     followers_set = {u for k, _ts, u, _d in events if k == "follower"}
     following_set = {u for k, _ts, u, _d in events if k == "follow"}
