@@ -128,3 +128,35 @@ def test_a_message_with_half_an_emoji_does_not_stop_the_ingest(setup):
     assert [s for (s,) in con.execute("SELECT subject FROM messages ORDER BY id")] == [
         "assunto 0", "assunto \ufffd", "assunto 2"]
     con.close()
+
+
+def test_cutting_the_bodies_again_lets_others_write_meanwhile(tmp_path, monkeypatch):
+    """Changing the archive's languages cuts every message again, minutes on a large archive:
+    a click on the screen must not wait for the end of it."""
+    import sqlite3
+
+    from contacts import db, text
+
+    monkeypatch.setattr(db, "DATA", tmp_path)
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    con = db.connect()
+    con.executescript(db.RAW_SCHEMA)
+    con.executemany("INSERT INTO messages(id, body, body_new) VALUES (?, 'oi', '')", [(i,) for i in range(1, 2003)])
+    con.commit()
+    other = sqlite3.connect(tmp_path / "contacts.db", timeout=0)
+    cut = []
+
+    def strip(body, langs):
+        cut.append(body)
+        if len(cut) == 2002:
+            other.execute("INSERT INTO meta(key, value) VALUES ('clicked', '1')")
+            other.commit()
+        return body
+
+    monkeypatch.setattr(text, "strip_quotes", strip)
+    try:
+        assert ingest.recut_bodies(con, ("en",), force=True) == 2002
+        assert db.get_meta(con, "clicked") == "1" and db.get_meta(con, "body_new_langs") == "en"
+    finally:
+        other.close()
+        con.close()
