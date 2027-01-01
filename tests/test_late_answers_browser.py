@@ -407,3 +407,91 @@ def test_review_asks_for_its_counts_together_and_for_the_relations_once(app):
     asked = browser.run("performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/review/relations')).map((r) => r.name)")
     assert browser.run("window.__relations") == 1
     assert len(asked) == 1, asked
+
+
+# ---------------------------------------------------------------- work going on after leaving
+
+@contextlib.contextmanager
+def long_job():
+    """A job that never ends, known to the server."""
+    from contacts.web import server
+
+    job = {"id": "e" * 12, "label": "trabalho longo teste", "detail": "Etapa 1/2…", "status": "running", "done": 0,
+           "total": 2, "started": time.time(), "finished": None, "error": None, "result": None, "poll": None, "meta": {}}
+    server.JOBS.items[job["id"]] = job
+    try:
+        yield job["id"]
+    finally:
+        server.JOBS.items.pop(job["id"], None)
+
+
+def _asked_about(browser, job):
+    return browser.run(f"performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/jobs/{job}')).length")
+
+
+def test_a_campaign_left_while_a_job_runs_stops_asking_about_it(app):
+    browser, _, _ = app
+    cid = api(browser, "/api/campaigns")["items"][0]["id"]
+    with long_job() as job:
+        browser.run("performance.clearResourceTimings()")
+        show(browser, f"#/outreach/{cid}?job={job}", "document.querySelector('#job .jobbar')")
+        show(browser, "#/people", "document.querySelector('#q')")
+        time.sleep(1.8)   # one question may already be on its way
+        before = _asked_about(browser, job)
+        assert before >= 1
+        time.sleep(2)
+        assert _asked_about(browser, job) == before
+
+
+def test_a_person_found_late_does_not_replace_the_last_search_of_a_campaign(app):
+    browser, _, _ = app
+    cid = api(browser, "/api/campaigns")["items"][0]["id"]
+    a, b = [p["name"] for p in api(browser, "/api/people?size=2&circle=ranking")["rows"]]
+    show(browser, f"#/outreach/{cid}", "document.querySelector('#include-q')")
+    with holding(browser, "/api/people?"):
+        type_in(browser, "#include-q", a)
+        held(browser)
+        type_in(browser, "#include-q", b)
+        browser.wait(f"document.querySelector('#include-found').textContent.includes({json.dumps(b)})")
+        release(browser)
+        assert b in text(browser, "#include-found")
+
+
+def test_a_campaign_says_when_an_answer_failed(app):
+    browser, _, _ = app
+    cid = api(browser, "/api/campaigns")["items"][0]["id"]
+    inside = {p["uid"] for p in api(browser, f"/api/campaigns/{cid}")["people"]}
+    other = next(p for p in api(browser, "/api/people?size=100&circle=ranking")["rows"] if p["uid"] not in inside and not p.get("dnc"))
+    show(browser, f"#/outreach/{cid}", "document.querySelector('#include-q')")
+    type_in(browser, "#include-q", other["name"])
+    browser.wait(f"document.querySelector('[data-include=\"{other['uid']}\"]')")
+    errors(browser)
+    with holding(browser, f"/api/campaigns/{cid}", status=500, exactly=True):
+        click(browser, f"[data-include=\"{other['uid']}\"]")
+        held(browser)
+        release(browser)
+        browser.wait("document.querySelector('#toast.bad')?.textContent.includes('falhou de propósito')")
+    assert errors(browser) == []
+
+
+def test_the_menu_of_lists_opens_once_and_never_on_another_screen(app):
+    browser, _, _ = app
+    menus = "document.querySelectorAll('.role-popover').length"
+    api(browser, "/api/lists", {"name": "Banda do coreto"})
+    for leave in (False, True):
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/people", "document.querySelector('input.row-check')")
+        click(browser, "input.row-check")
+        browser.wait("document.querySelector('[data-batch-list]')")
+        with holding(browser, "/api/lists", exactly=True):
+            click(browser, "[data-batch-list]")
+            held(browser)
+            if leave:
+                show(browser, "#/outreach", "document.querySelector('.camp-list, .empty')")
+            else:
+                click(browser, "[data-batch-list]")
+                browser.wait(f"{menus} === 1")
+            release(browser)
+            assert browser.run(menus) == (0 if leave else 1)
+        browser.run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        assert browser.run(menus) == 0

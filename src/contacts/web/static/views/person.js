@@ -1695,7 +1695,7 @@ export async function render(el, [routeUid], ctx, opts = {}) {
           N_("Pronto"),
         ];
         const job = await waitJob(r.job, (j) => {
-          if (!alive || !el.isConnected) return;
+          if (!alive || !el.isConnected) return false;
           const at = Math.min(j.done || 0, steps.length - 1);
           if (j.status === "running") showStatus(t(steps[at]));
         }, 500).catch((err) => ({ status: "error", error: err.message }));

@@ -87,38 +87,52 @@ export function closeRoleMenu() {
   document.querySelectorAll("tr.menu-open").forEach((r) => r.classList.remove("menu-open"));
 }
 
-/** Floating role picker anchored to `anchor`. Calls `onPick(roleKey | "" | "__reset__")`. */
-export function openRoleMenu(anchor, currentRole, onPick) {
-  const wasSame = rolePop && rolePop._anchor === anchor;
+/** Close the menu that is open; true when it was this button's (then the click only closes it). */
+function closesMenuOf(anchor) {
+  const wasSame = rolePop?._anchor === anchor;
   closeRoleMenu();
-  if (wasSame) return;
+  return wasSame;
+}
 
+/** A menu next to `anchor`, above it when there is no room below, one at a time: a click
+ *  outside or Escape closes it (and scrolling, when `scrollCloses`). `end`: both end together. */
+function openMenu(anchor, cls, content, { end = false, scrollCloses = false } = {}) {
+  closeRoleMenu();
   const pop = document.createElement("div");
-  pop.className = "role-popover";
+  pop.className = cls;
   pop.setAttribute("role", "menu");
   pop._anchor = anchor;
+  mount(pop, content);
+  document.body.append(pop);
+  rolePop = pop;
+  const rect = anchor.getBoundingClientRect();
+  const below = rect.bottom + 4;
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, end ? rect.right - pop.offsetWidth : rect.left))}px`;
+  pop.style.top = `${below + pop.offsetHeight <= window.innerHeight - 8 ? below : Math.max(8, rect.top - pop.offsetHeight - 4)}px`;
+  const ac = new AbortController();
+  rolePopCleanup = () => ac.abort();
+  const on = (target, type, run, opts = {}) => target.addEventListener(type, run, { capture: true, signal: ac.signal, ...opts });
+  setTimeout(() => {   // not the click that opened it
+    on(document, "click", (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu(); });
+    on(document, "keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); } });
+    if (scrollCloses) on(window, "scroll", closeRoleMenu, { passive: true });
+  }, 0);
+  return pop;
+}
+
+/** Floating role picker anchored to `anchor`. Calls `onPick(roleKey | "" | "__reset__")`. */
+export function openRoleMenu(anchor, currentRole, onPick) {
+  if (closesMenuOf(anchor)) return;
   const personRoles = ROLES.filter((r) => r !== "nao_pessoa");
-  mount(pop, html`
+  const pop = openMenu(anchor, "role-popover", html`
     <div class="role-pop-title">${t("Papel principal")}</div>
     ${personRoles.map((r) => html`<button type="button" role="menuitem" class="role-pop-item ${currentRole === r ? "on" : ""}" data-pick-role="${r}">
       <i class="dot r-${r}"></i><span>${ROLE_LABEL[r]}</span>${currentRole === r ? icon("check") : ""}</button>`)}
     <hr class="role-pop-sep">
     <button type="button" role="menuitem" class="role-pop-item muted" data-pick-role="">${t("Nenhum destes papéis")}</button>
     <button type="button" role="menuitem" class="role-pop-item muted" data-pick-role="__reset__">${t("Voltar ao palpite do modelo")}</button>
-  `);
-  document.body.append(pop);
-  rolePop = pop;
+  `, { end: true, scrollCloses: true });
   anchor.closest("tr")?.classList.add("menu-open");
-
-  const rect = anchor.getBoundingClientRect();
-  const pw = pop.offsetWidth || 210;
-  const ph = pop.offsetHeight || 320;
-  const left = Math.max(8, Math.min(window.innerWidth - pw - 8, rect.right - pw));
-  const below = rect.bottom + 4 + ph <= window.innerHeight - 8;
-  const top = below ? rect.bottom + 4 : Math.max(8, rect.top - ph - 4);
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
-
   pop.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pick-role]");
     if (!btn) return;
@@ -126,37 +140,15 @@ export function openRoleMenu(anchor, currentRole, onPick) {
     closeRoleMenu();
     onPick(picked);
   });
-  const onOutside = (e) => {
-    if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); }
-  };
-  const onScroll = () => closeRoleMenu();
-  setTimeout(() => {
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
-  }, 0);
-  rolePopCleanup = () => {
-    document.removeEventListener("click", onOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-    window.removeEventListener("scroll", onScroll, true);
-  };
 }
 
 /** A menu of the owner's lists (and a new one) next to `anchor`; `onPick(listId, name)`. */
 export async function openListMenu(anchor, onPick) {
-  const wasSame = rolePop && rolePop._anchor === anchor;
-  closeRoleMenu();
-  if (wasSame) return;
+  if (closesMenuOf(anchor)) return;
   let lists = [];
   try { lists = (await api.get("/api/lists")).lists; } catch (err) { toast(err.message, "bad"); return; }
-  const pop = document.createElement("div");
-  pop.className = "role-popover list-popover";
-  pop.setAttribute("role", "menu");
-  pop._anchor = anchor;
-  mount(pop, html`
+  if (!anchor.isConnected || rolePop) return;   // the button went away, or a menu opened meanwhile
+  const pop = openMenu(anchor, "role-popover list-popover", html`
     <div class="role-pop-title">${t("Pôr na lista")}</div>
     ${lists.map((l) => html`<button type="button" role="menuitem" class="role-pop-item" data-pick-list="${l.id}">
       ${icon("list")}<span>${l.name}</span><span class="muted small">${num(l.n)}</span></button>`)}
@@ -164,13 +156,6 @@ export async function openListMenu(anchor, onPick) {
     <form class="list-pop-new"><input type="text" name="name" maxlength="60" required autocomplete="off" placeholder="${t("Nova lista")}"
       aria-label="${t("Nome da nova lista")}"><button class="btn sm" type="submit">${icon("plus")}</button></form>
   `);
-  document.body.append(pop);
-  rolePop = pop;
-  const rect = anchor.getBoundingClientRect();
-  const pw = pop.offsetWidth || 230;
-  const ph = pop.offsetHeight || 200;
-  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pw - 8, rect.left))}px`;
-  pop.style.top = `${rect.bottom + 4 + ph <= window.innerHeight - 8 ? rect.bottom + 4 : Math.max(8, rect.top - ph - 4)}px`;
   if (!lists.length) $("input", pop)?.focus();
   pop.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pick-list]");
@@ -187,16 +172,6 @@ export async function openListMenu(anchor, onPick) {
       onPick(made.id, made.name);
     } catch (err) { toast(err.message, "bad"); }
   });
-  const onOutside = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closeRoleMenu(); };
-  const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeRoleMenu(); } };
-  setTimeout(() => {
-    document.addEventListener("click", onOutside, true);
-    document.addEventListener("keydown", onKey, true);
-  }, 0);
-  rolePopCleanup = () => {
-    document.removeEventListener("click", onOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-  };
 }
 
 export function rowActionsHtml(p, { circle = false } = {}) {

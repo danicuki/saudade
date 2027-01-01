@@ -110,7 +110,8 @@ const activePolls = new Map();
 
 /** Poll a background job until it ends; onTick(job) on every answer.
  *  At most one network loop runs per job id; passing `{ signal }` cancels that subscriber
- *  cleanly (resolving to null) and stops the loop as soon as no subscriber remains. */
+ *  cleanly (resolving to null) and stops the loop as soon as no subscriber remains. So does an
+ *  onTick that returns false: nobody is looking at it any more. */
 export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
   const opts = (typeof everyOrOpts === "object" && everyOrOpts !== null) ? everyOrOpts : (maybeOpts || {});
   const every = Math.max(100, Number(typeof everyOrOpts === "number" ? everyOrOpts : (opts.every ?? 1500)) || 1500);
@@ -124,7 +125,7 @@ export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
       activePolls.set(id, poll);
     }
 
-    const sub = { onTick, resolve, reject, every, cleanup: () => {} };
+    const sub = { onTick, resolve, reject, every, cleanup: () => {}, leave: () => onAbort() };
     const onAbort = () => {
       poll.subscribers.delete(sub);
       sub.cleanup();
@@ -159,7 +160,7 @@ export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
         if (poll.stopped || !poll.subscribers.size) return;
         poll.latest = job;
         for (const s of [...poll.subscribers]) {
-          try { s.onTick?.(job); } catch { /* ignore */ }
+          try { if (s.onTick?.(job) === false) s.leave(); } catch { /* ignore */ }
         }
         if (job.status !== "running") {
           poll.stopped = true;
@@ -720,7 +721,10 @@ function calcJobMarkup(job, errText = "") {
 export function calcNow({ button, box, what, running = null }) {
   let stopped = false;
   const live = () => !stopped && button.isConnected;
-  const show = (job, errText = "") => { if (live()) mount(box, calcJobMarkup(job, errText)); };
+  const show = (job, errText = "") => {
+    if (!live()) return false;   // nobody is looking any more: stop asking about the job
+    mount(box, calcJobMarkup(job, errText));
+  };
   const fail = (text) => {
     if (!live()) return;
     show(null, text);
@@ -801,7 +805,8 @@ export async function runLangRewrite({ button, box, path, body = {}, runningText
     return;
   }
   const job = await waitJob(started.job, (j) => {
-    if (!live() || j.status !== "running") return;
+    if (!live()) return false;
+    if (j.status !== "running") return;
     show(j.detail || runningText || t("Reescrevendo…"), "", j.done, j.total);
   }, 500).catch((err) => ({ status: "error", error: err.message }));
   if (!live()) return;
