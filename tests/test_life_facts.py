@@ -114,7 +114,7 @@ def base(tmp_path, monkeypatch):
     con = _build_base(tmp_path / "contacts.db")
     _add_contact(con, 2, "pana00002", "Ana Prado", "ana@inventario.example", [
         ("2012-03-04", 0, "Comecei hoje na Padaria Sol, que alegria!"), ("2015-06-10", 0, "Saí da Padaria Sol, acabou.")])
-    _add_contact(con, 3, "pbru00003", "Bruno Lima", "bruno@inventario.example", [("2013-11-02", 1, "Mudei para Recife!"), ("2016-02-02", 1, "Estou de volta a Lisboa.")])
+    _add_contact(con, 3, "pbru00003", "Bruno Valgrande", "bruno@inventario.example", [("2013-11-02", 1, "Mudei para Recife!"), ("2016-02-02", 1, "Estou de volta a Lisboa.")])
     for pid in (2, 3):
         con.execute("INSERT OR IGNORE INTO identities(id, kind, value) VALUES (?, 'phone', ?)", (900 + pid, f"+1555000{900 + pid:04d}"))
         con.execute("INSERT INTO person_identities VALUES (?, ?)", (pid, 900 + pid))
@@ -355,7 +355,7 @@ def test_a_fact_with_no_date_says_where_and_never_when(told):
     con, mem = told
     L.set_said(con, 3, 903, None, "mine", {"kind": "work", "what": "Banco Azul"})
     assert L.say_when(L.of_person(con, 3)[0]) == "sem data"
-    assert ask(con, mem, "Onde o Bruno trabalha?")["answer"] == "sem data: Trabalho de Bruno Lima: Banco Azul (dito por você)"
+    assert ask(con, mem, "Onde o Bruno trabalha?")["answer"] == "sem data: Trabalho de Bruno Valgrande: Banco Azul (dito por você)"
     assert ask(con, mem, "Quando o Bruno mudou de emprego?") is None and ask(con, mem, "Onde o Bruno trabalhava em 1999?") is None
 
 

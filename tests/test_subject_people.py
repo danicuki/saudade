@@ -16,7 +16,7 @@ def base(tmp_path, monkeypatch):
     con = _build_base(tmp_path / "subject.db")
     people = [
         ("pana00002", "Ana Prado", ["Voltei ontem do retiro de vipassana, dez dias em silêncio.", "Vamos almoçar na terça?"]),
-        ("pbru00003", "Bruno Lima", ["Vi um filme sobre vipassana, nunca tive coragem de ir.", "O relatório segue em anexo."]),
+        ("pbru00003", "Bruno Valgrande", ["Vi um filme sobre vipassana, nunca tive coragem de ir.", "O relatório segue em anexo."]),
         ("pcar00004", "Carla Nunes", ["Comprei um sofá novo para a sala.", "Feliz aniversário!"]),
         ("pdie00005", "Diego Reis", ["Fiz vipassana em 2012 e recomendo muito.", "Chego às oito."]),
     ]
@@ -57,7 +57,7 @@ def test_each_person_comes_with_the_message_that_shows_it(base):
     for person in r["people"]:
         assert "vipassana" in cited[person["cite"]]["text"] and "vipassana" in person["quote"]
         assert person["uid"] in {p["uid"] for p in cited[person["cite"]]["people"]}
-    assert [p["name"] for p in r["mentioned"]] == ["Bruno Lima"]        # wrote about it, and never went
+    assert [p["name"] for p in r["mentioned"]] == ["Bruno Valgrande"]        # wrote about it, and never went
     assert [row["name"] for row in r["table"]["rows"]] == [p["name"] for p in r["people"]]
     assert "Carla Nunes" not in str(r)
     assert any(len(a) > 2 and "pessoas" in a[2] for a in steps) and [a[2] for a in steps if len(a) > 2][-1] == ""
@@ -85,7 +85,7 @@ def test_the_model_off_still_says_who_wrote_about_it(base):
 
     r = memoria.ask("Lista de pessoas que já fizeram vipassana", memoria=base, chat=no_answer, who_check=off)
     assert r["data"]["intent"] == "subject_people" and not r["people"] and r["model"] is None
-    assert {p["name"] for p in r["mentioned"]} == {"Ana Prado", "Bruno Lima", "Diego Reis"}
+    assert {p["name"] for p in r["mentioned"]} == {"Ana Prado", "Bruno Valgrande", "Diego Reis"}
     assert "não conferi ninguém" in r["answer"]
 
 
@@ -210,7 +210,7 @@ def test_in_a_conversation_the_quote_is_a_whole_line_the_person_wrote(base):
         r = memoria.ask("Quem já fez cerâmica?", memoria=m, chat=no_answer,
                         who_check=lambda _q, n, ps, _m, only=only: 0.9 if n == "Ana Prado" and any(p["kind"] == only for p in ps) else 0.0)
         assert [(p["name"], p["quote"]) for p in r["people"]] == [("Ana Prado", said)]
-    assert {p["name"] for p in r["mentioned"]} == {"Bruno Lima", "Ana Reis"}
+    assert {p["name"] for p in r["mentioned"]} == {"Bruno Valgrande", "Ana Reis"}
 
 
 def test_a_question_that_is_not_for_a_list_gives_up_early(base):

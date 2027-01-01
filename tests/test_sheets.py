@@ -1811,7 +1811,7 @@ def test_named_person_guides_notes_instead_of_filtering_in_open_and_followup_sea
     )
     # Bruno's correspondence tells the owner about Ana's move to Lisbon and her architecture studio!
     _add_contact(
-        con, 3, "pbruno003", "Bruno Lima", "bruno@inventario.example",
+        con, 3, "pbruno003", "Bruno Valgrande", "bruno@inventario.example",
         [
             ("2021-05-14", 0, "A Ana Prado contou que abriu escritorio de arquitetura sustentável em Lisboa."),
             ("2021-08-20", 0, "A Ana Prado ganhou premio de urbanismo bioclimatico em Lisboa."),
@@ -1839,13 +1839,13 @@ def test_named_person_guides_notes_instead_of_filtering_in_open_and_followup_sea
     plan = memoria.search_plan(m, q)
     assert plan["named"]
     _nf, notes_shown, _pids = sheets.open_context(m, q, plan, "pt")
-    assert any("arquitetura" in it["line"] and "Bruno Lima" in it["line"] for it in notes_shown.values())
+    assert any("arquitetura" in it["line"] and "Bruno Valgrande" in it["line"] for it in notes_shown.values())
 
     # Follow-up `buscar` turn (`extend_notes_for_search`) with `named=plan["named"]` must ALSO find Bruno's second note!
     sheets.extend_notes_for_search(
         m, ["urbanismo", "bioclimatico"], plan["filt"], "pt", notes_shown, named=plan["named"]
     )
-    assert any("urbanismo" in it["line"] and "Bruno Lima" in it["line"] for it in notes_shown.values())
+    assert any("urbanismo" in it["line"] and "Bruno Valgrande" in it["line"] for it in notes_shown.values())
 
     # 2. Pinned by explicit `uid` (`plan["named"]` empty): MUST strictly filter to Ana's `uid` only!
     plan_uid = memoria.search_plan(m, "O que aconteceu com o escritório de arquitetura?", uid="pana00002")

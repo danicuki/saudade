@@ -22,7 +22,7 @@ def base(tmp_path, monkeypatch):
         ("2014-03-02", 0, "Você parece cansado da padaria, acorda às três todo dia."),
         ("2015-06-10", 0, "Que notícia! Inscrição no curso de jardinagem feita, então?"),
         ("2016-01-20", 0, "Parabéns pelo viveiro de mudas, ficou lindo.")])
-    _add_contact(con, 3, "pbru00003", "Bruno Lima", "bruno@inventario.example", [
+    _add_contact(con, 3, "pbru00003", "Bruno Valgrande", "bruno@inventario.example", [
         (f"2012-{m:02d}-05", 0, f"Lista de compras número {m}, sem novidade nenhuma.") for m in range(1, 13)])
     interactions.build(con, quiet=True)
     mem = memoria.connect(":memory:")
