@@ -47,7 +47,7 @@ READ_SYSTEM = (
 READ_SCHEMA = {
     "type": "object", "required": ["achados", "buscas"],
     "properties": {
-        "achados": {"type": "array", "items": {
+        "achados": {"type": "array", "maxItems": 12, "items": {
             "type": "object", "required": ["texto", "citacoes"],
             "properties": {"texto": {"type": "string"}, "citacoes": {"type": "array", "items": {"type": "string"}}}}},
         "buscas": {"type": "array", "items": {"type": "string"}}}}
@@ -59,7 +59,7 @@ WRITE_SYSTEM = (
 WRITE_SCHEMA = {
     "type": "object", "required": ["frases", "falta"],
     "properties": {
-        "frases": {"type": "array", "items": {
+        "frases": {"type": "array", "maxItems": 10, "items": {
             "type": "object", "required": ["texto", "achados"],
             "properties": {"texto": {"type": "string"}, "achados": {"type": "array", "items": {"type": "integer"}}}}},
         "falta": {"type": "string"}}}
@@ -67,6 +67,9 @@ CHECK_SYSTEM = (
     "Você confere anotações feitas a partir de mensagens de um arquivo pessoal. Baseie-se só no que está escrito. " + _OWNER +
     " Responda apenas com uma palavra: sim ou não.")
 CHECK_PROMPT = 'Estas mensagens dizem isto: "{finding}"?'
+REPLY_TOKENS = 1800          # a reply cut short is no JSON: its findings would be lost
+LISTED = 20                  # findings shown as they are when the answer could not be written
+_NOTHING = frozenset("nada nenhum nenhuma none nothing niente ninguno ninguna no nao".split()) | {"n/a", "-", ""}
 
 
 def says_it(finding: str, passages: list[dict], model: str) -> float:
@@ -82,7 +85,15 @@ def _clean(text, size: int = 400) -> str:
 
 
 def _key(text: str) -> str:
-    return " ".join(sorted(set(re.findall(r"[a-z0-9]{3,}", mm.flat(text)))))
+    return " ".join(sorted(set(re.findall(r"[a-z]{3,}|\d+", mm.flat(text)))))
+
+
+def _list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _ask_model(model: str, messages: list[dict], schema: dict) -> dict:
+    return mm.ollama_json(model, messages, schema, num_predict=REPLY_TOKENS)
 
 
 def _years(start, end, filt: dict, now: int) -> dict:
@@ -103,9 +114,9 @@ def _searches(question: str, filt: dict, model: str, chat, now: int) -> list[dic
     out = [{"text": question, "filt": filt, "asked": True}]
     reply = chat(model, [{"role": "system", "content": PLAN_SYSTEM},
                          {"role": "user", "content": PLAN_PROMPT.format(question=question, today=mm._day(now), n=FIRST_SEARCHES - 1)}], PLAN_SCHEMA)
-    for item in (reply.get("buscas") if isinstance(reply, dict) else None) or []:
+    for item in _list(reply.get("buscas") if isinstance(reply, dict) else None):
         if isinstance(item, dict) and (text := _clean(item.get("texto"), 160)) and _key(text) not in {_key(s["text"]) for s in out}:
-            out.append({"text": text, "filt": _years(item.get("ano_de"), item.get("ano_ate"), filt, now)})
+            out.append({"text": text, "filt": _years(item.get("ano_de"), item.get("ano_ate"), filt, now), "planned": True})
     return out[:FIRST_SEARCHES]
 
 
@@ -118,21 +129,26 @@ def _read(question: str, lang: str, passages: list[dict], known: list[dict], mod
                          {"role": "user", "content": f"PERGUNTA: {question}\n\nJÁ ANOTADO:\n{noted}\n\nTRECHOS:\n\n{body}\n\n"
                                                      f"Escreva os achados em {_LANGUAGE.get(lang, 'inglês')}. Responda só com o JSON."}], READ_SCHEMA)
     reply = reply if isinstance(reply, dict) else {}
+    if not isinstance(reply.get("achados"), list) and len(passages) > mm.TOP_K // 2:    # no answer in it: fewer at a time
+        half = len(passages) // 2
+        first, second = (_read(question, lang, part, known, model, chat) for part in (passages[:half], passages[half:]))
+        return first[0] + second[0], [*first[1], *second[1]][:2]
     found = []
-    for item in reply.get("achados") or []:
+    for item in _list(reply.get("achados")):
         text = _clean(item.get("texto")) if isinstance(item, dict) else ""
-        codes = re.findall(r"P\d+", " ".join(map(str, item.get("citacoes") or []))) if text else []
+        codes = re.findall(r"P\d+", " ".join(map(str, _list(item.get("citacoes"))))) if text else []
         if sources := [shown[c] for c in dict.fromkeys(codes) if c in shown]:
             found.append({"text": re.sub(r"\s*[\[(]\s*P\d+(?:\s*[,;e&]\s*P\d+)*\s*[\])]", "", text), "passages": sources[:3]})
-    return found, [q for q in (_clean(b, 160) for b in (reply.get("buscas") or [])[:2]) if q]
+    return found, [q for q in (_clean(b, 160) for b in _list(reply.get("buscas"))[:2] if isinstance(b, str)) if q]
 
 
 def run(memoria, question: str, lang: str, plan: dict, model: str = mm.ANSWER_MODEL, progress=None, chat=None, check=None,
         should_stop=None) -> dict:
     """Search, read, search again, and answer from what was found (see the module docstring)."""
-    chat_with = chat or mm.ollama_json
+    chat_with = chat or _ask_model
     check = check or (says_it if chat is None else None)
     stop = should_stop or (lambda: False)
+    plan = mm.right_person(memoria, plan)   # "Ana" may be another Ana
     filt, match = plan["filt"], plan["match"]
     drop = set(match["tokens"]) if match else set()
     base = {"route": "pesquisa", "intent": "research", "model": model, "person": mm._person_note(match, lang),
@@ -184,21 +200,33 @@ def run(memoria, question: str, lang: str, plan: dict, model: str = mm.ANSWER_MO
         except Exception:
             failed = True
         mine["found"] += new
-        dry = 0 if new else dry + 1
+        if new:
+            dry = 0
+        elif not search.get("planned"):     # every side of the question it planned is looked at once
+            dry += 1
         known = {_key(x["text"]) for x in (*queue, *path)}
         queue += [{"text": q, "filt": filt} for q in more if _key(q) not in known] if new else []
         if new and not search.get("again"):  # worth a second handful, once every other search had its first
-            queue.append({**search, "again": True})
+            queue.append({**search, "again": True, "planned": False})
 
     data = {"intent": "research", "path": path, "findings": len(findings), "read": len(seen), "stopped": stopped}
     consulted = [{k: v for k, v in p.items() if k in ("key", "date", "channel", "kind", "title")} for p in sorted(seen.values(), key=lambda p: p["ts"])]
     steps = ["search_messages"] * reads + (["model_failed"] if failed else [])
     if not findings:
-        text = t(mm._TEXT_KEYS["model_down"]) if failed else t("Pesquisei de {n} maneiras e não achei mensagens que respondam.", n=i18n.fmt_num(len(path)))
+        if failed:
+            text = t(mm._TEXT_KEYS["model_down"])
+        elif stopped:
+            text = t("A pesquisa parou antes de achar uma resposta.")
+        else:
+            text = tn(len(path), "Fiz {n} busca e não achei mensagens que respondam.", "Fiz {n} buscas e não achei mensagens que respondam.")
         return mm._result(question, lang, **base, found=False, answer=text, data=data, consulted=consulted, steps=steps)
     said(MAX_READS + 1, MAX_READS + 2, tn(len(findings), "escrevendo a resposta com {n} achado…", "escrevendo a resposta com {n} achados…"))
-    text, cited, missing = _write(question, lang, findings, model, chat_with)
+    text, cited, missing, left = _write(question, lang, findings, model, chat_with, check)
     notes = []
+    if left is not None:
+        notes.append({"kind": "info", "text": t("Não consegui escrever a resposta; estes são os achados, como foram anotados.")})
+    if left:
+        notes.append({"kind": "info", "text": tn(left, "Ficou {n} achado de fora desta lista.", "Ficaram {n} achados de fora desta lista.")})
     if missing:
         notes.append({"kind": "info", "text": t("O que não achei: {missing}", missing=missing)})
     if stopped:
@@ -216,9 +244,10 @@ def _said_years(mine: dict, theirs: dict) -> str | None:
     return str(a) if a == b else f"{a}–{b}"
 
 
-def _write(question: str, lang: str, findings: list[dict], model: str, chat) -> tuple[str, list[dict], str]:
-    """The answer, from the findings in order of time -> (text with [n], the passages it cites, what is missing).
-    A sentence with no finding behind it is cut. With no model, or nothing left, the findings themselves."""
+def _write(question: str, lang: str, findings: list[dict], model: str, chat, check=None) -> tuple[str, list[dict], str, int | None]:
+    """The answer, from the findings in order of time -> (text with [n], the passages it cites, what is missing,
+    None). A sentence with no finding behind it is cut, and so is one the messages of its findings do not say.
+    With no model, or nothing left, the findings themselves and how many did not fit."""
     findings = sorted(findings, key=lambda f: min(p["ts"] for p in f["passages"]))
     listed = "\n".join(f"{n}. ({min(p['date'] for p in f['passages'])}) {f['text']}" for n, f in enumerate(findings, start=1))
     try:
@@ -242,13 +271,26 @@ def _write(question: str, lang: str, findings: list[dict], model: str, chat) -> 
                 out.append(code)
         return "".join(out[:4])
 
-    for item in reply.get("frases") or []:
+    for item in _list(reply.get("frases")):
         text = _clean(item.get("texto"), 600) if isinstance(item, dict) else ""
-        behind = [findings[n - 1] for n in dict.fromkeys(item.get("achados") or []) if isinstance(n, int) and 1 <= n <= len(findings)] if text else []
-        if behind:
-            text = re.sub(r"\s*[\[(](?:achados?\s*)?\d+(?:\s*[,;e]\s*\d+)*[\])]", "", text, flags=re.I)
-            lines.append(f"{text} {mark(behind)}")
+        numbered = dict.fromkeys(n for n in _list(item.get("achados")) if isinstance(n, int)) if text else ()
+        if not (behind := [findings[n - 1] for n in numbered if 1 <= n <= len(findings)]):
+            continue
+        text = re.sub(r"\s*[\[(](?:achados?\s*)?\d{1,2}(?:\s*[,;e]\s*\d{1,2})*[\])]", "", text, flags=re.I)
+        if check:
+            said = {p["id"]: p for f in behind for p in f["passages"]}
+            try:
+                if check(text, list(said.values())[:mm.TOP_K], model) < SURE:
+                    continue
+            except AssertionError:
+                raise
+            except Exception:               # the model is off: only the findings were checked
+                lines = []
+                break
+        lines.append(f"{text} {mark(behind)}")
     if not lines:
-        lines = [f"{f['text']} {mark([f])}" for f in findings[:12]]
-        return "\n".join(lines), cited, ""
-    return " ".join(lines), cited, _clean(reply.get("falta"), 300)
+        cited.clear()
+        numbers.clear()
+        return "\n".join(f"{f['text']} {mark([f])}" for f in findings[:LISTED]), cited, "", max(0, len(findings) - LISTED)
+    missing = _clean(reply.get("falta"), 300)
+    return " ".join(lines), cited, "" if mm.flat(missing).strip(" .") in _NOTHING else missing, None

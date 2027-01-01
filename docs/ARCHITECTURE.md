@@ -592,9 +592,11 @@ eight passages before any reads more, and the ones that gave something read a se
 each handful the model keeps short findings with the codes of their passages; code drops a finding
 with no valid code, and a yes/no question drops one its messages do not say. Findings may ask for
 more searches (12 searches and 14 handfuls at most, about six minutes). The answer is then
-written from the numbered findings alone: a sentence with no finding behind it is cut, and its `[n]`
-point at the messages. The screen shows the search being made, can stop it (the answer then uses what
-was found) and lists the path afterwards. It runs in the jobs of Ask, so nothing else waits for it.
+written from the numbered findings alone: a sentence with no finding behind it is cut, so is one the
+messages of its findings do not say, and its `[n]` point at those messages. The screen shows the search being made, can stop it (the answer then uses what
+was found) and lists the path afterwards. It runs in a queue of its own (`DEEP_JOBS`), so nothing
+else waits for it, and goes on while other pages are open. Its right and wrong marks are kept apart
+from those of the quick answer to the same question.
 
 People-list queries ("a list of 100 emails of people I sent more than 3 messages to and who
 sent me more than 3", "the 200 closest people who speak Portuguese", "the most important person

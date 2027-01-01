@@ -53,6 +53,14 @@ def test_research_starts_from_an_answer_shows_its_path_and_can_be_stopped(app, m
         browser.run("document.querySelector('#ask-q').value = ''; document.querySelector('[data-deep]').click()")
         assert browser.wait("document.querySelector('[data-stop-deep]')", timeout=10)
         assert browser.wait("/\\u201c.+\\u201d/.test(document.querySelector('#ask-progress').textContent)", timeout=10)
+        # Another page, or the other language, and back: the research is still there, and can be stopped.
+        show(browser, "#/", "document.querySelector('#view .page')")
+        show(browser, "#/ask", "document.querySelector('[data-stop-deep]')")
+        assert browser.run("document.querySelector('#ask-q').value") == question
+        other = "en" if lang == "pt" else "pt"
+        for code in (other, lang):
+            browser.run(f"document.querySelector('.lang-switch [data-lang=\"{code}\"]').click()")
+            browser.wait(f"document.documentElement.lang === '{'en' if code == 'en' else 'pt-BR'}' && document.querySelector('[data-stop-deep]')", timeout=10)
         browser.run("document.querySelector('[data-stop-deep]').click()")
         browser.wait("document.querySelector('[data-stop-deep]').disabled", timeout=5)
         import time

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 
 import pytest
 from test_sheets import _add_contact, _build_base, _ts
@@ -142,3 +143,87 @@ def test_years_stay_inside_the_question_and_the_possible(base):
         assert research._years(*odd, free, now) is free
     asked = {"start": 1, "end": 2}
     assert research._years(2014, 2015, asked, now) is asked
+
+
+def test_a_sentence_its_findings_messages_do_not_say_is_cut(base):
+    write = lambda _t: {"frases": [{"texto": "Você estava cansado (2014) da padaria (1).", "achados": [1]}, {"texto": "Você se divorciou.", "achados": [1]}], "falta": "Nada."}  # noqa: E731
+    r = deep(base, Model(write=write), check=lambda said, _p, _m: 0.1 if "divorciou" in said else 0.9)
+    assert r["answer"] == "Você estava cansado (2014) da padaria. [1]"
+
+
+def test_every_planned_search_runs_even_when_the_first_ones_find_nothing(base):
+    plan = lambda _t: {"buscas": [{"texto": f"assunto número {w}", "ano_de": 0, "ano_ate": 0} for w in ("um", "dois", "três", "quatro")]  # noqa: E731
+                       + [{"texto": "curso de jardinagem", "ano_de": 0, "ano_ate": 0}]}
+    for n in range(40):
+        _add_contact(base.con, 20 + n, f"pcon{n:05d}", f"Pessoa Inventada {n}", f"c{n}@inventario.example", [("2013-02-02", 0, f"O assunto número {n} da padaria ficou decidido.")])
+    interactions.build(base.con, quiet=True)
+    memoria.index(base.con, base.mem, quiet=True)
+    model = Model(plan=plan)
+    model.facts = {"curso de jardinagem": "Em 2015 você se inscreveu no curso de jardinagem"}
+    r = deep(memoria.Memoria(con=base.con, mem=base.mem, now=_ts(NOW)), model)
+    assert r["found"] and [p["text"] for p in r["data"]["path"]].count("curso de jardinagem") == 1
+
+
+def test_a_reading_cut_short_is_read_again_in_two_halves(base):
+    for n in range(8):
+        _add_contact(base.con, 20 + n, f"pcon{n:05d}", f"Pessoa Inventada {n}", f"c{n}@inventario.example", [("2013-02-02", 0, f"Decidi largar a padaria, versão {n}.")])
+    interactions.build(base.con, quiet=True)
+    memoria.index(base.con, base.mem, quiet=True)
+    sizes = []
+
+    def read(text):
+        sizes.append(len(re.findall(r"^\[P\d+\]", text, re.M)))
+        return {} if sizes[-1] > 4 else {"achados": [{"texto": f"achado {len(sizes)}", "citacoes": ["P1"]}], "buscas": []}
+    r = deep(memoria.Memoria(con=base.con, mem=base.mem, now=_ts(NOW)), Model(read=read))
+    assert sizes[:3] == [8, 4, 4] and r["data"]["findings"] >= 2
+
+
+def test_another_person_with_the_same_first_name_when_only_they_spoke_of_it(base):
+    _add_contact(base.con, 12, "panr00012", "Ana Reis", "anr@inventario.example", [("2018-01-02", 0, "Adorei a escalada no sábado.")])
+    interactions.build(base.con, quiet=True)
+    memoria.index(base.con, base.mem, quiet=True)
+    m = memoria.Memoria(con=base.con, mem=base.mem, now=_ts(NOW))
+    read = lambda _t: {"achados": [{"texto": "Ana adorou a escalada", "citacoes": ["P1"]}], "buscas": []}  # noqa: E731
+    r = memoria.ask("O que a Ana contou da escalada?", memoria=m, chat=Model(read=read), deep=True)
+    assert r["person"]["uid"] == "panr00012" and {c["title"] for c in r["citations"]} and "escalada" in r["citations"][0]["text"]
+
+
+def test_stopped_before_reading_says_so(base):
+    r = deep(base, Model(), should_stop=lambda: True)
+    assert not r["found"] and r["answer"] == "A pesquisa parou antes de achar uma resposta."
+
+
+def test_findings_that_differ_only_in_a_number_are_two():
+    assert research._key("Pagou 50 reais em 2 de maio") != research._key("Pagou 80 reais em 9 de maio")
+
+
+def test_when_the_answer_cannot_be_written_the_findings_say_they_are_notes(base, monkeypatch):
+    monkeypatch.setattr(research, "LISTED", 2)
+    r = deep(base, Model(write=lambda _t: {"frases": 3}))
+    assert "Não consegui escrever a resposta" in r["answer"] and "Ficou 1 achado de fora" in r["answer"] and len(r["citations"]) == 2
+
+
+def test_a_researched_answer_and_a_quick_one_are_marked_apart(base):
+    both = {"question": QUESTION, "uid": None, "groups": True, "citations": []}
+    memoria.save_verdict(base.con, **both, route="busca", answer="a", verdict="errado", expected="era a Ana")
+    memoria.save_verdict(base.con, **both, route="pesquisa", answer="b", verdict="ok")
+    assert memoria.find_verdict(base.con, QUESTION)["expected"] == "era a Ana"
+    assert memoria.find_verdict(base.con, QUESTION, deep=True)["verdict"] == "ok"
+    assert memoria.verdict_counts(base.con)["total"] == 2
+    memoria.clear_verdict(base.con, memoria.verdict_id(QUESTION, deep=True))
+    assert [v["route"] for v in memoria.list_verdicts(base.con)] == ["busca"]
+
+
+def test_a_research_an_index_build_and_a_question_run_side_by_side(monkeypatch):
+    from contacts.web import memoria_api, server
+
+    started = []
+    for name, busy in (("JOBS", {"label": "i", "meta": {"kind": "memoria_index"}}), ("ASK_JOBS", None), ("DEEP_JOBS", {"label": "p", "meta": {}})):
+        jobs = server.Jobs()
+        monkeypatch.setattr(jobs, "running", lambda busy=busy: busy)
+        monkeypatch.setattr(jobs, "start", lambda *a, name=name, **k: started.append(name) or {"id": "0" * 12})
+        monkeypatch.setattr(memoria_api, name, jobs)
+    con = sqlite3.connect(":memory:")
+    memoria_api.post_ask(con, {}, {"question": QUESTION})
+    memoria_api.post_ask(con, {}, {"question": QUESTION, "deep": True})
+    assert started == ["ASK_JOBS", "DEEP_JOBS"]

@@ -523,6 +523,15 @@ export async function render(el, _args, ctx) {
     }
   }
 
+  // The form as it was when the last question was asked: its words, its person, its groups.
+  function asBefore() {
+    box.value = lastAsked.question;
+    $("#ask-groups", el).checked = lastAsked.groups !== false;
+    uid = lastAsked.uid;
+    person = lastAsked.person;
+    mount($("#ask-person-wrap", el), personChip(person));
+  }
+
   async function ask(deep = false) {
     const question = box.value.trim();
     if (question.length < 3) return toast(t("Escreva a pergunta"), "bad");
@@ -531,7 +540,7 @@ export async function render(el, _args, ctx) {
     setHashQuery("/ask", { uid, q: question });
     await wait(async () => {
       const { job: id } = await api.post("/api/memory/ask", { question, uid: uid || null, groups, ...(deep ? { deep } : {}) });
-      lastAsked = { uid, question, groups, job: id, result: null };
+      lastAsked = { uid, person, question, groups, deep, job: id, result: null };
       return id;
     }, { canStop: deep });
   }
@@ -761,15 +770,12 @@ export async function render(el, _args, ctx) {
         uid = item.uid || "";
         person = uid ? { uid, name: item.person_name || uid } : null;
         mount($("#ask-person-wrap", el), personChip(person));
-        ask();
+        ask(item.route === "pesquisa");
       }
       return;
     }
     if (e.target.closest("[data-deep]")) {
-      if (lastAsked) {                      // the question of this answer, whatever is typed now
-        box.value = lastAsked.question;
-        $("#ask-groups", el).checked = lastAsked.groups !== false;
-      }
+      if (lastAsked) asBefore();            // the question of this answer, whatever is on the form now
       ask(true);
       return;
     }
@@ -828,13 +834,21 @@ export async function render(el, _args, ctx) {
     }).catch(() => {});
   }
 
+  // A research goes on while other pages are open: coming back to Ask finds it again.
+  const typed = box.value.trim();
+  if (lastAsked?.deep && !lastAsked.result && (!typed || typed === lastAsked.question) && (!uid || uid === lastAsked.uid)) {
+    asBefore();
+    setHashQuery("/ask", { uid, q: lastAsked.question });
+    wait(async () => lastAsked.job, { canStop: true });
+    return stopView;
+  }
   const kept = again && lastAsked?.uid === uid && lastAsked.question === box.value.trim() ? lastAsked : null;
   if (kept?.result) {
     last = kept.result;
     lastJobId = kept.job;
     mount($("#ask-out", el), answer(kept.result, kept.job));
   } else if (kept) {
-    wait(async () => kept.job);
+    wait(async () => kept.job, { canStop: kept.deep });
   } else if (query.get("go") === "1" && box.value.trim()) ask();
   else box.focus();
   return stopView;

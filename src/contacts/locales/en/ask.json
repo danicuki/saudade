@@ -421,7 +421,16 @@
   "{n} pessoa só escreveu sobre o assunto|{n} pessoas só escreveram sobre o assunto": {"one": "{n} person only wrote about the subject", "other": "{n} people only wrote about the subject"},
   "planejando as buscas…": "planning the searches…",
   "busca {n}: “{search}” · achados até agora: {found}": "search {n}: “{search}” · findings so far: {found}",
-  "Pesquisei de {n} maneiras e não achei mensagens que respondam.": "I searched in {n} ways and found no messages that answer it.",
+  "Fiz {n} busca e não achei mensagens que respondam.|Fiz {n} buscas e não achei mensagens que respondam.": {
+    "one": "I made {n} search and found no messages that answer it.",
+    "other": "I made {n} searches and found no messages that answer it."
+  },
+  "A pesquisa parou antes de achar uma resposta.": "The research stopped before finding an answer.",
+  "Não consegui escrever a resposta; estes são os achados, como foram anotados.": "I could not write the answer; these are the findings, as they were noted.",
+  "Ficou {n} achado de fora desta lista.|Ficaram {n} achados de fora desta lista.": {
+    "one": "{n} finding was left out of this list.",
+    "other": "{n} findings were left out of this list."
+  },
   "escrevendo a resposta com {n} achado…|escrevendo a resposta com {n} achados…": {"one": "writing the answer from {n} finding…", "other": "writing the answer from {n} findings…"},
   "O que não achei: {missing}": "What I did not find: {missing}",
   "A pesquisa parou antes do fim: a resposta usa só o que já tinha achado.": "The research stopped before the end: the answer uses only what it had found.",
