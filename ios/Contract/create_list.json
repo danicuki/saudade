@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/lists","body":{"name":"Example list"},"answer":{"id":3,"name":"Example list","n":0}}
+]}

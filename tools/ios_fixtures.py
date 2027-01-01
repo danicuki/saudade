@@ -1,0 +1,327 @@
+"""The answers the iPhone app reads, from a fresh demo base: invented people only.
+
+    uv run --no-sync python tools/ios_fixtures.py            write ios/Contract/<name>.json
+    uv run --no-sync python tools/ios_fixtures.py --check    compare the server with what the app reads
+
+`ios/Contract/reads.json` is the list of fields the app reads of each answer. The app's own code
+writes it (`SAVE_READS=1 swift test` in ios/SaudadeCore), so it is never edited by hand. This
+script asks the web server each question the app asks, on a demo base built in a temporary folder:
+
+- to write the files, it keeps of each answer only the fields of that list. The app shows them when
+  it runs with `-demo`, and its tests read them;
+- with `--check` it writes nothing and says what the app would miss: a field that is gone, or that
+  changed its type. tests/test_phone_contract.py runs it.
+
+A "?" at the end of a type means the app can do without the field: it may be null or missing, but
+somewhere in the demo it must appear, or a renamed field would go unseen. The ones the demo cannot
+show are named in NOT_IN_DEMO.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = ROOT / "ios" / "Contract"
+READS = CONTRACT / "reads.json"
+PEOPLE = 170          # of the showcase demo: enough for every kind of answer
+SHOWN = 30            # people in the list the app shows without a computer
+
+# Fields the app reads when they are there, and that no demo base has: blocks and mutes in an app,
+# facts from a web page, a story in another language or with an unproven claim, a voice message
+# with its length, a role guessed by rules.
+NOT_IN_DEMO: dict[str, set[str]] = {
+    "act": {"updated[].roles[].reason", "updated[].shut_reason"},
+    "people": {"rows[].shut_reason"},
+    "person": {"facts[].url", "identities[].handle", "story.notice", "story.unsupported[]", "web.shut_reason"},
+    "preview": {"items[].seconds"},
+    "reconnect": {"items[].circle", "items[].roles[].reason"},      # `circle`: asked for, not sent yet
+    "uncertain_roles": {"items[].tags[].reason", "items[].tags[].source"},
+}
+
+# What docs/IPHONE.md promises and only the phone's own listener answers.
+HELLO = {"api": 1, "version": "0.2.0", "name": "Example computer", "lang": "en", "demo": True,
+         "addresses": ["192.168.1.20:8768", "100.64.0.5:8768"]}
+BY_HAND = {
+    "hello": ("GET", "/api/phone/hello", HELLO),
+    "pair": ("POST", "/api/phone/pair", {"token": "example-token", "device": {"id": "1", "name": "My iPhone"}, "server": HELLO}),
+}
+
+
+# ---------------------------------------------------------------- the demo server
+
+class Site:
+    """The web server over the demo base, asked as the phone asks it."""
+
+    def __init__(self, folder: Path) -> None:
+        # Before anything imports contacts.paths: nothing of the person's own is read or written.
+        os.environ.update(CONTACTS_ROOT=str(folder), CONTACTS_DEMO="1", CONTACTS_NO_REAL_OLLAMA="1", CONTACTS_LANG="en",
+                          CONTACTS_CONFIG=str(folder / "config.json"), CONTACTS_MEMORIA_DB=str(folder / "demo.memoria.db"))
+        os.environ.pop("CONTACTS_DB", None)
+        os.environ.pop("CONTACTS_REAL_ROOT", None)
+        sys.path.insert(0, str(ROOT / "src"))
+        from contacts import demo
+
+        demo.generate(folder / "demo.db", n_people=PEOPLE, quiet=True, lang="en", showcase=True)
+        from contacts.web import server
+
+        self.server = server.make_server(0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def _open(self, path: str, body: dict | None = None) -> bytes:
+        ask = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers={
+            "X-Contatos-Key": self.server.key, "X-Contatos-Lang": "en", "Origin": self.base, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(ask, timeout=120) as answer:
+                return answer.read()
+        except urllib.error.HTTPError as error:
+            raise SystemExit(f"{path}: {error.code} {error.read().decode(errors='replace')[:300]}") from None
+
+    def get(self, path: str) -> dict:
+        return json.loads(self._open(path))
+
+    def post(self, path: str, body: dict) -> dict:
+        return json.loads(self._open(path, body))
+
+    def photo(self, uid: str) -> bytes:
+        return self._open(f"/api/people/{uid}/photo")
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _life(people: list[str]) -> None:
+    """A few invented dated facts, as reading the messages with the local model would leave them."""
+    from contacts import db, life_facts, memoria
+
+    con, mem = db.connect(), memoria.connect()
+    life_facts.ensure_schema(con)
+    for uid in people:
+        keys = [key for (key,) in mem.execute(
+            "SELECT p.key FROM passages p JOIN passage_people pp ON pp.passage_id = p.id WHERE pp.uid = ? ORDER BY p.ts LIMIT 2", (uid,))]
+        for key, kind, what, place, start, end in (
+                ("k1", "work", "manager at the Sunny Bakery", "", "2012-03", "2015-06"), ("k2", "home", "", "Lisbon", "2015-07", None),
+                ("k3", "trip", "", "Rome", "2016-02-03", None)):
+            con.execute("INSERT INTO life_facts VALUES (?, ?, 'them', ?, ?, ?, ?, ?, '2012-03-04', '2016-02-03', ?, 0.9)",
+                        (uid, key, kind, what, place, start, end, json.dumps(keys)))
+    con.commit()
+    mem.close()
+    con.close()
+
+
+# ---------------------------------------------------------------- what the app asks
+
+def ask(site: Site) -> dict[str, dict]:
+    """Each question of the app with its answers: name -> {"method", "calls": [{"path", "query"?, "answer"}]}."""
+    def got(path: str, query: dict | None = None) -> dict:
+        tail = "?" + "&".join(f"{k}={v}" for k, v in query.items()) if query else ""
+        return {"path": path, **({"query": query} if query else {}), "answer": site.get(path + tail)}
+
+    def did(path: str, body: dict) -> dict:
+        return {"path": path, "body": body, "answer": site.post(path, body)}
+
+    people = got("/api/people", {"size": str(SHOWN)})
+    rows = people["answer"]["rows"]
+    _life([row["uid"] for row in rows[:3]])
+    out = {
+        "home": [got("/api/home")],
+        "reconnect": [got("/api/home/reconnect")],
+        "this_day": [got("/api/rewind/today", {"tz": "0"})],
+        "uncertain_roles": [got("/api/review/roles")],
+        # The plain list comes first: it is the one shown when no other matches the question.
+        "people": [people, got("/api/people", {"size": "8", "view": "duplicatas"})],
+        "meta": [got("/api/meta")],
+        "places": [got("/api/places/filters")],
+        "lists": [got("/api/lists")],
+    }
+    # Every person a shown line opens has a page here.
+    years = out["this_day"][0]["answer"]["years"]
+    out["this_day"][0]["answer"]["years"] = years = years[-8:]
+    roles = out["uncertain_roles"][0]["answer"]
+    roles["items"] = roles["items"][:10]
+    seen = [*rows, *out["people"][1]["answer"]["rows"], *out["reconnect"][0]["answer"]["items"], *roles["items"],
+            *out["this_day"][0]["answer"]["traditions"], *(one for year in years for one in year["people"])]
+    photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
+    out["person"] = [got(f"/api/person/{uid}") for uid in photos]
+    for call in out["person"]:      # the ties a page shows first
+        call["answer"]["mutual"] = call["answer"]["mutual"][:6]
+    out["preview"] = [got(f"/api/person/{uid}/preview", {"n": "20"}) for uid in photos]
+    out["life_proof"] = [got(f"/api/person/{row['uid']}/life-fact", {"key": key}) for row in rows[:3] for key in ("k1", "k2", "k3")]
+    out["photo"] = [{"path": f"/api/people/{uid}/photo", "base64": base64.b64encode(site.photo(uid)).decode()}
+                    for uid, has in photos.items() if has]
+    catalog = got("/api/i18n", {"lang": "en"})
+    catalog["answer"]["catalog"] = dict(list(catalog["answer"]["catalog"].items())[:3])
+    out["catalog"] = [catalog]
+
+    # The actions, last: they change the demo base.
+    uid = rows[0]["uid"]
+    topic = next(t for call in out["person"] for t in [*call["answer"]["topics"], *call["answer"]["facts"]] if t.get("ref"))
+    person = f"/api/person/{uid}"
+    act = [did("/api/people/batch", {"uids": [uid], "action": "dnc", "value": True}),
+           did("/api/people/batch", {"uids": [uid], "action": "role", "value": "amigo"}),
+           did("/api/people/batch", {"uids": [uid], "action": "role", "value": ""}),
+           did("/api/people/batch", {"uids": [uid], "action": "role", "value": "__reset__"}),
+           did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "outro"}),
+           did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "organizacao"}),
+           did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
+           did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
+    made = did("/api/lists", {"name": "Example list"})
+    writes = {
+        "act": act,
+        "undo": [did("/api/people/batch-undo", {"undo": call["answer"]["undo"]}) for call in reversed(act)],
+        "rename": [did(f"{person}/name", {"name": "Another Name"}), did(f"{person}/name", {"name": None})],
+        "set_roles": [did(f"{person}/roles", {"roles": {"amigo": "atual", "colega": "passado"}}), did(f"{person}/roles", {"reset": True})],
+        "set_note": [did(f"{person}/note", {"note": "An example note."})],
+        "set_place": [did(f"{person}/place", {"place": "Lisbon, Portugal"}), did(f"{person}/place", {"clear": True}),
+                      did(f"{person}/place", {"place": None})],
+        "set_gender": [did(f"{person}/gender", {"gender": "none"}), did(f"{person}/gender", {"gender": None})],
+        "judge": [did(f"{person}/feedback", {"area": "topic", "ref": topic["ref"], "verdict": verdict}) for verdict in ("ok", "errado", None)],
+        "judge_life": [did(f"{person}/life-fact", {"key": "k1", "verdict": verdict}) for verdict in ("right", "wrong", None)],
+        "confirm_joins": [did(f"{person}/confirm-joins", {})],
+        "create_list": [made],
+        "list_member": [did(f"/api/lists/{made['answer']['id']}/member", {"uid": uid, "member": member}) for member in (True, False)],
+    }
+    # A page with the owner's word on everything, to check only: the files show the pages before it.
+    # Another person's, because a new note above took the first one's story away.
+    before = next(call for call in out["person"][1:] if call["answer"]["story"] and call["answer"]["topics"])
+    page = before["path"]
+    for area, items in (("fact", before["answer"]["facts"]), ("topic", before["answer"]["topics"]), ("story", [before["answer"]["story"]])):
+        for item in items:
+            site.post(f"{page}/feedback", {"area": area, "ref": item["ref"], "verdict": "ok"})
+    site.post(f"{page}/name", {"name": "Another Name"})
+    site.post(f"{page}/gender", {"gender": "none"})
+    out["person"].append({**got(page), "check_only": True})
+
+    found = {name: {"method": "GET", "calls": calls} for name, calls in out.items()}
+    found |= {name: {"method": "POST", "calls": calls} for name, calls in writes.items()}
+    return found
+
+
+# ---------------------------------------------------------------- the fields the app reads
+
+KINDS = {"string": str, "bool": bool, "object": dict, "dictionary": dict, "list": list}
+
+
+def _fits(value, kind: str) -> bool:
+    if kind == "any":
+        return True
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "text":      # ready to show, or a message to translate (docs/I18N.md)
+        return isinstance(value, str) or (isinstance(value, dict) and "k" in value)
+    return isinstance(value, KINDS[kind])
+
+
+def _values(answer, path: str) -> list[tuple[bool, object]]:
+    """Every place of an answer where a path ("rows[].name", "timeline[]{}") points: (there, value)."""
+    here = [(True, answer)]
+    for step in re.findall(r"\[\]|\{\}|[^.\[\]{}]+", path):
+        inside = []
+        for there, value in here:
+            if not there or value is None:
+                continue
+            if step == "[]":
+                inside += [(True, item) for item in value] if isinstance(value, list) else []
+            elif step == "{}":
+                inside += [(True, item) for item in value.values()] if isinstance(value, dict) else []
+            elif isinstance(value, dict):
+                inside.append((step in value, value.get(step)))
+        here = inside
+    return here
+
+
+def problems(name: str, answers: list, reads: dict[str, str]) -> list[str]:
+    """What the app would miss in these answers to one question."""
+    out = []
+    for path, kind in reads.items():
+        needed, kind = not kind.endswith("?"), kind.rstrip("?")
+        found = [spot for answer in answers for spot in _values(answer, path)]
+        known_gap = path in NOT_IN_DEMO.get(name, set())
+        if needed and any(not there for there, _ in found):
+            out.append(f"{name}: {path} is missing")
+        elif needed and any(value is None for _, value in found):
+            out.append(f"{name}: {path} is null, and the app does not expect it")
+        elif any(value is not None and not _fits(value, kind) for _, value in found):
+            wrong = next(value for _, value in found if value is not None and not _fits(value, kind))
+            out.append(f"{name}: {path} should be {kind}, and is {type(wrong).__name__}")
+        elif not any(value is not None for _, value in found) and not known_gap:
+            out.append(f"{name}: {path} never appears (renamed? if the demo cannot have it, say so in NOT_IN_DEMO)")
+    return out
+
+
+def keep(answer, reads: dict[str, str]):
+    """Only the fields of `reads`, so a file holds nothing the app does not use."""
+    tree: dict = {}
+    for path, kind in reads.items():
+        at = tree
+        for step in re.findall(r"\[\]|\{\}|[^.\[\]{}]+", path):
+            at = at.setdefault(step, {})
+        if kind.rstrip("?") in ("any", "text"):
+            at["*"] = {}
+
+    def cut(value, tree: dict):
+        if "*" in tree or not tree:
+            return value
+        if isinstance(value, list):
+            return [cut(item, tree.get("[]", {})) for item in value]
+        if isinstance(value, dict):
+            if "{}" in tree:
+                return {k: cut(v, tree["{}"]) for k, v in value.items()}
+            return {k: cut(v, tree[k]) for k, v in value.items() if k in tree}
+        return value
+    return cut(answer, tree)
+
+
+def write(found: dict[str, dict], reads: dict[str, dict[str, str]]) -> None:
+    for name, (method, path, answer) in BY_HAND.items():
+        found[name] = {"method": method, "promised_in": "docs/IPHONE.md", "calls": [{"path": path, "answer": answer}]}
+    for old in CONTRACT.glob("*.json"):
+        if old != READS and old.stem not in found:
+            old.unlink()
+    for name, entry in sorted(found.items()):
+        entry["calls"] = [call for call in entry["calls"] if not call.get("check_only")]
+        for call in entry["calls"]:
+            if name in reads and "answer" in call:
+                call["answer"] = keep(call["answer"], reads[name])
+        calls = ",\n  ".join(json.dumps(call, ensure_ascii=False, separators=(",", ":")) for call in entry["calls"])
+        head = {k: v for k, v in entry.items() if k != "calls"}
+        text = json.dumps(head, ensure_ascii=False)[:-1] + f', "calls": [\n  {calls}\n]}}\n'
+        (CONTRACT / f"{name}.json").write_text(text, encoding="utf-8")
+        print(f"{name}: {len(entry['calls'])} answers, {len(text) // 1024} KB")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="only compare the server with what the app reads")
+    args = parser.parse_args()
+    reads = json.loads(READS.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory(prefix="saudade-ios-", ignore_cleanup_errors=True) as folder:
+        site = Site(Path(folder))
+        try:
+            found = ask(site)
+        finally:
+            site.close()
+    wrong = [line for name, fields in reads.items() if name in found
+             for line in problems(name, [call["answer"] for call in found[name]["calls"]], fields)]
+    wrong += [f"{name}: the app reads it and nothing asks for it here" for name in reads if name not in found and name not in BY_HAND]
+    if not args.check:
+        write(found, reads)
+    for line in wrong:
+        print(line)
+    raise SystemExit(1 if wrong else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/places/filters","answer":{"countries":[{"country":"GB","name":"United Kingdom","count":81},{"country":"US","name":"United States","count":21},{"country":"BR","name":"Brazil","count":9},{"country":"DE","name":"Germany","count":9},{"country":"IT","name":"Italy","count":9},{"country":"CA","name":"Canada","count":8},{"country":"JP","name":"Japan","count":8},{"country":"PT","name":"Portugal","count":8},{"country":"FR","name":"France","count":6},{"country":"IE","name":"Ireland","count":5},{"country":"AU","name":"Australia","count":3}]}}
+]}

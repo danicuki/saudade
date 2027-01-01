@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/meta","answer":{"channels":["email","phone","whatsapp","signal","telegram","linkedin","facebook","twitter","instagram","icq"],"gender_enabled":true,"person_langs":["en"]}}
+]}

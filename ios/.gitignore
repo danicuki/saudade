@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcresult
+# Written by the workflow on the build machine
+/shots/

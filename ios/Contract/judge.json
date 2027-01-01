@@ -1,0 +1,5 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/feedback","body":{"area":"topic","ref":"f3e1bc6aebc32ff0","verdict":"ok"},"answer":{"ok":true,"verdict":"ok"}},
+  {"path":"/api/person/p294634710/feedback","body":{"area":"topic","ref":"f3e1bc6aebc32ff0","verdict":"errado"},"answer":{"ok":true,"verdict":"errado"}},
+  {"path":"/api/person/p294634710/feedback","body":{"area":"topic","ref":"f3e1bc6aebc32ff0","verdict":null},"answer":{"ok":true,"verdict":null}}
+]}

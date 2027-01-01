@@ -1,0 +1,10 @@
+{"method": "POST", "calls": [
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"list","list_id":2,"before":true}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"kind","kind":"organizacao","had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"kind","kind":"outro","had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"kind","kind":null,"had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"role","roles":{},"none":true}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"role","roles":{"romance":"atual","amigo":"atual"},"none":false}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"role","roles":{"romance":"atual"},"none":false}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"dnc","value":false,"rows":[]}]},"answer":{"ok":true,"count":1}}
+]}

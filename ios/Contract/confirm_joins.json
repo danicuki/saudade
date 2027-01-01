@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/confirm-joins","body":{},"answer":{"confirmed":0,"message":"Nothing to confirm"}}
+]}

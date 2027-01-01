@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/roles","body":{"roles":{"amigo":"atual","colega":"passado"}},"answer":{"owner_said":{"relation":"amigo","roles":{"amigo":"atual","colega":"passado"},"note":"Partner since 2014.","none":false},"roles":[{"tag":"amigo","label":"friend","p":1.0,"p_current":1.0,"when":"hoje","source":"owner"},{"tag":"colega","label":"colleague","p":1.0,"p_current":0.0,"when":"passado","source":"owner"}],"not_person":false}},
+  {"path":"/api/person/p294634710/roles","body":{"reset":true},"answer":{"owner_said":{"relation":null,"roles":{},"note":"Partner since 2014.","none":false},"roles":[{"tag":"romance","label":"partner","p":0.854,"p_current":0.9,"when":"hoje","source":"model"}],"not_person":false}}
+]}

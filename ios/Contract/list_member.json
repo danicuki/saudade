@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/lists/3/member","body":{"uid":"p294634710","member":true},"answer":{"list_id":3,"member":true,"before":null,"uid":"p294634710","in_list":true}},
+  {"path":"/api/lists/3/member","body":{"uid":"p294634710","member":false},"answer":{"list_id":3,"member":false,"before":true,"uid":"p294634710","in_list":false}}
+]}

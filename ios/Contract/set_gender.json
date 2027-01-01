@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/gender","body":{"gender":"none"},"answer":{"previous":null,"gender":{"gender":null,"sure":null,"confidence":null,"source":"owner","owner_said":"none","has_auto":true}}},
+  {"path":"/api/person/p294634710/gender","body":{"gender":null},"answer":{"previous":"none","gender":{"gender":"f","sure":true,"confidence":0.96,"source":"name","owner_said":null,"has_auto":true}}}
+]}

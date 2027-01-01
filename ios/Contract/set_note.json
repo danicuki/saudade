@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/note","body":{"note":"An example note."},"answer":{"owner_said":{"relation":null,"roles":{},"note":"An example note.","none":false},"roles":[{"tag":"romance","label":"partner","p":0.854,"p_current":0.9,"when":"hoje","source":"model"}],"not_person":false}}
+]}

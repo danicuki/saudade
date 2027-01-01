@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/i18n","query":{"lang":"en"},"answer":{"lang":"en","catalog":{"Modelo '{model}' roda fora desta máquina; recusado.":"Model '{model}' runs off this machine; refused.","no último {n} dia|nos últimos {n} dias":{"one":"in the last {n} day","other":"in the last {n} days"},"na última {n} semana|nas últimas {n} semanas":{"one":"in the last {n} week","other":"in the last {n} weeks"}}}}
+]}

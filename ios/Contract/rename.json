@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/name","body":{"name":"Another Name"},"answer":{"previous":null,"name":"Another Name","name_auto":"Jessica Elliott","source":"owner","owner_said":"Another Name","aliases":["Jessica Elliott","Jessica"],"gender":{"gender":"m","sure":false,"confidence":0.68,"source":"name_ending","owner_said":null,"has_auto":true}}},
+  {"path":"/api/person/p294634710/name","body":{"name":null},"answer":{"previous":"Another Name","name":"Jessica Elliott","name_auto":"Jessica Elliott","source":"auto","owner_said":null,"aliases":["Jessica"],"gender":{"gender":"f","sure":true,"confidence":0.96,"source":"name","owner_said":null,"has_auto":true}}}
+]}
