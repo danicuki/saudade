@@ -375,8 +375,9 @@ def connect(where: Path | str | None = None) -> sqlite3.Connection:
 
 
 def _local_model(model: str) -> None:
-    if "cloud" in (model or "").lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
+    ollama.check_local(model or "")
 
 
 # --- text helpers --------------------------------------------------------------------

@@ -251,6 +251,18 @@ def cap_items(
     return [(ts, text) for _, ts, text in kept_indexed], True
 
 
+def _year_block(year: int, lines: list[str], days: list[str], stamps: list[int]) -> Block:
+    dated = [d for d in days if d]
+    return Block(
+        first_day=dated[0] if dated else "",
+        last_day=dated[-1] if dated else "",
+        first_year=year,
+        last_year=year,
+        text="\n".join(lines),
+        stamps=tuple(stamps),
+    )
+
+
 def cut_blocks(
     items: list[tuple[int, str]],
     *,
@@ -288,30 +300,14 @@ def cut_blocks(
         for ts, day, line in entries:
             extra = len(line) + (1 if lines else 0)
             if lines and size + extra > block_chars:
-                dated = [d for d in days if d]
-                year_blocks.append(Block(
-                    first_day=dated[0] if dated else "",
-                    last_day=dated[-1] if dated else "",
-                    first_year=year,
-                    last_year=year,
-                    text="\n".join(lines),
-                    stamps=tuple(stamps),
-                ))
+                year_blocks.append(_year_block(year, lines, days, stamps))
                 lines, days, stamps, size = [], [], [], 0
             lines.append(line)
             days.append(day)
             stamps.append(ts)
             size += len(line) + (1 if len(lines) > 1 else 0)
         if lines:
-            dated = [d for d in days if d]
-            year_blocks.append(Block(
-                first_day=dated[0] if dated else "",
-                last_day=dated[-1] if dated else "",
-                first_year=year,
-                last_year=year,
-                text="\n".join(lines),
-                stamps=tuple(stamps),
-            ))
+            year_blocks.append(_year_block(year, lines, days, stamps))
         mergeable = (
             0 < year < open_year
             and len(year_blocks) == 1
@@ -399,39 +395,7 @@ def prepare_person(
 
 
 def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
-    from . import interactions
-
-    out: list[tuple[int, str]] = []
-    run: list[str] = []
-    key = None
-    run_ts = 0
-    said = interactions.said_sql(con)
-    rows = con.execute(
-        f"""
-        SELECT pr.source, m.ts, m.from_me, {said} AS said
-        FROM ({interactions.chat_pairs(con, ":person_id")}) pr
-        JOIN chat_messages m ON m.thread_id = pr.thread_id
-        WHERE pr.person_id = :person_id AND said IS NOT NULL
-        ORDER BY pr.thread_id, m.ts
-        """,
-        {"person_id": person_id},
-    ).fetchall()
-    for source, ts, from_me, text in [*rows, (None, None, None, None)]:
-        day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if (source and ts) else "????-??-??"
-        this = (source, day, from_me) if source else None
-        if this != key and run:
-            who = markers.who(key[2])
-            joined = " ".join(" / ".join(run).split())
-            clipped = joined if len(joined) <= MAX_ITEM_CHARS else joined[:MAX_ITEM_CHARS] + "…"
-            out.append((run_ts, f"[{key[1]} {key[0]}] {who}: {clipped}"))
-            run = []
-        if source:
-            if not run:
-                run_ts = ts or 0
-            run.append(text)
-            key = this
-    out.sort()
-    return out
+    return sorted(classify.chat_snippets(con, person_id, MAX_ITEM_CHARS))
 
 
 # "(#12, #15)" at the end of a note; also "[#12]", "(#12-#15)", "(#12 e #15)", and "(#12, #15" in a reply cut short.
@@ -489,11 +453,7 @@ def cached_notes(con, prepared: PreparedPerson, *, model: str, lang: str = "pt")
 
 
 def _format_sections(parts: list[tuple[str, str]], lang: str = "pt") -> str:
-    chunks = []
-    for period, notes in parts:
-        head = f"[{period}]" if lang == "pt" else f"[{period}]"
-        chunks.append(f"{head}\n{notes}")
-    return "\n\n".join(chunks)
+    return "\n\n".join(f"[{period}]\n{notes}" for period, notes in parts)
 
 
 def _decade_parts(entries: list[tuple[Block, str]], lang: str) -> list[tuple[str, str | None, str | None]]:

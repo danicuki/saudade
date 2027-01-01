@@ -244,8 +244,7 @@ def embed_text(text: str, prefix: str = QUERY_PREFIX) -> np.ndarray:
     into unit-sized chunks (the size the archive was embedded at) and averaged."""
     from . import ollama
 
-    if "cloud" in embed.MODEL.lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=embed.MODEL))
+    ollama.check_local(embed.MODEL)
     flat = " ".join(text.split())
     chunks = [flat[i:i + embed.UNIT_CHARS] for i in range(0, min(len(flat), 12 * embed.UNIT_CHARS), embed.UNIT_CHARS)]
     body = json.dumps({"model": embed.MODEL, "input": [prefix + c for c in chunks or [""]], "truncate": True}).encode()
