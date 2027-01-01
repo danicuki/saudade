@@ -937,9 +937,10 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
         return _recognize_sqlite(file, size)
 
     # 2. vCard address book (.vcf starting with BEGIN:VCARD).
-    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    wide = head[:2] in (b"\xff\xfe", b"\xfe\xff")   # UTF-16, from an old address book
+    stripped = (head.decode("utf-16", "ignore").encode() if wide else head).lstrip(b"\xef\xbb\xbf \t\r\n")
     if stripped[:11].upper() == b"BEGIN:VCARD":
-        cards = _count_vcards(file)
+        cards = None if wide else _count_vcards(file)
         return {
             "ok": True,
             "kind": "contacts",

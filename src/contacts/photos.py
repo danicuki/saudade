@@ -26,7 +26,7 @@ from urllib.parse import unquote_to_bytes
 from . import db, i18n, settings
 from .i18n import t
 from .phones import normalize_phone
-from .vcard import _CARD, _is_qp, _unescape
+from .vcard import _CARD, _is_qp, _unescape, read_text
 
 MAX_BYTES = 2 * 1024 * 1024  # 2 MB ceiling per image
 APPLE_EPOCH = 978307200  # Core Data epoch (2001-01-01 UTC)
@@ -270,7 +270,7 @@ def _collect_agenda(con: sqlite3.Connection, src_root: Path, region: str,
     for path in sorted(folder.glob("*.vcf")):
         try:
             mtime = int(path.stat().st_mtime)
-            text = path.read_bytes().decode("utf-8", "replace")
+            text = read_text(path.read_bytes())
         except OSError:
             continue
         for idents, raw in _parse_vcard_photos(text, region):

@@ -21,7 +21,7 @@ from .i18n import N_, t
 from .paths import SOURCES
 from .phones import normalize_phone
 from .text import json_lines
-from .vcard import parse_vcards
+from .vcard import parse_vcards, read_text
 
 
 def signal_group_ref(master_key: bytes) -> str | None:
@@ -85,7 +85,7 @@ def import_agenda(con) -> bool | None:
     db.clear_cards(con, "agenda")
     n_cards = n_phones = n_bad_phones = n_emails = 0
     for path in files:
-        for card in parse_vcards(path.read_bytes().decode("utf-8", "replace")):
+        for card in parse_vcards(read_text(path.read_bytes())):
             identities = []
             for entry in card["phones"]:
                 phone = normalize_phone(entry["value"], region)

@@ -426,6 +426,8 @@ def test_vcards_are_counted_once_where_two_reads_meet(tmp_path):
     for end in (mega - 3, mega, mega + 5):   # the second BEGIN:VCARD ends around the end of the first read
         path.write_bytes(card + b"X" * (end - len(card) - 11) + card)
         assert intake._count_vcards(path) == 2
+    path.write_text("BEGIN:VCARD\r\nFN:Zoé\r\nEND:VCARD\r\n", encoding="utf-16")
+    assert intake.recognize(path)["kind"] == "contacts"
 
 
 # ---------------------------------------------------------------- placement & hostile filenames

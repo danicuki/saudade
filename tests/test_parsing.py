@@ -232,6 +232,22 @@ def test_vcard_quoted_printable_soft_breaks_still_join():
     assert beto["name"] == "Beto Lima"
 
 
+def test_vcard_files_in_the_encodings_address_books_write():
+    from contacts.vcard import parse_vcards, read_text
+
+    card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:João Conceição\r\nNOTE:um\u2028dois\r\nEND:VCARD\r\n"
+    want = [("João Conceição", "um\u2028dois")]
+    for raw in (card.encode(), card.encode("utf-8-sig"), card.encode("utf-16")):
+        assert [(c["name"], c["note"]) for c in parse_vcards(read_text(raw))] == want
+    outlook = parse_vcards(read_text(card.replace("\u2028", " e ").encode("cp1252")))
+    assert [(c["name"], c["note"]) for c in outlook] == [("João Conceição", "um e dois")]
+    folded = card.encode().replace(b"Jo\xc3\xa3o", b"Jo\xc3\r\n \xa3o")   # a long line folded inside a letter
+    assert parse_vcards(read_text(folded))[0]["name"] == "João Conceição"
+    phone = ("BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Concei=E7=E3o;Jo=E3o\r\n"
+             "NOTE;ENCODING=QUOTED-PRINTABLE:ol=C3=A1\r\nEND:VCARD\r\n")
+    assert [(c["name"], c["note"]) for c in parse_vcards(phone)] == [("João Conceição", "olá")]
+
+
 def test_person_names():
     from contacts.people import name_key, person_name
 
