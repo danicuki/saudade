@@ -8,7 +8,6 @@ struct ReviewView: View {
     @State private var counts = Loader<ReviewCounts>()
     @State private var work: MapWork
     @Environment(Notices.self) private var notices
-    @Environment(Session.self) private var session
 
     init(api: API) {
         self.api = api
@@ -65,17 +64,7 @@ struct ReviewView: View {
     // MARK: Making the map follow
 
     @ViewBuilder private func apply(_ page: PairsPage) -> some View {
-        if work.isRunning {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let progress = work.job?.progress { ProgressView(value: progress) } else { ProgressView() }
-                    Text(verbatim: work.job?.detail ?? String(localized: "Your computer is working…")).font(.subheadline)
-                }
-                .accessibilityElement(children: .combine)
-            } footer: {
-                Text("It goes on if you leave.")
-            }
-        } else if page.toApply > 0 {
+        if !work.isRunning, page.toApply > 0 {
             Section {
                 Button("Apply \(page.toApply) decisions", systemImage: "arrow.triangle.2.circlepath") {
                     Task { do { try await work.start { try await $0.applyDecisions() } } catch { notices.complain(error) } }
@@ -85,17 +74,7 @@ struct ReviewView: View {
                 Text("They are saved. To show in the map, your computer puts the people together again, in about a minute.")
             }
         }
-        switch work.outcome {
-        case .done(let message):
-            Section { Label { Text(verbatim: message.map(session.text) ?? String(localized: "Ready")) } icon: { Image(systemName: "checkmark.circle").foregroundStyle(.green) } }
-        case .failed(let text):
-            Section {
-                Label("It did not work", systemImage: "exclamationmark.triangle")
-                if !text.isEmpty { Text(verbatim: text).font(.footnote).foregroundStyle(.secondary) }
-            }
-        case nil:
-            EmptyView()
-        }
+        WorkSection(work: work)
     }
 
     private func load() async {

@@ -1,5 +1,5 @@
 {"method": "POST", "calls": [
-  {"path":"/api/memory/verdict","body":{"job":"f80875f286fe","verdict":"ok"},"answer":{"id":"986c0af145a829cc","verdict":"ok","expected":null}},
-  {"path":"/api/memory/verdict","body":{"job":"f80875f286fe","verdict":"errado","expected":"An example answer."},"answer":{"id":"986c0af145a829cc","verdict":"errado","expected":"An example answer."}},
-  {"path":"/api/memory/verdict","body":{"job":"f80875f286fe","verdict":null},"answer":{"id":"986c0af145a829cc","verdict":null,"expected":null}}
+  {"path":"/api/memory/verdict","body":{"job":"a64db1682691","verdict":"ok"},"answer":{"id":"986c0af145a829cc","verdict":"ok","expected":null}},
+  {"path":"/api/memory/verdict","body":{"job":"a64db1682691","verdict":"errado","expected":"An example answer."},"answer":{"id":"986c0af145a829cc","verdict":"errado","expected":"An example answer."}},
+  {"path":"/api/memory/verdict","body":{"job":"a64db1682691","verdict":null},"answer":{"id":"986c0af145a829cc","verdict":null,"expected":null}}
 ]}

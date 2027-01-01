@@ -200,6 +200,29 @@ public struct API: Sendable {
         try await ask(Request(post: "/api/lists/\(list)/addresses", .object(["text": .text(text), "mode": .text(replacing ? "replace" : "add")]), timeout: 120))
     }
 
+    // MARK: Circles
+
+    /// All of them, with the ones the owner hid.
+    public func circles() async throws -> CirclesPage { try await ask(Request(get: "/api/circles", [("hidden", "1")])) }
+    public func circle(_ key: String) async throws -> CirclePage { try await ask(Request(get: "/api/circles/\(key)")) }
+
+    /// An empty name gives back the automatic one.
+    public func renameCircle(_ key: String, to name: String) async throws {
+        try await tell(Request(post: "/api/circles/\(key)", .object(["name": name.isEmpty ? .null : .text(name)])))
+    }
+
+    public func hideCircle(_ key: String, _ hidden: Bool) async throws {
+        try await tell(Request(post: "/api/circles/\(key)", .object(["hidden": .bool(hidden)])))
+    }
+
+    /// Whether this person is of the circle; nil takes the owner's word back.
+    public func setInCircle(_ uid: String, circle: String, member: Bool?) async throws {
+        try await tell(Request(post: "/api/circles/\(circle)/member", .object(["uid": .text(uid), "member": member.map(JSONValue.bool) ?? .null])))
+    }
+
+    /// Names them again in the language of the app, with the model on the computer.
+    public func rewriteCircles() async throws -> Started { try await ask(Request(post: "/api/circles/rewrite")) }
+
     // MARK: Messages
 
     public func conversations(_ query: MessagesQuery, page: Int = 1) async throws -> ConversationsPage {
@@ -410,6 +433,8 @@ extension Contract {
          "preview": fields(of: Recent.self),
          "judge_life": fields(of: LifeAnswer.self),
          "life_proof": fields(of: Proof.self),
+         "circles": fields(of: CirclesPage.self),
+         "circle": fields(of: CirclePage.self),
          "conversations": fields(of: ConversationsPage.self),
          "conversation": fields(of: Conversation.self),
          "ask": fields(of: Started.self),

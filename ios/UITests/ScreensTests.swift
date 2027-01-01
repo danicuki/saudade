@@ -119,6 +119,17 @@ final class ScreensTests: XCTestCase {
             back()
         }
 
+        // Circles: all of them, and one.
+        if tapText("Circles") {
+            shot("14-circles", when: screen("circles"))
+            app.descendants(matching: .any).matching(identifier: "circle-row").firstMatch.tap()
+            shot("14-circle", when: screen("circle"))
+            app.swipeUp()
+            shot("14-circle-2", when: screen("circle"))
+            back()
+            back()
+        }
+
         // Lists: one with its people, who may belong, and the emails of nobody.
         if tapText("Lists") {
             shot("13-lists", when: screen("lists"))

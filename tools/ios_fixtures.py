@@ -147,6 +147,19 @@ def _life(people: list[str]) -> None:
     con.close()
 
 
+def _divide_circle(whole: str, part: str) -> None:
+    """One circle becomes a part of another, and the first of its people is more of another one."""
+    from contacts import db
+
+    con = db.connect()
+    con.execute("UPDATE circles SET parent_key = ?, n_sub = 0 WHERE key = ?", (whole, part))
+    con.execute("UPDATE circles SET n_sub = 1 WHERE key = ?", (whole,))
+    con.execute("UPDATE circle_members SET core = 0 WHERE rowid = (SELECT MIN(rowid) FROM circle_members"
+                " WHERE circle_id = (SELECT id FROM circles WHERE key = ?))", (part,))
+    con.commit()
+    con.close()
+
+
 def _voices() -> list[str]:
     """Three messages of a conversation become voice messages: one with its sound and its words, one
     whose sound did not come, and one nobody transcribed yet. Returns the sounds."""
@@ -243,6 +256,7 @@ def ask(site: Site) -> dict[str, dict]:
         "meta": [got("/api/meta")],
         "places": [got("/api/places/filters")],
         "lists": [got("/api/lists")],
+        "circles": [got("/api/circles", {"hidden": "1"})],
         "conversations": [conversations, {**got("/api/messages/threads", {"size": "8", "voice": "1"}), "check_only": True}],
         "conversation": [*(got("/api/messages/thread", {"id": thread, "limit": str(MESSAGES)}) for thread in threads),
                          got("/api/messages/thread", {"id": spoken, "limit": str(MESSAGES), "q": "Sunday"})],
@@ -263,6 +277,7 @@ def ask(site: Site) -> dict[str, dict]:
     for call in out["list_evidence"]:
         call["answer"]["items"] = call["answer"]["items"][:4]
     out["list_addresses"] = [got(f"/api/lists/{one['id']}/unmatched", {"limit": "40"}) for one in lists]
+    out["circle"] = [got(f"/api/circles/{one['key']}") for one in out["circles"][0]["answer"]["circles"]]
     joins = out["joined"][0]
     out["joined"] = [{**joins, "answer": {**joins["answer"], "items": joins["answer"]["items"][:12]}}, {**joins, "check_only": True}]
     pairs, namesakes = out["pairs"][0]["answer"]["items"], out["same_name"][0]["answer"]["items"][0]["profiles"]
@@ -281,6 +296,7 @@ def ask(site: Site) -> dict[str, dict]:
             *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"]),
             *(pair[side] for pair in pairs[:6] for side in "ab"), *namesakes,
             *(row for call in out["list"] for row in call["answer"]["rows"]), *(item for call in out["list_suggestions"][::2] for item in call["answer"]["items"]),
+            *(one for call in out["circle"] for one in call["answer"]["members"][:5]),
             *(one for call in out["list_addresses"] for item in call["answer"]["items"] for one in item["candidates"])]
     photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
     out["person"] = [got(f"/api/person/{uid}") for uid in photos]
@@ -339,6 +355,11 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "organizacao"}),
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
+    circle, member = out["circle"][0]["path"], out["circle"][0]["answer"]["members"][0]["uid"]
+    circled = [did(circle, {"name": "Another name"}), did(circle, {"name": None}), did(circle, {"hidden": True}), did(circle, {"hidden": False})]
+    circle_member = [did(f"{circle}/member", {"uid": member, "member": False})]
+    out["circle"].append({**got(circle), "check_only": True})
+    circle_member += [did(f"{circle}/member", {"uid": member, "member": said}) for said in (True, None)]
     made = did("/api/lists", {"name": "Example list", "words": "example, sample"})
     mine = next(call["path"] for call in out["list"] if call["answer"]["n_unmatched"])
     loose = next(item for call in out["list_addresses"] for item in call["answer"]["items"] if item["candidates"])
@@ -377,6 +398,8 @@ def ask(site: Site) -> dict[str, dict]:
         "judge": [did(f"{person}/feedback", {"area": "topic", "ref": topic["ref"], "verdict": verdict}) for verdict in ("ok", "errado", None)],
         "judge_life": [did(f"{person}/life-fact", {"key": "k1", "verdict": verdict}) for verdict in ("right", "wrong", None)],
         "confirm_joins": [did(f"{person}/confirm-joins", {})],
+        "set_circle": circled,
+        "circle_member": circle_member,
         "create_list": [made],
         "list_member": [did(f"/api/lists/{made['answer']['id']}/member", {"uid": uid, "member": member}) for member in (True, False, None)],
         "list_change": [did(f"/api/lists/{made['answer']['id']}", {"name": "Another list", "words": "example"})],
@@ -396,7 +419,14 @@ def ask(site: Site) -> dict[str, dict]:
     site.post(f"{page}/name", {"name": "Another Name"})
     site.post(f"{page}/gender", {"gender": "none"})
     out["person"].append({**got(page), "check_only": True})
-    # The last of all: the people are put together again.
+    keys = [call["answer"]["key"] for call in out["circle"][:2]]
+    site.post(f"{circle}/member", {"uid": member, "member": True})
+    _divide_circle(*keys)
+    out["circle"] += [{**got(f"/api/circles/{key}"), "check_only": True} for key in keys]
+    out["circles"].append({**got("/api/circles", {"hidden": "1"}), "check_only": True})
+    # The last of all: the people are put together again. No model answers here, so the names stay.
+    writes["rewrite_circles"] = [did("/api/circles/rewrite", {})]
+    site.work(writes["rewrite_circles"][0]["answer"]["job"])
     writes["apply"] = [did("/api/people/rebuild", {"uids": []})]
     out["current_job"] = [{**got("/api/jobs/current"), "check_only": True}]
     site.work(writes["apply"][0]["answer"]["job"])

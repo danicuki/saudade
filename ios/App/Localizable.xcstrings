@@ -21,6 +21,16 @@
         }
       }
     },
+    "%@ group" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "grupo de %@"
+          }
+        }
+      }
+    },
     "%@ has it, and is not a person." : {
       "localizations" : {
         "pt" : {
@@ -47,6 +57,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ está na lista"
+          }
+        }
+      }
+    },
+    "%@ is in this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está neste círculo"
           }
         }
       }
@@ -87,6 +107,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ agora é de %@"
+          }
+        }
+      }
+    },
+    "%@ is out of this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ está fora deste círculo"
           }
         }
       }
@@ -214,6 +244,86 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld anexos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld circles" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld circle"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld circles"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld círculo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld círculos"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld close today" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld close today"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld close today"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld próxima hoje"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld próximas hoje"
                 }
               }
             }
@@ -671,6 +781,46 @@
         }
       }
     },
+    "%lld names are in another language. The model on your computer writes them." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld name is in another language. The model on your computer writes it."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld names are in another language. The model on your computer writes them."
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nome está em outra língua. O modelo do seu computador escreve de novo."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld nomes estão em outra língua. O modelo do seu computador escreve de novo."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld of %lld" : {
       "localizations" : {
         "pt" : {
@@ -794,6 +944,56 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld pessoas próximas estão sem papel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld people of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld pessoas de %@"
+          }
+        }
+      }
+    },
+    "%lld present today" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld present today"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld present today"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld presente hoje"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld presentes hoje"
                 }
               }
             }
@@ -957,6 +1157,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(sem título)"
+          }
+        }
+      }
+    },
+    "A circle joins the groups, email lists, domains and companies that hold the same people." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um círculo junta os grupos, listas de e-mail, domínios e empresas que têm as mesmas pessoas."
           }
         }
       }
@@ -1137,6 +1347,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quase certos, vários de uma vez"
+          }
+        }
+      }
+    },
+    "Also in its groups" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Também nos grupos dele"
           }
         }
       }
@@ -1521,12 +1741,42 @@
         }
       }
     },
+    "Circle without a name" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Círculo sem nome"
+          }
+        }
+      }
+    },
+    "Circle, group, or domain" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Círculo, grupo ou domínio"
+          }
+        }
+      }
+    },
     "Circles" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Círculos"
+          }
+        }
+      }
+    },
+    "Circles inside it" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subcírculos"
           }
         }
       }
@@ -1652,6 +1902,16 @@
         }
       }
     },
+    "Conversations" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversas"
+          }
+        }
+      }
+    },
     "Conversations appear here when your computer reads an archive of messages." : {
       "localizations" : {
         "pt" : {
@@ -1672,6 +1932,16 @@
         }
       }
     },
+    "Copied" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiado"
+          }
+        }
+      }
+    },
     "Copy" : {
       "localizations" : {
         "pt" : {
@@ -1688,6 +1958,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copiar %@"
+          }
+        }
+      }
+    },
+    "Copy %lld emails" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copy %lld email"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copy %lld emails"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copiar %lld e-mail"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copiar %lld e-mails"
+                }
+              }
+            }
           }
         }
       }
@@ -1953,6 +2263,26 @@
         }
       }
     },
+    "Empty goes back to the automatic name, “%@”." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vazio volta ao nome automático, “%@”."
+          }
+        }
+      }
+    },
+    "Empty goes back to the automatic name." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vazio volta ao nome automático."
+          }
+        }
+      }
+    },
     "Everybody" : {
       "localizations" : {
         "pt" : {
@@ -2133,12 +2463,42 @@
         }
       }
     },
+    "Hidden from the list of circles" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oculto na lista de círculos"
+          }
+        }
+      }
+    },
+    "Hide" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar"
+          }
+        }
+      }
+    },
     "Home" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Início"
+          }
+        }
+      }
+    },
+    "How many people of each group are here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quantas pessoas de cada grupo estão aqui."
           }
         }
       }
@@ -2373,6 +2733,16 @@
         }
       }
     },
+    "It is of this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É deste círculo"
+          }
+        }
+      }
+    },
     "It is right, one person only" : {
       "localizations" : {
         "pt" : {
@@ -2529,6 +2899,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idioma"
+          }
+        }
+      }
+    },
+    "Largest" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maiores"
           }
         }
       }
@@ -2773,6 +3153,16 @@
         }
       }
     },
+    "Most present today" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais presentes hoje"
+          }
+        }
+      }
+    },
     "Name" : {
       "localizations" : {
         "pt" : {
@@ -2789,6 +3179,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nome e palavras"
+          }
+        }
+      }
+    },
+    "Name of the circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome do círculo"
           }
         }
       }
@@ -2839,6 +3239,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Novas perguntas aparecem quando seu computador encontrar."
+          }
+        }
+      }
+    },
+    "Newest" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais recentes"
           }
         }
       }
@@ -2899,6 +3309,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhum app deste iPhone abre este endereço."
+          }
+        }
+      }
+    },
+    "No circle was found." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum círculo encontrado."
           }
         }
       }
@@ -3143,6 +3563,16 @@
         }
       }
     },
+    "Not of this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é deste círculo"
+          }
+        }
+      }
+    },
     "Not ready yet" : {
       "localizations" : {
         "pt" : {
@@ -3249,6 +3679,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sem pessoa"
+          }
+        }
+      }
+    },
+    "Oldest" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais antigos"
           }
         }
       }
@@ -3493,6 +3933,16 @@
         }
       }
     },
+    "Part of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte de %@"
+          }
+        }
+      }
+    },
     "Part of it is missing. Ask your computer for a new one." : {
       "localizations" : {
         "pt" : {
@@ -3580,6 +4030,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pessoas encontradas"
+          }
+        }
+      }
+    },
+    "People of %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas de %@"
           }
         }
       }
@@ -3745,6 +4205,16 @@
         }
       }
     },
+    "Put back" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pôr de volta"
+          }
+        }
+      }
+    },
     "Read it anyway" : {
       "localizations" : {
         "pt" : {
@@ -3811,6 +4281,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tirar"
+          }
+        }
+      }
+    },
+    "Rename" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renomear"
           }
         }
       }
@@ -4176,6 +4656,46 @@
         }
       }
     },
+    "Show all %lld" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show all %lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Show all %lld"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mostrar todas (%lld)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mostrar todas (%lld)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Show less" : {
       "localizations" : {
         "pt" : {
@@ -4192,6 +4712,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mostrar só"
+          }
+        }
+      }
+    },
+    "Show the hidden ones" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar os ocultos"
           }
         }
       }
@@ -4432,6 +4962,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A mudança pode ou não ter sido gravada. Confira antes de repetir."
+          }
+        }
+      }
+    },
+    "The circles were not worked out yet." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os círculos ainda não foram calculados."
+          }
+        }
+      }
+    },
+    "The closest first" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As mais próximas primeiro"
           }
         }
       }
@@ -4726,6 +5276,16 @@
         }
       }
     },
+    "They are in groups or lists of this circle, but live more in another one." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estão em grupos ou listas deste círculo, mas convivem mais em outro."
+          }
+        }
+      }
+    },
     "They are saved. To show in the map, your computer puts the people together again, in about a minute." : {
       "localizations" : {
         "pt" : {
@@ -4762,6 +5322,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Têm um endereço ou uma conta em comum."
+          }
+        }
+      }
+    },
+    "They stay out in every update." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ficam fora em todas as atualizações."
           }
         }
       }
@@ -4986,6 +5556,16 @@
         }
       }
     },
+    "Touch a year to see who was there" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toque num ano para ver quem estava lá"
+          }
+        }
+      }
+    },
     "Try again" : {
       "localizations" : {
         "pt" : {
@@ -5122,6 +5702,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O que ela procurou"
+          }
+        }
+      }
+    },
+    "What makes this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que define este círculo"
           }
         }
       }
@@ -5436,6 +6026,26 @@
         }
       }
     },
+    "Work them out now" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calcular agora"
+          }
+        }
+      }
+    },
+    "Write the names again in this language" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reescrever os nomes nesta língua"
+          }
+        }
+      }
+    },
     "Write to %@ on %@" : {
       "localizations" : {
         "pt" : {
@@ -5632,6 +6242,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Você puxa a conversa"
+          }
+        }
+      }
+    },
+    "You took out of this circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você tirou deste círculo"
           }
         }
       }
@@ -6077,6 +6697,16 @@
         }
       }
     },
+    "company" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "empresa"
+          }
+        }
+      }
+    },
     "compared by the model" : {
       "localizations" : {
         "pt" : {
@@ -6144,6 +6774,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e-mail"
+          }
+        }
+      }
+    },
+    "email domain" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "domínio de e-mail"
+          }
+        }
+      }
+    },
+    "email list" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "lista de e-mail"
           }
         }
       }
@@ -6235,6 +6885,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "saudação"
+          }
+        }
+      }
+    },
+    "hidden" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "oculto"
           }
         }
       }
@@ -6768,6 +7428,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "a primeira conversa de vocês"
+          }
+        }
+      }
+    },
+    "“%@” is hidden" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” está oculto"
+          }
+        }
+      }
+    },
+    "“%@” shows again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” aparece de novo"
           }
         }
       }

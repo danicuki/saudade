@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/circles/rewrite","body":{},"answer":{"job":"9edd63fe7595"}}
+]}

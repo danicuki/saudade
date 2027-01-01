@@ -96,7 +96,7 @@ struct ClosenessSection: View {
 
     private var closenessReading: String {
         if let point = curve.first(where: { $0.year == picked }) {
-            return String(localized: "\(year(point.year)): \(Int(point.score.rounded())) out of 100")
+            return String(localized: "\(Words.plainYear(point.year)): \(Int(point.score.rounded())) out of 100")
         }
         guard let today = person.closeness?.today else { return String(localized: "out of 100") }
         return String(localized: "Today: \(Int(today.rounded())) out of 100")
@@ -105,13 +105,11 @@ struct ClosenessSection: View {
     private func messagesReading(_ bars: [Bar]) -> String {
         if let picked {
             let count = bars.filter { $0.year == picked }.reduce(0) { $0 + $1.count }
-            return "\(year(picked)): " + String(localized: "\(count) messages and calls")
+            return "\(Words.plainYear(picked)): " + String(localized: "\(count) messages and calls")
         }
         let count = bars.reduce(0) { $0 + $1.count }
         return String(localized: "\(count) messages and calls in all")
     }
-
-    private func year(_ year: Int) -> String { year.formatted(.number.grouping(.never)) }
 
     // MARK: In words
 
@@ -131,25 +129,5 @@ struct ClosenessSection: View {
             if let theirs = replies.theirs { LabeledContent("They usually answer in") { Text(verbatim: Words.duration(theirs)) } }
             if let mine = replies.mine { LabeledContent("You usually answer in") { Text(verbatim: Words.duration(mine)) } }
         }
-    }
-}
-
-private extension View {
-    /// The axis of years and the finger over it, the same in both charts.
-    func years(_ years: [Int], picked: Binding<Int?>) -> some View {
-        let (first, last) = (years.min() ?? 0, years.max() ?? 0)
-        return chartXScale(domain: (Double(first) - 0.5)...(Double(last) + 0.5))
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { mark in
-                    AxisGridLine()
-                    AxisValueLabel {
-                        if let year = mark.as(Int.self) { Text(verbatim: year.formatted(.number.grouping(.never))) }
-                    }
-                }
-            }
-            .chartXSelection(value: picked)
-            .frame(height: 180)
-            .padding(.vertical, 4)
-            .sensoryFeedback(.selection, trigger: picked.wrappedValue)
     }
 }
