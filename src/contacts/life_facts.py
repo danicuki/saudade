@@ -403,7 +403,8 @@ def _store(con, uid: str, rows: list[tuple], events: list[dict] | None = None) -
 
 def build(con=None, mem=None, *, limit: int | None = None, minutes: float | None = None, model: str | None = None,
           chat=None, check=None, should_stop=None, quiet: bool = False) -> dict[str, int]:
-    """Read the notes not read yet, closest people first, and write each person's facts again."""
+    """Read the notes not read yet, closest people first, and write each person's facts again. Then the owner's
+    own line, for at most a quarter of `minutes` more: what was checked stays, and the next run goes on from it."""
     from . import memoria, ollama, sheets, story
 
     own, own_mem = con is None, mem is None
@@ -425,9 +426,9 @@ def build(con=None, mem=None, *, limit: int | None = None, minutes: float | None
             " ORDER BY COALESCE(c.peak, 0) DESC, p.id") if uid in told] if _has(con, "closeness") else sorted(told)
         names = dict(con.execute("SELECT uid, name FROM people WHERE uid IS NOT NULL"))
         with ollama.logged_step("fatos", con, lazy=True):
-            for done, uid in enumerate(order):
+            for uid in order:
                 if expired() or (limit is not None and counts["read"] >= limit):
-                    counts["waiting"] = len(order) - done
+                    counts["waiting"] = len(order) - counts["people"] - counts["failed"]
                     break
                 name, notes, events = names.get(uid) or uid, told[uid], []
                 try:
@@ -460,8 +461,9 @@ def build(con=None, mem=None, *, limit: int | None = None, minutes: float | None
                     con.commit()
             # What everybody's messages tell about the owner, joined into one line.
             mine = [json.loads(e) for (e,) in con.execute("SELECT event FROM life_events WHERE about = 'me' ORDER BY uid, rowid")]
+            until = time.monotonic() + minutes * 15 if minutes else None
             try:
-                proved = _proved(con, m, "", "", mine, model, check, should_stop or (lambda: False))
+                proved = _proved(con, m, "", "", mine, model, check, expired)
                 if proved is not None:
                     _store(con, "", proved[0])
                     counts["facts"] += len(proved[0])

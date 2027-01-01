@@ -212,6 +212,24 @@ def test_it_stops_between_two_readings_of_one_person(base):
     assert len(calls) == 1 and L.of_person(con, 2) == []
 
 
+def test_the_owners_line_has_its_own_short_time_and_goes_on_next_time(base, monkeypatch):
+    con, mem = base
+    clock = [0.0]
+    monkeypatch.setattr(L.time, "monotonic", lambda: clock[0])
+    checks = []
+
+    def slow(fact, *_a):
+        checks.append(fact["about"])
+        clock[0] += 20 if fact["about"] == "me" else 0
+        return 0.9
+    me = con.execute("SELECT id FROM people WHERE is_me = 1").fetchone()[0]
+    build(con, mem, check=slow, minutes=1)              # 15 seconds for the owner's line: one check, then it stops
+    assert checks.count("me") == 1 and L.of_person(con, me) == [] and len(L.of_person(con, 2)) == 1
+    build(con, mem, check=slow, minutes=1)
+    build(con, mem, check=slow, minutes=1)
+    assert checks == ["them", "me", "me"] and [f["place"] for f in L.of_person(con, me)] == ["Recife", "Lisboa"]
+
+
 def test_a_reply_cut_short_is_asked_again_in_halves_and_never_kept(base):
     con, _mem = base
     L.ensure_schema(con)
