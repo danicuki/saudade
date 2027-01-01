@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS units (
 );
 CREATE INDEX IF NOT EXISTS idx_units_message ON units(message_id);
 CREATE INDEX IF NOT EXISTS idx_units_thread ON units(thread_id);
+-- How many wait for a vector, without walking over all the vectors.
+CREATE INDEX IF NOT EXISTS idx_units_waiting ON units(id) WHERE vector IS NULL;
 """
 
 

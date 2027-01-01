@@ -2426,3 +2426,24 @@ def test_job_meta_born_with_all_keys_for_concurrent_reads(tmp_path_factory, monk
         assert not reader_errors, reader_errors
     finally:
         db.DB, paths.DB = keep
+
+
+def test_counts_of_the_index_are_still_known_after_the_program_closes(tmp_path):
+    file = tmp_path / "memoria.db"
+    mem = memoria.connect(file)
+    mem.execute("INSERT INTO passages (key, kind, channel, ts, ts_end, part, n_parts, people, n_messages, n_mine,"
+                " header, body, text_hash, meta_hash) VALUES ('e:1:1', 'email', 'email', 1, 1, 1, 1, '[]', 1, 0, '', 'um texto', 'h', 'h')")
+    mem.execute("INSERT INTO meta VALUES ('indexed_at', '1700000000')")
+    mem.commit()
+    writer = memoria.connect(file)
+    writer.execute("BEGIN IMMEDIATE")       # another job writing: answers at once, and keeps nothing
+    assert memoria.status(mem)["passages"] == 1
+    assert mem.execute("SELECT COUNT(*) FROM meta WHERE key = 'status_counts'").fetchone()[0] == 0
+    writer.rollback()
+    first = memoria.status(mem)
+    mem.close()
+    traced: list[str] = []
+    writer.set_trace_callback(traced.append)
+    assert memoria.status(writer) == first
+    assert not any("COUNT(*)" in sql for sql in traced)
+    writer.close()

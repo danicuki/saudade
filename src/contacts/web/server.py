@@ -55,7 +55,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .. import db, demo_mode, i18n, settings, surface
 from ..i18n import t
-from . import actions, data
+from . import actions, data, warm
 
 STATIC = Path(__file__).parent / "static"
 HOST = "127.0.0.1"
@@ -1343,6 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- verbs
 
     def _dispatch(self, fn) -> None:
+        warm.touch()
         with settings.held(), surface.screen(), i18n.using(self._negotiate()):
             fn()
 
@@ -1559,11 +1560,16 @@ class Server(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        warm.touch()
+        super().serve_forever(poll_interval)
+
     def server_close(self) -> None:
         from . import memo
 
         super().server_close()
-        memo.clear()   # lets go of the database file (Windows cannot replace an open one)
+        warm.stop()    # both let go of the database file (Windows cannot replace an open one)
+        memo.clear()
 
     def address(self) -> str:
         """The address to open, with the key (shown once, in the terminal)."""

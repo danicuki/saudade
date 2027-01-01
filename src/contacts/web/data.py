@@ -970,9 +970,12 @@ def roles_missing(con, top: int = 100) -> dict:
 
 def estimate_view(by_tag: dict) -> list[dict]:
     """A person's estimates (tags.estimates_by_person) in model_view's shape, source 'estimado'."""
+    from ..roles_estimate import render_reason
+
     return sorted(({"tag": role_name(tag), "label": t(LABELS.get(tag, tag)), "p": round(p, 3), "p_current": None,
-                    "when": "sempre" if tag == "familia" else when, "source": "estimado", "reason": reason or ""}
-                   for tag, (p, when, reason) in by_tag.items()), key=lambda r: -r["p"])
+                    "when": "sempre" if tag == "familia" else when, "source": "estimado",
+                    "reason": render_reason(reason, code)}
+                   for tag, (p, when, reason, code) in by_tag.items()), key=lambda r: -r["p"])
 
 
 def uncertain_roles(con, limit: int = 40, top: int = 400, top_estimated: int = 3000) -> list[dict]:

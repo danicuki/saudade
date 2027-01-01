@@ -17,7 +17,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from .. import closeness, interactions, text_index, voice
+from .. import closeness, interactions, mailfacts, text_index, voice
 from ..i18n import t
 from ..people import own_text
 from . import actions, context, data
@@ -889,10 +889,13 @@ def _query_email_groups(
     else:
         some_without_gm = True
         if has_gm:
+            # Only dates are asked: the short rows of the mail answer, not the texts themselves, which
+            # take many seconds to come from the disk the first time.
+            short = from_sql if patterns else from_sql.replace("messages m ", f"{mailfacts.lines(con)} m ")
             gm_sql = f"""
                 {hit_cte}
                 SELECT m.gm_thrid, COUNT(*), MIN(m.ts), MAX(m.ts)
-                FROM {from_sql}
+                FROM {short}
                 WHERE m.gm_thrid IS NOT NULL AND m.gm_thrid != '' AND {' AND '.join(e_where)}
                 GROUP BY m.gm_thrid
             """

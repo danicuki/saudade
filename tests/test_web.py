@@ -2071,8 +2071,8 @@ def test_updates_and_data_endpoints_speak_english(base, monkeypatch):
     status, _, home_en = call(base, "/api/home", lang="en")
     assert status == 200 and home_en["layers"][0]["label"] == "people you talked with"
     with i18n.using("en"):
-        assert data.estimate_view({"socio": (0.85, "hoje", "")})[0]["label"] == "business partner"
-        assert data.estimate_view({"desconhecido": (0.8, "hoje", "")})[0]["label"] == "none of these roles"
+        assert data.estimate_view({"socio": (0.85, "hoje", "", None)})[0]["label"] == "business partner"
+        assert data.estimate_view({"desconhecido": (0.8, "hoje", "", None)})[0]["label"] == "none of these roles"
 
 
 def test_hosts_the_owner_listed_are_let_in_and_only_them(base, monkeypatch):

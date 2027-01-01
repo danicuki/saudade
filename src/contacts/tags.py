@@ -470,13 +470,12 @@ def _has_estimates(con) -> bool:
 
 
 def estimates_by_person(con, ids=None, minimum: float = ESTIMATE_SHOW) -> dict[int, dict[str, tuple]]:
-    """person id -> tag -> (p, when, reason) of the most likely estimate (roles_estimate: rules
-    and the fast classifier) with p >= minimum. Raw: says nothing of the owner's word or of a
-    model run, which win over any estimate (see effective_roles)."""
+    """person id -> tag -> (p, when, reason, reason code) of the most likely estimate
+    (roles_estimate: rules and the fast classifier) with p >= minimum. Raw: says nothing of the
+    owner's word or of a model run, which win over any estimate (see effective_roles). The
+    reason is written by `estimate_role`, only for the estimates that are shown."""
     if not _has_estimates(con):
         return {}
-    from . import roles_estimate
-
     has_codes = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'role_estimate_reasons'").fetchone())
     join_codes = " LEFT JOIN role_estimate_reasons r ON r.uid = e.uid AND r.tag = e.tag AND r.source = e.source" if has_codes else ""
     code_col = "r.reason_code" if has_codes else "NULL"
@@ -488,14 +487,17 @@ def estimates_by_person(con, ids=None, minimum: float = ESTIMATE_SHOW) -> dict[i
         args.append(json.dumps(sorted(set(ids))))
     out: dict[int, dict[str, tuple]] = {}
     for pid, tag, p, when, reason, rcode in con.execute(sql + " ORDER BY e.p", args):
-        out.setdefault(pid, {})[tag] = (p, when, roles_estimate.render_reason(reason, rcode))   # ordered by p: the likeliest stays
+        out.setdefault(pid, {})[tag] = (p, when, reason, rcode)   # ordered by p: the likeliest stays
     return out
 
 
-def estimate_role(tag: str, p: float, when: str, reason: str | None) -> dict:
+def estimate_role(tag: str, p: float, when: str, reason: str | None, code: str | None = None) -> dict:
     """An estimate in effective_roles' shape, with source 'estimado' and the reason it was made."""
+    from . import roles_estimate
+
     return {"tag": tag, "label": role_label(tag), "p": round(p, 3), "p_current": None,
-            "when": "sempre" if tag == "familia" else when, "source": "estimado", "reason": reason or ""}
+            "when": "sempre" if tag == "familia" else when, "source": "estimado",
+            "reason": roles_estimate.render_reason(reason, code)}
 
 
 def estimated_roles(con, person_id: int, threshold: float = ESTIMATE_SHOW) -> list[dict]:

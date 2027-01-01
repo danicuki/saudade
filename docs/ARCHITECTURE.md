@@ -804,6 +804,16 @@ sessions; deleting the key file rotates the token. Every screen has a **Comment*
 note: it stays in the local database and is sent to nobody. **Review** > **Quality** lists the
 comments, where they are copied, marked as resolved and erased (with Undo); `contacts feedback`
 lists them in the terminal, and `contacts feedback --stats` prints aggregate counts.
+
+**Quick pages.** An answer that weighs the whole archive (Home, the map, the lists to review) is
+kept in memory until a commit, a preference, the language or the day changes it
+(`route(..., kept=True)`, `web/memo.py`). Such a route may depend only on those: never on running
+jobs or on files. After a restart the file is not in the computer's memory, and a page that asks
+for small pieces all over it would wait for the disk, so the server reads the bases from end to
+end in the background (`web/warm.py`), which takes a second or two. It never closes them while the
+program lives: closing a file drops every SQLite lock the program has on it. A question about
+dates and senders goes to the short rows of the mail (`mailfacts.lines`), not to the texts.
+
 Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Places**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
