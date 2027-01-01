@@ -1986,15 +1986,16 @@ def _side_period(con, packed: str) -> dict | None:
             last_ts = l_ts if last_ts is None else max(last_ts, l_ts)
 
     if _has(con, "messages") and _has(con, "message_addresses") and _has(con, "addresses"):
+        lines = mailfacts.lines(con)
         if _has(con, "message_flags"):
             row = con.execute(
-                """
+                f"""
                 SELECT MIN(m.ts), MAX(m.ts), COUNT(DISTINCT m.id)
                 FROM identities i
                 JOIN addresses ad ON ad.email = i.value
                 JOIN message_addresses a ON a.address_id = ad.id
                 JOIN message_flags f ON f.message_id = a.message_id
-                JOIN messages m ON m.id = a.message_id
+                JOIN {lines} m ON m.id = a.message_id
                 WHERE i.kind = 'email' AND i.id IN (SELECT value FROM json_each(?))
                   AND m.ts IS NOT NULL AND f.is_spam = 0 AND f.is_draft = 0
                   AND ((a.role = 'from' AND f.from_me = 0 AND f.is_bulk = 0)
@@ -2004,12 +2005,12 @@ def _side_period(con, packed: str) -> dict | None:
             ).fetchone()
         else:
             row = con.execute(
-                """
+                f"""
                 SELECT MIN(m.ts), MAX(m.ts), COUNT(DISTINCT m.id)
                 FROM identities i
                 JOIN addresses ad ON ad.email = i.value
                 JOIN message_addresses a ON a.address_id = ad.id
-                JOIN messages m ON m.id = a.message_id
+                JOIN {lines} m ON m.id = a.message_id
                 WHERE i.kind = 'email' AND i.id IN (SELECT value FROM json_each(?))
                   AND m.ts IS NOT NULL AND a.role IN ('from', 'to', 'cc', 'bcc')
                 """,
@@ -2188,14 +2189,12 @@ def _calib_doubts(con, cal: dict | None = None) -> dict[frozenset[int], tuple[fl
     return doubt
 
 
-def _open_links(con, evidence: tuple[str, ...] = REVIEWABLE, *, only_orgs: bool = False):
+def _unruled_links(con, evidence: tuple[str, ...]) -> list[tuple]:
     """Links of the last build made on `evidence` that the owner has not ruled on and that
-    leave something on each side. Links where one side is an organisation are left out by
-    default (`only_orgs=True` yields only those). Ordered by closeness (`MAX(today, peak*0.6)`)
-    from highest to lowest; ties put calibration doubts first (lowest `p_cal` first), then
-    weakest evidence first."""
+    leave something on each side: (person_id, uid, name, evidence, ident_a, ident_b, side_a,
+    side_b, closeness `MAX(today, peak*0.6)`, is one side an organisation)."""
     if not _has(con, "person_merges") or not evidence:
-        return
+        return []
     ruled = {frozenset((a, b)) for a, b, _same in con.execute("SELECT a, b, same FROM link_decisions")}
     close, join = "0", ""
     if _has(con, "closeness"):
@@ -2223,38 +2222,50 @@ def _open_links(con, evidence: tuple[str, ...] = REVIEWABLE, *, only_orgs: bool 
         all_pids.add(pid)
         all_ids.update(sa)
         all_ids.update(sb)
-    if not parsed:
-        return
-
     side_is_org = _org_side_sets(con, all_pids, all_ids)
-    filtered = [
-        r for r in parsed
-        if (side_is_org(r[0], r[9]) or side_is_org(r[0], r[10])) == bool(only_orgs)
-    ]
-    if not filtered:
-        return
+    return [(*row, side_is_org(row[0], sa) or side_is_org(row[0], sb)) for *row, sa, sb in parsed]
 
+
+def _open_links(con, evidence: tuple[str, ...] = REVIEWABLE, *, only_orgs: bool = False) -> list[tuple]:
+    """The links of `_unruled_links` in the order they are shown, without the last column.
+    Links where one side is an organisation are left out by default (`only_orgs=True` gives
+    only those). Closest people first; ties put calibration doubts first (lowest `p_cal`
+    first), then weakest evidence first."""
+    links = [row[:-1] for row in _unruled_links(con, evidence) if row[-1] == bool(only_orgs)]
+    if not links:
+        return []
     order = {ev: n for n, ev in enumerate(evidence)}
     doubt = _calib_doubts(con)
 
     def _link_key(r):
-        pid, _uid, _name, ev, ia, ib, _a, _b, close_val, _sa, _sb = r
+        pid, _uid, _name, ev, ia, ib, _a, _b, close_val = r
         d = doubt.get(frozenset((ia, ib)))
         return (-close_val, 0 if d is not None else 1, d[0] if d is not None else 1.0, order[ev], pid, ia, ib)
 
-    filtered.sort(key=_link_key)
-    for pid, uid, name, ev, ia, ib, a, b, closeness, _sa, _sb in filtered:
-        yield pid, uid, name, ev, ia, ib, a, b, closeness
+    return sorted(links, key=_link_key)
+
+
+def merged_counts(con, evidence: tuple[str, ...] = REVIEWABLE) -> tuple[dict[str, int], int]:
+    """({evidence: links waiting for the owner}, links left out because one side is an
+    organisation), in one reading of the links."""
+    bands, with_org = dict.fromkeys(evidence, 0), 0
+    for row in _unruled_links(con, evidence):
+        if row[-1]:
+            with_org += 1
+        else:
+            bands[row[3]] += 1
+    return bands, with_org
 
 
 def merged_pairs_count(con, evidence: tuple[str, ...] = REVIEWABLE, *, only_orgs: bool = False) -> int:
     """How many links `merged_pairs_for_review` would list (cheap: no sides are described)."""
-    return sum(1 for _ in _open_links(con, evidence, only_orgs=only_orgs))
+    bands, with_org = merged_counts(con, evidence)
+    return with_org if only_orgs else sum(bands.values())
 
 
 def merged_orgs_count(con, evidence: tuple[str, ...] = REVIEWABLE) -> int:
     """How many unruled links in `person_merges` were left out because one side is an organisation."""
-    return sum(1 for _ in _open_links(con, evidence, only_orgs=True))
+    return merged_counts(con, evidence)[1]
 
 
 def merged_pairs_for_review(con, limit: int = 50, evidence: tuple[str, ...] = REVIEWABLE, *,
@@ -2264,10 +2275,9 @@ def merged_pairs_for_review(con, limit: int = 50, evidence: tuple[str, ...] = RE
     they wrote). Closest people come first; ties put calibration doubts first, then weakest
     evidence. Links with an organisation on one side stay out unless `only_orgs=True`.
     The owner keeps one (`decide_merge(con, ident_a, ident_b, True)`) or undoes it (False)."""
-    from itertools import islice
     from . import closeness as closeness_mod, resolve_calib
 
-    page = list(islice(_open_links(con, evidence, only_orgs=only_orgs), max(0, limit)))
+    page = _open_links(con, evidence, only_orgs=only_orgs)[:max(0, limit)]
     if not page:
         return []
     circle_of: dict[int, str | None] = {}
