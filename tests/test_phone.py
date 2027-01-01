@@ -137,6 +137,14 @@ def test_pair_and_read_the_same_answers_as_the_page(base, door):
     assert "hash" not in listed["phones"][0]
 
 
+def test_the_words_of_the_interface_reach_a_paired_phone_only(base, door):
+    app = App(opened(base)["link"])
+    assert app.ask("/api/i18n?lang=en")[0] == 401
+    app.pair()
+    status, words = app.ask("/api/i18n?lang=en")
+    assert status == 200 and words["lang"] == "en" and words["catalog"] == call(base, "/api/i18n?lang=en")[1]["catalog"]
+
+
 def test_a_change_made_on_the_phone_is_the_same_change(base, door):
     app = App(opened(base)["link"])
     app.pair()

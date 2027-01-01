@@ -22,7 +22,7 @@ import sys
 import threading
 import traceback
 from http import HTTPStatus
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .. import db, demo_mode, phone
 from ..i18n import current, t
@@ -108,9 +108,12 @@ class PhoneHandler(Handler):
     def _get(self) -> None:
         if not self._need_key():
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/api/phone/hello":
             return self._json(HTTPStatus.OK, self._hello())
+        if path == "/api/i18n":     # some answers carry a sentence and its values: the words are here
+            return self._catalog(parse_qs(url.query).get("lang", [""])[-1])
         if self._allowed(path):
             self._api("GET", path, None)
 
