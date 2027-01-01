@@ -586,13 +586,15 @@ def fit_role(X: np.ndarray, y: np.ndarray, w: np.ndarray, folds: int = FOLDS, se
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
     from sklearn.model_selection import StratifiedKFold
+    from threadpoolctl import threadpool_limits
 
     pos, neg = int(y.sum()), int(len(y) - y.sum())
     k = min(folds, pos, neg)
     oof = np.zeros(len(y))
-    for train, test in StratifiedKFold(k, shuffle=True, random_state=seed).split(X, y):
-        model = _classifier().fit(X[train], y[train], logisticregression__sample_weight=w[train])
-        oof[test] = model.predict_proba(X[test])[:, 1]
+    with threadpool_limits(1):   # so small a table takes longer spread over every core
+        for train, test in StratifiedKFold(k, shuffle=True, random_state=seed).split(X, y):
+            model = _classifier().fit(X[train], y[train], logisticregression__sample_weight=w[train])
+            oof[test] = model.predict_proba(X[test])[:, 1]
     platt = LogisticRegression(C=1.0).fit(_logit(oof), y, sample_weight=w)
     metrics = {"pos": pos, "neg": neg, "auc": float(roc_auc_score(y, oof)),
                "ap": float(average_precision_score(y, oof)), "base": pos / len(y),

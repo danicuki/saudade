@@ -773,6 +773,7 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
     from sklearn.model_selection import StratifiedKFold
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
+    from threadpoolctl import threadpool_limits
 
     ev_counts = Counter(r["evidence"] for r in decided)
     kp_counts = Counter(r["kind_pair"] for r in decided)
@@ -785,10 +786,13 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
 
     k = min(FOLDS, n_pos, n_neg)
     oof = np.zeros(len(decided), dtype=float)
-    for seed in range(REPEATS):  # repeated CV: cutoffs from one split depend on luck
-        for tr, va in StratifiedKFold(n_splits=k, shuffle=True, random_state=seed).split(X_train, y):
-            m = _make_model(feat_names).fit(X_train[tr], y[tr])
-            oof[va] += m.predict_proba(X_train[va])[:, 1] / REPEATS
+    # On one core: these tables are small, and spread over all of them the training mostly waits
+    # for the others (up to four times longer while the computer does something else).
+    with threadpool_limits(1):
+        for seed in range(REPEATS):  # repeated CV: cutoffs from one split depend on luck
+            for tr, va in StratifiedKFold(n_splits=k, shuffle=True, random_state=seed).split(X_train, y):
+                m = _make_model(feat_names).fit(X_train[tr], y[tr])
+                oof[va] += m.predict_proba(X_train[va])[:, 1] / REPEATS
 
     # Optional Platt calibration on OOF predictions, kept only when it improves Brier score.
     raw_brier = float(brier_score_loss(y, oof))
@@ -804,7 +808,8 @@ def train_and_score(con, force: bool = False, min_total: int = MIN_TOTAL,
     low_cutoff, high_cutoff, cut_stats = _measure_cutoffs(
         oof_cal, y, low_prec / 100.0, high_prec / 100.0, min_support=min_support, weights=weights
     )
-    full_model = _make_model(feat_names).fit(X_train, y)
+    with threadpool_limits(1):
+        full_model = _make_model(feat_names).fit(X_train, y)
     explainer = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=2000)).fit(X_train, y)
 
     eligible = [r for r in to_score if ev_counts[r["evidence"]] >= min_slice and kp_counts[r["kind_pair"]] >= min_slice]
