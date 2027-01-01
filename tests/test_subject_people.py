@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from test_sheets import _add_contact, _build_base, _ts
 
-from contacts import db, interactions, memoria, subject_people
+from contacts import db, interactions, memoria, people_query, subject_people
 
 NOW = "2026-12-30"
 
@@ -42,7 +42,8 @@ def no_answer(_m, _msgs, schema):
     ("Quem já fez vipassana?", True), ("Pessoas que entendem de vinho", True), ("Com quem já conversei sobre permacultura?", True),
     ("Quem dos meus amigos já correu maratona?", True), ("People who practise yoga", True), ("Which of my friends like jazz?", True),
     ("Lista de pessoas que tocam violão", True), ("A quem emprestei livros?", True), ("Quem é bom em xadrez?", True),
-    ("Quem é a Ana?", False), ("Who was the plumber?", False), ("Como foi 2009?", False), ("O que a Ana disse sobre pessoas?", False),
+    ("Chi ha fatto yoga?", True), ("Quem é a Ana?", False), ("Chicago trip: where did we stay?", False),
+    ("Chimarrão: onde comprei?", False), ("The whole trip to the lake", False), ("Who was the plumber?", False), ("Como foi 2009?", False), ("O que a Ana disse sobre pessoas?", False),
 ])
 def test_which_questions_ask_for_people(question, people):
     assert subject_people.asks_who(question) is people
@@ -88,20 +89,113 @@ def test_the_model_off_still_says_who_wrote_about_it(base):
     assert "não conferi ninguém" in r["answer"]
 
 
+def add(m, pid, name, mails):
+    """One more invented person (their emails), and the archive as it is now."""
+    uid = f"p{name.split()[0].lower():0<4.4}{pid:04d}"
+    _add_contact(m.con, pid, uid, name, f"{uid}@inventario.example", mails)
+    return now(m)
+
+
+def now(m):
+    interactions.build(m.con, quiet=True)
+    memoria.index(m.con, m.mem, quiet=True)
+    return memoria.Memoria(con=m.con, mem=m.mem, now=_ts(NOW))
+
+
+def says(*words):
+    return lambda _q, _n, passages, _m: 0.9 if any(w in p["text"] for p in passages for w in words) else 0.1
+
+
+def listed(m, question, filters, unused, check, read=()):
+    """The answer to a list whose filters are already read."""
+    u = {"intent": "people_list", "filters": people_query.normalize(filters), "unused": unused, "model_read": [],
+         "reading": {"read": list(read), "thresholds": []}, "plan": memoria.search_plan(m, question)}
+    return subject_people.answer(m, question, "pt", u, "x", None, check)
+
+
 def test_the_lists_own_filters_still_hold(base):
     base.con.execute("UPDATE closeness SET today = 90, peak = 90 WHERE person_id = 5")
     base.con.commit()
-    found = subject_people.answer(base, "Quem já fez vipassana?", "pt", memoria.search_plan(base, "Quem já fez vipassana?"), {"min_received": 1, "last_after": None}, "x", None, went)
-    assert {p["name"] for p in found["people"]} == {"Ana Prado", "Diego Reis"}
-    assert found["people"][0]["name"] == "Diego Reis"                  # as sure as the other, and closer today
-    only = subject_people.answer(base, "Quem já fez vipassana?", "pt", memoria.search_plan(base, "Quem já fez vipassana?"), {"min_received": 50}, "x", None, went)
-    assert only is None
+    found = listed(base, "Quem já fez vipassana?", {"min_received": 1}, ["vipassana"], went)
+    assert [p["name"] for p in found["people"]] == ["Diego Reis", "Ana Prado"]      # as sure as the other, and closer today
+    assert "Entendi:" in found["answer"] and "vipassana" in found["answer"]
+    assert listed(base, "Quem já fez vipassana?", {"min_received": 50}, ["vipassana"], went) is None
+    one = listed(base, "A pessoa mais próxima que fez vipassana", {"min_received": 1, "limit": 1}, ["vipassana"], went, ["limit"])
+    assert [p["name"] for p in one["people"]] == ["Diego Reis"] and len(one["table"]["rows"]) == 1
+    assert "Ana Prado" not in [p["name"] for p in one["mentioned"]]     # she did it too: one was asked for
 
 
-def test_in_a_group_only_who_wrote_about_it_counts():
-    people = [["u1", "Ana Prado"], ["u2", "Bruno Lima"]]
-    body = "Ana Prado: fui num retiro de vipassana\nBruno Lima: que legal"
-    assert subject_people._speakers(body, people, ["vipassana"]) == {"u1"}
+def test_the_model_is_asked_only_about_what_the_filters_did_not_take(base):
+    asked = []
+    listed(base, "3 amigos próximos que fizeram vipassana", {"min_received": 1}, ["vipassana"], lambda q, *_a: asked.append(q) or 0.0)
+    assert asked and all(q.endswith('confira só esta parte: "vipassana') for q in asked)
+
+
+def test_a_filtered_list_with_nobody_confirmed_keeps_its_own_answer(base):
+    assert listed(base, "Meus amigos que fizeram vipassana", {"min_received": 1}, ["vipassana"], lambda *_a: 0.0) is None
+
+
+def test_the_message_is_inside_the_period_and_the_channel_and_meeting_someone_is_not_writing(base):
+    m = add(base, 9, "Eva Sales", [("2015-02-01", 0, "Adoro jazz, toco toda semana."), ("2018-06-01", 0, "Adoro jazz ao vivo também.")])
+    jazz = says("Adoro jazz")
+    r = listed(m, "Quem falava de jazz em 2015?", {"start": _ts("2015-01-01", 0), "end": _ts("2016-01-01", 0)}, ["jazz"], jazz)
+    assert [c["date"][:4] for c in r["citations"]] == ["2015"]
+    r = listed(m, "Quem conheci em 2015 que adora jazz?", {"first_after": _ts("2015-01-01", 0), "first_before": _ts("2016-01-01", 0)}, ["jazz"], says("ao vivo"))
+    assert [c["date"][:4] for c in r["citations"]] == ["2018"]
+    assert listed(m, "Quem fala de jazz nas conversas?", {"channel": "conversas"}, ["jazz"], jazz) is None
+
+
+def test_someone_with_hundreds_of_messages_does_not_push_the_others_out(base, monkeypatch):
+    monkeypatch.setattr(subject_people, "MAX_PEOPLE", 3)
+    add(base, 9, "Eva Sales", [(f"20{10 + n // 250:02d}-{n % 12 + 1:02d}-{n % 28 + 1:02d}", 0, f"Jazz número {n}: que jazz bom, jazz demais.") for n in range(320)])
+    m = add(base, 10, "Hugo Melo", [("2016-05-01", 0, "Ontem foi um dia comprido no trabalho e em casa também, mas pratico jazz desde menino. " + "E a vida segue, entre contas e consertos. " * 9)])
+    r = memoria.ask("Quem pratica jazz?", memoria=m, chat=no_answer, who_check=says("jazz", "Jazz"))
+    assert {p["name"] for p in r["people"]} == {"Eva Sales", "Hugo Melo"}
+
+
+def test_only_what_a_person_wrote_makes_them_someone_who_wrote_about_it(base):
+    """The owner's own email, and a word a filter already took, say nothing about the person."""
+    add(base, 9, "Eva Sales", [("2015-02-01", 1, "Comecei a praticar xadrez, acredita?"), ("2015-03-01", 0, "Que bom! Beijos da Eva.")])
+    m = add(base, 10, "Hugo Melo", [("2016-05-01", 0, "Pratico xadrez desde menino, toda semana."), ("2016-06-01", 0, "Lisboa está linda.")])
+    r = listed(m, "Quem mora em Lisboa e pratica xadrez?", {}, ["pratica", "xadrez"], lambda *_a: 0.0)
+    assert [p["name"] for p in r["mentioned"]] == ["Hugo Melo"]
+    asked = []
+    memoria.ask("Quem pratica xadrez?", memoria=m, chat=no_answer, who_check=lambda _q, n, *_a: asked.append(n) or 0.0)
+    assert "Eva Sales" in asked                     # what the owner wrote to her alone may still say it
+
+
+def test_a_copied_email_says_nothing_about_who_was_copied(base):
+    m = add(base, 9, "Eva Sales", [("2015-02-01", 0, "Pratico xadrez toda semana.")])
+    mid = m.con.execute("SELECT a.message_id FROM message_addresses a JOIN addresses d ON d.id = a.address_id WHERE d.email LIKE 'peva%' LIMIT 1").fetchone()[0]
+    m.con.execute("INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, 4, 'cc', 'Carla Nunes')", (mid,))
+    m.con.execute("UPDATE messages SET body_new = body_new || ' Abraço.' WHERE id = ?", (mid,))
+    m.con.commit()
+    m = now(m)
+    assert m.mem.execute("SELECT COUNT(*) FROM passages WHERE people LIKE '%Eva Sales%' AND people LIKE '%Carla Nunes%'").fetchone()[0] == 1
+    r = memoria.ask("Quem pratica xadrez?", memoria=m, chat=no_answer, who_check=says("xadrez"))
+    assert [p["name"] for p in r["people"]] == ["Eva Sales"] and not r["mentioned"]
+
+
+def test_in_a_conversation_the_quote_is_a_whole_line_the_person_wrote(base):
+    con = base.con
+    _add_contact(con, 12, "panr00012", "Ana Reis", "anr@inventario.example", [("2018-01-02", 0, "Oi, tudo certo por aqui.")])
+    for pid in (2, 3, 12):
+        con.execute("INSERT INTO identities(id, kind, value) VALUES (?, 'phone', ?)", (700 + pid, f"+1555000{pid:04d}"))
+        con.execute("INSERT INTO person_identities VALUES (?, ?)", (pid, 700 + pid))
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (70, 'whatsapp', 'g1', 'Turma', 1)")
+    con.execute("INSERT INTO chat_threads(id, source, ext_id, title, is_group) VALUES (71, 'whatsapp', 'c1', NULL, 0)")
+    con.execute("INSERT INTO chat_members(thread_id, identity_id) VALUES (71, 702)")
+    lines = [(70, 703, "Eu nunca fui, acho o curso de cerâmica caro, fiz as contas: cerâmica é caro"), (70, 712, "fiz cerâmica? eu não"),
+             (70, 702, "Fiz o curso de cerâmica na serra"), (71, None, "e a cerâmica?"), (71, 702, "fiz cerâmica ontem, adorei"), (71, None, "que bom")]
+    con.executemany("INSERT INTO chat_messages(thread_id, ts, from_me, sender_id, kind, text) VALUES (?, ?, ?, ?, 'text', ?)",
+                    [(tid, _ts("2018-03-04", 10) + n * 60, int(sender is None), sender, text) for n, (tid, sender, text) in enumerate(lines)])
+    con.commit()
+    m = now(base)
+    for only, said in (("group", "Ana Prado: Fiz o curso de cerâmica na serra"), ("chat", "Ana: fiz cerâmica ontem, adorei")):
+        r = memoria.ask("Quem já fez cerâmica?", memoria=m, chat=no_answer,
+                        who_check=lambda _q, n, ps, _m, only=only: 0.9 if n == "Ana Prado" and any(p["kind"] == only for p in ps) else 0.0)
+        assert [(p["name"], p["quote"]) for p in r["people"]] == [("Ana Prado", said)]
+    assert {p["name"] for p in r["mentioned"]} == {"Bruno Lima", "Ana Reis"}
 
 
 def test_a_question_that_is_not_for_a_list_gives_up_early(base):
@@ -117,12 +211,6 @@ def test_a_question_that_is_not_for_a_list_gives_up_early(base):
     asked.clear()
     r = memoria.ask("Lista de pessoas que jogam xadrez", memoria=m, chat=no_answer, who_check=no)
     assert len(asked) == 30 and len(r["mentioned"]) == 30
-
-
-def test_in_a_conversation_the_quote_is_one_whole_line_the_persons_before_the_owners():
-    text = "EU: e o vipassana?\nAna: fiz vipassana na serra\nEU: que bom\nAna: foi mesmo"
-    assert subject_people.quote(text, ["vipassana"], "Ana Prado") == "Ana: fiz vipassana na serra"
-    assert subject_people.quote(text, ["meditacao"], "Ana Prado").startswith("EU: e o vipassana?")
 
 
 def test_quote_shows_the_words_around_the_subject():

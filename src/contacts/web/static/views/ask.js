@@ -233,7 +233,7 @@ function passage(c) {
   const where = c.kind === "group"
     ? html` · ${t("grupo “{title}”", { title: c.title || t("sem nome") })}`
     : c.title ? html` · ${c.title}` : "";
-  return html`<article class="cite" id="cite-${c.n}">
+  return html`<article class="cite" id="cite-${c.n}" tabindex="-1">
     <div class="cite-head"><span class="cite-num">[${c.n}]</span><span>${date(c.date)}${c.end && c.end !== c.date ? ` – ${date(c.end)}` : ""}</span>
       <span class="src">${CHANNEL_LABEL[c.channel] || c.channel}</span><span class="muted">${where}</span>
       ${(c.people || []).slice(0, 6).map((p) => html`<a href="#/p/${p.uid}">${p.name || p.uid}</a>`)}</div>
@@ -747,7 +747,9 @@ export async function render(el, _args, ctx) {
     }
     const toCite = e.target.closest("[data-cite]");
     if (toCite) {
-      $(`#cite-${toCite.dataset.cite}`, el)?.scrollIntoView({ block: "center" });
+      const cite = $(`#cite-${toCite.dataset.cite}`, el);
+      cite?.scrollIntoView({ block: "center" });
+      cite?.focus({ preventScroll: true });   // Tab goes on from the message
       return;
     }
     const copy = e.target.closest("[data-copy]");

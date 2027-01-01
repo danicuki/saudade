@@ -1609,7 +1609,12 @@ def _filters(filt: dict, memoria: Memoria | None = None) -> tuple[list[str], lis
     if filt.get("end") is not None:
         where.append("p.ts < ?")
         args.append(filt["end"])
-    if filt.get("channel"):
+    if filt.get("uids") is not None:        # a list of people, by every uid they ever had
+        where.append("p.id IN (SELECT passage_id FROM passage_people WHERE uid IN (SELECT value FROM json_each(?)))")
+        args.append(json.dumps(filt["uids"]))
+    if filt.get("channel") == "conversas":
+        where.append("p.channel != 'email'")
+    elif filt.get("channel"):
         where.append("p.channel = ?")
         args.append(filt["channel"])
     if filt.get("groups") is False:
@@ -3258,8 +3263,8 @@ def _by_subject(question: str, u: dict) -> bool:
     if u["match"] or u["refuse"] or not subject_people.asks_who(question):
         return False
     if u["intent"] == "people_list":
-        return bool(u["filters"].get("mentions") or u["unused"]) and not u["reading"]["thresholds"]
-    return u["intent"] is None and bool(subject_people.subject(u["plan"]))
+        return bool(subject_people.subject(u)) and not u["reading"]["thresholds"] and not u["filters"].get("calls")
+    return u["intent"] is None and bool(subject_people.subject(u))
 
 
 def _searched(plan: dict, lang: str | None = None) -> str:
@@ -3313,7 +3318,7 @@ def ask(question: str, uid: str | None = None, groups: bool = True, model: str =
             if (who_check or chat is None) and _by_subject(question, u):
                 from . import subject_people
 
-                out = subject_people.answer(memoria, question, lang, u["plan"], u["filters"] if intent else None, model, progress,
+                out = subject_people.answer(memoria, question, lang, u, model, progress,
                                             who_check or subject_people.shows_it)
             if out is not None:
                 pass

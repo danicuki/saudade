@@ -1142,7 +1142,7 @@ a.ident-link:hover { color: var(--accent, #4fd1b5); }
 .rel-chip.maybe { border-style: dashed; }
 a.rel-chip:hover { text-decoration: none; border-color: var(--accent); color: var(--accent); }
 .list-plain li.ask-proved { flex-wrap: wrap; }
-.list-plain li.ask-proved > q { flex-basis: 100%; color: var(--muted); font-size: 13.5px; line-height: 1.5; max-width: 72ch; }
+.list-plain li.ask-proved > q { flex-basis: 100%; color: var(--muted); font-size: 13.5px; line-height: 1.5; max-width: 72ch; min-width: 0; overflow-wrap: anywhere; }
 .ask-to-cite { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; cursor: pointer; }
 .ask-mentioned { margin-top: 10px; }
 .ask-mentioned > summary { cursor: pointer; }
