@@ -18,9 +18,9 @@ from .i18n import t, tn
 
 FIRST_SEARCHES = 6           # written before reading anything, the question itself among them
 MAX_SEARCHES = 12            # with the ones the findings ask for
-PER_SEARCH = 16              # new passages each search brings, read in handfuls of TOP_K
-MAX_FINDINGS = 40
-DRY_SEARCHES = 4             # this many in a row with nothing new: the rest would not help
+MAX_READS = 14               # handfuls of TOP_K passages read in all: one for each search, then a second one
+MAX_FINDINGS = 45
+DRY_READS = 4                # this many in a row with nothing new: the rest would not help
 MAX_SECONDS = 360            # of searching; the answer is written after it
 SURE = 0.5
 
@@ -141,59 +141,62 @@ def run(memoria, question: str, lang: str, plan: dict, model: str = mm.ANSWER_MO
     failed = stopped = False
     said = lambda *a: progress and progress(*a)  # noqa: E731
 
-    said(0, MAX_SEARCHES + 2, t("planejando as buscas…"))
+    said(0, MAX_READS + 2, t("planejando as buscas…"))
     try:
         queue = _searches(question, filt, model, chat_with, memoria.now)
     except AssertionError:
         raise
     except Exception:                       # the model is off or busy
         queue, failed = [], True
-    dry = 0
-    while queue and len(path) < MAX_SEARCHES and len(findings) < MAX_FINDINGS and dry < DRY_SEARCHES and not failed:
+    dry = reads = 0
+    while queue and reads < MAX_READS and len(findings) < MAX_FINDINGS and dry < DRY_READS and not failed:
         if stop() or time.monotonic() - began > MAX_SECONDS:
             stopped = True
             break
         search = queue.pop(0)
-        said(len(path) + 1, MAX_SEARCHES + 2, t("busca {n}: “{search}” · achados até agora: {found}", n=i18n.fmt_num(len(path) + 1),
-                                                search=search["text"][:80], found=i18n.fmt_num(len(findings))))
-        ids = mm.hybrid(memoria, search["text"], mm.query_terms(search["text"], drop), search["filt"], k=PER_SEARCH + len(seen), named=plan["named"])
-        passages = mm._passages(memoria, [i for i in ids if i not in seen][:PER_SEARCH])
+        if "path" not in search:            # its first handful: one more line of the path
+            if len(path) >= MAX_SEARCHES:
+                continue
+            path.append({"text": search["text"], "asked": bool(search.get("asked")), "found": 0, "read": 0, "years": _said_years(search["filt"], filt)})
+            search["path"] = len(path) - 1
+        mine = path[search["path"]]
+        said(reads + 1, MAX_READS + 2, t("busca {n}: “{search}” · achados até agora: {found}", n=i18n.fmt_num(search["path"] + 1),
+                                         search=search["text"][:80], found=i18n.fmt_num(len(findings))))
+        ids = mm.hybrid(memoria, search["text"], mm.query_terms(search["text"], drop), search["filt"], k=mm.TOP_K + len(seen), named=plan["named"])
+        group = mm._passages(memoria, [i for i in ids if i not in seen][: mm.TOP_K])
+        if not group:
+            continue
+        reads += 1
+        seen.update({p["id"]: p for p in group})
+        mine["read"] += len(group)
         new = 0
-        for start in range(0, len(passages), mm.TOP_K):
-            if stop():
-                stopped = True
-                break
-            group = passages[start : start + mm.TOP_K]
-            seen.update({p["id"]: p for p in group})
-            try:
-                found, more = _read(question, lang, group, findings, model, chat_with)
-                keys = {_key(f["text"]) for f in findings}
-                for f in found:
-                    if _key(f["text"]) in keys or (check and check(f["text"], f["passages"], model) < SURE):
-                        continue
-                    keys.add(_key(f["text"]))
-                    findings.append(f)
-                    new += 1
-            except AssertionError:
-                raise
-            except Exception:
-                failed = True
-                break
-            known = {_key(s["text"]) for s in (*queue, *path, search)}
-            queue += [{"text": q, "filt": filt} for q in more if found and _key(q) not in known]
-            if not found:                   # the closest half said nothing: the other half is further away
-                break
+        try:
+            found, more = _read(question, lang, group, findings, model, chat_with)
+            keys = {_key(f["text"]) for f in findings}
+            for f in found:
+                if _key(f["text"]) in keys or (check and check(f["text"], f["passages"], model) < SURE):
+                    continue
+                keys.add(_key(f["text"]))
+                findings.append(f)
+                new += 1
+        except AssertionError:
+            raise
+        except Exception:
+            failed = True
+        mine["found"] += new
         dry = 0 if new else dry + 1
-        path.append({"text": search["text"], "asked": bool(search.get("asked")), "found": new, "read": len(seen) - sum(p["read"] for p in path),
-                     "years": _said_years(search["filt"], filt)})
+        known = {_key(x["text"]) for x in (*queue, *path)}
+        queue += [{"text": q, "filt": filt} for q in more if _key(q) not in known] if new else []
+        if new and not search.get("again"):  # worth a second handful, once every other search had its first
+            queue.append({**search, "again": True})
 
     data = {"intent": "research", "path": path, "findings": len(findings), "read": len(seen), "stopped": stopped}
     consulted = [{k: v for k, v in p.items() if k in ("key", "date", "channel", "kind", "title")} for p in sorted(seen.values(), key=lambda p: p["ts"])]
-    steps = ["search_messages"] * len(path) + (["model_failed"] if failed else [])
+    steps = ["search_messages"] * reads + (["model_failed"] if failed else [])
     if not findings:
         text = t(mm._TEXT_KEYS["model_down"]) if failed else t("Pesquisei de {n} maneiras e não achei mensagens que respondam.", n=i18n.fmt_num(len(path)))
         return mm._result(question, lang, **base, found=False, answer=text, data=data, consulted=consulted, steps=steps)
-    said(MAX_SEARCHES + 1, MAX_SEARCHES + 2, tn(len(findings), "escrevendo a resposta com {n} achado…", "escrevendo a resposta com {n} achados…"))
+    said(MAX_READS + 1, MAX_READS + 2, tn(len(findings), "escrevendo a resposta com {n} achado…", "escrevendo a resposta com {n} achados…"))
     text, cited, missing = _write(question, lang, findings, model, chat_with)
     notes = []
     if missing:

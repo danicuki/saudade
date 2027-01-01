@@ -76,6 +76,20 @@ def test_it_searches_several_times_and_answers_from_findings_with_a_source(base)
     assert any("busca 1" in a[2] for a in steps if len(a) > 2)
 
 
+def test_every_search_reads_its_first_handful_before_any_reads_a_second(base):
+    con = base.con
+    _add_contact(con, 9, "peva00009", "Eva Sales", "eva@inventario.example", [
+        (f"2013-{n % 12 + 1:02d}-{n % 28 + 1:02d}", 0, f"Como decidi largar a padaria, parte {n}: cansada da padaria.") for n in range(60)])
+    interactions.build(con, quiet=True)
+    memoria.index(con, base.mem, quiet=True)
+    steps = []
+    read = lambda text: {"achados": [{"texto": f"achado {len(steps)}", "citacoes": ["P1"]}], "buscas": []}  # noqa: E731
+    r = deep(memoria.Memoria(con=con, mem=base.mem, now=_ts(NOW)), Model(read=read), progress=lambda *a: steps.append(a))
+    order = [re.search(r"busca (\d+)", a[2]).group(1) for a in steps if len(a) > 2 and "busca " in a[2]]
+    assert order[:3] == ["1", "2", "3"] and order[3:] and sorted(order[3:]) == sorted(set(order[3:]))
+    assert r["data"]["path"][0]["read"] == 2 * memoria.TOP_K
+
+
 def test_a_finding_with_no_source_or_that_the_messages_do_not_say_is_dropped(base):
     invented = Model(read=lambda _t: {"achados": [{"texto": "Você ganhou na loteria", "citacoes": ["P77"]}, {"texto": "Sem fonte", "citacoes": []}], "buscas": []})
     r = deep(base, invented)
