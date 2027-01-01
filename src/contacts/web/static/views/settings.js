@@ -171,7 +171,6 @@ export async function render(el) {
 
   function syncCountsAndFilters() {
     const needle = plain(query.trim());
-    const groupsBy = Object.fromEntries(d.groups.map((g) => [g.key, g]));
     let totalChanged = 0;
     let totalDirty = 0;
     let visibleGroups = 0;
@@ -247,7 +246,6 @@ export async function render(el) {
       const allOpen = visible.length > 0 && visible.every((det) => det.open);
       toggleAll.textContent = t(allOpen ? "Recolher todas" : "Expandir todas");
     }
-    void groupsBy;
   }
 
   // Demonstration mode (sample or disguised archive) and, inside the desktop app, where the data is kept.
