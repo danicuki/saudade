@@ -165,7 +165,8 @@ class Jobs:
 JOBS = Jobs()
 VOICE_JOBS = Jobs()
 ASK_JOBS = Jobs()
-JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running() or ASK_JOBS.running()  # type: ignore[attr-defined]
+DEEP_JOBS = Jobs()            # research in depth: minutes long, beside everything else
+JOBS.any_running = lambda: JOBS.running() or VOICE_JOBS.running() or ASK_JOBS.running() or DEEP_JOBS.running()  # type: ignore[attr-defined]
 _ACTIVE_SERVER: contextvars.ContextVar[Server | None] = contextvars.ContextVar("_ACTIVE_SERVER", default=None)
 
 
@@ -988,7 +989,7 @@ def get_current_job(con, query, body):
 def post_stop_job(con, query, body):
     raw_id = body.get("job")
     job_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
-    stopped = JOBS.stop(job_id) or (ASK_JOBS.stop(job_id) if job_id else None)
+    stopped = JOBS.stop(job_id) or ((ASK_JOBS.stop(job_id) or DEEP_JOBS.stop(job_id)) if job_id else None)
     if stopped is None:
         return {"ok": True, "stopping": False, "job": None}
     return {"ok": True, "stopping": True, "job": stopped["id"]}
@@ -996,7 +997,7 @@ def post_stop_job(con, query, body):
 
 @route("GET", r"/api/jobs/(?P<job_id>[0-9a-f]{12})")
 def get_job(con, query, body, job_id):
-    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id) or ASK_JOBS.get(job_id)
+    job = JOBS.get(job_id) or VOICE_JOBS.get(job_id) or ASK_JOBS.get(job_id) or DEEP_JOBS.get(job_id)
     if job is None:
         raise actions.NotFound(job_id)
     return _public_job(con, job)
