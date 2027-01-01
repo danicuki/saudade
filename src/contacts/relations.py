@@ -1290,13 +1290,12 @@ def _view_for(viewer: int, other: int, genders: dict):
     return view
 
 
-def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, genders: dict,
-               cons: Constraints | None = None, min_show: float = SHOW) -> dict | None:
-    """One pair's relation, as the viewer's page shows the other person: the owner's word, else
-    the model's answer per relation over the rules', the most likely from `min_show`; a precise
-    kinship ("irmã") over the generic "família" when it is nearly as likely. `rows`:
-    (relation, p, source, reason, holder[, reason_codes]). None when nothing is likely enough."""
-    pair = _pair(viewer, other)
+def _likeliest(rows: list[tuple], pair: tuple[int, int], genders: dict, cons: Constraints | None,
+               min_show: float) -> tuple[list[tuple], tuple | None]:
+    """-> (every precise relation of the pair, likeliest first: [((relation, holder), (p, source,
+    reason, reason_codes))], the one to show or None when nothing reaches `min_show`): the
+    model's answer per relation over the rules'; a precise kinship ("irmã") over the generic
+    "família" when it is nearly as likely."""
     best: dict[tuple, tuple[float, str, str, list[dict]]] = {}
     for row in rows:
         rel, p, source, reason, holder = row[:5]
@@ -1307,6 +1306,21 @@ def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, ge
         if k not in best or SOURCE_RANK.get(source, 0) > SOURCE_RANK.get(best[k][1], 0):
             best[k] = (p, source, reason or "", rcodes)
     ranked = sorted(best.items(), key=lambda kv: (-kv[1][0], kv[0][0] == "familia", kv[0][0]))
+    if not ranked:
+        return ranked, None
+    top = ranked[0]
+    if top[0][0] == "familia":
+        top = next((kv for kv in ranked if kv[0][0] in KIN and kv[0][0] != "conjuge"
+                    and kv[1][0] >= SHOW and kv[1][0] >= top[1][0] - 0.15), top)
+    return ranked, top if top[1][0] >= min_show else None
+
+
+def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, genders: dict,
+               cons: Constraints | None = None, min_show: float = SHOW) -> dict | None:
+    """One pair's relation, as the viewer's page shows the other person: the owner's word, else
+    the likeliest from `min_show` (see _likeliest). `rows`: (relation, p, source, reason,
+    holder[, reason_codes]). None when nothing is likely enough."""
+    ranked, top = _likeliest(rows, _pair(viewer, other), genders, cons, min_show)
 
     view = _view_for(viewer, other, genders)
 
@@ -1336,16 +1350,9 @@ def _effective(rows: list[tuple], said: dict | None, viewer: int, other: int, ge
                 "conflict_codes": ccodes,
                 "others": [o for o in others if o["relation"] != v["relation"]], "suggest": suggest,
                 "_kind": said["relation"], "_holder": said["holder"]}
-    if not ranked:
+    if top is None:
         return None
-    (rel, holder), (p, source, reason, rcodes) = ranked[0]
-    if rel == "familia":
-        precise = next(((k, v) for k, v in ranked if k[0] in KIN and k[0] != "conjuge"
-                        and v[0] >= SHOW and v[0] >= p - 0.15), None)
-        if precise:
-            (rel, holder), (p, source, reason, rcodes) = precise
-    if p < min_show:
-        return None
+    (rel, holder), (p, source, reason, rcodes) = top
     v = view(rel, holder)
     if rel == "familia":
         v["label"] = ASK_KIN
@@ -1378,9 +1385,11 @@ def _uids(con) -> dict[int, str]:
     return dict(con.execute("SELECT id, uid FROM people"))
 
 
-def _rows_by_pair(con, pids: set[int] | None = None, only_with: int | None = None) -> dict[tuple[int, int], list]:
+def _rows_by_pair(con, pids: set[int] | None = None, only_with: int | None = None, source: str | None = None,
+                  codes: bool = True) -> dict[tuple[int, int], list]:
     """(pid, pid) -> [(relation, p, source, reason, holder pid, reason_codes)]: the rows of one
-    person (`only_with`), of pairs within `pids`, or of everyone."""
+    person (`only_with`), of pairs within `pids`, of pairs with a row from `source`, or of
+    everyone. Without `codes` the reason codes come empty: reading them takes most of the time."""
     ensure_schema(con)
     sql = "SELECT uid_a, uid_b, relation, p, source, reason, holder_uid, reason_codes FROM person_relations"
     if only_with is not None:
@@ -1390,16 +1399,19 @@ def _rows_by_pair(con, pids: set[int] | None = None, only_with: int | None = Non
         packed = json.dumps(sorted(_uid_of(con, pids).values()))
         rows = con.execute(sql + " WHERE uid_a IN (SELECT value FROM json_each(?)) AND uid_b IN"
                            " (SELECT value FROM json_each(?))", (packed, packed)).fetchall()
+    elif source is not None:
+        rows = con.execute(sql + " WHERE (uid_a, uid_b) IN (SELECT uid_a, uid_b FROM person_relations WHERE source = ?)"
+                           " ORDER BY rowid", (source,)).fetchall()
     else:
         rows = con.execute(sql).fetchall()
     pid_of = _pid_of(con, [u for r in rows for u in r[:2]]) if rows else {}
     out: dict[tuple[int, int], list] = defaultdict(list)
-    for ua, ub, rel, p, source, reason, holder, rcodes in rows:
+    for ua, ub, rel, p, origin, reason, holder, rcodes in rows:
         a, b = pid_of.get(ua), pid_of.get(ub)
         if a is None or b is None or a == b:
             continue
-        out[_pair(a, b)].append((rel, p, source, reason, pid_of.get(holder) if holder else None,
-                                 _decode_reason_codes(rcodes)))
+        out[_pair(a, b)].append((rel, p, origin, reason, pid_of.get(holder) if holder else None,
+                                 _decode_reason_codes(rcodes) if codes else []))
     return out
 
 
@@ -1446,7 +1458,7 @@ def _all_edges(con, min_p: float) -> list[tuple]:
     """(a, b, type, p, weight, precise relation, holder) for every pair, a < b."""
     if not _has(con, "person_relations"):
         return []
-    rows = _rows_by_pair(con)
+    rows = _rows_by_pair(con, codes=False)
     said = owner_words(con)
     cons = Constraints(con, said)
     genders = _genders(con, {p for k in set(rows) | set(said) for p in k})
@@ -1462,11 +1474,11 @@ def _all_edges(con, min_p: float) -> list[tuple]:
                 t = edge_type(w["relation"])
                 out.append((a, b, t, 1.0, TYPE_WEIGHT[t], w["relation"], w["holder"]))
             continue
-        e = _effective(rows[key], None, a, b, genders, cons, min_show=min_p)
-        if e:
-            t = e["type"]
-            out.append((a, b, t, e["p"], round(e["p"] * TYPE_WEIGHT[t], 4), e["_kind"],
-                        e["_holder"] if e["_kind"] in KIN else None))
+        _, top = _likeliest(rows[key], key, genders, cons, min_p)
+        if top:
+            (rel, holder), (p, *_) = top
+            t, p = edge_type(rel), round(p, 3)
+            out.append((a, b, t, p, round(p * TYPE_WEIGHT[t], 4), rel, holder))
             continue
         group = max((r[1] for r in rows[key] if r[0] == "mesmo_grupo"), default=0)
         if group >= min_p:
@@ -1723,7 +1735,7 @@ def deduce(con, use_guesses: bool = True) -> dict:
             if f and pair not in words and pid not in me:
                 premises[f] = max(premises.get(f, 0), 1.0 if pid in spouses else AGENDA_P)
     if use_guesses:
-        rows = _rows_by_pair(con)
+        rows = _rows_by_pair(con, codes=False)
         cons = Constraints(con, said)
         guess_genders = {**_genders(con, {p for pair in rows for p in pair} | {p for pair in words for p in pair}), **told}
         for pair, items in rows.items():
@@ -1805,7 +1817,7 @@ def deductions(con, limit: int = 60) -> dict:
     with his word."""
     ensure_schema(con)
     me = {r[0] for r in con.execute("SELECT id FROM people WHERE is_me = 1")}
-    rows = _rows_by_pair(con)
+    rows = _rows_by_pair(con, source=DEDUCED)
     said = owner_words(con)
     genders = _genders(con, {p for k in rows for p in k})
     items, conflicts = [], []
