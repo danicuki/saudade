@@ -66,6 +66,8 @@ NOT_IN_DEMO: dict[str, set[str]] = {
         "items[].conflict", "conflicts[].a.has_photo", "conflicts[].b.has_photo", "conflicts[].ask_kin"},
     "company": {"shut_reason"},      # a company kept out by a list of blocked accounts
     "relations": {"items[].a.me", "items[].b.me", "items[].conflict"},
+    "sources": {"running_job.detail", "running_job.error", "running_job.result", "running_job.result.message", "running_job.total"},
+    "voice_status": {"engine.active_model", "job", "job.done", "job.kind", "job.status", "job.total"},      # there is no model that hears
     "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
     "index_job": {"meta.eta_seconds"},
@@ -327,6 +329,8 @@ def ask(site: Site) -> dict[str, dict]:
         "places_page": [got("/api/places"), {**got("/api/places", {"circle": "proximos", "role": "amigo"}), "check_only": True}],
         "world": [got("/api/places/world")],
         "campaigns": [got("/api/campaigns")],
+        "sources": [got("/api/sources")],
+        "voice_status": [got("/api/voice/status")],
         "news": [got("/api/news", {"period": period, "limit": "50"}) for period in ("visita", "7d", "30d", "90d")],
         "closeness_map": [got("/api/map")],
         "conversations": [conversations, {**got("/api/messages/threads", {"size": "8", "voice": "1"}), "check_only": True}],
@@ -536,9 +540,15 @@ def ask(site: Site) -> dict[str, dict]:
     site.work(writes["rewrite_circles"][0]["answer"]["job"])
     writes["apply"] = [did("/api/people/rebuild", {"uids": []})]
     out["current_job"] = [{**got("/api/jobs/current"), "check_only": True}]
+    out["sources"].append({**got("/api/sources"), "check_only": True})
     site.work(writes["apply"][0]["answer"]["job"])
     out["map_job"] = [{**got(f"/api/jobs/{writes['apply'][0]['answer']['job']}"), "check_only": True}]
     out["current_job"].append(got("/api/jobs/current"))
+    # Every step of the computer's Sources screen, and then all the quick ones together.
+    writes["update"] = []
+    for step in ("lacos", "tudo_rapido"):
+        writes["update"].append(did("/api/sources/run", {"step": step, "confirm": True}))
+        site.work(writes["update"][-1]["answer"]["job"])
 
     # Of the catalog, the sentences these answers use.
     used = set(_sentences([call["answer"] for calls in out.values() for call in calls if "answer" in call]))

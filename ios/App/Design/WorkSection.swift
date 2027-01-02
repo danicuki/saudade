@@ -4,6 +4,7 @@ import SwiftUI
 /// A work on the computer, in a list: how far it is, and then how it ended.
 struct WorkSection: View {
     let work: MapWork
+    var stop: (@MainActor () -> Void)?
     @Environment(Session.self) private var session
 
     var body: some View {
@@ -14,6 +15,7 @@ struct WorkSection: View {
                     Text(verbatim: work.job?.detail ?? String(localized: "Your computer is working…")).font(.subheadline)
                 }
                 .accessibilityElement(children: .combine)
+                if let stop { Button("Stop", systemImage: "stop.circle", action: stop) }
             } footer: {
                 Text("It goes on if you leave.")
             }

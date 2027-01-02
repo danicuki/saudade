@@ -63,8 +63,3 @@ private func news(_ people: ClosedRange<Int>, of total: Int) -> Response {
     let items = people.map { #"{"uid": "p\#($0)", "proof": "conversa"}"# }.joined(separator: ", ")
     return json(#"{"now": 100, "new_people": {"items": [\#(items)], "total": \#(total)}, "conversations": {"items": [], "total": 0}, "groups": {"items": [], "total": 0}}"#)
 }
-
-private actor Sent {
-    var bodies: [[String: JSONValue]] = []
-    func add(_ body: [String: JSONValue]) { bodies.append(body) }
-}

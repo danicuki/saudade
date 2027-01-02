@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/voice/status","answer":{"messages":3,"transcribed":2,"pending":1,"failed":0,"pending_seconds":2,"engine":{"ok":false,"active_model":null},"job":null}}
+]}

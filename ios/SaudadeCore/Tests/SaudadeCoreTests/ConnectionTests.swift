@@ -239,3 +239,19 @@ struct PairTests {
         #expect(vault.load() == pairing && session.phase == .unpaired)
     }
 }
+
+/// What was sent, in order.
+actor Sent {
+    var bodies: [[String: JSONValue]] = []
+    func add(_ body: [String: JSONValue]) { bodies.append(body) }
+}
+
+/// How many times each path was asked for.
+actor Count {
+    private var times: [String: Int] = [:]
+    func one(_ path: String) -> Int {
+        times[path, default: 0] += 1
+        return times[path] ?? 0
+    }
+    func of(_ path: String) -> Int { times[path] ?? 0 }
+}

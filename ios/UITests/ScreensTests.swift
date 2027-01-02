@@ -231,6 +231,18 @@ final class ScreensTests: FirstScreens {
         shot("19-news-2", when: element(saying: "messages"))
     }
 
+    /// The archives, one of them, and what an update would do. It is not started.
+    @MainActor func testSources() {
+        open(tab: 4)
+        guard tapText("Sources") else { return }
+        shot("20-sources", when: screen("update-everything"))
+        app.buttons["update-everything"].tap()
+        shot("20-sources-update", when: element(saying: "safety copy"))
+        app.buttons["Cancel"].tap()
+        screen("source").tap()
+        shot("20-source", when: element(saying: "Conversations"))
+    }
+
     /// The campaigns, the people of one, a message, and the form of a new one.
     @MainActor func testCampaigns() {
         open(tab: 4)

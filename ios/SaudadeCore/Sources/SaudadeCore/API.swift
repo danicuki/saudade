@@ -392,6 +392,21 @@ public struct API: Sendable {
         return current.job
     }
 
+    // MARK: Sources and updates
+
+    public func sources() async throws -> SourcesPage { try await ask(Request(get: "/api/sources")) }
+
+    /// Works one step out again, or all the quick ones with "tudo_rapido". Who calls has already asked.
+    public func update(_ step: String) async throws -> Started {
+        try await ask(Request(post: "/api/sources/run", .object(["step": .text(step), "confirm": .bool(true)])))
+    }
+
+    public func voiceStatus() async throws -> VoiceStatus { try await ask(Request(get: "/api/voice/status")) }
+    public func writeVoices(failedToo: Bool) async throws {
+        try await tell(Request(post: "/api/voice/transcribe", .object(["retry_failed": .bool(failedToo)])))
+    }
+    public func stopVoices() async throws { try await tell(Request(post: "/api/voice/stop", .object([:]))) }
+
     // MARK: What is new
 
     /// `part` and `from`: the next ones of one list.
@@ -555,6 +570,9 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "sources": fields(of: SourcesPage.self),
+         "update": fields(of: Started.self),
+         "voice_status": fields(of: VoiceStatus.self),
          "news": fields(of: News.self),
          "seen": fields(of: SeenChange.self),
          "campaigns": fields(of: CampaignsPage.self),

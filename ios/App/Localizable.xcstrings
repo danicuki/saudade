@@ -161,6 +161,16 @@
         }
       }
     },
+    "%@ to hear. No sound leaves your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ para ouvir. Nenhum áudio sai do seu computador."
+          }
+        }
+      }
+    },
     "%@ will not be suggested any more" : {
       "localizations" : {
         "pt" : {
@@ -1971,6 +1981,46 @@
         }
       }
     },
+    "%lld steps are out of date." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld step is out of date."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld steps are out of date."
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld etapa está desatualizada."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld etapas estão desatualizadas."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld ties here" : {
       "localizations" : {
         "en" : {
@@ -2361,6 +2411,16 @@
         }
       }
     },
+    "Address book" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agenda"
+          }
+        }
+      }
+    },
     "Address for the newsletter" : {
       "localizations" : {
         "pt" : {
@@ -2417,6 +2477,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Endereços, grupos e redes"
+          }
+        }
+      }
+    },
+    "After a safety copy, in order: %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depois de uma cópia de segurança, nesta ordem: %@."
+          }
+        }
+      }
+    },
+    "After a safety copy, in order: %@. Some of them ask the internet, as you set in Preferences." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depois de uma cópia de segurança, nesta ordem: %@. Algumas consultam a internet, como você ligou em Preferências."
           }
         }
       }
@@ -2681,6 +2761,16 @@
         }
       }
     },
+    "Archives" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arquivos trazidos"
+          }
+        }
+      }
+    },
     "Article" : {
       "localizations" : {
         "pt" : {
@@ -2831,12 +2921,52 @@
         }
       }
     },
+    "Bring new archives in on your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Traga arquivos novos pelo seu computador."
+          }
+        }
+      }
+    },
     "Bring your archives in on your computer, and the people appear here." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Traga seus arquivos no computador, e as pessoas aparecem aqui."
+          }
+        }
+      }
+    },
+    "Brought in" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trazido em"
+          }
+        }
+      }
+    },
+    "Brought in %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trazido %@"
+          }
+        }
+      }
+    },
+    "Brought in some time ago" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trazido há algum tempo"
           }
         }
       }
@@ -3298,6 +3428,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voltar a contatar"
+          }
+        }
+      }
+    },
+    "Contact cards" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fichas de contato"
           }
         }
       }
@@ -3903,6 +4043,16 @@
         }
       }
     },
+    "Everything is up to date." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tudo está em dia."
+          }
+        }
+      }
+    },
     "Examples" : {
       "localizations" : {
         "pt" : {
@@ -3989,6 +4139,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Primeira mensagem"
+          }
+        }
+      }
+    },
+    "For the sound that is missing, choose voice messages when you export in Telegram Desktop." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para trazer o áudio que falta, marque as mensagens de voz ao exportar no Telegram Desktop."
+          }
+        }
+      }
+    },
+    "For the sound that is missing, export the conversation with media in WhatsApp, or bring WhatsApp in again on your Mac with the voice messages." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para trazer o áudio que falta, exporte a conversa com mídia no WhatsApp, ou traga o WhatsApp de novo no seu Mac com as mensagens de voz."
+          }
+        }
+      }
+    },
+    "For the sound that is missing, include media files when you ask for your data, and bring in every part of it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para trazer o áudio que falta, inclua os arquivos de mídia ao pedir os seus dados e traga todas as partes."
           }
         }
       }
@@ -4643,6 +4823,26 @@
         }
       }
     },
+    "It uses the local model of your computer, for %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa o modelo local do seu computador por %@."
+          }
+        }
+      }
+    },
+    "It uses the local model of your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa o modelo local do seu computador."
+          }
+        }
+      }
+    },
     "It was made by a newer Saudade. Install the new version of this app." : {
       "localizations" : {
         "pt" : {
@@ -4823,6 +5023,16 @@
         }
       }
     },
+    "Length" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duração"
+          }
+        }
+      }
+    },
     "Let the model write it" : {
       "localizations" : {
         "pt" : {
@@ -4849,6 +5059,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Lugares prováveis"
+          }
+        }
+      }
+    },
+    "Likes, comments and friendships" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Curtidas, comentários e amizades"
           }
         }
       }
@@ -5693,6 +5913,16 @@
         }
       }
     },
+    "No sound leaves your computer." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum áudio sai do seu computador."
+          }
+        }
+      }
+    },
     "No ties yet" : {
       "localizations" : {
         "pt" : {
@@ -6043,6 +6273,16 @@
         }
       }
     },
+    "Nothing was brought in yet." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada foi trazido ainda."
+          }
+        }
+      }
+    },
     "Now" : {
       "localizations" : {
         "pt" : {
@@ -6319,6 +6559,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os outros"
+          }
+        }
+      }
+    },
+    "Out of date" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desatualizado"
           }
         }
       }
@@ -6691,6 +6941,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pôr de volta"
+          }
+        }
+      }
+    },
+    "Quick steps" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etapas rápidas"
           }
         }
       }
@@ -7186,6 +7446,26 @@
         }
       }
     },
+    "See the messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver as mensagens"
+          }
+        }
+      }
+    },
+    "See the voice messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ver as mensagens de voz"
+          }
+        }
+      }
+    },
     "See the whole day" : {
       "localizations" : {
         "pt" : {
@@ -7476,6 +7756,16 @@
         }
       }
     },
+    "Some voice messages came without their sound." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algumas mensagens de voz vieram sem o áudio."
+          }
+        }
+      }
+    },
     "Somebody else" : {
       "localizations" : {
         "pt" : {
@@ -7512,6 +7802,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ordenar por"
+          }
+        }
+      }
+    },
+    "Sources" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fontes"
           }
         }
       }
@@ -7806,6 +8106,16 @@
         }
       }
     },
+    "The last time it stopped on an error. What was written is kept." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Da última vez parou por um erro. O que já foi escrito está guardado."
+          }
+        }
+      }
+    },
     "The list of people, in the order of closeness, says the same in words." : {
       "localizations" : {
         "pt" : {
@@ -7992,6 +8302,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O áudio não veio no arquivo."
+          }
+        }
+      }
+    },
+    "The sound of Signal's voice messages is not brought in yet: only the message and its length." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O áudio das mensagens de voz do Signal ainda não é trazido: só a mensagem e a duração."
           }
         }
       }
@@ -8606,6 +8926,46 @@
         }
       }
     },
+    "Try the %lld that failed again" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Try the %lld that failed again"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Try the %lld that failed again"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Tentar de novo a que falhou (%lld)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Tentar de novo as %lld que falharam"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Turn it on and choose **Add an iPhone**. A code appears." : {
       "localizations" : {
         "pt" : {
@@ -8696,6 +9056,76 @@
         }
       }
     },
+    "Until" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Até"
+          }
+        }
+      }
+    },
+    "Up to date" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Em dia"
+          }
+        }
+      }
+    },
+    "Update" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar"
+          }
+        }
+      }
+    },
+    "Update %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar %@"
+          }
+        }
+      }
+    },
+    "Update %@?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar %@?"
+          }
+        }
+      }
+    },
+    "Update everything" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar tudo"
+          }
+        }
+      }
+    },
+    "Update everything?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar tudo?"
+          }
+        }
+      }
+    },
     "Version" : {
       "localizations" : {
         "pt" : {
@@ -8752,6 +9182,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esperando o seu computador…"
+          }
+        }
+      }
+    },
+    "Ways to reach people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Formas de contato"
           }
         }
       }
@@ -9096,6 +9536,36 @@
         }
       }
     },
+    "With the local model" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com o modelo local"
+          }
+        }
+      }
+    },
+    "With the sound" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com o áudio"
+          }
+        }
+      }
+    },
+    "With their words" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com o texto"
+          }
+        }
+      }
+    },
     "Woman" : {
       "localizations" : {
         "pt" : {
@@ -9192,6 +9662,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escrever mesmo assim"
+          }
+        }
+      }
+    },
+    "Write out %lld messages" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Write out %lld message"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Write out %lld messages"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Transcrever %lld mensagem"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Transcrever %lld mensagens"
+                }
+              }
+            }
           }
         }
       }
@@ -9627,6 +10137,16 @@
         }
       }
     },
+    "Your computer has no model that hears yet: choose one there, in Sources." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador ainda não tem um modelo que ouve: escolha um lá, em Fontes."
+          }
+        }
+      }
+    },
     "Your computer has not prepared this part." : {
       "localizations" : {
         "pt" : {
@@ -9643,6 +10163,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seu computador está ocupado"
+          }
+        }
+      }
+    },
+    "Your computer is downloading the model that hears." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador está baixando o modelo que ouve."
+          }
+        }
+      }
+    },
+    "Your computer is listening to them…" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador está ouvindo as mensagens…"
           }
         }
       }
@@ -10043,6 +10583,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "respondeu"
+          }
+        }
+      }
+    },
+    "asks the internet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "consulta a internet"
           }
         }
       }

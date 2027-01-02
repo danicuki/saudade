@@ -10,7 +10,8 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 Pairing, Home, People, a person's page, Ask, Messages (the conversations of every channel, with
 search, filters and voice messages) and, in More: Review (the questions only you can answer, one at a
-time, with how two people are related), What's new (what came since the last visit), Circles, both maps, Companies, Ties, Lists and Campaigns. The
+time, with how two people are related), What's new (what came since the last visit), Circles, both maps, Companies, Ties, Lists, Campaigns and Sources (the
+archives, and bringing everything worked out from them up to date). The
 other screens of More come next; until then they are on the web page.
 
 A message of a campaign opens in its own app, with the words already in it where that app lets them
