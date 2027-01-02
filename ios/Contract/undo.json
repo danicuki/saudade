@@ -1,4 +1,6 @@
 {"method": "POST", "calls": [
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p8cc8deece","action":"dnc","value":false,"rows":[]}]},"answer":{"ok":true,"count":1}},
+  {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p8cc8deece","action":"kind","kind":null,"had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},
   {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"list","list_id":2,"before":true}]},"answer":{"ok":true,"count":1}},
   {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"kind","kind":"organizacao","had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},
   {"path":"/api/people/batch-undo","body":{"undo":[{"uid":"p294634710","action":"kind","kind":"outro","had_nao_pessoa":false}]},"answer":{"ok":true,"count":1}},

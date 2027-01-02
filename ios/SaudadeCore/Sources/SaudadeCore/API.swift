@@ -223,6 +223,47 @@ public struct API: Sendable {
     /// Names them again in the language of the app, with the model on the computer.
     public func rewriteCircles() async throws -> Started { try await ask(Request(post: "/api/circles/rewrite")) }
 
+    // MARK: Companies
+
+    public func companies(_ query: CompaniesQuery, page: Int) async throws -> CompaniesPage {
+        try await ask(Request(get: "/api/companies", [("q", query.words), ("sort", query.sort.rawValue), ("dir", query.sort.direction),
+                                                      ("size", "50"), ("page", String(page))]))
+    }
+
+    public func company(_ uid: String) async throws -> CompanyPage { try await ask(Request(get: "/api/companies/\(uid)")) }
+
+    // MARK: Ties and relations
+
+    /// The people closest to the owner and the ties between them, or the ones of a circle.
+    public func ties(circle: String? = nil) async throws -> TieGraph {
+        try await ask(Request(get: "/api/ties", [("n", "100")] + (circle.map { [("circle", $0)] } ?? [])))
+    }
+
+    public func ties(of uid: String) async throws -> PersonTies { try await ask(Request(get: "/api/ties/person/\(uid)")) }
+    public func tie(_ one: String, _ other: String) async throws -> TiePath {
+        try await ask(Request(get: "/api/ties/path", [("a", one), ("b", other)]))
+    }
+
+    public func relationQuestions(_ limit: Int = 30) async throws -> RelationQuestions {
+        try await ask(Request(get: "/api/review/relations", [("limit", String(limit))]))
+    }
+
+    /// What the logic found before and the owner did not confirm yet.
+    public func deductions() async throws -> Deductions { try await ask(Request(get: "/api/relations/deductions", [("limit", "40")])) }
+
+    /// Runs the logic of kinship over what the owner said, and gives what it found.
+    public func deduceRelations() async throws -> Deductions { try await ask(Request(post: "/api/relations/deduce")) }
+
+    /// The owner's word: `b` is this of `a`; nil takes it back.
+    public func setRelation(_ question: RelationQuestion, _ code: String?) async throws {
+        let word = code.map(JSONValue.text) ?? .null
+        if question.a.isMe == true {
+            try await tell(Request(post: "/api/person/\(question.b.uid)/parentesco", .object(["kind": word])))
+        } else {
+            try await tell(Request(post: "/api/relations", .object(["a": .text(question.a.uid), "b": .text(question.b.uid), "relation": word])))
+        }
+    }
+
     // MARK: Maps
 
     /// Where people live. The codes of closeness and role are the ones of the list of people.
@@ -445,6 +486,14 @@ extension Contract {
          "life_proof": fields(of: Proof.self),
          "circles": fields(of: CirclesPage.self),
          "circle": fields(of: CirclePage.self),
+         "companies": fields(of: CompaniesPage.self),
+         "company": fields(of: CompanyPage.self),
+         "ties": fields(of: TieGraph.self),
+         "person_ties": fields(of: PersonTies.self),
+         "tie_path": fields(of: TiePath.self),
+         "relations": fields(of: RelationQuestions.self),
+         "deduced": fields(of: Deductions.self),
+         "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
          "closeness_map": fields(of: ClosenessMap.self),

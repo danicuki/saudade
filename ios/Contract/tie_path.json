@@ -1,0 +1,21 @@
+{"method": "GET", "calls": [
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p88232c540"},"answer":{"found":true,"direct":{"share":0.997,"places":2,"threads":1,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"p88232c540","name":"Andrew Morgan"}],"links":[{"share":0.997,"places":2,"threads":1,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p7ce7edd7a"},"answer":{"found":true,"direct":{"share":0.977,"places":2,"threads":0,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"p7ce7edd7a","name":"Michael Morgan"}],"links":[{"share":0.977,"places":2,"threads":0,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pbd688d5f1"},"answer":{"found":true,"direct":{"share":0.977,"places":2,"threads":0,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"pbd688d5f1","name":"Joshua Morgan"}],"links":[{"share":0.977,"places":2,"threads":0,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p2a4df442b"},"answer":{"found":true,"direct":{"share":0.977,"places":2,"threads":0,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"p2a4df442b","name":"Alison Morgan"}],"links":[{"share":0.977,"places":2,"threads":0,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pa628f2352"},"answer":{"found":true,"direct":{"share":0.977,"places":2,"threads":0,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"pa628f2352","name":"Fiona Morgan"}],"links":[{"share":0.977,"places":2,"threads":0,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pf18bdbb30"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pd0853adf0"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pcfed9e539"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pc56a73d2f"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p8b2943b4e"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pe5dab62d1"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pf1df671ac"},"answer":{"found":true,"direct":{"share":0.977,"places":2,"threads":0,"relation":null},"chain":[{"uid":"p294634710","name":"Jessica Elliott"},{"uid":"pf1df671ac","name":"Eleanor Morgan"}],"links":[{"share":0.977,"places":2,"threads":0,"relation":null}],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p7bb9de0f7"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p405306b70"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pc52232ec5"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pdb67b2fa6"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p5e0ea1559"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p82418468b"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pdd424d1ad"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}}
+]}

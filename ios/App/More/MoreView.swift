@@ -18,6 +18,8 @@ struct MoreView: View {
                     NavigationLink(value: Route.circles) { Label("Circles", systemImage: "circle.hexagongrid") }
                     NavigationLink(value: Route.closenessMap) { Label("Map", systemImage: "scope") }
                     NavigationLink(value: Route.places) { Label("Places", systemImage: "globe.americas") }
+                    NavigationLink(value: Route.companies) { Label("Companies", systemImage: "building.2") }
+                    NavigationLink(value: Route.ties) { Label("Ties", systemImage: "point.3.filled.connected.trianglepath.dotted") }
                     NavigationLink(value: Route.lists) { Label("Lists", systemImage: "list.bullet.rectangle") }
                 }
                 if session.phase == .examples { examples } else { computer }

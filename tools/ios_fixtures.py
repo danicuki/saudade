@@ -57,6 +57,15 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "list_addresses": {"items[].holder", "items[].holder.me", "items[].holder.name", "items[].holder.uid"},
     "list_evidence": {"items[].group"},
     "map_job": {"error"},
+    # A tie gets the name of a relation when the ties are worked out again after the owner said it.
+    "person_ties": {"ties[].relation", "ties[].relation_label"},
+    "tie_path": {f"{tie}.{field}" for tie in ("direct", "links[]") for field in ("relation", "relation_label")},
+    "deduced": {f"{kind}[].{side}.today" for kind in ("items", "conflicts") for side in "ab"} | {
+        "items[].conflict", "conflicts[].a.has_photo", "conflicts[].b.has_photo", "conflicts[].ask_kin"},
+    "deductions": {f"{kind}[].{side}.today" for kind in ("items", "conflicts") for side in "ab"} | {
+        "items[].conflict", "conflicts[].a.has_photo", "conflicts[].b.has_photo", "conflicts[].ask_kin"},
+    "company": {"shut_reason"},      # a company kept out by a list of blocked accounts
+    "relations": {"items[].a.me", "items[].b.me", "items[].conflict"},
     "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
     "index_job": {"meta.eta_seconds"},
@@ -257,6 +266,9 @@ def ask(site: Site) -> dict[str, dict]:
         "places": [got("/api/places/filters")],
         "lists": [got("/api/lists")],
         "circles": [got("/api/circles", {"hidden": "1"})],
+        "companies": [got("/api/companies", {"q": "", "sort": "volume", "dir": "desc", "size": "50", "page": "1"})],
+        "ties": [got("/api/ties", {"n": "100"})],
+        "relations": [got("/api/review/relations", {"limit": "30"})],
         "places_page": [got("/api/places"), {**got("/api/places", {"circle": "proximos", "role": "amigo"}), "check_only": True}],
         "world": [got("/api/places/world")],
         "closeness_map": [got("/api/map")],
@@ -281,6 +293,15 @@ def ask(site: Site) -> dict[str, dict]:
         call["answer"]["items"] = call["answer"]["items"][:4]
     out["list_addresses"] = [got(f"/api/lists/{one['id']}/unmatched", {"limit": "40"}) for one in lists]
     out["circle"] = [got(f"/api/circles/{one['key']}") for one in out["circles"][0]["answer"]["circles"]]
+    out["ties"] += [got("/api/ties", {"n": "100", "circle": one["key"]}) for one in out["circles"][0]["answer"]["circles"][:3]]
+    tied = [node["uid"] for node in out["ties"][0]["answer"]["nodes"][:20]]
+    out["person_ties"] = [got(f"/api/ties/person/{one}") for one in tied]
+    out["tie_path"] = [got("/api/ties/path", {"a": tied[0], "b": other}) for other in tied[1:]]
+    for call in out["relations"]:
+        call["answer"]["items"] = call["answer"]["items"][:10]
+        call["answer"]["total"] = 10
+    firms = out["companies"][0]["answer"]["rows"]
+    out["company"] = [got(f"/api/companies/{firm['uid']}") for firm in firms]
     joins = out["joined"][0]
     out["joined"] = [{**joins, "answer": {**joins["answer"], "items": joins["answer"]["items"][:12]}}, {**joins, "check_only": True}]
     pairs, namesakes = out["pairs"][0]["answer"]["items"], out["same_name"][0]["answer"]["items"][0]["profiles"]
@@ -299,6 +320,7 @@ def ask(site: Site) -> dict[str, dict]:
             *(thread["person"] for thread in conversations["answer"]["threads"] if thread["person"]),
             *(pair[side] for pair in pairs[:6] for side in "ab"), *namesakes,
             *(row for call in out["list"] for row in call["answer"]["rows"]), *(item for call in out["list_suggestions"][::2] for item in call["answer"]["items"]),
+            *(row for row in rows if row["uid"] in tied), *(item[side] for item in out["relations"][0]["answer"]["items"] for side in "ab"),
             *(one for call in out["circle"] for one in call["answer"]["members"][:5]),
             *(one for call in out["list_addresses"] for item in call["answer"]["items"] for one in item["candidates"])]
     photos = {person["uid"]: bool(person.get("has_photo")) for person in seen}
@@ -358,6 +380,23 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "organizacao"}),
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
+    # A company that is a person after all, and one not to contact.
+    for action, value in (("kind", "pessoa"), ("dnc", True)):
+        firm = firms[0]["uid"]
+        act.append(did("/api/people/batch", {"uids": [firm], "action": action, "value": value}))
+        out["company"].append({**got(f"/api/companies/{firm}"), "check_only": True})
+        site.post("/api/people/batch-undo", {"undo": act[-1]["answer"]["undo"]})
+    # What the owner says of a family, and what follows from it.
+    kin = [row["uid"] for row in site.get("/api/people?size=40&role=familia")["rows"]][:4]
+    related = [did("/api/relations", {"a": kin[0], "b": kin[1], "relation": "pai"}), did("/api/relations", {"a": kin[0], "b": kin[2], "relation": "irmao"}),
+               did(f"/api/person/{kin[3]}/parentesco", {"kind": "pai"}), did(f"/api/person/{kin[0]}/parentesco", {"kind": "irmao"})]
+    deduced = [did("/api/relations/deduce", {})]
+    deductions = [got("/api/relations/deductions", {"limit": "40"})]
+    related.append(did("/api/relations", {"a": kin[2], "b": kin[1], "relation": "primo"}))      # a father is no cousin
+    deduced.append({**did("/api/relations/deduce", {}), "check_only": True})
+    deductions.append({**got("/api/relations/deductions", {"limit": "40"}), "check_only": True})
+    related += [did("/api/relations", {"a": a, "b": b, "relation": None}) for a, b in ((kin[0], kin[1]), (kin[0], kin[2]), (kin[2], kin[1]))]
+    related += [did(f"/api/person/{one}/parentesco", {"kind": None}) for one in (kin[3], kin[0])]
     circle, member = out["circle"][0]["path"], out["circle"][0]["answer"]["members"][0]["uid"]
     circled = [did(circle, {"name": "Another name"}), did(circle, {"name": None}), did(circle, {"hidden": True}), did(circle, {"hidden": False})]
     circle_member = [did(f"{circle}/member", {"uid": member, "member": False})]
@@ -401,6 +440,9 @@ def ask(site: Site) -> dict[str, dict]:
         "judge": [did(f"{person}/feedback", {"area": "topic", "ref": topic["ref"], "verdict": verdict}) for verdict in ("ok", "errado", None)],
         "judge_life": [did(f"{person}/life-fact", {"key": "k1", "verdict": verdict}) for verdict in ("right", "wrong", None)],
         "confirm_joins": [did(f"{person}/confirm-joins", {})],
+        "set_relation": related,
+        "deduced": deduced,
+        "deductions": deductions,
         "set_circle": circled,
         "circle_member": circle_member,
         "create_list": [made],

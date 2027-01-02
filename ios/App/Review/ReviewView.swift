@@ -6,6 +6,7 @@ struct ReviewView: View {
     let api: API
     @State private var pairs = Loader<PairsPage>()
     @State private var counts = Loader<ReviewCounts>()
+    @State private var relations = Loader<RelationQuestions>()
     @State private var work: MapWork
     @Environment(Notices.self) private var notices
 
@@ -22,6 +23,9 @@ struct ReviewView: View {
                 who(page)
                 if let counts = counts.value, counts.roles > 0 {
                     Section("Who they are to you") { row("Uncertain roles", "questionmark.bubble", counts.roles, .uncertainRoles) }
+                }
+                if let total = relations.value?.total, total > 0 {
+                    Section("Who they are to each other") { row("How are they related?", "person.line.dotted.person", total, .relations) }
                 }
             }
             .onPaper()
@@ -80,6 +84,7 @@ struct ReviewView: View {
     private func load() async {
         async let first: Void = pairs.load { [api] in try await api.pairs(1) }
         async let second: Void = counts.load { [api] in try await api.reviewCounts() }
-        _ = await (first, second)
+        async let third: Void = relations.load { [api] in try await api.relationQuestions(1) }
+        _ = await (first, second, third)
     }
 }

@@ -331,6 +331,46 @@
         }
       }
     },
+    "%lld companies and services" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld company or service"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld companies and services"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld empresa ou serviço"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld empresas e serviços"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld conversations" : {
       "localizations" : {
         "en" : {
@@ -404,6 +444,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld decididas hoje"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld email threads in common" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld email thread in common"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld email threads in common"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversa de e-mail em comum"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld conversas de e-mail em comum"
                 }
               }
             }
@@ -614,6 +694,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld grupos em comum"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld kinships follow from your answers" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld kinship follows from your answers"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld kinships follow from your answers"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld parentesco decorre das suas respostas"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld parentescos decorrem das suas respostas"
                 }
               }
             }
@@ -871,12 +991,62 @@
         }
       }
     },
+    "%lld of 100 today" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld de 100 hoje"
+          }
+        }
+      }
+    },
     "%lld of 100 today, %lld at the peak in %@" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld de 100 hoje, %lld no auge em %@"
+          }
+        }
+      }
+    },
+    "%lld of your people there" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of your people there"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld of your people there"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoa sua lá"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pessoas suas lá"
+                }
+              }
+            }
           }
         }
       }
@@ -1124,6 +1294,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld presentes hoje"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld ties here" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld tie here"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld ties here"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld laço aqui"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld laços aqui"
                 }
               }
             }
@@ -1401,6 +1611,16 @@
         }
       }
     },
+    "Addresses" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereços"
+          }
+        }
+      }
+    },
     "Addresses and accounts" : {
       "localizations" : {
         "pt" : {
@@ -1501,12 +1721,42 @@
         }
       }
     },
+    "Another word" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra palavra"
+          }
+        }
+      }
+    },
     "Answer" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Resposta"
+          }
+        }
+      }
+    },
+    "Answers that do not fit" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Respostas que não combinam"
+          }
+        }
+      }
+    },
+    "Answers that do not fit: %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Respostas que não combinam: %lld"
           }
         }
       }
@@ -1691,6 +1941,16 @@
         }
       }
     },
+    "Back with the people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De volta às pessoas"
+          }
+        }
+      }
+    },
     "Before" : {
       "localizations" : {
         "pt" : {
@@ -1737,6 +1997,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Montando o índice de busca…"
+          }
+        }
+      }
+    },
+    "By the same email domain, or the company on the person's card." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pelo mesmo domínio de e-mail, ou pela empresa na ficha da pessoa."
           }
         }
       }
@@ -1871,12 +2141,42 @@
         }
       }
     },
+    "Choose another circle." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha outro círculo."
+          }
+        }
+      }
+    },
+    "Choose somebody" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escolha uma pessoa"
+          }
+        }
+      }
+    },
     "Choosing among everybody…" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escolhendo entre todo mundo…"
+          }
+        }
+      }
+    },
+    "Circle" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Círculo"
           }
         }
       }
@@ -2008,6 +2308,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Auge"
+          }
+        }
+      }
+    },
+    "Companies" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empresas"
+          }
+        }
+      }
+    },
+    "Company or service" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empresa ou serviço"
           }
         }
       }
@@ -2222,6 +2542,26 @@
         }
       }
     },
+    "Deduce kinship" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deduzir parentescos"
+          }
+        }
+      }
+    },
+    "Deduced by logic" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deduzido pela lógica"
+          }
+        }
+      }
+    },
     "Delete" : {
       "localizations" : {
         "pt" : {
@@ -2343,6 +2683,46 @@
         }
       }
     },
+    "Drawing of the ties between %lld people" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Drawing of the ties of %lld person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Drawing of the ties between %lld people"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Desenho dos laços de %lld pessoa"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Desenho dos laços entre %lld pessoas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Drawn on this iPhone from outlines your computer keeps: no map service is asked. Cities: GeoNames (CC BY 4.0). Outlines: Natural Earth." : {
       "localizations" : {
         "pt" : {
@@ -2453,6 +2833,26 @@
         }
       }
     },
+    "Empty goes back to the name of your sources." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vazio volta ao nome das suas fontes."
+          }
+        }
+      }
+    },
+    "Every answer fits the others." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todas as respostas combinam entre si."
+          }
+        }
+      }
+    },
     "Everybody" : {
       "localizations" : {
         "pt" : {
@@ -2503,6 +2903,16 @@
         }
       }
     },
+    "Find somebody here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achar uma pessoa aqui"
+          }
+        }
+      }
+    },
     "Find somebody on the map" : {
       "localizations" : {
         "pt" : {
@@ -2519,6 +2929,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Primeiro contato"
+          }
+        }
+      }
+    },
+    "First message" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primeira mensagem"
           }
         }
       }
@@ -2679,6 +3099,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Início"
+          }
+        }
+      }
+    },
+    "How are they related?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como eles se relacionam?"
+          }
+        }
+      }
+    },
+    "How are they tied to somebody else?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como esta pessoa se liga a outra?"
+          }
+        }
+      }
+    },
+    "How are they tied?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como se ligam?"
+          }
+        }
+      }
+    },
+    "How are two people tied?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como duas pessoas se ligam?"
           }
         }
       }
@@ -3083,6 +3543,26 @@
         }
       }
     },
+    "Kept apart from the people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fica fora das pessoas"
+          }
+        }
+      }
+    },
+    "Kept with the companies" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fica com as empresas"
+          }
+        }
+      }
+    },
     "Language" : {
       "localizations" : {
         "pt" : {
@@ -3353,6 +3833,16 @@
         }
       }
     },
+    "May be contacted" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pode contatar"
+          }
+        }
+      }
+    },
     "May be the same as %@" : {
       "localizations" : {
         "pt" : {
@@ -3413,6 +3903,56 @@
         }
       }
     },
+    "More tied to %lld people than to you" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "More tied to %lld person than to you"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "More tied to %lld people than to you"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mais ligada a %lld pessoa do que a você"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Mais ligada a %lld pessoas do que a você"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Most messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mais mensagens"
+          }
+        }
+      }
+    },
     "Most present today" : {
       "localizations" : {
         "pt" : {
@@ -3463,12 +4003,42 @@
         }
       }
     },
+    "Name, email, or domain" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome, e-mail ou domínio"
+          }
+        }
+      }
+    },
     "Name, email, or phone" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nome, e-mail ou telefone"
+          }
+        }
+      }
+    },
+    "Neither a person nor a company" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nem pessoa nem empresa"
+          }
+        }
+      }
+    },
+    "Neither: a robot or a service" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum dos dois: robô ou serviço"
           }
         }
       }
@@ -3543,6 +4113,16 @@
         }
       }
     },
+    "No address is known." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum endereço conhecido."
+          }
+        }
+      }
+    },
     "No answer" : {
       "localizations" : {
         "pt" : {
@@ -3599,6 +4179,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ainda não há proximidade"
+          }
+        }
+      }
+    },
+    "No companies here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma empresa aqui"
           }
         }
       }
@@ -3673,6 +4263,16 @@
         }
       }
     },
+    "No relation" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma relação"
+          }
+        }
+      }
+    },
     "No role" : {
       "localizations" : {
         "pt" : {
@@ -3689,6 +4289,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ainda sem papel"
+          }
+        }
+      }
+    },
+    "No ties yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ainda sem laços"
           }
         }
       }
@@ -3723,6 +4333,16 @@
         }
       }
     },
+    "Nobody that your computer knows of." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém que o seu computador saiba."
+          }
+        }
+      }
+    },
     "Nobody to suggest now. Other words may find more people." : {
       "localizations" : {
         "pt" : {
@@ -3739,6 +4359,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ninguém com estes filtros"
+          }
+        }
+      }
+    },
+    "Nobody with ties here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém com laços aqui"
           }
         }
       }
@@ -3923,6 +4553,16 @@
         }
       }
     },
+    "Nothing new follows from your answers" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada novo decorre das suas respostas"
+          }
+        }
+      }
+    },
     "Nothing on this day" : {
       "localizations" : {
         "pt" : {
@@ -3939,6 +4579,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Agora"
+          }
+        }
+      }
+    },
+    "Now with the people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agora conta como pessoa"
           }
         }
       }
@@ -4099,6 +4749,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir a conversa"
+          }
+        }
+      }
+    },
+    "Open their page" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir a página da pessoa"
           }
         }
       }
@@ -5186,6 +5846,16 @@
         }
       }
     },
+    "Strongest ties" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laços mais fortes"
+          }
+        }
+      }
+    },
     "Take back “right”" : {
       "localizations" : {
         "pt" : {
@@ -5222,6 +5892,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tirar a marca"
+          }
+        }
+      }
+    },
+    "Take your answer back" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirar a sua resposta"
           }
         }
       }
@@ -5306,6 +5986,16 @@
         }
       }
     },
+    "The closest to you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os mais próximos de você"
+          }
+        }
+      }
+    },
     "The connection was cut" : {
       "localizations" : {
         "pt" : {
@@ -5352,6 +6042,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "As primeiras %lld. Peça menos pessoas para ver as outras."
+          }
+        }
+      }
+    },
+    "The first person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A primeira pessoa"
           }
         }
       }
@@ -5432,6 +6132,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os deixados de lado"
+          }
+        }
+      }
+    },
+    "The page of each person says their strongest ties in words." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A página de cada pessoa diz em palavras os laços mais fortes."
           }
         }
       }
@@ -5526,12 +6236,32 @@
         }
       }
     },
+    "The second person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A segunda pessoa"
+          }
+        }
+      }
+    },
     "The sound did not come in the archive." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "O áudio não veio no arquivo."
+          }
+        }
+      }
+    },
+    "The ties were not worked out yet." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os laços ainda não foram calculados."
           }
         }
       }
@@ -5692,6 +6422,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A pessoa costuma responder em"
+          }
+        }
+      }
+    },
+    "They wrote" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eles escreveram"
           }
         }
       }
@@ -5876,12 +6616,52 @@
         }
       }
     },
+    "Tied directly" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laço direto"
+          }
+        }
+      }
+    },
+    "Tied through others" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ligados por outras pessoas"
+          }
+        }
+      }
+    },
+    "Ties" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laços"
+          }
+        }
+      }
+    },
     "To" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Até"
+          }
+        }
+      }
+    },
+    "To %@, %@ is" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para %@, %@ é"
           }
         }
       }
@@ -6042,6 +6822,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O que a gente falou sobre"
+          }
+        }
+      }
+    },
+    "What is this?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que é isto?"
           }
         }
       }
@@ -6242,6 +7032,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quem só escreveu sobre o assunto"
+          }
+        }
+      }
+    },
+    "Who they are to each other" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem são uns para os outros"
           }
         }
       }
@@ -6516,6 +7316,16 @@
         }
       }
     },
+    "You are their strongest tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você é o laço mais forte desta pessoa"
+          }
+        }
+      }
+    },
     "You can ask" : {
       "localizations" : {
         "pt" : {
@@ -6626,6 +7436,16 @@
         }
       }
     },
+    "You wrote" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você escreveu"
+          }
+        }
+      }
+    },
     "You: %@" : {
       "comment" : "A message the owner of the phone wrote.",
       "localizations" : {
@@ -6643,6 +7463,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sua resposta também ensina o computador sobre os outros."
+          }
+        }
+      }
+    },
+    "Your archive shows no tie with anybody else." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu arquivo não mostra laço com mais ninguém."
+          }
+        }
+      }
+    },
+    "Your archive shows no way between %@ and %@." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu arquivo não mostra caminho entre %@ e %@."
+          }
+        }
+      }
+    },
+    "Your archive shows your own conversations, but only the places that two other people share. So the order says more than the numbers." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu arquivo mostra as suas próprias conversas, mas só os lugares em comum entre duas outras pessoas. Por isso a ordem diz mais do que os números."
           }
         }
       }
@@ -6727,6 +7577,16 @@
         }
       }
     },
+    "Your computer sets them apart from the people when it updates." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador separa as empresas das pessoas quando atualiza."
+          }
+        }
+      }
+    },
     "Your computer suggests who wrote one of these words with you, and who is in a circle with one in its name. Without words, it looks for the name of the list." : {
       "localizations" : {
         "pt" : {
@@ -6743,6 +7603,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seu computador calcula quando lê suas mensagens."
+          }
+        }
+      }
+    },
+    "Your computer works them out with the circles." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador os calcula junto com os círculos."
           }
         }
       }
@@ -6803,6 +7673,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suas pessoas"
+          }
+        }
+      }
+    },
+    "Your people there" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas pessoas lá"
           }
         }
       }
@@ -6993,6 +7873,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "outro item"
+          }
+        }
+      }
+    },
+    "both are in your family" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "os dois são da sua família"
           }
         }
       }
@@ -7289,6 +8179,16 @@
         }
       }
     },
+    "in the same group" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no mesmo grupo"
+          }
+        }
+      }
+    },
     "kinship" : {
       "localizations" : {
         "pt" : {
@@ -7356,6 +8256,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "curtidas"
+          }
+        }
+      }
+    },
+    "medium tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "laço médio"
           }
         }
       }
@@ -7436,6 +8346,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sem conversa direta"
+          }
+        }
+      }
+    },
+    "no messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sem mensagens"
           }
         }
       }
@@ -7632,6 +8552,16 @@
         }
       }
     },
+    "strong tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "laço forte"
+          }
+        }
+      }
+    },
     "team" : {
       "localizations" : {
         "pt" : {
@@ -7648,6 +8578,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "o modelo do seu computador"
+          }
+        }
+      }
+    },
+    "tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "laço"
           }
         }
       }
@@ -7692,6 +8632,16 @@
         }
       }
     },
+    "very strong tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "laço muito forte"
+          }
+        }
+      }
+    },
     "voice message" : {
       "localizations" : {
         "pt" : {
@@ -7708,6 +8658,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "mensagem de voz · %@"
+          }
+        }
+      }
+    },
+    "weak tie" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "laço fraco"
           }
         }
       }

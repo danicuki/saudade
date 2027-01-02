@@ -181,8 +181,10 @@ struct PersonView: View {
 
     @ViewBuilder private func people(_ person: Person) -> some View {
         let ties = person.said.relations.people
-        if !ties.isEmpty || !person.mutual.isEmpty {
+        if !person.isMe {
             Section("People around them") {
+                NavigationLink(value: Route.personTies(uid: person.uid, name: person.name)) { Label("Strongest ties", systemImage: "link") }
+                    .accessibilityIdentifier("person-ties-row")
                 ForEach(ties.prefix(5)) { tie in
                     NavigationLink(value: Route.person(uid: tie.uid, name: tie.name)) {
                         VStack(alignment: .leading, spacing: 2) {

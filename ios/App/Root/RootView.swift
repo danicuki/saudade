@@ -144,6 +144,12 @@ enum Route: Hashable {
     case closenessMap
     case places
     case worldMap(PlacesFilter)
+    case companies
+    case company(uid: String, name: String)
+    case relations
+    case ties
+    case personTies(uid: String, name: String)
+    case tiePath(PersonLink?)
     case lists
     case list(id: Int, name: String)
     case listSuggestions(Int)
@@ -174,6 +180,12 @@ extension View {
             case .closenessMap: ClosenessMapView(api: api)
             case .places: PlacesView(api: api)
             case .worldMap(let filter): WorldMapView(api: api, filter: filter)
+            case .companies: CompaniesView(api: api)
+            case .company(let uid, let name): CompanyView(uid: uid, name: name, api: api)
+            case .relations: RelationsView(api: api)
+            case .ties: TiesView(api: api)
+            case .personTies(let uid, let name): PersonTiesView(uid: uid, name: name, api: api)
+            case .tiePath(let person): TiePathView(api: api, from: person)
             case .lists: ListsView(api: api)
             case .list(let id, let name): ListView(id: id, name: name, api: api)
             case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)

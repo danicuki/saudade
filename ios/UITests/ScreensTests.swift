@@ -110,7 +110,7 @@ final class ScreensTests: XCTestCase {
         if tapText("Review") {
             shot("12-review", when: screen("review"))
             for (line, name, mark) in [("The same person?", "pair", "yes"), ("Almost certain", "likely", "likely"), ("Who is this?", "who-is", "candidate"),
-                                       ("Many with the same name", "same-name", "same-name"), ("Joined by the computer", "joined", "yes")] {
+                                       ("Many with the same name", "same-name", "same-name"), ("Joined by the computer", "joined", "yes"), ("How are they related?", "relations", "relation-word")] {
                 if tapText(line) {
                     shot("12-review-\(name)", when: screen(mark))
                     back()
@@ -149,6 +149,21 @@ final class ScreensTests: XCTestCase {
             back()
         }
 
+        // Companies: the list, and one.
+        if tapText("Companies") {
+            shot("17-companies", when: screen("company-row"))
+            screen("company-row").tap()
+            shot("17-company", when: screen("company"))
+            back()
+            back()
+        }
+
+        // Ties: the drawing. The words for it are on the page of each person, further down.
+        if tapText("Ties") {
+            shot("16-ties", when: screen("ties"))
+            back()
+        }
+
         // Lists: one with its people, who may belong, and the emails of nobody.
         if tapText("Lists") {
             shot("13-lists", when: screen("lists"))
@@ -165,6 +180,21 @@ final class ScreensTests: XCTestCase {
             back()
             back()
         }
+
+        // The strongest ties of somebody, and the way from them to another person.
+        app.tabBars.buttons.element(boundBy: 1).tap()
+        row.tap()
+        let ties = screen("person-ties-row")
+        for _ in 0..<8 where !ties.isHittable { app.swipeUp() }
+        ties.tap()
+        shot("16-person-ties", when: screen("ties-you"))
+        let way = screen("tie-path-from")
+        for _ in 0..<8 where !way.isHittable { app.swipeUp() }
+        way.tap()
+        shot("16-tie-path", when: screen("other"))
+        back()
+        back()
+        back()
 
         // Messages: an email conversation, and words found in a chat
         app.tabBars.buttons.element(boundBy: 3).tap()
