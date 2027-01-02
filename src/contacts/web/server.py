@@ -1014,9 +1014,9 @@ def get_review_roles(con, query, body):
 def _public_job(con, job: dict | None) -> dict | None:
     if job is None:
         return None
-    if job["poll"]:
-        job["done"], job["total"] = job["poll"](con)
-    snap = job.copy()
+    snap = job.copy()      # its state first, then the count: a job that ends in between is still
+    if job["poll"]:        # running for this answer, never done with a part of its work counted
+        snap["done"], snap["total"] = job["done"], job["total"] = job["poll"](con)
     out = {k: v for k, v in snap.items() if k not in ("poll", "result") and not k.startswith("_")}
     if isinstance(out.get("meta"), dict):
         out["meta"] = {mk: mv for mk, mv in out["meta"].copy().items() if not str(mk).startswith("_")}

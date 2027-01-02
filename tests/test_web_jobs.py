@@ -99,6 +99,30 @@ def test_a_job_that_cannot_open_the_base_ends_as_an_error(monkeypatch):
     assert jobs.running() is None
 
 
+def test_a_job_that_ends_while_it_is_counted_is_not_done_with_half_its_work():
+    """The page stops asking when it reads "done", so the count it got then stays on the screen."""
+    written, go, counted = [1], threading.Event(), threading.Event()
+
+    def work(con, progress):
+        assert go.wait(10)
+        written.append(2)
+        return {"done": 2}
+
+    def poll(con):
+        so_far = len(written)
+        if not counted.is_set():     # the job ends right after the page counted
+            counted.set()
+            go.set()
+            _wait(job["id"])
+        return so_far, 2
+
+    job = server.JOBS.start("teste", work, poll=poll)
+    first = server._public_job(None, job)
+    assert (first["status"], first["done"], first["result"]) == ("running", 1, None)
+    then = server._public_job(None, job)
+    assert (then["status"], then["done"], then["total"], then["result"]) == ("done", 2, 2, {"done": 2})
+
+
 def test_asking_for_the_running_job_while_others_start_never_breaks():
     """`running()` is called by every screen without the lock, while jobs are added."""
     jobs = server.Jobs()
