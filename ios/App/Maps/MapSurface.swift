@@ -37,7 +37,7 @@ struct MapSurface: View {
                 .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { move in
-                            pinch = (move.magnification, MapPoint(move.startLocation))
+                            pinch = (by: Double(move.magnification), around: MapPoint(move.startLocation))
                             follow(frame)
                         }
                         .onEnded { _ in (held, pinch, done) = (nil, nil, drag) }
