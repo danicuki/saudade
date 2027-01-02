@@ -8,11 +8,15 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 ## What is ready
 
-Every screen of the web page: pairing, Home, People, a person's page, Ask, Messages (the conversations
+Pairing, Home, People, a person's page, Ask, Messages (the conversations
 of every channel, with search, filters and voice messages) and, in More: What's new (what came since
 the last visit), Rewind (your life in people, year by year), Review (the questions only you can answer,
 one at a time, with how two people are related), Circles, both maps, Companies, Ties, Lists, Campaigns,
 Sources (the archives, and bringing everything worked out from them up to date) and Preferences.
+
+Not here yet, and on the web page: on a person's page, adding an address, saying that one works or not,
+"this is me", joining or separating two people and writing the story again; the comments on the screens
+and the page that counts how often the answers were right.
 
 Four things stay on the computer: bringing new archives in, downloading the model that hears voice
 messages, the demonstration mode, and the list of connected phones.
