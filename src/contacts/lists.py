@@ -301,51 +301,50 @@ def _address_rows(con, list_id: int) -> list[dict]:
                 f"SELECT address, {columns} FROM owner_list_addresses WHERE list_id = ?", (list_id,))]
 
 
-def _match_addresses(con, addrs: set[str]) -> tuple[set[int], set[str]]:
-    """(person_ids, matched_addresses) among live people for a set of normalized addresses."""
+def _people_at(con, addrs: set[str]) -> dict[str, set[int]]:
+    """{normalized address: ids of the live people who have it}, for those of `addrs` somebody has.
+    Reads every email identity once, however many addresses are asked about."""
     if not addrs or not (_has(con, "person_identities") and _has(con, "identities")):
-        return set(), set()
+        return {}
     people_join = (f" JOIN people p ON p.id = pi.person_id AND p.is_me = 0 AND {kinds.PERSON_ONLY}"
                    if _has(con, "people") else "")
-    gmail = {a for a in addrs if a.endswith("@gmail.com")}
-    other = addrs - gmail
-    pids: set[int] = set()
-    matched: set[str] = set()
-    if other:
-        for pid, val in con.execute(
-                "SELECT pi.person_id, i.value FROM person_identities pi"
-                f" JOIN identities i ON i.id = pi.identity_id{people_join}"
-                " WHERE i.kind = 'email' AND (lower(trim(i.value)) IN (SELECT value FROM json_each(?))"
-                " OR lower(trim(i.value)) LIKE 'mailto:%')",
-                (json.dumps(sorted(other)),)):
-            norm = normalize_address(val)
-            if norm in other:
-                pids.add(pid)
-                matched.add(norm)
-    if gmail:
-        for pid, val in con.execute(
-                "SELECT pi.person_id, i.value FROM person_identities pi"
-                f" JOIN identities i ON i.id = pi.identity_id{people_join}"
-                " WHERE i.kind = 'email' AND (lower(trim(i.value)) LIKE '%@gmail.com'"
-                " OR lower(trim(i.value)) LIKE '%@googlemail.com'"
-                " OR lower(trim(i.value)) LIKE 'mailto:%')"):
-            norm = normalize_address(val)
-            if norm in gmail:
-                pids.add(pid)
-                matched.add(norm)
-    return pids, matched
+    wanted = ["lower(trim(i.value)) IN (SELECT value FROM json_each(?))", "lower(trim(i.value)) LIKE 'mailto:%'"]
+    if any(a.endswith("@gmail.com") for a in addrs):   # written with dots, a "+tag" or googlemail.com
+        wanted += ["lower(trim(i.value)) LIKE '%@gmail.com'", "lower(trim(i.value)) LIKE '%@googlemail.com'"]
+    found: dict[str, set[int]] = defaultdict(set)
+    for pid, val in con.execute(
+            "SELECT pi.person_id, i.value FROM person_identities pi"
+            f" JOIN identities i ON i.id = pi.identity_id{people_join}"
+            f" WHERE i.kind = 'email' AND ({' OR '.join(wanted)})", (json.dumps(sorted(addrs)),)):
+        norm = normalize_address(val)
+        if norm in addrs:
+            found[norm].add(pid)
+    return found
 
 
-def _row(con, list_id: int, name: str, words: str, created_at: int) -> dict:
-    explicit = said(con, list_id).get(list_id, {})
-    rows = _address_rows(con, list_id)
-    by_addr, matched = _match_addresses(con, {r["address"] for r in rows})
-    alone = [r for r in rows if r["address"] not in matched]
-    return {"id": list_id, "name": name, "words": json.loads(words or "[]"),
-            "n": len(member_ids(con, list_id)), "n_out": sum(not v for v in explicit.values()),
-            "n_addresses": len(rows), "n_matched": len(by_addr),
-            "n_unmatched": sum(not r["aside"] for r in alone), "n_aside": sum(r["aside"] for r in alone),
-            "created_at": created_at}
+def _match_addresses(con, addrs: set[str]) -> tuple[set[int], set[str]]:
+    """(person_ids, matched_addresses) among live people for a set of normalized addresses."""
+    found = _people_at(con, addrs)
+    return {pid for pids in found.values() for pid in pids}, set(found)
+
+
+def _rows_of(con, lists: list[tuple]) -> list[dict]:
+    """What the screen shows of each (id, name, words, created_at)."""
+    addresses = {list_id: _address_rows(con, list_id) for list_id, *_ in lists}
+    found = _people_at(con, {r["address"] for rows in addresses.values() for r in rows})
+    every = said(con)
+    out = []
+    for list_id, name, words, created_at in lists:
+        rows, explicit = addresses[list_id], every.get(list_id, {})
+        by_addr = {pid for r in rows for pid in found.get(r["address"], ())}
+        alone = [r for r in rows if r["address"] not in found]
+        inside = {pid for pid in by_addr if explicit.get(pid, True)} | {pid for pid, ok in explicit.items() if ok}
+        out.append({"id": list_id, "name": name, "words": json.loads(words or "[]"),
+                    "n": len(_people_only(con, inside)), "n_out": sum(not v for v in explicit.values()),
+                    "n_addresses": len(rows), "n_matched": len(by_addr),
+                    "n_unmatched": sum(not r["aside"] for r in alone), "n_aside": sum(r["aside"] for r in alone),
+                    "created_at": created_at})
+    return out
 
 
 def exists(con, list_id: int) -> bool:
@@ -357,7 +356,7 @@ def get(con, list_id: int) -> dict | None:
     if not _has(con, "owner_lists"):   # reads never create the tables: a GET writes nothing
         return None
     row = con.execute("SELECT id, name, words, created_at FROM owner_lists WHERE id = ?", (list_id,)).fetchone()
-    return _row(con, *row) if row else None
+    return _rows_of(con, [row])[0] if row else None
 
 
 def listing(con) -> list[dict]:
@@ -365,7 +364,7 @@ def listing(con) -> list[dict]:
     if not _has(con, "owner_lists"):
         return []
     rows = con.execute("SELECT id, name, words, created_at FROM owner_lists").fetchall()
-    return sorted((_row(con, *r) for r in rows), key=lambda x: people_query._plain(x["name"]))
+    return sorted(_rows_of(con, rows), key=lambda x: people_query._plain(x["name"]))
 
 
 def _same_name(con, name: str, but: int | None = None) -> bool:
@@ -716,20 +715,33 @@ def members(con, list_id: int) -> dict[int, bool]:
 
 
 def member_ids(con, list_id: int) -> set[int]:
-    found = {pid for pid, inside in members(con, list_id).items() if inside}
-    if found and _has(con, "people"):
-        found = {r[0] for r in con.execute(
-            f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"
-            " AND p.id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(found)),))}
-    return found
+    return _people_only(con, {pid for pid, inside in members(con, list_id).items() if inside})
+
+
+def _people_only(con, pids: set[int]) -> set[int]:
+    """Without the owner and whoever is not a person."""
+    if not pids or not _has(con, "people"):
+        return pids
+    return {r[0] for r in con.execute(
+        f"SELECT p.id FROM people p WHERE p.is_me = 0 AND {kinds.PERSON_ONLY}"
+        " AND p.id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(pids)),))}
 
 
 def lists_of(con, pid: int) -> list[dict]:
     """Every list, with this person's place in it (True, False, or None: never said)."""
+    if not _has(con, "owner_lists"):
+        return []
+    names = sorted(con.execute("SELECT id, name FROM owner_lists").fetchall(),
+                   key=lambda r: people_query._plain(r[1]))
+    own: set[str] = set()
+    if names and _has(con, "person_identities") and _people_only(con, {pid}):
+        own = {normalize_address(value) for (value,) in con.execute(
+            "SELECT i.value FROM person_identities pi JOIN identities i ON i.id = pi.identity_id"
+            " WHERE pi.person_id = ? AND i.kind = 'email'", (pid,))} - {None}
     every = said(con)
-    return [{"id": x["id"], "name": x["name"],
-             "member": True if pid in member_ids(con, x["id"]) else every.get(x["id"], {}).get(pid)}
-            for x in listing(con)]
+    return [{"id": list_id, "name": name,
+             "member": every.get(list_id, {}).get(pid, True if own & _list_addresses(con, list_id) else None)}
+            for list_id, name in names]
 
 
 def set_member(con, list_id: int, pid: int, member: bool | None) -> dict | None:
@@ -766,8 +778,8 @@ def _circles_with(con, terms: list[str]) -> dict[int, list[str]]:
     out: dict[int, list[str]] = defaultdict(list)
     if named:
         for cid, pid in con.execute(
-                "SELECT circle_id, person_id FROM circle_members WHERE core = 1"
-                f" AND circle_id IN ({','.join('?' * len(named))})", list(named)):
+                f"SELECT m.circle_id, p.id FROM circle_members m {people_query.MEMBER_NOW}"
+                f" WHERE m.core = 1 AND m.circle_id IN ({','.join('?' * len(named))})", list(named)):
             out[pid].append(named[cid])
     return out
 

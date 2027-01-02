@@ -128,9 +128,6 @@ MESSAGE_COLUMNS = (
     "id gm_msgid gm_thrid message_id in_reply_to ts tz_min internal_ts subject list_id has_unsub "
     "precedence auto_submitted body body_new body_kind n_att size mbox_offset mbox_length mbox_file parse_error"
 ).split()
-_INSERT_MESSAGE = (
-    f"INSERT INTO messages{db.STAGED} ({', '.join(MESSAGE_COLUMNS)}) VALUES ({', '.join('?' * len(MESSAGE_COLUMNS))})"
-)
 
 
 def _archive_langs(langs: tuple[str, ...] | None = None) -> tuple[str, ...]:
@@ -167,6 +164,7 @@ def recut_bodies(con, langs: tuple[str, ...] | None = None, *, force: bool = Fal
         return 0
     changed = 0
     last_id = -1
+    alone = not con.in_transaction
     while True:
         rows = con.execute(
             "SELECT id, body, body_new FROM messages WHERE id > ? AND body IS NOT NULL ORDER BY id LIMIT 2000",
@@ -179,6 +177,8 @@ def recut_bodies(con, langs: tuple[str, ...] | None = None, *, force: bool = Fal
         if updates:
             con.executemany("UPDATE messages SET body_new = ? WHERE id = ?", updates)
             changed += len(updates)
+            if alone:  # others may write meanwhile; if this stops halfway, the languages below still say "old"
+                con.commit()
     if "meta" in tables:
         db.set_meta(con, "body_new_langs", ",".join(want))
     con.commit()

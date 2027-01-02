@@ -984,12 +984,9 @@ def merged_for_review(con, limit: int = 30, evidence: str | None = None) -> dict
     items = list(items or [])
     with_photo = data.photos_of(con, [it["person_id"] for it in items if isinstance(it, dict) and "person_id" in it])
     public_items = [{**_public(item), "has_photo": item.get("person_id") in with_photo} for item in items]
-    out = {"available": True, "items": public_items, "evidence": evidence or None}
-    if hasattr(resolve, "merged_orgs_count"):
-        out["orgs_left_out"] = resolve.merged_orgs_count(con)
-    if hasattr(resolve, "merged_pairs_count") and hasattr(resolve, "REVIEWABLE"):
-        out["bands"] = {ev: resolve.merged_pairs_count(con, (ev,)) for ev in resolve.REVIEWABLE}
-    return out
+    bands, orgs_left_out = resolve.merged_counts(con)
+    return {"available": True, "items": public_items, "evidence": evidence or None,
+            "orgs_left_out": orgs_left_out, "bands": bands}
 
 
 def merged_count(con) -> int:

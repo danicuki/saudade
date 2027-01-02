@@ -5,9 +5,9 @@
 // has wait in their own card: each with the people it may belong to and a search, to link it
 // to its person (the address becomes theirs, so they are in the list) or set it aside.
 import {
-  $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, mount, num, pageTitle, score, t, timestamp, tn, toast,
+  $, ApiError, ago, api, BRAND, CHANNEL_LABEL, debounce, empty, html, icon, latestOnly, mount, num, pageTitle, score, screenKey, t, timestamp, tn, toast,
 } from "../lib.js";
-import { activeDrawerUid, bindDrawer, openDrawer, refreshDrawerNav } from "../drawer.js";
+import { activeDrawerUid, bindDrawer, openDrawer, plainPersonLink, refreshDrawerNav } from "../drawer.js";
 import { avatar } from "./people.js";
 
 const REFILL = 8;   // fewer suggestions than this on screen: ask for more
@@ -238,6 +238,7 @@ async function one(el, id, ctx) {
     }
     throw err;
   }
+  if (!el.isConnected) return;   // left meanwhile: title and side panel belong to the next screen
   let editing = false;
   let importing = false;
   let importMode = "add";
@@ -248,15 +249,23 @@ async function one(el, id, ctx) {
   let loadingSuggestions = true;
   let u = { total: d.n_unmatched || 0, aside: d.n_aside || 0, items: [] };   // addresses without a person
   let uLoading = true;
-  let uSeq = 0;                                      // only the latest listing asked for is shown
+  const newestUnmatched = latestOnly(el);
+  const newestSuggestions = latestOnly(el);
+  const newestList = latestOnly(el);
+  const newestFound = latestOnly(el);
   let uLimit = UNMATCHED;
   let uAside = false;                                // showing the ones set aside
   const look = { address: null, q: "", found: [], busy: false };   // the row being searched
-  const inFlight = new Set();   // answered, not yet saved: a refill must not bring them back
+  // Answered here: uid -> the number of the last question for suggestions asked before that
+  // answer was saved (Infinity while saving). Those questions may still bring the person back.
+  const answered = new Map();
+  let asks = 0;
   const opened = new Map();     // uid -> the messages behind that suggestion, shown under it
   let found = [];   // people found by name, to add
+  let addQ = "";    // the name being typed
 
   function draw() {
+    if (!el.isConnected) return;
     document.title = pageTitle(d.name);
     mount(el, html`<div class="page">
       <a class="back" href="#/lists">${icon("arrowLeft")}${t("Suas listas")}</a>
@@ -365,19 +374,17 @@ async function one(el, id, ctx) {
   const searchSoon = debounce((address, q) => searchPerson(address, q), 220);
 
   async function loadUnmatched(focus = false) {
-    const seq = ++uSeq;
     uLoading = true;
     try {
-      const got = await api.get(`/api/lists/${id}/unmatched`, uAside ? { aside: 1 } : { limit: uLimit });
-      if (seq !== uSeq) return;                       // asked again since: that answer is the one to show
+      const got = await newestUnmatched(api.get(`/api/lists/${id}/unmatched`, uAside ? { aside: 1 } : { limit: uLimit }));
+      if (!got) return;                               // asked again since: that answer is the one to show
       u = got;
       if (uAside && !u.aside) { uAside = false; return loadUnmatched(focus); }
     } catch (err) {
-      if (seq !== uSeq) return;
       toast(err.message, "bad");
     }
     uLoading = false;
-    if (el.isConnected) drawUnmatched(focus);
+    drawUnmatched(focus);
   }
 
   function counts(r) {
@@ -403,7 +410,7 @@ async function one(el, id, ctx) {
       s.items = s.items.filter((x) => x.uid !== r.uid);
       leave(address);
       drawSuggestions();
-      reloadList();
+      refreshList();
       const said = { email: r.email, name: r.name || t("Pessoa") };
       toast(r.in_list ? t("{email} agora é de {name}, que está na lista.", said) : t("{email} agora é de {name}.", said), "", {
         label: t("Desfazer"),
@@ -459,38 +466,55 @@ async function one(el, id, ctx) {
     refreshDrawerNav();
   }
 
+  // The card is made once and then filled in parts: a name being typed there, with its cursor,
+  // stays while the people of the list arrive, and each letter typed draws only what it found.
   function drawMembers() {
     const box = $("#members-card", el);
     if (!box) return;
-    mount(box, html`<div class="card-head"><h2>${t("Na lista")}</h2><span class="hint">${num(d.n)}</span></div>
-      <label class="search">${icon("search")}<input type="search" id="add-q" placeholder="${t("Adicionar pelo nome, e-mail ou telefone")}"
-        autocomplete="off" aria-label="${t("Adicionar pelo nome")}"></label>
-      <div id="add-results">${found.length ? html`<ul class="list-plain">${found.map((r) => html`<li>
-        <span class="person-cell">${avatar(r.name || r.hint, r.main_role, "", r)}<span class="who"><span class="name">${r.name || r.hint}</span>
-          <span class="why">${r.today != null ? t("hoje {score}", { score: score(r.today) }) : ""}</span></span></span>
-        <button class="btn sm" type="button" data-add="${r.uid}">${icon("plus")}${t("Adicionar")}</button></li>`)}</ul>` : ""}</div>
-      ${d.rows.length ? html`<ul class="list-plain members">${d.rows.map(memberRow)}</ul>`
-        : html`<p class="muted small">${t("Ninguém ainda: responda as sugestões ou adicione pelo nome.")}</p>`}`);
+    if (!$("#add-q", box)) {
+      mount(box, html`<div class="card-head"><h2>${t("Na lista")}</h2><span class="hint" id="members-n"></span></div>
+        <label class="search">${icon("search")}<input type="search" id="add-q" placeholder="${t("Adicionar pelo nome, e-mail ou telefone")}"
+          autocomplete="off" aria-label="${t("Adicionar pelo nome")}" value="${addQ}"></label>
+        <div id="add-results"></div>
+        <div id="members-list"></div>`);
+      drawFound();
+    }
+    $("#members-n", box).textContent = num(d.n);
+    mount($("#members-list", box), d.rows.length ? html`<ul class="list-plain members">${d.rows.map(memberRow)}</ul>`
+      : html`<p class="muted small">${t("Ninguém ainda: responda as sugestões ou adicione pelo nome.")}</p>`);
     const count = $("#list-count", el);
     if (count) count.textContent = listSubtitle(d);
   }
 
+  function drawFound() {
+    const box = $("#add-results", el);
+    if (box) mount(box, found.length ? html`<ul class="list-plain">${found.map((r) => html`<li>
+      <span class="person-cell">${avatar(r.name || r.hint, r.main_role, "", r)}<span class="who"><span class="name">${r.name || r.hint}</span>
+        <span class="why">${r.today != null ? t("hoje {score}", { score: score(r.today) }) : ""}</span></span></span>
+      <button class="btn sm" type="button" data-add="${r.uid}">${icon("plus")}${t("Adicionar")}</button></li>`)}</ul>` : "");
+  }
+
   async function loadSuggestions() {
+    const mine = ++asks;
     loadingSuggestions = true;
     drawSuggestions();
     try {
-      const got = await api.get(`/api/lists/${id}/suggestions`);
-      got.items = got.items.filter((x) => !inFlight.has(x.uid));
+      const got = await newestSuggestions(api.get(`/api/lists/${id}/suggestions`));
+      if (!got) return;
+      got.items = got.items.filter((x) => !(answered.get(x.uid) >= mine));
       s = got;
     } catch (err) { toast(err.message, "bad"); }
     loadingSuggestions = false;
-    if (el.isConnected) drawSuggestions();
+    drawSuggestions();
   }
 
   async function reloadList() {
-    d = await api.get(`/api/lists/${id}`);
-    if (el.isConnected) drawMembers();
+    const got = await newestList(api.get(`/api/lists/${id}`));
+    if (!got) return;
+    d = got;
+    drawMembers();
   }
+  const refreshList = () => reloadList().catch((err) => toast(err.message, "bad"));
 
   async function say(uid, member, name) {
     const r = await api.post(`/api/lists/${id}/member`, { uid, member });
@@ -515,7 +539,7 @@ async function one(el, id, ctx) {
   async function decide(uid, member) {
     const i = s.items.findIndex((x) => x.uid === uid);
     if (i < 0) return;
-    inFlight.add(uid);
+    answered.set(uid, Infinity);
     const [item] = s.items.splice(i, 1);
     s.total = Math.max(0, s.total - 1);
     if (member) {
@@ -526,13 +550,12 @@ async function one(el, id, ctx) {
     drawMembers();
     try {
       await say(uid, member, item.name);
-      if (member) reloadList();
+      answered.set(uid, asks);
+      if (member) refreshList();
     } catch (err) {
       toast(err.message, "bad");
-      inFlight.delete(uid);
-      await Promise.all([reloadList(), loadSuggestions()]);
-    } finally {
-      inFlight.delete(uid);
+      answered.delete(uid);
+      await Promise.all([refreshList(), loadSuggestions()]);
     }
     if (s.items.length < REFILL && s.total > s.items.length) loadSuggestions();
   }
@@ -554,20 +577,15 @@ async function one(el, id, ctx) {
     drawSuggestions();
   }
 
-  const search = debounce(async (q) => {
-    if (!q.trim()) { found = []; drawAddResults(); return; }
-    const r = await api.get("/api/people", { q, size: 8 });
-    const inside = new Set(d.rows.map((x) => x.uid));
-    found = r.rows.filter((x) => !inside.has(x.uid));
-    drawAddResults();
+  const search = debounce(async () => {
+    try {
+      const r = await newestFound(addQ.trim() ? api.get("/api/people", { q: addQ, size: 8 }) : { rows: [] });
+      if (!r) return;
+      const inside = new Set(d.rows.map((x) => x.uid));
+      found = r.rows.filter((x) => !inside.has(x.uid));
+      drawFound();
+    } catch (err) { toast(err.message, "bad"); }
   }, 220);
-
-  function drawAddResults() {
-    const typed = $("#add-q", el)?.value || "";
-    drawMembers();
-    const input = $("#add-q", el);
-    if (input) { input.value = typed; input.focus(); }
-  }
 
   draw();
   loadSuggestions();
@@ -582,7 +600,7 @@ async function one(el, id, ctx) {
   });
 
   el.addEventListener("input", (e) => {
-    if (e.target.id === "add-q") search(e.target.value);
+    if (e.target.id === "add-q") { addQ = e.target.value; search(); }
     else if (e.target.id === "import-text") importDraft = e.target.value;
     else if (e.target.dataset.umQ) {
       look.q = e.target.value;
@@ -639,11 +657,14 @@ async function one(el, id, ctx) {
     const add = e.target.closest("[data-add]");
     if (add) {
       const r = found.find((x) => x.uid === add.dataset.add);
-      found = [];
       try {
         await say(add.dataset.add, true, r?.name || r?.hint);
+        answered.set(add.dataset.add, asks);
         s.items = s.items.filter((x) => x.uid !== add.dataset.add);
         drawSuggestions();
+        addQ = "";
+        $("#add-q", el).value = "";
+        search();
         await reloadList();
       } catch (err) { toast(err.message, "bad"); }
       return;
@@ -682,11 +703,8 @@ async function one(el, id, ctx) {
       } catch (err) { toast(err.message, "bad"); }
       return;
     }
-    const personLink = e.target.closest('a[href^="#/p/"]');
-    if (personLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-      const m = personLink.getAttribute("href").match(/^#\/p\/([\w-]+)$/);
-      if (m) { e.preventDefault(); openDrawer(m[1]); }
-    }
+    const uid = plainPersonLink(e);
+    if (uid) { e.preventDefault(); openDrawer(uid); }
   });
   el.addEventListener("submit", async (e) => {
     const importForm = e.target.closest("#import-form");
@@ -731,13 +749,12 @@ async function one(el, id, ctx) {
     } catch (err) { toast(err.message, "bad"); }
   });
   const keys = (e) => {
-    if ((e.target instanceof Element && e.target.closest("input, textarea, select")) || activeDrawerUid()) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || !s.items.length) return;
-    const key = e.key.toLowerCase();   // with Shift or Caps Lock too
+    const key = screenKey(e);
+    if (!key || activeDrawerUid() || !s.items.length) return;
     if (key === "s") { e.preventDefault(); decide(s.items[0].uid, true); }
     else if (key === "n") { e.preventDefault(); decide(s.items[0].uid, false); }
     else if (key === "v") { e.preventDefault(); toggleEvidence(s.items[0].uid); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); skip(); }
+    else if (key === "arrowright") { e.preventDefault(); skip(); }
   };
   document.addEventListener("keydown", keys);
   return () => {

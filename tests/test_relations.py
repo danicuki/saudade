@@ -948,3 +948,51 @@ def test_newly_marked_organisation_leaves_relations_immediately(world):
     assert all(it["a"]["uid"] != "u008" and it["b"]["uid"] != "u008" for it in rel.deductions(world)["items"])
     assert all(n["uid"] not in ("u008", "u010") for n in rel.graph(world)["nodes"])
     assert all(e[0] not in (8, 10) and e[1] not in (8, 10) for e in rel.edges(world, min_p=0.0))
+
+
+def _many_pairs(con):
+    """Invented rows of every kind for many pairs, with words of the owner on a few."""
+    import random
+
+    rnd = random.Random(3)
+    first = ["Ana", "Bruno", "Carla", "Davi", "Elisa", "Fabio", "Gina", "Hugo"]
+    for pid in range(2, 42):
+        add(con, pid, f"{first[pid % 8]} Inventado{pid}", close=pid)
+    words = list(rel.SPECIFIC) + ["mesmo_grupo"] + list(rel.KIN)
+    for a in range(2, 42):
+        for b in range(a + 1, 42):
+            if rnd.random() < 0.5:
+                continue
+            for _ in range(rnd.randint(1, 4)):
+                word = rnd.choice(words)
+                row(con, a, b, word, round(rnd.random(), 2), rnd.choice((a, b)) if word in rel.KIN else None,
+                    rnd.choice(("regra", "modelo", rel.DEDUCED)))
+    for a, b, word in ((2, 3, "conjuge"), (4, 5, "pai"), (6, 7, "nenhuma"), (8, 9, "amigos")):
+        rel.set_owner(con, a, b, word)
+
+
+def test_the_edges_of_everybody_are_what_each_pairs_page_shows(con):
+    _many_pairs(con)
+    said = rel.owner_words(con)
+    cons = rel.Constraints(con, said)
+    found = rel._rows_by_pair(con)
+    genders = rel._genders(con, {p for k in found for p in k})
+    for min_p in (0.0, rel.SHOW, 0.7):
+        edges = {e[:2]: e[2:] for e in rel._all_edges(con, min_p)}
+        for pair, items in found.items():
+            page = rel._effective(items, said.get(pair), *pair, genders, cons, min_show=min_p)
+            if page is None or page["_kind"] == "nenhuma":
+                assert pair not in edges or edges[pair][0] == "mesmo_grupo"
+                continue
+            kind, p, weight, precise, holder = edges[pair]
+            assert (kind, p, precise) == (page["type"], page["p"], page["_kind"])
+            assert holder == (page["_holder"] if precise in rel.KIN else None)
+            assert weight == round(page["p"] * rel.TYPE_WEIGHT[kind], 4)
+
+
+def test_deductions_read_only_the_pairs_with_one_and_say_the_same(con, monkeypatch):
+    _many_pairs(con)
+    got = rel.deductions(con)
+    read = rel._rows_by_pair
+    monkeypatch.setattr(rel, "_rows_by_pair", lambda con, source=None: read(con))
+    assert got["items"] and got == rel.deductions(con)

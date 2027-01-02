@@ -158,16 +158,7 @@ def _db_file_signature(db_key: str) -> tuple[int, int, int, int] | None:
 def _disk_file_counts(con: sqlite3.Connection, eng_status: dict) -> dict[str, Any]:
     """Count distinct voice files on disk: total, pending, failed, and known pending duration."""
     have = data.tables(con)
-    if "chat_media" not in have:
-        return {
-            "files": 0,
-            "pending": 0,
-            "failed": 0,
-            "pending_seconds": 0,
-            "pending_hours": 0.0,
-            "pending_known_files": 0,
-        }
-    on_disk = _cached_on_disk_files()
+    on_disk = _cached_on_disk_files() if "chat_media" in have else None
     if not on_disk:
         return {
             "files": 0,
@@ -590,14 +581,7 @@ def post_voice_transcribe(con, query, body):
             raise actions.BadRequest(t("motor de transcrição ausente"), code="no_engine")
         raise actions.BadRequest(t("nenhum modelo Whisper instalado neste computador"), code="no_model")
 
-    busy = VOICE_JOBS.running()
-    if busy is not None:
-        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
-    if voice.auto_transcription_running():
-        raise actions.BadRequest(
-            t("já há um trabalho rodando: {label}", label=t("transcrever mensagens de voz")),
-            code="busy",
-        )
+    _refuse_when_busy()
 
     retry_key = ("", "") if retry_failed else (eng_st["engine"], eng_st["model"])
     initial_todo = voice.pending(con, retry=retry_key, newest_first=True)
@@ -827,6 +811,13 @@ def post_voice_stop(con, query, body):
     return {"ok": True, "stopping": False, "job": jid}
 
 
+def _refuse_when_busy() -> None:
+    busy = VOICE_JOBS.running()
+    label = busy["label"] if busy is not None else t("transcrever mensagens de voz") if voice.auto_transcription_running() else None
+    if label is not None:
+        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=label), code="busy")
+
+
 @route("POST", "/api/voice/models/download")
 def post_voice_model_download(con, query, body):
     if demo_mode.active():
@@ -841,14 +832,7 @@ def post_voice_model_download(con, query, body):
         raise actions.BadRequest(t("modelo Whisper inválido"), code="invalid_model")
     model_name = raw_model.strip()
 
-    busy = VOICE_JOBS.running()
-    if busy is not None:
-        raise actions.BadRequest(t("já há um trabalho rodando: {label}", label=busy["label"]), code="busy")
-    if voice.auto_transcription_running():
-        raise actions.BadRequest(
-            t("já há um trabalho rodando: {label}", label=t("transcrever mensagens de voz")),
-            code="busy",
-        )
+    _refuse_when_busy()
 
     try:
         voice_models.check_cache_space(model_name)

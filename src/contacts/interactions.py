@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import time
 
-from . import db, i18n, markers
+from . import db, i18n, mailfacts, markers
 
 VERSION = "4"            # bump when the rows or what is derived from them change, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
@@ -89,9 +89,9 @@ INSERT INTO interactions
 WITH hits AS ({EMAIL_HITS})
 SELECT h.person_id, m.ts, date(m.ts, 'unixepoch'), 'email',
        CASE WHEN f.from_me THEN 'out' ELSE 'in' END,
-       COALESCE(LENGTH(m.body_new), 0), 'email:' || COALESCE(m.gm_thrid, 'm' || m.id), 'text'
+       m.chars, 'email:' || COALESCE(m.gm_thrid, 'm' || m.id), 'text'
 FROM hits h
-JOIN messages m ON m.id = h.message_id
+JOIN {{lines}} m ON m.id = h.message_id
 JOIN message_flags f ON f.message_id = h.message_id
 WHERE m.ts BETWEEN :min_ts AND :max_ts
 """
@@ -255,12 +255,13 @@ def build(con, quiet: bool = False) -> dict[str, int]:
             con.execute(statement)
         params = {"min_ts": MIN_TS, "max_ts": int(time.time()) + FUTURE_SLACK}
         if all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
-            con.execute(EMAIL_SQL, params)
+            con.execute(EMAIL_SQL.format(lines=mailfacts.lines(con)), params)
         chat_len, vt_join = voice_chars_sql(con, "m")
         con.execute(CHAT_SQL.format(pairs=chat_pairs(con), length=chat_len, vt_join=vt_join), params)
         con.execute("CREATE INDEX idx_interactions_person ON interactions(person_id, ts)")
         derive(con)
         db.set_meta(con, "interactions_fingerprint", fingerprint(con))
+        db.set_meta(con, "interactions_until", params["max_ts"])
         con.commit()
     except BaseException:
         con.rollback()

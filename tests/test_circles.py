@@ -8,6 +8,7 @@ one where naming is tested), no network."""
 
 import json
 import random
+import sqlite3
 import threading
 import urllib.request
 
@@ -997,3 +998,71 @@ def test_circle_member_emails_only_core_live_and_contactable(world):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_circles_read_the_places_and_work_out_the_ties_once(world, monkeypatch):
+    """The ties, the members' support and the circles come from one reading of the archive, and
+    give what each gives when it reads by itself."""
+    from contacts import ties
+
+    con = world["con"]
+    alone = circles.compute(con)
+    ties.build(con)
+    rows = con.execute("SELECT * FROM ties ORDER BY a, b").fetchall()
+    calls = []
+    for module, name in ((circles, "collect"), (ties, "compute")):
+        real = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, _real=real, _name=name, **k: calls.append(_name) or _real(*a, **k))
+    out = circles.build(con)
+    assert calls == ["collect", "compute"]
+    assert rows and con.execute("SELECT * FROM ties ORDER BY a, b").fetchall() == rows
+    assert [c["members"] for c in out["circles"]] == [c["members"] for c in alone["circles"]]
+    assert [c["sources"] for c in out["circles"]] == [c["sources"] for c in alone["circles"]]
+
+
+def test_naming_circles_never_holds_the_base_and_keeps_what_the_owner_says_meanwhile(world, monkeypatch):
+    from contacts import topics
+
+    con = world["con"]
+    path = con.execute("PRAGMA database_list").fetchone()[2]
+    circles.build(con)
+    keys = [r[0] for r in con.execute("SELECT key FROM circles ORDER BY id")]
+    taken_out = con.execute("SELECT uid FROM circle_members WHERE circle_id = 1 AND core = 1").fetchone()[0]
+    names = iter(["Nome Um", "Nome Dois"])
+
+    def slow_model(*args, **options):
+        web = sqlite3.connect(path, timeout=0.2)     # a click on the screen while the model thinks
+        circles.set_override(web, keys[0], name="Nome do dono")
+        circles.set_member(web, keys[0], taken_out, False)
+        web.close()
+        try:
+            return next(names)
+        except StopIteration:
+            raise OSError("offline") from None
+
+    monkeypatch.setattr(topics, "generate", slow_model)
+    circles.build(con, name_with_model=True)
+    first = circles.detail(con, keys[0])
+    assert first["name"] == "Nome do dono"
+    assert con.execute("SELECT m.core FROM circle_members m JOIN circles c ON c.id = m.circle_id"
+                       " WHERE c.key = ? AND m.uid = ?", (keys[0], taken_out)).fetchone() == (0,)
+
+
+def test_an_interrupted_naming_keeps_the_names_the_model_already_gave(world, monkeypatch):
+    from contacts import topics
+
+    con = world["con"]
+    circles.build(con)
+    answers = iter(["Nome Um"])
+
+    def generate(*args, **options):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise KeyboardInterrupt from None
+
+    monkeypatch.setattr(topics, "generate", generate)
+    with pytest.raises(KeyboardInterrupt):
+        circles.build(con, name_with_model=True)
+    con.rollback()
+    assert con.execute("SELECT model_name FROM circle_names").fetchall() == [("Nome Um",)]

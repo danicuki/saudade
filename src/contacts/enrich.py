@@ -826,7 +826,8 @@ def enrich(con, provider: str, limit: int | None = 100, uid: str | None = None, 
            max_wait: float = MAX_WAIT) -> dict:
     """Look people up with one provider. Without the provider turned on in config, or with
     dry_run, nothing is sent: it only counts. Returns aggregate counts."""
-    config = load_config() if config is None else config
+    live = config is None
+    config = load_config() if live else config
     ensure_schema(con)
     p = PROVIDERS[provider]
     p.prepare(con)
@@ -881,6 +882,13 @@ def enrich(con, provider: str, limit: int | None = 100, uid: str | None = None, 
         empty=i18n.fmt_num(empty),
     ), flush=True)
     for done, (person_uid, inputs, digest) in enumerate(todo, start=1):
+        # A run takes hours: what the owner said since it started holds for whoever is still to come.
+        if live and not enabled(load_config(), provider):
+            print(i18n.t("Este provedor foi desligado nas Preferências: a consulta parou aqui."), flush=True)
+            break
+        person = con.execute("SELECT id FROM people WHERE uid = ? AND is_me = 0", (person_uid,)).fetchone()
+        if person is None or left_out(con, person[0]):
+            continue
         try:
             rows = p.lookup(client, person_uid, inputs)
             status = "found" if rows else "none"
@@ -990,7 +998,7 @@ def run(args) -> None:
     con = db.connect()
     config = load_config()
     if args.provider:
-        enrich(con, args.provider, limit=args.limit, uid=args.uid, dry_run=args.dry_run, config=config)
+        enrich(con, args.provider, limit=args.limit, uid=args.uid, dry_run=args.dry_run)
     else:
         print_status(con, config)
     con.close()

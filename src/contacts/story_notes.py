@@ -24,11 +24,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from . import classify, db, evidence, markers, topics
+from .people_query import _plain
 
 VERSION = 2                  # 2: each note ends with the numbers of the lines it came from
 MAX_ITEM_CHARS = 16_000      # uncut for normal messages; giant single emails/days are capped
@@ -230,7 +233,7 @@ def cap_items(
             continue
         scored = []
         for idx, ts, text in y_items:
-            flat = evidence.plain(text)
+            flat = _plain(text)
             cues = sum(1 for pat in patterns.values() if pat.search(flat))
             scored.append(((cues > 0, cues, len(text), -idx), idx, ts, text))
         scored.sort(key=lambda r: r[0], reverse=True)
@@ -249,6 +252,18 @@ def cap_items(
 
     kept_indexed.sort(key=lambda r: r[0])
     return [(ts, text) for _, ts, text in kept_indexed], True
+
+
+def _year_block(year: int, lines: list[str], days: list[str], stamps: list[int]) -> Block:
+    dated = [d for d in days if d]
+    return Block(
+        first_day=dated[0] if dated else "",
+        last_day=dated[-1] if dated else "",
+        first_year=year,
+        last_year=year,
+        text="\n".join(lines),
+        stamps=tuple(stamps),
+    )
 
 
 def cut_blocks(
@@ -288,30 +303,14 @@ def cut_blocks(
         for ts, day, line in entries:
             extra = len(line) + (1 if lines else 0)
             if lines and size + extra > block_chars:
-                dated = [d for d in days if d]
-                year_blocks.append(Block(
-                    first_day=dated[0] if dated else "",
-                    last_day=dated[-1] if dated else "",
-                    first_year=year,
-                    last_year=year,
-                    text="\n".join(lines),
-                    stamps=tuple(stamps),
-                ))
+                year_blocks.append(_year_block(year, lines, days, stamps))
                 lines, days, stamps, size = [], [], [], 0
             lines.append(line)
             days.append(day)
             stamps.append(ts)
             size += len(line) + (1 if len(lines) > 1 else 0)
         if lines:
-            dated = [d for d in days if d]
-            year_blocks.append(Block(
-                first_day=dated[0] if dated else "",
-                last_day=dated[-1] if dated else "",
-                first_year=year,
-                last_year=year,
-                text="\n".join(lines),
-                stamps=tuple(stamps),
-            ))
+            year_blocks.append(_year_block(year, lines, days, stamps))
         mergeable = (
             0 < year < open_year
             and len(year_blocks) == 1
@@ -399,39 +398,7 @@ def prepare_person(
 
 
 def _chat_only_snippets(con, person_id: int) -> list[tuple[int, str]]:
-    from . import interactions
-
-    out: list[tuple[int, str]] = []
-    run: list[str] = []
-    key = None
-    run_ts = 0
-    said = interactions.said_sql(con)
-    rows = con.execute(
-        f"""
-        SELECT pr.source, m.ts, m.from_me, {said} AS said
-        FROM ({interactions.chat_pairs(con, ":person_id")}) pr
-        JOIN chat_messages m ON m.thread_id = pr.thread_id
-        WHERE pr.person_id = :person_id AND said IS NOT NULL
-        ORDER BY pr.thread_id, m.ts
-        """,
-        {"person_id": person_id},
-    ).fetchall()
-    for source, ts, from_me, text in [*rows, (None, None, None, None)]:
-        day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if (source and ts) else "????-??-??"
-        this = (source, day, from_me) if source else None
-        if this != key and run:
-            who = markers.who(key[2])
-            joined = " ".join(" / ".join(run).split())
-            clipped = joined if len(joined) <= MAX_ITEM_CHARS else joined[:MAX_ITEM_CHARS] + "…"
-            out.append((run_ts, f"[{key[1]} {key[0]}] {who}: {clipped}"))
-            run = []
-        if source:
-            if not run:
-                run_ts = ts or 0
-            run.append(text)
-            key = this
-    out.sort()
-    return out
+    return sorted(classify.chat_snippets(con, person_id, MAX_ITEM_CHARS))
 
 
 # "(#12, #15)" at the end of a note; also "[#12]", "(#12-#15)", "(#12 e #15)", and "(#12, #15" in a reply cut short.
@@ -489,11 +456,7 @@ def cached_notes(con, prepared: PreparedPerson, *, model: str, lang: str = "pt")
 
 
 def _format_sections(parts: list[tuple[str, str]], lang: str = "pt") -> str:
-    chunks = []
-    for period, notes in parts:
-        head = f"[{period}]" if lang == "pt" else f"[{period}]"
-        chunks.append(f"{head}\n{notes}")
-    return "\n\n".join(chunks)
+    return "\n\n".join(f"[{period}]\n{notes}" for period, notes in parts)
 
 
 def _decade_parts(entries: list[tuple[Block, str]], lang: str) -> list[tuple[str, str | None, str | None]]:
@@ -518,6 +481,46 @@ def _fit(text: str, limit: int) -> str:
         return text
     head = limit // 4
     return text[:head].rstrip() + "\n[…]\n" + text[-(limit - head - 5):].lstrip()
+
+
+def block_messages(blk: Block, lang: str) -> list[dict]:
+    return [
+        {"role": "system", "content": READER_SYSTEM_BY_LANG[lang]},
+        {"role": "user", "content": READER_PROMPT_BY_LANG[lang].format(period=blk.period, block=blk.numbered)},
+    ]
+
+
+class ReadAhead:
+    """A `chat` that asks for the next blocks while the one before is still being answered, for a
+    model server that answers several requests at once. Its threads only talk to the model: who reads
+    the notes still takes the answers one by one, in their order, and alone touches the database.
+    `upcoming` gives the messages of the blocks to come, in the order they will be asked for."""
+
+    def __init__(self, ask, at_once: int, upcoming) -> None:
+        self._ask, self._at_once, self._upcoming = ask, at_once, upcoming
+        self.waiting: dict[str, Future] = {}        # by the text asked about, in order
+
+    def _start(self, model: str, messages: list[dict], options: dict) -> None:
+        if messages[-1]["content"] in self.waiting:
+            return
+        answer = self.waiting[messages[-1]["content"]] = Future()
+
+        def work() -> None:
+            try:
+                answer.set_result(self._ask(model, messages, **options))
+            except BaseException as exc:            # raised again where the answer is read
+                answer.set_exception(exc)
+
+        threading.Thread(target=work, daemon=True).start()      # daemon: a stopped run does not wait for the model
+
+    def __call__(self, model: str, messages: list[dict], **options) -> str:
+        text = messages[-1]["content"]
+        while self.waiting and next(iter(self.waiting)) != text:
+            self.waiting.pop(next(iter(self.waiting)))          # of a person who failed: nobody will read it
+        self._start(model, messages, options)
+        while len(self.waiting) < self._at_once and (coming := next(self._upcoming, None)) is not None:
+            self._start(model, coming, options)
+        return self.waiting.pop(text).result()
 
 
 def read_person_notes(
@@ -565,11 +568,7 @@ def read_person_notes(
             stopped = True
             break
         t0 = time.monotonic()
-        messages = [
-            {"role": "system", "content": READER_SYSTEM_BY_LANG[eff_lang]},
-            {"role": "user", "content": READER_PROMPT_BY_LANG[eff_lang].format(period=blk.period, block=blk.numbered)},
-        ]
-        note_text = _clean_notes(ask_chat(model, messages, num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
+        note_text = _clean_notes(ask_chat(model, block_messages(blk, eff_lang), num_predict=NOTE_PREDICT, num_ctx=NOTE_CTX, temperature=0.1))
         con.execute(
             "INSERT OR REPLACE INTO story_notes(block_hash, model, lang, first_day, last_day, notes, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",

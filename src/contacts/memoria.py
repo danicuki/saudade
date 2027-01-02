@@ -375,17 +375,15 @@ def connect(where: Path | str | None = None) -> sqlite3.Connection:
 
 
 def _local_model(model: str) -> None:
-    if "cloud" in (model or "").lower():
-        raise SystemExit(t("Modelo '{model}' roda fora desta máquina; recusado.", model=model))
+    from . import ollama
+
+    ollama.check_local(model or "")
 
 
 # --- text helpers --------------------------------------------------------------------
 
 
-def flat(text: str) -> str:
-    """Accent-free lowercase, as FTS5 sees words."""
-    text = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+flat = people_query._plain
 
 
 def _digest(*parts) -> str:
@@ -784,11 +782,11 @@ def index(con=None, mem=None, quiet: bool = False, progress=None, today: str | N
         con.execute("BEGIN")    # one consistent snapshot while `contacts atualizar` may be writing
     try:
         who = Who(con)
+        mem.execute("BEGIN IMMEDIATE")      # before reading what is stored: another update may be finishing
         stored = {key: (pid, th, bh, mh) for key, pid, th, bh, mh in
                   mem.execute("SELECT key, id, text_hash, body_hash, meta_hash FROM passages")}
         produced: set[str] = set()
         counts: Counter[str] = Counter()
-        mem.execute("BEGIN IMMEDIATE")
         for p in itertools.chain(email_passages(con, who), chat_passages(con, who)):
             key = p["key"]
             if key in produced:     # two exports of one chat: the second copy gets its own key
@@ -882,13 +880,23 @@ def _size_mb(mem) -> float:
     return sum(Path(f"{where}{s}").stat().st_size for s in ("", "-wal") if Path(f"{where}{s}").exists()) / 1e6
 
 
-_STATUS_COUNTS: dict = {}
-_STATUS_LOCK = threading.Lock()
+def _keep_counts(mem, counts: dict) -> None:
+    """Write `counts` beside the index, unless another job is writing: then the next one does."""
+    if mem.in_transaction:
+        return
+    mem.execute("PRAGMA busy_timeout = 0")
+    try:
+        mem.execute("INSERT OR REPLACE INTO meta VALUES ('status_counts', ?)", (json.dumps(counts),))
+        mem.commit()
+    except sqlite3.OperationalError:
+        mem.rollback()
+    mem.execute("PRAGMA busy_timeout = 120000")
 
 
 def status(mem=None, space: str | None = None) -> dict:
     """Counts only: is there an index, how big, vectors per setting, ready/missing, measured speed.
-    Passage and vector counts are cached by `(vectors_version, indexed_at)`."""
+    Counting walks the whole index, many seconds the first time it comes from the disk, so the
+    counts are kept in it until `(vectors_version, indexed_at)` changes."""
     own = mem is None
     default_space = make_space()
     default_model = parse_space(default_space)[0]
@@ -916,54 +924,26 @@ def status(mem=None, space: str | None = None) -> dict:
         }
     mem = mem or connect()
     try:
-        db_file = mem.execute("PRAGMA database_list").fetchone()[2]
-        where = db_file or f"mem{id(mem)}"
-        ino = Path(db_file).stat().st_ino if db_file and Path(db_file).exists() else 0
-        v_ver, idx_at = mem.execute(_VECTOR_STAMP_SQL).fetchone()
-        can_cache = v_ver is not None or idx_at is not None
-        stamp = (where, ino, v_ver, idx_at)
+        stamp = list(mem.execute(_VECTOR_STAMP_SQL).fetchone())
+        idx_at = stamp[1]
         chosen_space = space or active_space(mem)
         vector_model = parse_space(chosen_space)[0]
 
-        by_kind: dict[str, int] | None = None
-        vectors: dict[str, int] | None = None
-        ready_map: dict[str, int] = {}
-        if can_cache:
-            with _STATUS_LOCK:
-                if _STATUS_COUNTS.get("stamp") == stamp:
-                    by_kind = dict(_STATUS_COUNTS["by_kind"])
-                    vectors = dict(_STATUS_COUNTS["vectors"])
-                    ready_map = dict(_STATUS_COUNTS["ready"])
-
-        if by_kind is None or vectors is None:
-            by_kind = dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind"))
-            vectors = dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))
-
-        needed_spaces = [chosen_space]
-        if chosen_space != default_space:
-            needed_spaces.append(default_space)
-        for s in needed_spaces:
-            if s not in ready_map:
-                ready_map[s] = int(
-                    mem.execute(
-                        "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
-                        " AND v.space = ? AND v.text_hash = p.body_hash",
-                        (s,),
-                    ).fetchone()[0]
-                )
-
-        if can_cache:
-            with _STATUS_LOCK:
-                if _STATUS_COUNTS.get("stamp") == stamp:
-                    _STATUS_COUNTS["ready"].update(ready_map)
-                else:
-                    _STATUS_COUNTS.clear()
-                    _STATUS_COUNTS.update(
-                        stamp=stamp,
-                        by_kind=dict(by_kind),
-                        vectors=dict(vectors),
-                        ready=dict(ready_map),
-                    )
+        kept = mem.execute("SELECT value FROM meta WHERE key = 'status_counts'").fetchone()
+        counts = json.loads(kept[0]) if kept else {}
+        new = counts.get("stamp") != stamp
+        if new:
+            counts = {"stamp": stamp, "ready": {},
+                      "by_kind": dict(mem.execute("SELECT kind, COUNT(*) FROM passages GROUP BY kind")),
+                      "vectors": dict(mem.execute("SELECT space, COUNT(*) FROM vectors GROUP BY space"))}
+        by_kind, vectors, ready_map = counts["by_kind"], counts["vectors"], counts["ready"]
+        for s in {chosen_space, default_space} - set(ready_map):
+            new = True
+            ready_map[s] = mem.execute(
+                "SELECT COUNT(*) FROM passages p JOIN vectors v ON v.passage_id = p.id"
+                " AND v.space = ? AND v.text_hash = p.body_hash", (s,)).fetchone()[0]
+        if new and any(stamp):
+            _keep_counts(mem, counts)
 
         total_passages = sum(by_kind.values())
         ready = ready_map[chosen_space]
@@ -2004,8 +1984,6 @@ _TEXT_KEYS = {
 TEXT = {code: people_query._TranslatedMap(_TEXT_KEYS, code) for code in ("pt", "en")}
 MONTH_PT = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
             "novembro", "dezembro"]
-MONTH_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-            "November", "December"]
 
 
 def say_date(day: str | None, lang: str | None = None) -> str:
@@ -3745,7 +3723,7 @@ def evaluate_owner(memoria: Memoria, with_model: bool, model: str = ANSWER_MODEL
             (run_at, str(item.get("id") or n), question, result["answer"], int(result["found"]),
              None if correct is None else int(correct),
              json.dumps([c["key"] for c in result["citations"]]), result["seconds"]))
-    memoria.mem.commit()
+        memoria.mem.commit()    # before the next question: a model answer never waits inside a write
     pct = lambda a, b: f"{100 * tally[a] / tally[b]:.0f}%" if tally[b] else "–"   # noqa: E731
     out(t(
         "(c) Suas perguntas: {total} no arquivo, {ran} rodadas "

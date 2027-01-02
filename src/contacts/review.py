@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from . import classify, db, i18n
+from . import classify, db, i18n, tags
 from .i18n import N_, t, tn
 
 KEYS = {
@@ -76,7 +76,6 @@ def review(limit: int = 100, redo: bool = False) -> None:
         f"""
         SELECT p.id, p.name, c.today, c.peak, c.peak_from, c.peak_to, c.last_day,
                p.n_in_personal + p.n_out_small, p.chat_in + p.chat_out,
-               (SELECT MIN(identity_id) FROM person_identities WHERE person_id = p.id),
                (SELECT o.relation FROM profile_overrides o WHERE o.anchor IN {classify._anchor_sql('p')} LIMIT 1),
                (SELECT o.roles FROM profile_overrides o WHERE o.anchor IN {classify._anchor_sql('p')} LIMIT 1),
                (SELECT o.note FROM profile_overrides o WHERE o.anchor IN {classify._anchor_sql('p')} LIMIT 1)
@@ -88,7 +87,7 @@ def review(limit: int = 100, redo: bool = False) -> None:
 
     print(t(HELP) + "\n")
     done = 0
-    for n, (pid, name, today, peak, peak_from, peak_to, last_day, mail, chat, anchor, relation, roles, note) in enumerate(rows, 1):
+    for n, (pid, name, today, peak, peak_from, peak_to, last_day, mail, chat, relation, roles, note) in enumerate(rows, 1):
         if (relation or roles) and not redo:
             continue
         print(f"[{n}/{len(rows)}] {name or t('(sem nome)')}")
@@ -120,7 +119,7 @@ def review(limit: int = 100, redo: bool = False) -> None:
             con.execute(
                 "INSERT INTO profile_overrides(anchor, relation, roles) VALUES (?, ?, ?)"
                 " ON CONFLICT(anchor) DO UPDATE SET relation = excluded.relation, roles = excluded.roles",
-                (anchor, next(iter(parsed)), json.dumps(parsed)),
+                (tags.own_anchor(con, pid), next(iter(parsed)), json.dumps(parsed)),
             )
             con.commit()
             done += 1

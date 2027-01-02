@@ -11,9 +11,9 @@ has to judge who is who ("oi pai" versus "meu pai está doente").
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from . import classify, markers
+from .text import plain
 
 # The kinds of evidence, each a list of accent-free, lowercase words and fragments per language
 # (lexicon "cues.<kind>"), read in the archive's languages.
@@ -25,11 +25,6 @@ SENSITIVE = r"\b({cues.romance})\b|\b({sensitive.romance})\b|\b({sensitive.money
 WINDOW = 320          # characters kept around the cue
 PER_TAG = 14          # passages kept per kind of evidence
 GENERAL = 30          # general sample, spread over the years
-
-
-def plain(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text)
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
 
 
 def cue_patterns(langs: tuple[str, ...] | None = None) -> dict[str, re.Pattern]:

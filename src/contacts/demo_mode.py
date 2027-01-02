@@ -233,6 +233,55 @@ def _swap_staging_into_demo(staging: Path, target: Path) -> None:
     os.replace(staging, target)
 
 
+def _run_child(worker, args: tuple, on_progress) -> tuple[dict | None, tuple | None, int | None]:
+    """Run `worker(*args, queue)` in a process of its own, passing its progress on.
+    -> (the base's description, how it refused or failed, exit code)."""
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue()
+    proc = ctx.Process(target=worker, args=(*args, queue), daemon=True)   # leaving the program ends it too
+    proc.start()
+    meta: dict | None = None
+    refused: tuple | None = None
+    while proc.is_alive() or not queue.empty():
+        try:
+            item = queue.get(timeout=0.15)
+        except Exception:
+            continue
+        if item[0] == "done":
+            meta = item[1]
+        elif item[0] != "progress":
+            refused = item
+        elif on_progress is not None:
+            _, done, total, code = item
+            on_progress(done, total, t(STEP_LABELS.get(code, STEP_LABELS["people"])))
+    proc.join()
+    queue.close()
+    return meta, refused, proc.exitcode
+
+
+@contextlib.contextmanager
+def _own_paths_back():
+    """A build in this same process (isolated tests only) moves `paths` to the new folder:
+    put everything back where it was."""
+    from . import db, settings
+
+    prev_root, prev_real, prev_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
+    prev_db, prev_cfg = Path(paths.DB), Path(paths.CONFIG)
+    prev_own_env = {f"CONTACTS_{n}": os.environ.get(f"CONTACTS_{n}") for n in paths.OWN_BASE_NAMES}
+    try:
+        yield
+    finally:
+        paths.activate_root(prev_root, demo=prev_demo, real_root=prev_real)
+        for env_k, env_v in prev_own_env.items():
+            if env_v is not None:
+                os.environ[env_k] = env_v
+            else:
+                os.environ.pop(env_k, None)
+        paths.DB = db.DB = prev_db
+        paths.CONFIG = prev_cfg
+        settings._PATH_CACHE.clear()
+
+
 def build_sample(real_root: Path | None = None, *, lang: str | None = None,
                  n_people: int | None = None, on_progress=None, in_subprocess: bool = True) -> dict:
     """Build the showcase sample database in `<real_root>/demo/` without touching real `data/`."""
@@ -245,48 +294,12 @@ def build_sample(real_root: Path | None = None, *, lang: str | None = None,
 
     try:
         if in_subprocess:
-            ctx = multiprocessing.get_context("spawn")
-            queue = ctx.Queue()
-            proc = ctx.Process(target=_sample_worker, args=(str(staging), chosen_lang, n_people, queue))
-            proc.start()
-            result_meta: dict | None = None
-            err_msg: str | None = None
-            while proc.is_alive() or not queue.empty():
-                try:
-                    item = queue.get(timeout=0.15)
-                except Exception:
-                    continue
-                if item[0] == "progress" and on_progress is not None:
-                    _, done, total, code = item
-                    label_key = STEP_LABELS.get(code, STEP_LABELS["people"])
-                    on_progress(done, total, t(label_key))
-                elif item[0] == "done":
-                    result_meta = item[1]
-                elif item[0] == "error":
-                    err_msg = item[1]
-            proc.join()
-            queue.close()
-            if proc.exitcode != 0 or result_meta is None:
-                raise RuntimeError(err_msg or f"demo build failed (exit {proc.exitcode})")
+            result_meta, refused, exitcode = _run_child(_sample_worker, (str(staging), chosen_lang, n_people), on_progress)
+            if exitcode != 0 or result_meta is None:
+                raise RuntimeError(refused[1] if refused else f"demo build failed (exit {exitcode})")
         else:
-            # In-process fallback (only for isolated tests that restore `paths` themselves).
-            from . import db, settings
-
-            prev_root, prev_real, prev_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
-            prev_db, prev_cfg = Path(paths.DB), Path(paths.CONFIG)
-            prev_own_env = {f"CONTACTS_{n}": os.environ.get(f"CONTACTS_{n}") for n in paths.OWN_BASE_NAMES}
-            try:
+            with _own_paths_back():
                 _sample_worker(str(staging), chosen_lang, n_people, None)
-            finally:
-                paths.activate_root(prev_root, demo=prev_demo, real_root=prev_real)
-                for env_k, env_v in prev_own_env.items():
-                    if env_v is not None:
-                        os.environ[env_k] = env_v
-                    else:
-                        os.environ.pop(env_k, None)
-                paths.DB = db.DB = prev_db
-                paths.CONFIG = prev_cfg
-                settings._PATH_CACHE.clear()
             result_meta = json.loads((staging / META_FILE).read_text(encoding="utf-8"))
 
         _swap_staging_into_demo(staging, target)
@@ -507,7 +520,7 @@ def build_disguised(
     in_subprocess: bool = True,
 ) -> dict:
     """Build `<real_root>/demo/` from the numeric `shape.json` of the active real database."""
-    from . import db, settings, shape as shape_mod
+    from . import shape as shape_mod
 
     base, src_db, src_cfg = resolve_real_base(real_root, real_db=real_db, real_config=real_config)
     base.mkdir(parents=True, exist_ok=True)
@@ -520,74 +533,22 @@ def build_disguised(
     remove_tree(staging)
 
     try:
+        asked = (str(src_db), str(src_cfg) if src_cfg else "", str(staging), chosen_seed, cap_people, cap_messages)
         if in_subprocess:
-            ctx = multiprocessing.get_context("spawn")
-            queue = ctx.Queue()
-            proc = ctx.Process(
-                target=_disguised_worker,
-                args=(
-                    str(src_db),
-                    str(src_cfg) if src_cfg else "",
-                    str(staging),
-                    chosen_seed,
-                    cap_people,
-                    cap_messages,
-                    queue,
-                ),
-            )
-            proc.start()
-            result_meta: dict | None = None
-            err_item: tuple | None = None
-            while proc.is_alive() or not queue.empty():
-                try:
-                    item = queue.get(timeout=0.15)
-                except Exception:
-                    continue
-                if item[0] == "progress" and on_progress is not None:
-                    _, done, total, code = item
-                    label_key = STEP_LABELS.get(code, STEP_LABELS["people"])
-                    on_progress(done, total, t(label_key))
-                elif item[0] == "done":
-                    result_meta = item[1]
-                elif item[0] in ("too_small", "leak", "exhausted", "error"):
-                    err_item = item
-            proc.join()
-            queue.close()
-            if err_item is not None:
-                if err_item[0] == "too_small":
-                    raise shape_mod.ShapeTooSmallError(err_item[1], err_item[2])
-                if err_item[0] == "leak":
-                    raise shape_mod.ShapeLeakError(err_item[1])
-                if err_item[0] == "exhausted":
-                    raise shape_mod.ShapeExhaustedError(err_item[1])
-                raise RuntimeError(f"disguised demo build failed ({err_item[1]})")
-            if proc.exitcode != 0 or result_meta is None:
-                raise RuntimeError(f"disguised demo build failed (exit {proc.exitcode})")
+            result_meta, refused, exitcode = _run_child(_disguised_worker, asked, on_progress)
+            if refused is not None:
+                if refused[0] == "too_small":
+                    raise shape_mod.ShapeTooSmallError(refused[1], refused[2])
+                if refused[0] == "leak":
+                    raise shape_mod.ShapeLeakError(refused[1])
+                if refused[0] == "exhausted":
+                    raise shape_mod.ShapeExhaustedError(refused[1])
+                raise RuntimeError(f"disguised demo build failed ({refused[1]})")
+            if exitcode != 0 or result_meta is None:
+                raise RuntimeError(f"disguised demo build failed (exit {exitcode})")
         else:
-            prev_root, prev_real, prev_demo = paths.ROOT, paths.REAL_ROOT, paths.DEMO_MODE
-            prev_db, prev_cfg = Path(paths.DB), Path(paths.CONFIG)
-            prev_own_env = {f"CONTACTS_{n}": os.environ.get(f"CONTACTS_{n}") for n in paths.OWN_BASE_NAMES}
-            try:
-                _disguised_worker(
-                    str(src_db),
-                    str(src_cfg) if src_cfg else "",
-                    str(staging),
-                    chosen_seed,
-                    cap_people,
-                    cap_messages,
-                    None,
-                    local_progress=on_progress,
-                )
-            finally:
-                paths.activate_root(prev_root, demo=prev_demo, real_root=prev_real)
-                for env_k, env_v in prev_own_env.items():
-                    if env_v is not None:
-                        os.environ[env_k] = env_v
-                    else:
-                        os.environ.pop(env_k, None)
-                paths.DB = db.DB = prev_db
-                paths.CONFIG = prev_cfg
-                settings._PATH_CACHE.clear()
+            with _own_paths_back():
+                _disguised_worker(*asked, None, local_progress=on_progress)
             result_meta = json.loads((staging / META_FILE).read_text(encoding="utf-8"))
 
         _swap_staging_into_demo(staging, target)

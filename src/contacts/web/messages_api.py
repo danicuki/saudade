@@ -11,13 +11,13 @@ from __future__ import annotations
 import base64
 import binascii
 import calendar
-import json
+import heapq
 import re
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from .. import closeness, interactions, text_index, voice
+from .. import closeness, interactions, mailfacts, text_index, voice
 from ..i18n import t
 from ..people import own_text
 from . import actions, context, data
@@ -331,7 +331,24 @@ def _resolve_person(con, raw_uid, have: set[str]) -> dict | None:
     }
 
 
+def _add_filters(where: list[str], args: list, dir_flag: int | None, ts_from: int | None, ts_to: int | None,
+                 *, mine: str = "m.from_me") -> None:
+    """Who wrote, from when and until when: the filters of the list, in a query of messages `m`."""
+    for value, condition in ((dir_flag, f"{mine} = ?"), (ts_from, "m.ts >= ?"), (ts_to, "m.ts < ?")):
+        if value is not None:
+            where.append(condition)
+            args.append(value)
+
+
 # ---------------------------------------------------------------- identity & address lookups
+
+def _circles_of(con, pids: set[int], have: set[str]) -> dict[int, str | None]:
+    if not pids or "closeness" not in have:
+        return {}
+    return {pid: closeness.circle(today, peak) for pid, today, peak in con.execute(
+        "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
+        (data._ids(pids),))}
+
 
 def _people_for_identities(con, ident_ids: set[int], have: set[str]) -> dict[int, dict]:
     """identity_id -> {'uid', 'name', 'has_photo', 'circle'} or fallback card/raw value."""
@@ -375,13 +392,7 @@ def _people_for_identities(con, ident_ids: set[int], have: set[str]) -> dict[int
                 if built:
                     card_names[iid] = built
     with_photo = data.photos_of(con, pids) if pids else set()
-    circles_of: dict[int, str | None] = {}
-    if pids and "closeness" in have:
-        for pid, today, peak in con.execute(
-            "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
-            (data._ids(pids),),
-        ):
-            circles_of[pid] = closeness.circle(today, peak)
+    circles_of = _circles_of(con, pids, have)
     out: dict[int, dict] = {}
     for iid in ident_ids:
         _, val = raw_vals.get(iid, ("", ""))
@@ -441,13 +452,7 @@ def _chat_thread_partners(con, thread_ids: list[int], have: set[str]) -> dict[in
             rows.append((tid, pid, uid, name or ""))
             pids.add(pid)
     with_photo = data.photos_of(con, pids) if pids else set()
-    circles_of: dict[int, str | None] = {}
-    if pids and "closeness" in have:
-        for pid, today, peak in con.execute(
-            "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
-            (data._ids(pids),),
-        ):
-            circles_of[pid] = closeness.circle(today, peak)
+    circles_of = _circles_of(con, pids, have)
     for tid, pid, uid, name in rows:
         out[tid] = {
             "uid": uid,
@@ -494,7 +499,7 @@ def _people_for_addresses(con, addr_ids: set[int], have: set[str]) -> dict[int, 
     pids: set[int] = set()
     if {"identities", "person_identities", "people"} <= have and emails_by_aid:
         em_to_aid = {em: aid for aid, em in emails_by_aid.items()}
-        em_json = json_dumps_sorted(em_to_aid)
+        em_json = data._ids(em_to_aid)
         for em, pid, uid, pname, is_me in con.execute(
             "SELECT i.value, p.id, p.uid, p.name, p.is_me"
             " FROM identities i JOIN person_identities pi ON pi.identity_id = i.id"
@@ -509,13 +514,7 @@ def _people_for_addresses(con, addr_ids: set[int], have: set[str]) -> dict[int, 
                 if not is_me:
                     pids.add(pid)
     with_photo = data.photos_of(con, pids) if pids else set()
-    circles_of: dict[int, str | None] = {}
-    if pids and "closeness" in have:
-        for pid, today, peak in con.execute(
-            "SELECT person_id, today, peak FROM closeness WHERE person_id IN (SELECT value FROM json_each(?))",
-            (data._ids(pids),),
-        ):
-            circles_of[pid] = closeness.circle(today, peak)
+    circles_of = _circles_of(con, pids, have)
     out: dict[int, dict] = {}
     for aid, em in emails_by_aid.items():
         if aid in by_person:
@@ -530,10 +529,6 @@ def _people_for_addresses(con, addr_ids: set[int], have: set[str]) -> dict[int, 
         else:
             out[aid] = {"uid": None, "name": "", "email": em, "has_photo": False, "circle": None}
     return out
-
-
-def json_dumps_sorted(items) -> str:
-    return json.dumps(sorted(set(items)))
 
 
 def _matching_transcript_shas(con, have: set[str], q: str) -> dict[str, str]:
@@ -583,7 +578,7 @@ def _merge_transcript_chat_groups(
         *m_where,
         *t_where,
     ]
-    args: list = [json_dumps_sorted(tr_shas.keys()), *m_args, *t_args]
+    args: list = [data._ids(tr_shas.keys()), *m_args, *t_args]
     if exclude_sql:
         where_parts.append(exclude_sql)
         if exclude_args:
@@ -674,15 +669,7 @@ def _query_chat_groups(
     ):
         p_where = ["m.ts IS NOT NULL", "m.ts > 0", "m.text IS NOT NULL", *t_where]
         p_args: list = list(t_args)
-        if dir_flag is not None:
-            p_where.append("m.from_me = ?")
-            p_args.append(dir_flag)
-        if ts_from is not None:
-            p_where.append("m.ts >= ?")
-            p_args.append(ts_from)
-        if ts_to is not None:
-            p_where.append("m.ts < ?")
-            p_args.append(ts_to)
+        _add_filters(p_where, p_args, dir_flag, ts_from, ts_to)
         q_fold = text_index.fold_text(q)
         agg: dict[int, list] = {}
         for src, tid, is_grp, raw_title, ts_val, txt in con.execute(
@@ -707,15 +694,7 @@ def _query_chat_groups(
             return base_fast
         fast_m_where = ["m.ts IS NOT NULL", "m.ts > 0"]
         fast_m_args: list = []
-        if dir_flag is not None:
-            fast_m_where.append("m.from_me = ?")
-            fast_m_args.append(dir_flag)
-        if ts_from is not None:
-            fast_m_where.append("m.ts >= ?")
-            fast_m_args.append(ts_from)
-        if ts_to is not None:
-            fast_m_where.append("m.ts < ?")
-            fast_m_args.append(ts_to)
+        _add_filters(fast_m_where, fast_m_args, dir_flag, ts_from, ts_to)
         return _merge_transcript_chat_groups(
             con,
             base_fast,
@@ -729,15 +708,7 @@ def _query_chat_groups(
 
     m_where = ["m.ts IS NOT NULL", "m.ts > 0"]
     m_args: list = []
-    if dir_flag is not None:
-        m_where.append("m.from_me = ?")
-        m_args.append(dir_flag)
-    if ts_from is not None:
-        m_where.append("m.ts >= ?")
-        m_args.append(ts_from)
-    if ts_to is not None:
-        m_where.append("m.ts < ?")
-        m_args.append(ts_to)
+    _add_filters(m_where, m_args, dir_flag, ts_from, ts_to)
 
     if fts_q is not None:
         inner_where = ["chat_text_fts MATCH ?"]
@@ -825,9 +796,12 @@ def _query_email_groups(
     patterns: list[str],
     fts_q: str | None,
     want_email: bool,
-) -> tuple[int, list[tuple]]:
+    keep: int,
+) -> tuple[int, int, list[tuple]]:
+    """-> (messages, conversations, candidates): the candidates are the `keep` latest
+    conversations (and any as late as the last of them), all the page shown can need."""
     if person_info is not None and not person_info["addr_ids"]:
-        return (0, [])
+        return (0, 0, [])
     e_where = [
         "f.is_spam = 0",
         "f.is_bulk = 0",
@@ -837,15 +811,7 @@ def _query_email_groups(
         "m.ts > 0",
     ]
     e_args: list = []
-    if dir_flag is not None:
-        e_where.append("f.from_me = ?")
-        e_args.append(dir_flag)
-    if ts_from is not None:
-        e_where.append("m.ts >= ?")
-        e_args.append(ts_from)
-    if ts_to is not None:
-        e_where.append("m.ts < ?")
-        e_args.append(ts_to)
+    _add_filters(e_where, e_args, dir_flag, ts_from, ts_to, mine="f.from_me")
     if fts_q is None and patterns:
         el_sql, el_args = _email_like_clause(patterns)
         e_where.append(el_sql)
@@ -881,6 +847,7 @@ def _query_email_groups(
 
     has_gm = "gm_thrid" in data.columns(con, "messages")
     email_count = 0
+    groups = 0
     out_candidates: list[tuple] = []
     fallback_groups: dict[str, list] = {}
 
@@ -918,20 +885,32 @@ def _query_email_groups(
                     if l_ts > entry[1]:
                         entry[1] = l_ts
                     entry[2] += cnt
+        groups += len(out_candidates)
     else:
+        some_without_gm = True
         if has_gm:
+            # Only dates are asked: the short rows of the mail answer, not the texts themselves, which
+            # take many seconds to come from the disk the first time.
+            short = from_sql if patterns else from_sql.replace("messages m ", f"{mailfacts.lines(con)} m ")
             gm_sql = f"""
                 {hit_cte}
                 SELECT m.gm_thrid, COUNT(*), MIN(m.ts), MAX(m.ts)
-                FROM {from_sql}
+                FROM {short}
                 WHERE m.gm_thrid IS NOT NULL AND m.gm_thrid != '' AND {' AND '.join(e_where)}
                 GROUP BY m.gm_thrid
             """
-            for gm_thrid, cnt, f_ts, l_ts in con.execute(gm_sql, base_args):
-                email_count += cnt
-                if want_email:
+            by_gm = con.execute(gm_sql, base_args).fetchall()
+            email_count += sum(cnt for _, cnt, _, _ in by_gm)
+            if want_email:
+                groups += len(by_gm)
+                for gm_thrid, cnt, f_ts, l_ts in _latest(by_gm, keep, lambda row: (row[3], row[2])):
                     ref = email_thread_id(gm_thrid, None, 0)
                     out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", ("gm", gm_thrid)))
+            # Two looks at an index, instead of a second walk over all the mail for nothing (with a
+            # person, the query below already reads only their mail).
+            some_without_gm = person_info is not None or any(
+                con.execute(f"SELECT 1 FROM messages WHERE gm_thrid {none} LIMIT 1").fetchone()
+                for none in ("IS NULL", "= ''"))
             no_gm_cond = "(m.gm_thrid IS NULL OR m.gm_thrid = '')"
         else:
             no_gm_cond = "1=1"
@@ -942,7 +921,7 @@ def _query_email_groups(
             FROM {from_sql}
             WHERE {no_gm_cond} AND {' AND '.join(e_where)}
         """
-        for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args):
+        for mid_row, subj, ts_val in con.execute(no_gm_sql, base_args) if some_without_gm else ():
             email_count += 1
             if not want_email:
                 continue
@@ -961,7 +940,17 @@ def _query_email_groups(
 
     for ref, (f_ts, l_ts, cnt, meta) in fallback_groups.items():
         out_candidates.append((l_ts, f_ts, cnt, "email", ref, "email", False, "", meta))
-    return (email_count, out_candidates)
+    groups += len(fallback_groups)
+    return (email_count, groups, _latest(out_candidates, keep, lambda row: row[:2]))
+
+
+def _latest(rows: list[tuple], keep: int, when) -> list[tuple]:
+    """The `keep` rows with the latest `when(row)`, and every other as late as the last of
+    them: the order among equals is the caller's to settle. In the order they came."""
+    if len(rows) <= keep:
+        return rows
+    edge = heapq.nlargest(keep, map(when, rows))[-1]
+    return [row for row in rows if when(row) >= edge]
 
 
 # ---------------------------------------------------------------- GET /api/messages/threads
@@ -986,7 +975,7 @@ def _voice_where(mode: str, tr_shas: dict[str, str] | None) -> tuple[list[str], 
         where.append("cm.sha256 IS NOT NULL")
     if tr_shas is not None:
         where.append("cm.sha256 IN (SELECT value FROM json_each(?))")
-        args.append(json_dumps_sorted(tr_shas.keys()))
+        args.append(data._ids(tr_shas.keys()))
     return where, args
 
 
@@ -1021,15 +1010,7 @@ def _query_voice_groups(
             " WHERE mb.identity_id IN (SELECT value FROM json_each(?)))"
         )
         args.append(data._ids(person_info["ident_ids"]))
-    if dir_flag is not None:
-        where.append("m.from_me = ?")
-        args.append(dir_flag)
-    if ts_from is not None:
-        where.append("m.ts >= ?")
-        args.append(ts_from)
-    if ts_to is not None:
-        where.append("m.ts < ?")
-        args.append(ts_to)
+    _add_filters(where, args, dir_flag, ts_from, ts_to)
     return con.execute(
         f"""
         SELECT t.source, m.thread_id, t.is_group, t.title, COUNT(*), MIN(m.ts), MAX(m.ts)
@@ -1059,15 +1040,7 @@ def _voice_thread_snippet(
     where, args = _voice_where(mode, tr_shas)
     where.append("m.thread_id = ?")
     args.append(tid)
-    if dir_flag is not None:
-        where.append("m.from_me = ?")
-        args.append(dir_flag)
-    if ts_from is not None:
-        where.append("m.ts >= ?")
-        args.append(ts_from)
-    if ts_to is not None:
-        where.append("m.ts < ?")
-        args.append(ts_to)
+    _add_filters(where, args, dir_flag, ts_from, ts_to)
     row = con.execute(
         f"SELECT m.from_me, cm.sha256, cm.seconds FROM chat_media cm"
         f" JOIN chat_messages m ON m.id = cm.message_id"
@@ -1120,6 +1093,8 @@ def list_threads(
     # Candidate tuple: (last_ts, first_ts, n_msgs, kind, ref_key, source, is_group, raw_title, extra)
     candidates: list[tuple] = []
     want_sources = set(sources) if sources else set(SOURCES)
+    offset = (page_num - 1) * page_size
+    total_threads = 0
 
     # 1. Chat threads (facets for all chat sources + candidate threads for selected chat sources)
     tr_shas = _matching_transcript_shas(con, have, query_str) if query_str else {}
@@ -1174,6 +1149,8 @@ def list_threads(
             if src in want_sources:
                 candidates.append((l_ts, f_ts, cnt, "chat", f"chat:{tid}", src, bool(is_grp), raw_title or "", tid))
 
+    total_threads += len(candidates)
+
     # 2. Email threads (personal mail only; excluded when grupos == 'so'; none are voice messages)
     if not voice_mode and grp_mode != "so" and {"messages", "addresses", "message_addresses", "message_flags"} <= have:
         want_email = "email" in want_sources
@@ -1189,6 +1166,7 @@ def list_threads(
                     patterns=patterns,
                     fts_q=fts_q,
                     want_email=want_email,
+                    keep=offset + page_size,
                 )
             except sqlite3.DatabaseError:
                 use_email_fts = False
@@ -1203,14 +1181,14 @@ def list_threads(
                 patterns=patterns,
                 fts_q=None,
                 want_email=want_email,
+                keep=offset + page_size,
             )
         facets["email"] = email_res[0]
-        candidates.extend(email_res[1])
+        total_threads += email_res[1]
+        candidates.extend(email_res[2])
 
     # Sort newest conversation first (by the latest message passing the filter)
     candidates.sort(key=lambda r: (-r[0], -r[1], r[4]))
-    total_threads = len(candidates)
-    offset = (page_num - 1) * page_size
     page_slice = candidates[offset : offset + page_size]
 
     # 3. Hydrate only the current page (<= 100 conversations)
@@ -1407,15 +1385,7 @@ def _chat_thread_snippet(
 
     where = ["m.thread_id = ?", "m.ts IS NOT NULL", "m.ts > 0"]
     args: list = [tid]
-    if dir_flag is not None:
-        where.append("m.from_me = ?")
-        args.append(dir_flag)
-    if ts_from is not None:
-        where.append("m.ts >= ?")
-        args.append(ts_from)
-    if ts_to is not None:
-        where.append("m.ts < ?")
-        args.append(ts_to)
+    _add_filters(where, args, dir_flag, ts_from, ts_to)
     base_where = list(where)
     base_args = list(args)
     if patterns:
@@ -1432,7 +1402,7 @@ def _chat_thread_snippet(
     tr_row = None
     if tr_map and has_cm:
         tr_where = [*base_where, "cm.kind = 'voice'", "cm.sha256 IN (SELECT value FROM json_each(?))"]
-        tr_args = [*base_args, json_dumps_sorted(tr_shas.keys() if tr_shas is not None else tr_map.keys())]
+        tr_args = [*base_args, data._ids(tr_shas.keys() if tr_shas is not None else tr_map.keys())]
         tr_row = con.execute(
             f"SELECT m.ts, m.id, m.from_me, cm.sha256, cm.seconds"
             f" FROM chat_media cm JOIN chat_messages m ON m.id = cm.message_id"
@@ -1636,28 +1606,9 @@ def _email_thread_summary(
 
     # Resolve non-owner participants across the thread (scoped to the person's messages when filtered by person)
     participants = _email_participants(con, scoped_mids, me_aids, have)
-    primary = participants[0] if participants else None
     if person_info is not None:
-        match_p = next((p for p in participants if p.get("uid") == person_info["uid"]), None)
-        if match_p is not None:
-            primary = match_p
-            participants = [primary, *[p for p in participants if p is not primary]]
-    title = (primary and (primary["name"] or primary["email"])) or subject or ""
-    if len(participants) > 1 and primary:
-        others = [p["name"] or p["email"] for p in participants if p is not primary][:2]
-        if others:
-            extra_n = len(participants) - 1 - len(others)
-            title = ", ".join([title, *others]) + (f" +{extra_n}" if extra_n > 0 else "")
-    person_obj = (
-        {
-            "uid": primary["uid"],
-            "name": primary["name"] or primary["email"],
-            "has_photo": primary.get("has_photo", False),
-            "circle": primary.get("circle"),
-        }
-        if primary and primary.get("uid")
-        else None
-    )
+        participants = _person_first(participants, person_info["uid"])
+    title, person_obj = _title_and_person(participants, subject)
     return {
         "title": title,
         "subject": subject,
@@ -1666,6 +1617,28 @@ def _email_thread_summary(
         "snippet": snippet,
         "snippet_from_me": snip_mine,
     }
+
+
+def _person_first(participants: list[dict], uid: str) -> list[dict]:
+    """The participants with this person, when among them, at the head."""
+    found = next((p for p in participants if p.get("uid") == uid), None)
+    return participants if found is None else [found, *[p for p in participants if p is not found]]
+
+
+def _title_and_person(participants: list[dict], subject: str) -> tuple[str, dict | None]:
+    """An e-mail conversation is called by who is in it, the first one being its person."""
+    if not participants:
+        return subject or "", None
+    primary, *others = participants
+    title = primary["name"] or primary["email"] or subject or ""
+    named = [p["name"] or p["email"] for p in others[:2]]
+    if named:
+        extra_n = len(others) - len(named)
+        title = ", ".join([title, *named]) + (f" +{extra_n}" if extra_n > 0 else "")
+    if not primary.get("uid"):
+        return title, None
+    return title, {"uid": primary["uid"], "name": primary["name"] or primary["email"],
+                   "has_photo": primary.get("has_photo", False), "circle": primary.get("circle")}
 
 
 def _email_participants(con, mids: list[int], me_aids: set[int], have: set[str]) -> list[dict]:
@@ -1893,7 +1866,7 @@ def _get_chat_thread(
                 " WHERE cm.kind = 'voice' AND m.thread_id = ?"
                 "   AND m.ts IS NOT NULL AND m.ts > 0"
                 "   AND cm.sha256 IN (SELECT value FROM json_each(?))",
-                (tid, json_dumps_sorted(tr_shas.keys())),
+                (tid, data._ids(tr_shas.keys())),
             ).fetchall()
             if tr_mrows:
                 mrows = sorted(set(mrows) | set(tr_mrows))
@@ -1925,6 +1898,14 @@ def _get_chat_thread(
             " ORDER BY ts ASC, id ASC LIMIT ?",
             (tid, cur[0], cur[0], cur[1], n),
         ).fetchall()
+
+    def latest() -> tuple[list, bool, bool]:
+        desc_rows = con.execute(
+            f"SELECT {cols} FROM chat_messages WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0"
+            " ORDER BY ts DESC, id DESC LIMIT ?",
+            (tid, limit + 1),
+        ).fetchall()
+        return list(reversed(desc_rows[:limit])), len(desc_rows) > limit, False
 
     focus_id: int | None = None
     if before is not None:
@@ -1959,27 +1940,13 @@ def _get_chat_thread(
             raw_msgs = asc_rows[:limit]
             has_before = bool(raw_msgs and fetch_before_strict((raw_msgs[0][1], raw_msgs[0][0]), 1))
         else:
-            desc_rows = con.execute(
-                f"SELECT {cols} FROM chat_messages WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0"
-                " ORDER BY ts DESC, id DESC LIMIT ?",
-                (tid, limit + 1),
-            ).fetchall()
-            has_before = len(desc_rows) > limit
-            raw_msgs = list(reversed(desc_rows[:limit]))
-            has_after = False
+            raw_msgs, has_before, has_after = latest()
     elif matches:
         first_hit = (matches[0]["ts"], matches[0]["id"])
         raw_msgs, has_before, has_after = _window_around_query(fetch_before_or_eq, fetch_after_strict, first_hit, limit)
         focus_id = first_hit[1]
     else:
-        desc_rows = con.execute(
-            f"SELECT {cols} FROM chat_messages WHERE thread_id = ? AND ts IS NOT NULL AND ts > 0"
-            " ORDER BY ts DESC, id DESC LIMIT ?",
-            (tid, limit + 1),
-        ).fetchall()
-        has_before = len(desc_rows) > limit
-        raw_msgs = list(reversed(desc_rows[:limit]))
-        has_after = False
+        raw_msgs, has_before, has_after = latest()
 
     sender_ids = {r[2] for r in raw_msgs if r[2] is not None and not r[3]}
     sender_map = _people_for_identities(con, sender_ids, have)
@@ -2222,12 +2189,9 @@ def _get_email_thread(
     me_aids = _owner_address_ids(con, have)
     visible_mids = [r[0] for r in visible_rows]
     participants = _email_participants(con, visible_mids, me_aids, have)
-    primary = participants[0] if participants else None
     if scoped_person is not None:
-        match_p = next((p for p in participants if p.get("uid") == scoped_person["uid"]), None)
-        if match_p is not None:
-            primary = match_p
-            participants = [primary, *[p for p in participants if p is not primary]]
+        participants = _person_first(participants, scoped_person["uid"])
+    primary = participants[0] if participants else None
     subject = next((clean_subject(r[2]) for r in visible_rows if clean_subject(r[2])), "") or fallback_subject
     if primary is None and scoped_person is not None:
         person_obj = {
@@ -2238,22 +2202,7 @@ def _get_email_thread(
         }
         title = scoped_person["name"] or subject or ""
     else:
-        title = (primary and (primary["name"] or primary["email"])) or subject or ""
-        if len(participants) > 1 and primary:
-            others = [p["name"] or p["email"] for p in participants if p is not primary][:2]
-            if others:
-                extra_n = len(participants) - 1 - len(others)
-                title = ", ".join([title, *others]) + (f" +{extra_n}" if extra_n > 0 else "")
-        person_obj = (
-            {
-                "uid": primary["uid"],
-                "name": primary["name"] or primary["email"],
-                "has_photo": primary.get("has_photo", False),
-                "circle": primary.get("circle"),
-            }
-            if primary and primary.get("uid")
-            else None
-        )
+        title, person_obj = _title_and_person(participants, subject)
 
     # Fetch From / To / Cc / Bcc addresses for the sliced messages
     sliced_mids = [r[0] for r in sliced]

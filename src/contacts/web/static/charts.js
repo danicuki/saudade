@@ -47,6 +47,39 @@ function smoothCurvePath(pts) {
   return d;
 }
 
+/** Which years get a label: both ends, the chosen one (`on`, a row) and the round ones between,
+ *  none closer than `gap` to another; an end that would touch the chosen one gives way. */
+function yearTicks(rows, cx, gap, on = -1) {
+  const ticks = new Set([0, rows.length - 1]);
+  if (on >= 0) {
+    for (const j of [...ticks]) if (j !== on && Math.abs(cx(j) - cx(on)) < gap) ticks.delete(j);
+    ticks.add(on);
+  }
+  const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
+  rows.forEach((r, i) => {
+    if (r.year % every === 0 && ![...ticks].some((j) => Math.abs(cx(i) - cx(j)) < gap)) ticks.add(i);
+  });
+  return ticks;
+}
+
+/** A tooltip that goes where it is told and stays inside the window. */
+function floatingTip() {
+  const tip = document.createElement("div");
+  tip.className = "tooltip";
+  document.body.append(tip);
+  return {
+    show(markup, x, y) {
+      tip.innerHTML = markup;
+      tip.style.display = "block";
+      tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 12, x + 14))}px`;
+      const below = y + 14;
+      tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 ? Math.max(8, y - tip.offsetHeight - 10) : below}px`;
+    },
+    hide() { tip.style.display = "none"; },
+    remove() { tip.remove(); },
+  };
+}
+
 /** What the closeness line is, and how it differs from the "auge" band (title of its legend; a msgid). */
 export const CURVE_HELP = N_("A mesma conta do “hoje”, no fim de cada ano: conversa dos dois lados vale inteiro, dia sem resposta vale menos e mensagem longa não vale mais que uma média. O último ponto é o “hoje”. O auge olha só os 2 anos com mais contato, por isso a linha pode passar dele.");
 
@@ -105,14 +138,8 @@ export function yearsChart(timeline, { peakFrom, peakTo, curve } = {}) {
       out += `<text class="curve-axis" x="${W - R + 5}" y="${y + 4}" text-anchor="start">${i * 25}</text>`;
     }
   }
-  const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
   const cx = (i) => L + i * band + band / 2;
-  const ticks = new Set([0, rows.length - 1]);
-  rows.forEach((r, i) => {
-    if (r.year % every !== 0) return;
-    if ([...ticks].some((j) => Math.abs(cx(i) - cx(j)) < 38)) return;
-    ticks.add(i);
-  });
+  const ticks = yearTicks(rows, cx, 38);
   rows.forEach((r, i) => {
     const x = L + i * band + (band - bw) / 2;
     let base = H - B;
@@ -156,24 +183,18 @@ export function yearsChart(timeline, { peakFrom, peakTo, curve } = {}) {
 
 /** Tooltip for a chart drawn by yearsChart: hover a year to see its parts and closeness score. */
 export function attachYearsTooltip(wrap, rows) {
-  const tip = document.createElement("div");
-  tip.className = "tooltip";
-  document.body.append(tip);
+  const tip = floatingTip();
   wrap.addEventListener("mousemove", (e) => {
     const hit = e.target.closest(".hit");
-    if (!hit) { tip.style.display = "none"; return; }
+    if (!hit) return tip.hide();
     const r = rows[Number(hit.dataset.i)];
     const parts = r.parts.filter(([, v]) => v > 0).map(([k, v]) => `<div class="spread"><span>${esc(CHANNEL_LABEL[k] || k)}</span><b>${num(v)}</b></div>`).join("");
     const closeLine = r.closeness != null ? `<div class="spread curve-tip"><span>${esc(r.closenessLabel)}</span><b>${esc(score(r.closeness))}</b></div>` : "";
     const none = `<span class="muted">${esc(t("nenhum contato"))}</span>`;
     const words = r.words ? `<div class="muted">${esc(tn(r.words, "~{n} palavra", "~{n} palavras"))}</div>` : "";
-    tip.innerHTML = `<strong>${r.year}</strong>${parts || none}${closeLine}${words}`;
-    tip.style.display = "block";
-    const x = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 12, e.clientX + 14));
-    tip.style.left = `${x}px`;
-    tip.style.top = `${e.clientY + 14}px`;
+    tip.show(`<strong>${r.year}</strong>${parts || none}${closeLine}${words}`, e.clientX, e.clientY);
   });
-  wrap.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  wrap.addEventListener("mouseleave", tip.hide);
   return () => tip.remove();
 }
 
@@ -203,16 +224,8 @@ export function circleYearsChart(years, { selectedYear = null } = {}) {
     out += `<line class="${i ? "gridline" : "baseline"}" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/>`;
     out += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${num(v)}</text>`;
   }
-  const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
   const cx = (i) => L + i * band + band / 2;
-  const ticks = new Set([0, rows.length - 1]);
-  const activeIdx = selectedYear != null ? rows.findIndex((r) => r.year === selectedYear) : -1;
-  if (activeIdx >= 0) ticks.add(activeIdx);
-  rows.forEach((r, i) => {
-    if (r.year % every !== 0) return;
-    if ([...ticks].some((j) => Math.abs(cx(i) - cx(j)) < 38)) return;
-    ticks.add(i);
-  });
+  const ticks = yearTicks(rows, cx, 38, rows.findIndex((r) => r.year === selectedYear));
   rows.forEach((r, i) => {
     const x = L + i * band + (band - bw) / 2;
     const active = selectedYear === r.year;
@@ -236,25 +249,19 @@ export function circleYearsChart(years, { selectedYear = null } = {}) {
 
 /** Attach hover tooltip and click/keyboard filtering to a chart drawn by `circleYearsChart`. */
 export function attachCircleYearsChart(wrap, rows, onSelect) {
-  const tip = document.createElement("div");
-  tip.className = "tooltip";
-  document.body.append(tip);
+  const tip = floatingTip();
   wrap.addEventListener("mousemove", (e) => {
     const hit = e.target.closest(".year-hit");
-    if (!hit) { tip.style.display = "none"; return; }
+    if (!hit) return tip.hide();
     const r = rows[Number(hit.dataset.i)];
     if (!r) return;
-    tip.innerHTML = `<strong>${r.year}</strong><div>${esc(tn(r.total, "{n} mensagem", "{n} mensagens"))}</div><div class="muted small">${esc(t("clique para filtrar"))}</div>`;
-    tip.style.display = "block";
-    const x = Math.min(window.innerWidth - tip.offsetWidth - 12, e.clientX + 14);
-    tip.style.left = `${Math.max(8, x)}px`;
-    tip.style.top = `${e.clientY + 14}px`;
+    tip.show(`<strong>${r.year}</strong><div>${esc(tn(r.total, "{n} mensagem", "{n} mensagens"))}</div><div class="muted small">${esc(t("clique para filtrar"))}</div>`, e.clientX, e.clientY);
   });
-  wrap.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  wrap.addEventListener("mouseleave", tip.hide);
   wrap.addEventListener("click", (e) => {
     const hit = e.target.closest(".year-hit");
     if (!hit) return;
-    tip.style.display = "none";
+    tip.hide();
     onSelect(Number(hit.dataset.year));
   });
   wrap.addEventListener("keydown", (e) => {
@@ -262,7 +269,7 @@ export function attachCircleYearsChart(wrap, rows, onSelect) {
     const hit = e.target.closest(".year-hit");
     if (!hit) return;
     e.preventDefault();
-    tip.style.display = "none";
+    tip.hide();
     onSelect(Number(hit.dataset.year));
   });
   return () => tip.remove();
@@ -281,24 +288,6 @@ function evenMax(v) {
     if (top >= v && top % 2 === 0) return top;
   }
   return 10 * p;
-}
-
-/** A tooltip that goes where it is told and stays inside the window. */
-function floatingTip() {
-  const tip = document.createElement("div");
-  tip.className = "tooltip";
-  document.body.append(tip);
-  return {
-    show(markup, x, y) {
-      tip.innerHTML = markup;
-      tip.style.display = "block";
-      tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 12, x + 14))}px`;
-      const below = y + 14;
-      tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 ? Math.max(8, y - tip.offsetHeight - 10) : below}px`;
-    },
-    hide() { tip.style.display = "none"; },
-    remove() { tip.remove(); },
-  };
 }
 
 /** One bar per year: people talked with, the part new that year on top. Drawn one unit per pixel.
@@ -329,17 +318,7 @@ export function lifeStrip(years, { width = 760, selected = null, stop = null } =
   const on = selected == null ? -1 : rows.findIndex((r) => r.year === selected);
   const held = stop == null ? -1 : rows.findIndex((r) => r.year === stop);
   const tabStop = held >= 0 ? held : on >= 0 ? on : rows.length - 1;
-  const ticks = new Set([0, rows.length - 1]);
-  if (on >= 0) {   // the selected year always shows its label: an end label that would touch it gives way
-    for (const j of [...ticks]) if (j !== on && Math.abs(cx(j) - cx(on)) < 34) ticks.delete(j);
-    ticks.add(on);
-  }
-  const every = rows.length > 24 ? 5 : rows.length > 12 ? 2 : 1;
-  rows.forEach((r, i) => {
-    if (r.year % every !== 0) return;
-    if ([...ticks].some((j) => Math.abs(cx(i) - cx(j)) < 34)) return;
-    ticks.add(i);
-  });
+  const ticks = yearTicks(rows, cx, 34, on);
   let hits = "";
   rows.forEach((r, i) => {
     const x = L + i * band + (band - bw) / 2;

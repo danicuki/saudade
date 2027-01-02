@@ -37,6 +37,25 @@ export function mount(el, content) {
   return el;
 }
 
+/** Draw `content` in `box` again under someone who is using it: the same control (by id, or by
+ *  its data-* marks) has the focus again, and a text being typed stays with its cursor. */
+export function remount(box, content) {
+  const held = box.contains(document.activeElement) && document.activeElement !== box ? document.activeElement : null;
+  const marks = held ? Object.entries(held.dataset) : [];
+  const same = held?.id ? `#${CSS.escape(held.id)}` : marks.map(([k, v]) =>
+    `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join("");
+  const field = held?.matches("input[type=text], input[type=search]");
+  const typed = field && held.value !== held.defaultValue ? held.value : null;   // not read by the page yet
+  const caret = field ? [held.selectionStart, held.selectionEnd] : null;
+  mount(box, content);
+  const now = same && $(same, box);
+  if (!now) return box;
+  if (typed != null) now.value = typed;
+  now.focus({ preventScroll: true });
+  if (caret) now.setSelectionRange(...caret);
+  return box;
+}
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -78,11 +97,40 @@ export const api = {
   post: (path, body = {}, opts = {}) => request("POST", path, body, opts.signal || null, opts.lang !== false),
 };
 
+/** For what is asked again at each click or keystroke (a list, a search): answers can arrive out
+ *  of order, and only the last question asked may draw. `ask(answer)` gives the answer, or null
+ *  when it no longer matters: something newer was asked meanwhile, or the screen `el` was left.
+ *  A failure that no longer matters is dropped the same way; the one still wanted is thrown. */
+export function latestOnly(el) {
+  let asked = 0;
+  return async (answer) => {
+    const mine = ++asked;
+    const wanted = () => mine === asked && el.isConnected;
+    try {
+      const got = await answer;
+      return wanted() ? got : null;
+    } catch (err) {
+      if (wanted()) throw err;
+      return null;
+    }
+  };
+}
+
+/** The key pressed for the screen itself, in lower case ("S" with Shift or Caps Lock is "s"), or
+ *  "" when it is not the screen's: typed in a field, held down, part of a shortcut of the browser,
+ *  or pressed while a dialog (the comment form) is open over the screen. */
+export function screenKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || $("dialog[open]")) return "";
+  if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return "";
+  return e.key.toLowerCase();
+}
+
 const activePolls = new Map();
 
 /** Poll a background job until it ends; onTick(job) on every answer.
  *  At most one network loop runs per job id; passing `{ signal }` cancels that subscriber
- *  cleanly (resolving to null) and stops the loop as soon as no subscriber remains. */
+ *  cleanly (resolving to null) and stops the loop as soon as no subscriber remains. So does an
+ *  onTick that returns false: nobody is looking at it any more. */
 export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
   const opts = (typeof everyOrOpts === "object" && everyOrOpts !== null) ? everyOrOpts : (maybeOpts || {});
   const every = Math.max(100, Number(typeof everyOrOpts === "number" ? everyOrOpts : (opts.every ?? 1500)) || 1500);
@@ -96,7 +144,7 @@ export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
       activePolls.set(id, poll);
     }
 
-    const sub = { onTick, resolve, reject, every, cleanup: () => {} };
+    const sub = { onTick, resolve, reject, every, cleanup: () => {}, leave: () => onAbort() };
     const onAbort = () => {
       poll.subscribers.delete(sub);
       sub.cleanup();
@@ -131,7 +179,7 @@ export function waitJob(id, onTick, everyOrOpts = 1500, maybeOpts = {}) {
         if (poll.stopped || !poll.subscribers.size) return;
         poll.latest = job;
         for (const s of [...poll.subscribers]) {
-          try { s.onTick?.(job); } catch { /* ignore */ }
+          try { if (s.onTick?.(job) === false) s.leave(); } catch { /* ignore */ }
         }
         if (job.status !== "running") {
           poll.stopped = true;
@@ -334,7 +382,6 @@ const PATHS = {
   calls: '<path d="M5 3h3l2 5-2.5 1.5a11 11 0 0 0 5 5L14 12l5 2v3a2 2 0 0 1-2 2A15 15 0 0 1 3 5a2 2 0 0 1 2-2Z"/>',
   gmail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
-  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
   external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   x: '<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
@@ -582,7 +629,36 @@ export function setBadge(section, n) {
   window.dispatchEvent(new CustomEvent("badge", { detail: { section, n } }));
 }
 
-// ---------------------------------------------------------------- pager
+// ---------------------------------------------------------------- sorted tables, pager
+
+// A table sorted by a click on a column: `state.sort` is the column, `state.dir` "asc", "desc" or
+// "" (the column's own order: names from A, numbers from the largest).
+const ownOrder = (key) => (key === "name" ? "asc" : "desc");
+export const sortDir = (state) => state.dir || ownOrder(state.sort);
+
+/** The header cells; `columns` is [[key, label]]. */
+export function sortHead(columns, state) {
+  return columns.map(([key, label]) => {
+    const on = state.sort === key;
+    const arrow = on ? (sortDir(state) === "asc" ? "▲" : "▼") : "";
+    return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
+  });
+}
+
+/** Click on a header: sort by it, or the other way round when it already is. True when it was one. */
+export function sortClick(e, state) {
+  const key = e.target.closest("[data-sort]")?.dataset.sort;
+  if (!key) return false;
+  const other = sortDir(state) === "asc" ? "desc" : "asc";
+  state.dir = state.sort === key && other !== ownOrder(key) ? other : "";
+  state.sort = key;
+  return true;
+}
+
+/** Draw the table again; the header pressed keeps the focus (not a row: it may be another person now). */
+export function mountSorted(box, content) {
+  return (document.activeElement?.closest("thead") ? remount : mount)(box, content);
+}
 
 /** Shared table pager: "{first}–{last} de {total}" plus first, previous, editable "page N of M", next, last. */
 export function pagerHtml({ page, size, total, count }) {
@@ -692,7 +768,10 @@ function calcJobMarkup(job, errText = "") {
 export function calcNow({ button, box, what, running = null }) {
   let stopped = false;
   const live = () => !stopped && button.isConnected;
-  const show = (job, errText = "") => { if (live()) mount(box, calcJobMarkup(job, errText)); };
+  const show = (job, errText = "") => {
+    if (!live()) return false;   // nobody is looking any more: stop asking about the job
+    mount(box, calcJobMarkup(job, errText));
+  };
   const fail = (text) => {
     if (!live()) return;
     show(null, text);
@@ -773,7 +852,8 @@ export async function runLangRewrite({ button, box, path, body = {}, runningText
     return;
   }
   const job = await waitJob(started.job, (j) => {
-    if (!live() || j.status !== "running") return;
+    if (!live()) return false;
+    if (j.status !== "running") return;
     show(j.detail || runningText || t("Reescrevendo…"), "", j.done, j.total);
   }, 500).catch((err) => ({ status: "error", error: err.message }));
   if (!live()) return;

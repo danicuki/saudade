@@ -63,11 +63,6 @@ wave 3.
 
 ### Stream B: Home and navigation (`home.js`, `app.js`, `web/data.py`)
 
-- **Lists that reload on a click ignore late answers.** The auto-merged review does it now (two
-  bands clicked one after the other always show the last one). Check the other lists that fetch
-  on a click or a keystroke (Messages search, People filters, Companies, Review tabs) and give
-  them the same guard, each with a test that delays the first answer.
-
 1. **Single summary strip** replacing the 7 layer cards and 5 closeness cards: one stacked bar
    for layers (clicking opens **People** pre-filtered) plus 4 closeness counts, with details
    in tooltips.
@@ -110,6 +105,16 @@ wave 3.
   right about 85% of the time, even when the judge is very sure (relatives who share a rare
   full name). Let the calibration (`resolve_calib`) veto it, or send pairs where the
   calibration is low back to the queue, and measure how many merges that reopens first.
+- **Two scans of the phones in signatures** (`people.py`, `identity.py`) and two almost equal
+  `_person_signatures` (`gender.py`, `languages.py`): one of each is enough.
+- **Mail texts corrected later** (`ingest.recut_bodies`, `accents.py`, `accents_ai.py`) leave no mark
+  that the cache of phones in signatures sees, so a phone may stay unread until the next import.
+- **Languages are worked out again once a day,** because the mark of their cache holds the day. The
+  mail is no longer read for it, the chats are.
+- **A batch of decisions on duplicates** (`actions.decide_matches`) is saved pair by pair; decide
+  whether an interrupted batch should leave nothing (`resolve.decide(..., commit=False)`).
+- **A place found online under the former id of a person who was joined to another** is not read
+  (`places.py`), so it may disappear after the join. Reading it changes places already stored.
 
 ### Campaigns stream (`campaigns.py`, `web/campaigns_api.py`, `views/share.js`)
 
@@ -376,6 +381,14 @@ and the Places map are built (`docs/ARCHITECTURE.md`). What remains:
   and a `DROP TABLE`) after the 300 s busy timeout, whereas stopping the web server let it
   pass. Audit long-lived connections (caches, `memoria`, worker threads) that might hold an
   open write transaction, and reproduce in a test.
+- **The search index reads the base in one go.** `memoria.email_passages` and `chat_passages`
+  keep one reading open for the whole rebuild, a minute or more on a big archive; meanwhile the
+  write-ahead log of the base cannot shrink. Read a block of ids at a time.
+- **Several questions to the local model at once.** Reading notes asks the model one block after
+  the other. Ollama can answer a few at the same time (`OLLAMA_NUM_PARALLEL`), which needs more
+  memory for the context of each. Measure on a free graphics card, with the same blocks, how much
+  time two and three at once save, and only then suggest it on **Preferences**
+  (`model_requests_at_once`, 1 by default).
 - **Re-importing email rebuilds everything:** on a large archive the full chain takes many
   hours, spent mostly on role classification and the four passes of `people` (including
   rebuilding `interactions`, which takes seconds when nothing changed). Roles should reuse
@@ -408,6 +421,12 @@ Remaining ideas:
   Desktop stores its data differently. Same output format, same rrsync write-only delivery.
 - **Server side without systemd.** Let `contacts relay install` also set up a launchd agent, so
   a Mac can be the server too (today the inbox watcher needs Linux with systemd).
+- **A time limit for an import that stands still.** The inbox watcher starts one import at a time;
+  one that never ends blocks the next ones and keeps the base's write-ahead log from shrinking.
+  Give the service a limit (`RuntimeMaxSec`, or a watchdog) and show on **Sources** that it was
+  stopped.
+- **Signal's backup is read twice** in one import (`import_signal`), and the audio files of
+  WhatsApp, Telegram and Signal are read inside the write transaction: read them before it.
 - **Newer ICQ clients.** `sources_icq.py` reads ICQ 99a–2003a (`.idx` + `.dat`). ICQ Lite and
   ICQ 5–8 kept history in other formats (`Messages.mdb`, `.qdb`, SQLite); read them the same
   way when someone has such a copy.
@@ -423,6 +442,8 @@ Remaining ideas:
 
 ## Waiting on product decision (do not start)
 
+- **A damaged WhatsApp export beside good ones.** The good ones are imported and the damaged one
+  is only counted in the log. Decide whether **Sources** should say which file to export again.
 - **Reading LinkedIn and X from inside the app.** The importers already read what a tool of
   the person's own leaves beside the exports (`sources/linkedin/recentes/`: new connections,
   recent messages, the addresses a profile's contact window shows; `sources/twitter/recentes/`:

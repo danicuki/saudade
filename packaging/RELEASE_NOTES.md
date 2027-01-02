@@ -1,5 +1,14 @@
 Saudade as a desktop app: download, install, and bring your own archives in from the screen. No terminal.
 
+**New in 0.1.10**
+
+- **Saudade is faster, most of all when you open it.** The first pages after a restart used to wait for the disk; on a large archive they now open in a quarter of the time, and going back to a page you have already seen is immediate until something changes.
+- **Updates take less time.** A source whose files did not change is not read again, each e-mail is read once and not at every step, and several steps take about half the time. The results are the same.
+- **Your answers and your typing stay.** An answer given in Review during a long search is kept, the list you are typing in no longer jumps, and a screen you have left says nothing more.
+- **Fixes in imports:** accents and the date of first contact in some address-book files, emojis and curly quotes in Facebook and Instagram exports, and mails with half an emoji, which used to stop the import. A file that failed to import stays waiting instead of being marked as done, and a first build you stop really stops.
+- **The world map in Places fits its frame.** The far north and the far south were stretched and cut off.
+- **Preferences survive a typing mistake** in the settings file, and a file saved by Notepad on Windows is read as it should.
+
 **New in 0.1.9**
 
 - **A fix for 0.1.8:** an update, or Ask's search index, could stay busy for hours without an error when the local model left a note unfinished. If an update of yours has been running for very long, close Saudade, install this version, and start the update again: nothing that was read is lost.

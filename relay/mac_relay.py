@@ -45,6 +45,7 @@ import email
 import fcntl
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import plistlib
@@ -1378,15 +1379,15 @@ def _http_json(url: str, *, headers: dict | None = None, form: dict | None = Non
                 continue
             detail = " ".join(x for x in (f"HTTP {exc.code}", _endpoint_name(url), why) if x)
             raise (RateLimited if limited else Problem)(say("gmail_api", config, reason=detail)) from None
-        except urllib.error.URLError as exc:
+        except ValueError as exc:
+            raise Problem(say("gmail_api", config, reason=type(exc).__name__)) from None
+        except (OSError, http.client.HTTPException) as exc:  # no connection, or one cut while answering
             if attempt < GMAIL_RETRIES:
                 delay = GMAIL_BACKOFF * (2 ** attempt)
                 if delay > 0:
                     time.sleep(delay)
                 continue
-            raise Problem(say("gmail_api", config, reason=type(exc.reason).__name__)) from None
-        except (OSError, ValueError) as exc:
-            raise Problem(say("gmail_api", config, reason=type(exc).__name__)) from None
+            raise Problem(say("gmail_api", config, reason=type(getattr(exc, "reason", exc)).__name__)) from None
     raise Problem(say("gmail_api", config, reason="retries"))
 
 

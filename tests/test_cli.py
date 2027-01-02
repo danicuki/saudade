@@ -455,3 +455,17 @@ def test_option_abbreviations_are_rejected_and_full_flags_work():
     assert cli.parse_args(["memory", "index", "--limite", "5"]).limite == 5
     assert cli.parse_args(["memory", "ask", "who", "--model", "gemma"]).modelo == "gemma"
     assert cli.parse_args(["memory", "ask", "who", "--modelo", "gemma"]).modelo == "gemma"
+
+
+def test_the_report_puts_each_date_in_its_own_five_years():
+    import calendar
+    import sqlite3
+
+    from contacts import stats
+
+    con = sqlite3.connect(":memory:")
+    for year, era in ((1996, "1995-1999"), (2004, "2000-2004"), (2019, "2015-2019"), (2024, "2020-2024"),
+                      (2027, "2025-2029"), (2031, "2030-2034")):
+        ts = calendar.timegm((year, 6, 1, 0, 0, 0))
+        assert con.execute(f"SELECT {stats.ERA.format(col='?1')}", (ts,)).fetchone()[0] == era
+    con.close()

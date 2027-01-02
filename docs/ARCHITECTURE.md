@@ -313,6 +313,12 @@ CREATE TABLE IF NOT EXISTS social_events (
 
 Shared cleanup helper: `db.clear_social(con, source)`.
 
+An importer runs only when something it reads changed: its files, the preferences, the program
+itself or what it looks up in the database (`sources._inputs_mark`, kept in `meta` under
+`intake_fp:import:<source>`). Otherwise its rows stay as they are, and so does everything made
+from them. An importer that starts reading something new from the database must add it there.
+`contacts import --force` reads every source again.
+
 ### 2. Identity
 
 - `people` is rebuilt by `contacts people` (union-find over identities backed by evidence).
@@ -365,6 +371,11 @@ Shared cleanup helper: `db.clear_social(con, source)`.
   per full ingest. Incremental relay ingests (`ingest.ingest_incremental` +
   `identity.identify_incremental`) keep existing message and address IDs intact and update
   `message_flags`, `address_stats`, `signature_phones`, and `meta.identified_at` in place.
+- What joining people asks of the mail (who signs with which name, who writes from which
+  addresses, which contacts a text mentions, the languages and the gender it speaks of) is kept in
+  small `mail_*` tables (`mailfacts.py`), so that a text is read once and not at every step.
+  Triggers on the mail tables forget what changed. Without them the same questions go to the mail
+  itself and give the same answers, only slower.
 - `match_candidates` holds pairs of people who *might* be the same person, with evidence details
   and the local judge's probability; **Review** shows uncertain pairs to the user (people only:
   any pair with a company on either side is excluded from review and counts).
@@ -800,6 +811,16 @@ in **Preferences**, serves the same API to paired iPhones over HTTPS, from priva
 note: it stays in the local database and is sent to nobody. **Review** > **Quality** lists the
 comments, where they are copied, marked as resolved and erased (with Undo); `contacts feedback`
 lists them in the terminal, and `contacts feedback --stats` prints aggregate counts.
+
+**Quick pages.** An answer that weighs the whole archive (Home, the map, the lists to review) is
+kept in memory until a commit, a preference, the language or the day changes it
+(`route(..., kept=True)`, `web/memo.py`). Such a route may depend only on those: never on running
+jobs or on files. After a restart the file is not in the computer's memory, and a page that asks
+for small pieces all over it would wait for the disk, so the server reads the bases from end to
+end in the background (`web/warm.py`), which takes a second or two. It never closes them while the
+program lives: closing a file drops every SQLite lock the program has on it. A question about
+dates and senders goes to the short rows of the mail (`mailfacts.lines`), not to the texts.
+
 Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Places**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 
@@ -1344,6 +1365,7 @@ disagree (`server._me_needs_identify`, which also sees an address the user said 
 | `story_auto` | `false` | Stories: At the end of `contacts update --no-gpu`, rewrite outdated stories and write missing ones if local Ollama responds (continuing without error when offline). | next fast update |
 | `sheets_min_messages` | `20` | Stories: Minimum one-to-one messages exchanged in a single calendar year for a person to receive dated correspondence notes for **Ask**, starting from the closest contacts (`1`–`1000`). | `contacts sheets` |
 | `sheets_budget_minutes` | `20` | Stories: Minutes each full `contacts update` may spend reading new correspondence blocks and annual sheets for **Ask** (`1`–`720`, never unlimited; remaining blocks resume on the next update). | `contacts update` |
+| `model_requests_at_once` | `1` | Stories: How many correspondence blocks the sheets step reads at the same time (`1`–`4`). Worth raising only when Ollama runs with `OLLAMA_NUM_PARALLEL` above 1, which takes more memory. Notes, hashes and order stay the same. | `contacts sheets` |
 | `voice_model` | `"auto"` | Voice: Local Whisper model to use for voice-message transcription (`"auto"` picks the best installed model on disk; Preferences narrows choices to installed models). | next transcription |
 | `voice_auto` | `false` | Voice: At the end of every update (before refreshing **Ask**), transcribe newly arrived voice messages locally when the Whisper engine and a local model are present (continuing without error if unavailable). | next update |
 | `online.dns` | `false` | Online lookups: Query DNS for email domain MX/A records (domains only, in batches), used by `contacts update --dns`. | `contacts emails --dns` |

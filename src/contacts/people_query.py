@@ -60,12 +60,12 @@ import contextlib
 import difflib
 import json
 import re
-import unicodedata
 from datetime import date, datetime, timezone
 
 from . import closeness, i18n, interactions, kinds, lexicon, settings, surface
 from .closeness import circle
 from .i18n import N_, NX_, fmt_num, label, msg, msgn, render, t, tn
+from .text import plain as _plain
 
 MAX_LIMIT = 500
 DEFAULT_LIMIT = 100
@@ -117,11 +117,6 @@ NARROWING = (*COUNT_KEYS, "period", "last", "first", "language", "exclude_langua
 
 def _has(con, table: str) -> bool:
     return bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone())
-
-
-def _plain(text: str | None) -> str:
-    text = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in text if not unicodedata.combining(c)).lower()
 
 
 def _int(value, low: int, high: int) -> int | None:
@@ -248,13 +243,24 @@ def subject_circles(con, terms: list[str]) -> tuple[set[int], int]:
     domain about the subject: "Vipassana BR", "Dhamma Sul") -> (person ids, how many circles)."""
     if not (_has(con, "circles") and _has(con, "circle_members")):
         return set(), 0
-    keys = [cid for cid, name in con.execute("SELECT id, COALESCE(name, auto_name) FROM circles")
+    shown = " LEFT JOIN circle_overrides o ON o.key = c.key WHERE COALESCE(o.hidden, 0) = 0" if _has(con, "circle_overrides") else ""
+    keys = [cid for cid, name in con.execute(f"SELECT c.id, COALESCE(c.name, c.auto_name) FROM circles c{shown}")
             if all(term in _plain(name) for term in terms)]
-    if not keys:
-        return set(), 0
-    pids = {r[0] for r in con.execute(
-        f"SELECT person_id FROM circle_members WHERE core = 1 AND circle_id IN ({','.join('?' * len(keys))})", keys)}
-    return pids, len(keys)
+    return _core_members(con, keys), len(keys)
+
+
+# A member of a circle as the person they are now: by uid, since `contacts people` renumbers the
+# people and the circles are only built again later. `m` is circle_members, `p` people.
+MEMBER_NOW = "JOIN people p ON (m.uid IS NOT NULL AND p.uid = m.uid) OR (m.uid IS NULL AND p.id = m.person_id)"
+
+
+def _core_members(con, circle_ids: list[int]) -> set[int]:
+    """The core members of these circles, as they are now."""
+    if not circle_ids:
+        return set()
+    return {r[0] for r in con.execute(
+        f"SELECT DISTINCT p.id FROM circle_members m {MEMBER_NOW}"
+        f" WHERE m.circle_id IN ({','.join('?' * len(circle_ids))}) AND m.core = 1", circle_ids)}
 
 
 def _month_day(value) -> str | None:
@@ -899,13 +905,7 @@ def circle_people(con, name: str) -> set[int]:
                     or f" {key} " in f" {said} " or f" {bare} " in f" {said_bare} ":
                 circle_ids.append(cid)
                 break
-    if not circle_ids:
-        return set()
-    marks = ",".join("?" * len(circle_ids))
-    return {r[0] for r in con.execute(
-        f"SELECT DISTINCT p.id FROM circle_members m"
-        f" JOIN people p ON (m.uid IS NOT NULL AND p.uid = m.uid) OR (m.uid IS NULL AND p.id = m.person_id)"
-        f" WHERE m.circle_id IN ({marks}) AND m.core = 1", circle_ids).fetchall()}
+    return _core_members(con, circle_ids)
 
 
 def birthday_people(con, start: str, end: str) -> set[int]:
@@ -1007,7 +1007,7 @@ NUMBER_WORDS = {
     "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "thousand": 1000,
     # Italian & Spanish starter (not "dos" or "sei": "e-mails dos amigos", "não sei" are Portuguese)
     "uno": 1, "una": 1, "due": 2, "tre": 3, "quattro": 4, "cuatro": 4, "cinque": 5, "sette": 7,
-    "siete": 7, "otto": 8, "ocho": 8, "nove": 9, "nueve": 9, "dieci": 10, "diez": 10, "venti": 20, "veinte": 20,
+    "siete": 7, "otto": 8, "ocho": 8, "nueve": 9, "dieci": 10, "diez": 10, "venti": 20, "veinte": 20,
     "trenta": 30, "treinta": 30, "cinquanta": 50, "cincuenta": 50, "cento": 100, "cien": 100, "ciento": 100,
 }
 ARTICLES = {"um", "uma", "one", "uno", "una"}     # never a stray number: "uma lista", "cada um"
@@ -1424,10 +1424,20 @@ def _mend(token: str) -> str:
     return close[0]
 
 
+# "1.000", "1,500": one number. Without this "mais de 1.000 mensagens" was read as more than 1.
+_GROUPED = re.compile(r"(?<![\d.,])\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*(?![.,]?\d)")
+# "2 mil", "two thousand" and "mil mensagens"; not "dois mil e quinze", which is a year.
+_THOUSANDS = re.compile(r"\b(?:(\d{1,4}|" + "|".join(sorted(set(NUMBER_WORDS) - {"thousand", "hundred"}, key=len, reverse=True))
+                        + r")\s+(?:mil|thousand)\b(?!\s+(?:e|and)\b)|mil(?=\s+" + COUNTED + r"\b))")
+
+
 def _words(question: str) -> str:
     """Accent-free lowercase, "e-mail" as "e mail", the punctuation that ends a clause kept,
-    shorthand ("vc", "pra", "msg") spelled out and light typos of the key words mended."""
-    text = re.sub(r"[^\w\s?.!,;:]", " ", _plain(question)).replace("_", " ")
+    shorthand ("vc", "pra", "msg") spelled out and light typos of the key words mended. A number is
+    one run of digits: "1.000" and "mil mensagens" too."""
+    text = _GROUPED.sub(lambda m: re.sub(r"[.,]", "", m.group(0)), _plain(question))
+    text = re.sub(r"[^\w\s?.!,;:]", " ", text).replace("_", " ")
+    text = _THOUSANDS.sub(lambda m: str(1000 * _number(m.group(1) or "1")), text)
     text = re.sub(r"([?.!,;:])", r" \1 ", text)
     tokens = [SHORTHAND.get(tok, tok) for tok in text.split()]
     text = " ".join(_mend(tok) for tok in " ".join(tokens).split())
@@ -1440,6 +1450,17 @@ def _number(word: str) -> int:
 
 def _blank(text: str, start: int, end: int) -> str:
     return text[:start] + " " * (end - start) + text[end:]
+
+
+def _named(m: re.Match, group: int, stop: set[str]) -> tuple[list[str], int]:
+    """The words of a name a pattern caught (an organisation, a city, a circle, a profession) up to the
+    first `stop` word, without the filler that ends them -> (words, where they end in the text)."""
+    said = m.group(group).split()
+    said = said[:next((i for i, w in enumerate(said) if w in stop), len(said))]
+    while said and said[-1] in FILLER:
+        said.pop()
+    used = re.match(r"\S+" + r"\s+\S+" * (len(said) - 1), m.group(group)) if said else None
+    return said, m.start(group) + used.end() if used else m.start(group)
 
 
 def _side(before: str, after: str) -> str | None:
@@ -1759,52 +1780,29 @@ def parse(question: str, now: int) -> dict:
     org_said = None
     if m := ORG.search(r.rest):
         group = 1 if m.group(1) else 2
-        said = m.group(group).split()
-        cut = next((i for i, w in enumerate(said) if w in ORG_STOP), len(said))
-        said = said[:cut]
-        while said and (said[-1] in FILLER or said[-1] in ORG_STOP):
-            said.pop()
+        said, end = _named(m, group, ORG_STOP)
         if said:
-            used = re.match(r"\S+" + r"\s+\S+" * (len(said) - 1), m.group(group))
-            r.rest = _blank(r.rest, m.start(), m.start(group) + used.end())
+            r.rest = _blank(r.rest, m.start(), end)
             org_said = _original(question, said)
             r.set("org", said=m.group(0), org=org_said)
     if m := PLACE.search(r.rest):
-        said = m.group(1).split()
-        cut = next((i for i, w in enumerate(said) if w in ORG_STOP), len(said))
-        said = said[:cut]
-        while said and (said[-1] in FILLER or said[-1] in ORG_STOP):
-            said.pop()
+        said, end = _named(m, 1, ORG_STOP)
         if said:
-            used = re.match(r"\S+" + r"\s+\S+" * (len(said) - 1), m.group(1))
-            r.rest = _blank(r.rest, m.start(), m.start(1) + used.end())
+            r.rest = _blank(r.rest, m.start(), end)
             r.set("place", said=m.group(0), place=_original(question, said))
     # Named circles from circles.py (after place/org so "mora em Lisboa" is already blanked).
     for nc_pat in NAMED_CIRCLE_PATTERNS:
         if m := nc_pat.search(r.rest):
-            said = m.group(1).split()
-            cut = next((i for i, w in enumerate(said) if w in CIRCLE_STOP), len(said))
-            said = said[:cut]
-            while said and (said[-1] in FILLER or said[-1] in CIRCLE_STOP):
-                said.pop()
+            said, end = _named(m, 1, CIRCLE_STOP)
             if said and not all(w in _CLOSENESS_CIRCLE_WORDS for w in said):
-                if nc_pat is NAMED_CIRCLE_PATTERNS[1]:
-                    r.rest = _blank(r.rest, m.start(), m.end())
-                else:
-                    used = re.match(r"\S+" + r"\s+\S+" * (len(said) - 1), m.group(1))
-                    r.rest = _blank(r.rest, m.start(), m.start(1) + used.end())
+                r.rest = _blank(r.rest, m.start(), m.end() if nc_pat is NAMED_CIRCLE_PATTERNS[1] else end)
                 r.set("named_circle", said=m.group(0), named_circle=_original(question, said))
                 break
     # Profession / title via cards.title.
     if m := PROFESSION_EXPLICIT.search(r.rest):
-        said = m.group(1).split()
-        cut = next((i for i, w in enumerate(said) if w in ORG_STOP), len(said))
-        said = said[:cut]
-        while said and (said[-1] in FILLER or said[-1] in ORG_STOP):
-            said.pop()
+        said, end = _named(m, 1, ORG_STOP)
         if said:
-            used = re.match(r"\S+" + r"\s+\S+" * (len(said) - 1), m.group(1))
-            r.rest = _blank(r.rest, m.start(), m.start(1) + used.end())
+            r.rest = _blank(r.rest, m.start(), end)
             r.set("title", said=m.group(0), title=_original(question, said))
     elif m := PROFESSION_WORD.search(r.rest):
         r.rest = _blank(r.rest, m.start(), m.end())
@@ -2306,13 +2304,10 @@ class _LabelMap:
         return len(self._codes)
 
 
-CIRCLE_SAY = {code: _TranslatedMap(_CIRCLE_KEYS, code) for code in ("pt", "en")}
 ORDER_SAY = {code: _TranslatedMap(_ORDER_KEYS, code) for code in ("pt", "en")}
 ONE_SAY = {code: _TranslatedMap(_ONE_KEYS, code) for code in ("pt", "en")}
-CHANNEL_SAY = {code: _TranslatedMap(_CHANNEL_KEYS, code) for code in ("pt", "en")}
 GROUP_SAY = {code: _TranslatedMap(_GROUP_KEYS, code) for code in ("pt", "en")}
 ROLE_SAY_EN = _LabelMap("role", ROLES, "en")
-LANGUAGE_SAY = {code: _LabelMap("language", LANGUAGES, code) for code in ("pt", "en")}
 
 
 def _n(n: int, lang: str | None = None) -> str:

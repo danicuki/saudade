@@ -356,7 +356,7 @@ def post_deduce(con, query, body):
     return {**_localize_bundle(relations.deductions(con)), "found": found["found"], "disagree": found["conflicts"]}
 
 
-@route("GET", "/api/relations/deductions")
+@route("GET", "/api/relations/deductions", kept=True)
 def get_deductions(con, query, body):
     return _localize_bundle(actions.need("relations", "deductions").deductions(con, _int(query, "limit", 60, 1, 300)))
 
@@ -367,12 +367,12 @@ def post_kin(con, query, body, uid):
     return actions.set_kin(con, uid, body.get("kind"))
 
 
-@route("GET", "/api/review/relations")
+@route("GET", "/api/review/relations", kept=True)
 def get_review(con, query, body):
     return _localize_bundle(_module().review_queue(con, _int(query, "limit", 30, 1, 200)))
 
 
-@route("GET", "/api/relations/graph")
+@route("GET", "/api/relations/graph", kept=True)
 def get_graph(con, query, body):
     """Nodes (people, with closeness) and edges (relation, p, weight) for a map of the circles."""
     try:

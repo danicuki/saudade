@@ -167,8 +167,6 @@ def test_owner_said_has_one_shape_whatever_screen_he_used():
                 (json.dumps({"amigo": "atual", "romance": "passado"}), I_ANA_WORK))
     d = dossier.by_uid(con, "pana000001", now=NOW)
     assert d["owner_said"]["roles"] == {"amigo": "atual", "romance": "passado"}
-    assert {r["uid"] for r in dossier.list_people(con, role="conjuge_ou_namoro")[1]} == {"pana000001"}
-    assert {r["uid"] for r in dossier.list_people(con, role="romance")[1]} == {"pana000001"}
     # A verdict kept under another of her identities (after a merge) is hers too.
     con.execute("INSERT INTO profile_overrides(anchor, note) VALUES (?, 'mora perto')", (I_ANA_PHONE,))
     d = dossier.by_uid(con, "pana000001", now=NOW)
@@ -194,7 +192,6 @@ def test_model_roles_come_from_the_latest_run_only():
     # Beto was tagged again after a merge, under his other identity: no longer academic.
     con.execute("INSERT INTO person_tags VALUES (?, 'academico', 0.3, NULL, 'test', 'h2', 5)", (I_BETO_TELEGRAM,))
     assert dossier.by_uid(con, "pbeto00001", now=NOW)["roles"] == []
-    assert dossier.list_people(con, role="academico") == (0, [])
 
 
 def test_story_with_an_unsupported_claim_says_so():
@@ -319,29 +316,6 @@ def test_optional_tables_from_other_steps():
     # A table shaped differently than expected is ignored, not fatal.
     con.executescript("DROP TABLE person_story; CREATE TABLE person_story (uid TEXT, body TEXT);")
     assert dossier.by_uid(con, "pana000001", now=NOW)["story"] is None
-
-
-def test_people_list_filters_and_pages():
-    con = synthetic_db()
-    total, rows = dossier.list_people(con)
-    assert total == 5 and rows[0]["uid"] == "pana000001" and rows[1]["uid"] == "pbeto00001"
-    ana = rows[0]
-    assert ana["channels"][0] == "whatsapp" and set(ana["channels"]) == {"whatsapp", "email", "signal"}
-    assert [r["tag"] for r in ana["roles"]] == ["amigo"]
-    assert ana["email_status"] == "unknown" and ana["is_org"] is False and ana["today"] == 41.2
-    assert dossier.list_people(con, q="SOUZA")[0] == 1
-    assert dossier.list_people(con, q="lima.dev")[1][0]["uid"] == "pbeto00001"   # by address too
-    assert {r["uid"] for r in dossier.list_people(con, q="+5521")[1]} == {"pcarla0001"}   # by number
-    assert dossier.list_people(con, role="socio") == (0, [])       # a model guess the owner's word replaced
-    assert dossier.list_people(con, role="romance") == (0, [])
-    assert {r["uid"] for r in dossier.list_people(con, role="amigo")[1]} == {"pana000001"}
-    assert {r["uid"] for r in dossier.list_people(con, role="academico")[1]} == {"pbeto00001"}
-    assert {r["uid"] for r in dossier.list_people(con, channel="telegram")[1]} == {"pbeto00001"}
-    assert {r["uid"] for r in dossier.list_people(con, circle="proximos")[1]} == {"pana000001"}
-    assert {r["uid"] for r in dossier.list_people(con, circle="passado")[1]} == {"pbeto00001"}
-    total, page = dossier.list_people(con, sort="name", limit=2, offset=2)
-    assert total == 5 and [r["name"] for r in page] == ["Carla Dias", "Dora"]
-    assert next(r for r in dossier.list_people(con, q="loja")[1])["is_org"] is True
 
 
 def test_command_prints_one_dossier(capsys, monkeypatch):

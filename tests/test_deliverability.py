@@ -745,3 +745,18 @@ def test_the_owners_word_on_an_address_beats_the_evidence_and_survives(tmp_path)
     deliverability.set_owner_verdict(empty, "nova@velho.example", None)
     assert deliverability.owner_verdicts(empty) == {}
     empty.close()
+
+
+def test_a_new_version_of_the_tables_does_not_commit_the_work_of_who_asked():
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("CREATE TABLE mine (x)")
+    con.execute("INSERT INTO mine VALUES (1)")
+    dl.ensure_schema(con)
+    assert con.in_transaction
+    con.rollback()
+    assert con.execute("SELECT COUNT(*) FROM mine").fetchone()[0] == 0
+    dl.ensure_schema(con)
+    assert not con.in_transaction
+    assert db.get_meta(con, "deliverability_version") == dl.VERSION
+    con.close()
