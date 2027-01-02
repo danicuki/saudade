@@ -211,6 +211,46 @@
         }
       }
     },
+    "%lld addresses added" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld address added"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld addresses added"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld endereço adicionado"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld endereços adicionados"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld addresses copied" : {
       "localizations" : {
         "en" : {
@@ -364,6 +404,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld ligações"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld changed" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld changed"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld changed"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mudada"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mudadas"
                 }
               }
             }
@@ -1344,6 +1424,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld mensagens do modelo esperam por você. As de quem sair da lista são descartadas."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld messages sent" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld message sent"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld messages sent"
+                }
+              }
+            }
+          }
+        },
+        "pt" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagem enviada"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld mensagens enviadas"
                 }
               }
             }
@@ -3071,6 +3191,16 @@
         }
       }
     },
+    "Another address of yours" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outro endereço seu"
+          }
+        }
+      }
+    },
     "Another reason…" : {
       "localizations" : {
         "pt" : {
@@ -3337,6 +3467,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voltar ao palpite do computador"
+          }
+        }
+      }
+    },
+    "Back to the usual: %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voltar ao padrão: %@"
           }
         }
       }
@@ -4523,6 +4663,16 @@
         }
       }
     },
+    "Every question to the internet is written down on your computer before it goes out." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cada consulta à internet fica registrada no seu computador antes de sair."
+          }
+        }
+      }
+    },
     "Everybody" : {
       "localizations" : {
         "pt" : {
@@ -4669,6 +4819,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para trazer o áudio que falta, inclua os arquivos de mídia ao pedir os seus dados e traga todas as partes."
+          }
+        }
+      }
+    },
+    "For you to say" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para você dizer"
           }
         }
       }
@@ -4859,6 +5019,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esconder quem não tem papel"
+          }
+        }
+      }
+    },
+    "Hold a line and drag it to change the order." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Segure uma linha e arraste para mudar a ordem."
           }
         }
       }
@@ -5183,6 +5353,16 @@
         }
       }
     },
+    "It is mine" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É meu"
+          }
+        }
+      }
+    },
     "It is not a code of Saudade. On your computer, open Preferences > iPhone and choose Add an iPhone." : {
       "localizations" : {
         "pt" : {
@@ -5199,6 +5379,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Não é uma pessoa"
+          }
+        }
+      }
+    },
+    "It is not mine" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é meu"
           }
         }
       }
@@ -5563,6 +5753,16 @@
         }
       }
     },
+    "Let your computer ask the internet?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deixar o seu computador consultar a internet?"
+          }
+        }
+      }
+    },
     "Life line" : {
       "localizations" : {
         "pt" : {
@@ -5913,6 +6113,16 @@
         }
       }
     },
+    "Messages and people follow this list after an update." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As mensagens e as pessoas seguem esta lista depois de uma atualização."
+          }
+        }
+      }
+    },
     "Messages by channel" : {
       "localizations" : {
         "pt" : {
@@ -6033,6 +6243,26 @@
         }
       }
     },
+    "Move down" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mover para baixo"
+          }
+        }
+      }
+    },
+    "Move up" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mover para cima"
+          }
+        }
+      }
+    },
     "Name" : {
       "localizations" : {
         "pt" : {
@@ -6139,6 +6369,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nova campanha"
+          }
+        }
+      }
+    },
+    "New line" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linha nova"
           }
         }
       }
@@ -6429,6 +6669,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nenhuma mensagem para mostrar"
+          }
+        }
+      }
+    },
+    "No preference found." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma preferência encontrada."
           }
         }
       }
@@ -6783,6 +7033,16 @@
         }
       }
     },
+    "Not yours" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não são seus"
+          }
+        }
+      }
+    },
     "Note" : {
       "localizations" : {
         "pt" : {
@@ -6989,6 +7249,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Só mensagens de voz"
+          }
+        }
+      }
+    },
+    "Only what I changed" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só o que eu mudei"
           }
         }
       }
@@ -7514,6 +7784,16 @@
         }
       }
     },
+    "Preferences" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preferências"
+          }
+        }
+      }
+    },
     "Prepare the search" : {
       "localizations" : {
         "pt" : {
@@ -7986,6 +8266,36 @@
         }
       }
     },
+    "Saved on your computer, as you change them." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ficam gravadas no seu computador assim que você muda."
+          }
+        }
+      }
+    },
+    "Saved: this address is not yours" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravado: este endereço não é seu"
+          }
+        }
+      }
+    },
+    "Saved: this address is yours" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravado: este endereço é seu"
+          }
+        }
+      }
+    },
     "Say under an answer whether it is right or wrong. The questions stay here, to ask again." : {
       "localizations" : {
         "pt" : {
@@ -8062,6 +8372,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Busca lida por %@, em %@."
+          }
+        }
+      }
+    },
+    "Search the preferences" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscar preferência"
           }
         }
       }
@@ -9066,6 +9386,16 @@
         }
       }
     },
+    "The value in the file does not work, and the usual one is used: %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O valor do arquivo não serve, e vale o padrão: %@"
+          }
+        }
+      }
+    },
     "The whole conversation is shown." : {
       "localizations" : {
         "pt" : {
@@ -9262,6 +9592,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quer a newsletter"
+          }
+        }
+      }
+    },
+    "They were in your list already" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Já estavam na sua lista"
           }
         }
       }
@@ -9706,6 +10046,16 @@
         }
       }
     },
+    "Turn on" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ligar"
+          }
+        }
+      }
+    },
     "Turn on the search by meaning" : {
       "localizations" : {
         "pt" : {
@@ -9852,6 +10202,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Atualizar tudo?"
+          }
+        }
+      }
+    },
+    "Update the people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar as pessoas"
+          }
+        }
+      }
+    },
+    "Update the results" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atualizar os resultados"
           }
         }
       }
@@ -10666,6 +11036,16 @@
         }
       }
     },
+    "You can paste several, separated by commas or spaces." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pode colar vários, separados por vírgula ou espaço."
+          }
+        }
+      }
+    },
     "You confirmed it." : {
       "localizations" : {
         "pt" : {
@@ -11057,6 +11437,16 @@
         }
       }
     },
+    "Your email addresses" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seus endereços de e-mail"
+          }
+        }
+      }
+    },
     "Your life in people appears here after your first archive comes in." : {
       "localizations" : {
         "pt" : {
@@ -11137,12 +11527,32 @@
         }
       }
     },
+    "Your results still follow the old preferences" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os resultados ainda seguem as preferências antigas"
+          }
+        }
+      }
+    },
     "Your story" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nossa história"
+          }
+        }
+      }
+    },
+    "Yours" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seus"
           }
         }
       }
@@ -11548,6 +11958,16 @@
         }
       }
     },
+    "does not count as yours yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ainda não conta como seu"
+          }
+        }
+      }
+    },
     "domain" : {
       "localizations" : {
         "pt" : {
@@ -11699,6 +12119,16 @@
         }
       }
     },
+    "found in your sent messages" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "achado nas suas mensagens enviadas"
+          }
+        }
+      }
+    },
     "friend" : {
       "localizations" : {
         "pt" : {
@@ -11725,6 +12155,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "saudação"
+          }
+        }
+      }
+    },
+    "has your name" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "tem o seu nome"
           }
         }
       }
@@ -12010,12 +12450,42 @@
         }
       }
     },
+    "none" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nenhum"
+          }
+        }
+      }
+    },
     "nothing new" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "nada novo"
+          }
+        }
+      }
+    },
+    "off" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "desligado"
+          }
+        }
+      }
+    },
+    "on" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ligado"
           }
         }
       }
@@ -12392,6 +12862,16 @@
         }
       }
     },
+    "written by you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "informado por você"
+          }
+        }
+      }
+    },
     "wrote to them lately" : {
       "localizations" : {
         "pt" : {
@@ -12448,6 +12928,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "você disse que está certo"
+          }
+        }
+      }
+    },
+    "you said so on a person's page" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "marcado por você numa ficha"
           }
         }
       }

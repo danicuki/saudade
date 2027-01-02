@@ -8,12 +8,14 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 ## What is ready
 
-Pairing, Home, People, a person's page, Ask, Messages (the conversations of every channel, with
-search, filters and voice messages) and, in More: Review (the questions only you can answer, one at a
-time, with how two people are related), What's new (what came since the last visit),
-Rewind (your life in people, year by year), Circles, both maps, Companies, Ties, Lists, Campaigns and Sources (the
-archives, and bringing everything worked out from them up to date). The
-other screens of More come next; until then they are on the web page.
+Every screen of the web page: pairing, Home, People, a person's page, Ask, Messages (the conversations
+of every channel, with search, filters and voice messages) and, in More: What's new (what came since
+the last visit), Rewind (your life in people, year by year), Review (the questions only you can answer,
+one at a time, with how two people are related), Circles, both maps, Companies, Ties, Lists, Campaigns,
+Sources (the archives, and bringing everything worked out from them up to date) and Preferences.
+
+Four things stay on the computer: bringing new archives in, downloading the model that hears voice
+messages, the demonstration mode, and the list of connected phones.
 
 A message of a campaign opens in its own app, with the words already in it where that app lets them
 in; the others get them by copy and paste. You send it yourself, and on the way back the app asks

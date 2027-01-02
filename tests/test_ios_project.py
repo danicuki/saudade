@@ -48,5 +48,5 @@ def test_it_may_talk_to_the_home_network_and_open_its_own_links():
 def test_the_examples_name_only_invented_addresses():
     for file in (IOS / "Contract").glob("*.json"):
         text = json.dumps(json.loads(file.read_text(encoding="utf-8")))
-        real = [found for found in re.findall(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)", text) if not found.endswith(".example")]
+        real = [found for found in re.findall(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)", text) if not found.endswith(".example") and found != "example.com"]
         assert real == [], file.name

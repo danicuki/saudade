@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/preferences/me","answer":{"addresses":[{"email":"alex.morgan@post.example","state":"mine","origin":"seed","n_sent":0,"counts":true},{"email":"alex@morgan.example","state":"mine","origin":"seed","n_sent":0,"counts":true}],"needs_apply":false}}
+]}

@@ -115,6 +115,9 @@
   "apply": {
     "job": "string"
   },
+  "apply_preferences": {
+    "job": "string"
+  },
   "ask": {
     "job": "string"
   },
@@ -1296,6 +1299,16 @@
     "skipped[].reason": "text?",
     "skipped[].uid": "string"
   },
+  "own_addresses": {
+    "addresses": "list",
+    "addresses[]": "object",
+    "addresses[].counts": "bool",
+    "addresses[].email": "string",
+    "addresses[].n_sent": "number",
+    "addresses[].origin": "string",
+    "addresses[].state": "string",
+    "needs_apply": "bool"
+  },
   "pair": {
     "server": "object",
     "server.addresses": "list",
@@ -1631,6 +1644,41 @@
     "unknown_count": "number",
     "with_place": "number"
   },
+  "preferences": {
+    "groups": "list",
+    "groups[]": "object",
+    "groups[].help": "string",
+    "groups[].key": "string",
+    "groups[].label": "string",
+    "running_job": "object?",
+    "running_job.detail": "string?",
+    "running_job.done": "number",
+    "running_job.error": "string?",
+    "running_job.id": "string",
+    "running_job.label": "string",
+    "running_job.result": "object?",
+    "running_job.result.message": "text?",
+    "running_job.status": "string",
+    "running_job.total": "number?",
+    "settings": "list",
+    "settings[]": "object",
+    "settings[].apply_label": "text?",
+    "settings[].choices": "list",
+    "settings[].choices[]": "object",
+    "settings[].choices[].label": "string",
+    "settings[].choices[].value": "string",
+    "settings[].default": "any?",
+    "settings[].example": "string",
+    "settings[].group": "string",
+    "settings[].help": "string",
+    "settings[].high": "number?",
+    "settings[].key": "string",
+    "settings[].kind": "string",
+    "settings[].label": "string",
+    "settings[].low": "number?",
+    "settings[].problem": "text?",
+    "settings[].value": "any?"
+  },
   "preview": {
     "items": "list",
     "items[]": "object",
@@ -1748,6 +1796,56 @@
     "items[].profiles[].work[].origin": "string",
     "items[].profiles[].work[].title": "string?",
     "items[].profiles[].work[].when": "string?"
+  },
+  "save_preferences": {
+    "apply_steps": "list",
+    "apply_steps[]": "object",
+    "apply_steps[].label": "text?",
+    "apply_steps[].online": "bool",
+    "apply_steps[].step": "string",
+    "groups": "list",
+    "groups[]": "object",
+    "groups[].help": "string",
+    "groups[].key": "string",
+    "groups[].label": "string",
+    "running_job": "object?",
+    "running_job.detail": "string?",
+    "running_job.done": "number",
+    "running_job.error": "string?",
+    "running_job.id": "string",
+    "running_job.label": "string",
+    "running_job.result": "object?",
+    "running_job.result.message": "text?",
+    "running_job.status": "string",
+    "running_job.total": "number?",
+    "settings": "list",
+    "settings[]": "object",
+    "settings[].apply_label": "text?",
+    "settings[].choices": "list",
+    "settings[].choices[]": "object",
+    "settings[].choices[].label": "string",
+    "settings[].choices[].value": "string",
+    "settings[].default": "any?",
+    "settings[].example": "string",
+    "settings[].group": "string",
+    "settings[].help": "string",
+    "settings[].high": "number?",
+    "settings[].key": "string",
+    "settings[].kind": "string",
+    "settings[].label": "string",
+    "settings[].low": "number?",
+    "settings[].problem": "text?",
+    "settings[].value": "any?"
+  },
+  "say_own_address": {
+    "addresses": "list",
+    "addresses[]": "object",
+    "addresses[].counts": "bool",
+    "addresses[].email": "string",
+    "addresses[].n_sent": "number",
+    "addresses[].origin": "string",
+    "addresses[].state": "string",
+    "needs_apply": "bool"
   },
   "seen": {
     "previous_seen": "number?"

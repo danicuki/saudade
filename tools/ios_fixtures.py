@@ -67,6 +67,10 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "company": {"shut_reason"},      # a company kept out by a list of blocked accounts
     "relations": {"items[].a.me", "items[].b.me", "items[].conflict"},
     "sources": {"running_job.detail", "running_job.error", "running_job.result", "running_job.result.message", "running_job.total"},
+    # Nothing runs while a preference is saved, and no value of the file is wrong.
+    "preferences": {"running_job.error", "running_job.result", "running_job.result.message", "settings[].problem"},
+    "save_preferences": {"settings[].problem", "running_job", "running_job.result.message"} | {
+        f"running_job.{field}" for field in ("detail", "done", "error", "id", "label", "result", "status", "total")},
     "voice_status": {"engine.active_model", "job", "job.done", "job.kind", "job.status", "job.total"},      # there is no model that hears
     "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
@@ -330,6 +334,8 @@ def ask(site: Site) -> dict[str, dict]:
         "world": [got("/api/places/world")],
         "campaigns": [got("/api/campaigns")],
         "life": [got("/api/rewind/life")],
+        "preferences": [got("/api/preferences")],
+        "own_addresses": [got("/api/preferences/me")],
         "sources": [got("/api/sources")],
         "voice_status": [got("/api/voice/status")],
         "news": [got("/api/news", {"period": period, "limit": "50"}) for period in ("visita", "7d", "30d", "90d")],
@@ -547,6 +553,15 @@ def ask(site: Site) -> dict[str, dict]:
     site.work(writes["apply"][0]["answer"]["job"])
     out["map_job"] = [{**got(f"/api/jobs/{writes['apply'][0]['answer']['job']}"), "check_only": True}]
     out["current_job"].append(got("/api/jobs/current"))
+    # A preference that touches the results, and the owner's addresses. There is no need to keep the answers.
+    before = next(s["value"] for s in out["preferences"][0]["answer"]["settings"] if s["key"] == "circle_min_members")
+    writes["save_preferences"] = [{**did("/api/preferences", {"values": {"circle_min_members": value}}), "check_only": True} for value in (before + 1, before)]
+    steps = [step["step"] for step in writes["save_preferences"][0]["answer"]["apply_steps"]]
+    writes["apply_preferences"] = [did("/api/preferences/apply", {"steps": steps})]
+    out["preferences"].append({**got("/api/preferences"), "check_only": True})
+    site.work(writes["apply_preferences"][0]["answer"]["job"])
+    writes["say_own_address"] = [did("/api/preferences/me", {"action": "add", "emails": "another@morgan.example"}),
+                                 did("/api/preferences/me", {"action": "not_mine", "email": "another@morgan.example"})]
     # One step of the computer's Sources screen, and then all the quick ones together.
     writes["update"] = []
     for step in ("lacos", "tudo_rapido"):

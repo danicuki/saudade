@@ -84,6 +84,7 @@ struct Tabs: View {
     /// Here, so that a question asked in one tab is followed in all of them.
     @State private var questions: AskStore
     @State private var bands = Bands.usual
+    @Environment(\.scenePhase) private var scenePhase
 
     /// `remembers`: the questions come back the next time; not the ones to the examples.
     init(api: API, remembers: Bool) {
@@ -113,8 +114,9 @@ struct Tabs: View {
         .environment(\.photos, photos)
         .environment(questions)
         .environment(\.bands, bands)
-        .task {
-            while !Task.isCancelled {
+        // Asked again when the app comes back: the steps of closeness are a preference.
+        .task(id: scenePhase) {
+            while scenePhase == .active, !Task.isCancelled {
                 if let known = try? await api.meta().bands { return bands = known }
                 try? await Task.sleep(for: .seconds(20))
             }
@@ -159,6 +161,10 @@ enum Route: Hashable {
     case news
     case sources
     case source(SourcesPage.Source)
+    case preferences
+    case preferenceGroup(PreferencesStore, Preferences.Group)
+    case preference(PreferencesStore, String)
+    case ownAddresses(PreferencesStore)
     case campaigns
     case campaign(Int)
     case recipient(CampaignStore, String)
@@ -205,6 +211,10 @@ extension View {
             case .news: NewsView(api: api)
             case .sources: SourcesView(api: api)
             case .source(let source): SourceView(source: source)
+            case .preferences: PreferencesView(api: api)
+            case .preferenceGroup(let store, let group): PreferenceGroupView(store: store, group: group)
+            case .preference(let store, let key): PreferenceEditor(store: store, key: key)
+            case .ownAddresses(let store): OwnAddressesView(store: store)
             case .campaigns: CampaignsView(api: api)
             case .campaign(let id): CampaignView(id: id, api: api)
             case .recipient(let store, let uid): RecipientView(store: store, uid: uid)

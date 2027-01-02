@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/preferences/apply","body":{"steps":["circulos"]},"answer":{"job":"90aa65cfd040"}}
+]}

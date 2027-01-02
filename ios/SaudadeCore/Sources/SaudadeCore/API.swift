@@ -392,6 +392,29 @@ public struct API: Sendable {
         return current.job
     }
 
+    // MARK: Preferences
+
+    public func preferences() async throws -> Preferences { try await ask(Request(get: "/api/preferences")) }
+    /// Nothing is written when one of them is wrong.
+    public func savePreferences(_ values: [String: JSONValue]) async throws -> SavedPreferences {
+        try await ask(Request(post: "/api/preferences", .object(["values": .object(values)])))
+    }
+    public func applyPreferences(_ steps: [String]) async throws -> Started {
+        try await ask(Request(post: "/api/preferences/apply", .object(["steps": .list(steps.map(JSONValue.text))])))
+    }
+
+    public func ownAddresses() async throws -> OwnAddresses { try await ask(Request(get: "/api/preferences/me")) }
+    public func addOwnAddresses(_ emails: String) async throws -> OwnAddresses {
+        try await ask(Request(post: "/api/preferences/me", .object(["action": .text("add"), "emails": .text(emails)])))
+    }
+    public func say(ownAddress email: String, isMine: Bool) async throws -> OwnAddresses {
+        try await ask(Request(post: "/api/preferences/me", .object(["action": .text(isMine ? "mine" : "not_mine"), "email": .text(email)])))
+    }
+    /// Reads the messages again with the owner's addresses as they are now, and the people after them.
+    public func applyOwnAddresses() async throws -> Started {
+        try await ask(Request(post: "/api/people/rebuild", .object(["uids": .list([]), "identify": .bool(true)])))
+    }
+
     // MARK: Rewind
 
     public func life() async throws -> Life { try await ask(Request(get: "/api/rewind/life")) }
@@ -575,6 +598,11 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "preferences": fields(of: Preferences.self),
+         "save_preferences": fields(of: SavedPreferences.self),
+         "apply_preferences": fields(of: Started.self),
+         "own_addresses": fields(of: OwnAddresses.self),
+         "say_own_address": fields(of: OwnAddresses.self),
          "life": fields(of: Life.self),
          "life_year": fields(of: LifeYear.self),
          "sources": fields(of: SourcesPage.self),

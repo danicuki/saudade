@@ -245,6 +245,23 @@ final class ScreensTests: FirstScreens {
         shot("21-rewind-people")
     }
 
+    /// The subjects, one of them, and the editor of one preference. Nothing is changed.
+    @MainActor func testPreferences() {
+        open(tab: 4)
+        guard tapText("Preferences") else { return }
+        shot("22-preferences", when: screen("preference-group"))
+        screen("preference-group").tap()
+        shot("22-preferences-you", when: screen("preferences-of-a-group"))
+        guard tapText("Languages in your archive") else { return }
+        shot("22-preference", when: app.buttons["Save"])
+        back()
+        back()
+        guard tapText("Online lookups") else { return }
+        // The switch is at the end of its line, and the element is the whole line.
+        app.switches.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        shot("22-preference-online", when: app.buttons["Turn on"])
+    }
+
     /// The archives, one of them, and what an update would do. It is not started.
     @MainActor func testSources() {
         open(tab: 4)

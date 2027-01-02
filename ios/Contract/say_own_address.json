@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/preferences/me","body":{"action":"add","emails":"another@morgan.example"},"answer":{"addresses":[{"email":"alex.morgan@post.example","state":"mine","origin":"seed","n_sent":0,"counts":true},{"email":"alex@morgan.example","state":"mine","origin":"seed","n_sent":0,"counts":true},{"email":"another@morgan.example","state":"mine","origin":"seed","n_sent":0,"counts":true}],"needs_apply":false}},
+  {"path":"/api/preferences/me","body":{"action":"not_mine","email":"another@morgan.example"},"answer":{"addresses":[{"email":"alex.morgan@post.example","state":"mine","origin":"seed","n_sent":0,"counts":true},{"email":"alex@morgan.example","state":"mine","origin":"seed","n_sent":0,"counts":true}],"needs_apply":false}}
+]}
