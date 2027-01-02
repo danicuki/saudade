@@ -81,7 +81,8 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "campaign_person": {"groups", "groups[]", "groups[].app", "groups[].status", "groups[].title"},        # only in the whole campaign
     "act": {"updated[].roles[].reason", "updated[].shut_reason"},
     "people": {"rows[].shut_reason"},
-    "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason"},
+    "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason",
+               "web.wrong_facts[].url", "web.wrong_facts[].when"},
     "preview": {"items[].seconds"},
     "reconnect": {"items[].roles[].reason"},
     "uncertain_roles": {"items[].tags[].reason", "items[].tags[].source"},
@@ -581,6 +582,10 @@ def ask(site: Site) -> dict[str, dict]:
     site.post(f"/api/feedback/comment/{written}", {"status": "resolvido"})
     for right, item in enumerate(t for call in out["person"] if not call.get("check_only") for t in call["answer"]["topics"][:2] if t.get("ref")):
         site.post(f"{person}/feedback", {"area": "topic", "ref": item["ref"], "verdict": "ok" if right % 4 else "errado"})
+    fact = next((one, item["ref"]) for one, call in ((c["answer"]["uid"], c) for c in out["person"]) for item in call["answer"]["facts"]
+                if item.get("ref") and item["source"] != "owner")
+    site.post(f"/api/person/{fact[0]}/feedback", {"area": "fact", "ref": fact[1], "verdict": "errado"})
+    out["person"].append({**got(f"/api/person/{fact[0]}"), "check_only": True})
     out["comments"], out["quality"] = [got("/api/feedback/comments")], [got("/api/feedback/stats")]
     writes["erase_comment"] = [did(f"/api/feedback/comment/{written}", {"delete": True})]
     writes["this_is_me"] = [did(f"/api/person/{member}/this-is-me", {})]

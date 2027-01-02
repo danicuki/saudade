@@ -312,6 +312,8 @@
     "emails": "list",
     "emails[]": "object",
     "emails[].email": "string",
+    "emails[].name": "string",
+    "emails[].uid": "string",
     "hidden": "bool",
     "key": "string",
     "members": "list",
@@ -1629,7 +1631,17 @@
     "web.relations.of[].phrase": "string",
     "web.relations.of[].uid": "string",
     "web.shut": "bool",
-    "web.shut_reason": "text?"
+    "web.shut_reason": "text?",
+    "web.topics_other_language": "number",
+    "web.wrong_facts": "list",
+    "web.wrong_facts[]": "object",
+    "web.wrong_facts[].field": "string",
+    "web.wrong_facts[].ref": "string?",
+    "web.wrong_facts[].source": "string",
+    "web.wrong_facts[].url": "string?",
+    "web.wrong_facts[].value": "string",
+    "web.wrong_facts[].verdict": "string?",
+    "web.wrong_facts[].when": "string?"
   },
   "person_ties": {
     "built": "bool",

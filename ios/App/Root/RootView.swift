@@ -127,6 +127,8 @@ struct Tabs: View {
 /// Where a tap leads, the same in every tab.
 enum Route: Hashable {
     case person(uid: String, name: String)
+    case personDetails(PersonStore)
+    case markedWrong(PersonStore)
     case people(PeopleQuery, title: String)
     case messages(MessagesQuery, title: String)
     case conversation(ConversationLink)
@@ -145,6 +147,7 @@ enum Route: Hashable {
     case joined
     case circles
     case circle(key: String, name: String)
+    case circleEmails([CirclePage.MemberEmail])
     case closenessMap
     case places
     case worldMap(PlacesFilter)
@@ -179,6 +182,8 @@ extension View {
         navigationDestination(for: Route.self) { route in
             switch route {
             case .person(let uid, let name): PersonView(uid: uid, name: name, api: api)
+            case .personDetails(let store): PersonDetailsView(store: store)
+            case .markedWrong(let store): MarkedWrongView(store: store)
             case .people(let query, let title): PeopleList(api: api, query: query, title: title)
             case .messages(let query, let title): MessagesList(api: api, query: query, title: title)
             case .conversation(let link): ConversationView(link: link, api: api)
@@ -197,6 +202,7 @@ extension View {
             case .joined: JoinedView(api: api)
             case .circles: CirclesView(api: api)
             case .circle(let key, let name): CircleView(key: key, name: name, api: api)
+            case .circleEmails(let emails): CircleEmailsView(emails: emails)
             case .closenessMap: ClosenessMapView(api: api)
             case .places: PlacesView(api: api)
             case .worldMap(let filter): WorldMapView(api: api, filter: filter)

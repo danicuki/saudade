@@ -20,6 +20,14 @@ struct CircleView: View {
                 if let failure = page.failure { StaleRow(failure: failure, retry: load) }
                 summary(circle)
                 people(circle)
+                if !circle.emails.isEmpty {
+                    Section {
+                        NavigationLink(value: Route.circleEmails(circle.emails)) {
+                            LabeledContent { Text(circle.emails.count, format: .number) } label: { Label("Email addresses", systemImage: "at") }
+                        }
+                        .accessibilityIdentifier("circle-emails")
+                    }
+                }
                 if !circle.subs.isEmpty { parts(circle.subs) }
                 if !circle.sources.isEmpty { sources(circle) }
                 others("Also in its groups", circle.nearby, footer: "They are in groups or lists of this circle, but live more in another one.") { person in

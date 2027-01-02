@@ -224,6 +224,9 @@ public struct API: Sendable {
 
     public func writeStory(_ uid: String) async throws -> Started { try await ask(Request(post: "/api/person/\(uid)/story", .object([:]))) }
 
+    /// Names all the topics again, in the language of the app.
+    public func rewriteTopics() async throws -> Started { try await ask(Request(post: "/api/topics/rewrite", .object([:]))) }
+
     public func removeEmail(_ email: String, from uid: String) async throws {
         try await tell(Request(post: "/api/person/\(uid)/remove-email", .object(["email": .text(email)])))
     }

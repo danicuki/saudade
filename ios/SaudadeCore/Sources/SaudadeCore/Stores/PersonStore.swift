@@ -10,11 +10,14 @@ public final class PersonStore {
     public let preview = Loader<Recent>()
     /// What the computer does about this person and takes a while: putting the people together, the story.
     public let work: MapWork
-    /// The last time the story was asked for, the model did not write it.
-    public private(set) var storyStayed = false
+    /// What the model was asked for the last time and did not write.
+    public private(set) var unwritten: Writing?
     public let api: API
     /// What was joined and separated here and not applied yet: for each, what takes it back.
     private var decisions: [[JSONValue]] = []
+
+    /// What the local model writes about a person.
+    public enum Writing: Sendable { case story, topics }
 
     public init(uid: String, api: API, pause: Duration = .seconds(1)) {
         self.uid = uid
@@ -98,27 +101,47 @@ public final class PersonStore {
     /// Asks the local model for the story, in the language of the computer's answers.
     public func writeStory() async throws {
         let uid = uid
-        storyStayed = false
+        unwritten = nil
         work.atEnd = { [weak self] in await self?.storyEnded() }
         try await work.start { try await $0.writeStory(uid) }
     }
 
     private func storyEnded() async {
-        if case .done = work.outcome, work.result?.stories == 0 {
-            storyStayed = true
-            work.outcome = .failed("")
-        }
+        if case .done = work.outcome, work.result?.stories == 0 { miss(.story) }
         await loadPerson()
+    }
+
+    private func miss(_ writing: Writing) {
+        unwritten = writing
+        work.outcome = .failed("")
+    }
+
+    /// Asks the local model for the names of the topics in the language of the app. It does all the
+    /// topics of the map, so it can take long.
+    public func rewriteTopics() async throws {
+        unwritten = nil
+        endTopics()
+        try await work.start { try await $0.rewriteTopics() }
+    }
+
+    private func endTopics() {
+        let before = person.value?.said.topicsInOtherLanguage ?? 0
+        work.atEnd = { [weak self] in
+            await self?.loadPerson()
+            guard let self, case .done = work.outcome else { return }
+            if before > 0, person.value?.said.topicsInOtherLanguage == before { miss(.topics) }
+        }
     }
 
     /// Goes on with a work about this page that was started before, here or on the computer.
     private func findWork() async {
         guard !work.isRunning else { return }
-        let isPending = person.value?.said.isPending == true
+        let (isPending, inOtherLanguage) = (person.value?.said.isPending == true, person.value?.said.topicsInOtherLanguage ?? 0)
         await work.look { [weak self, uid] job in
             switch job.about?.kind {
             case "story" where job.about?.uid == uid: self?.work.atEnd = { [weak self] in await self?.storyEnded() }
             case "rebuild" where isPending: self?.work.atEnd = { [weak self] in await self?.load() }
+            case "topics_rewrite" where inOtherLanguage > 0: self?.endTopics()
             default: return false
             }
             return true
@@ -137,6 +160,11 @@ public final class PersonStore {
         }
         if !steps.isEmpty { await loadPerson() }
     }
+}
+
+extension PersonStore: Hashable {
+    public nonisolated static func == (one: PersonStore, other: PersonStore) -> Bool { one === other }
+    public nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 /// Which addresses of a page are somebody else's. At least one stays.

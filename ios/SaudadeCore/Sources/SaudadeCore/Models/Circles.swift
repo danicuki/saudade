@@ -158,9 +158,18 @@ public struct CirclePage: Model {
     public let parent: CircleParent?
     public let subs: [CircleLink]
 
-    public struct MemberEmail: Model {
+    /// The best address of somebody in the circle. Who is not to be contacted has none here.
+    public struct MemberEmail: Model, Identifiable, Hashable {
+        public let uid: String
+        public let name: String
         public let email: String
-        public init(_ reader: Reader) { email = reader["email"] }
+        public var id: String { uid }
+
+        public init(_ reader: Reader) {
+            uid = reader["uid"]
+            name = reader["name"]
+            email = reader["email"]
+        }
     }
 
     public init(_ reader: Reader) {

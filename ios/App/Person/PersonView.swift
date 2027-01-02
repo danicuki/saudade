@@ -48,12 +48,19 @@ struct PersonView: View {
                 noStory
             }
             WorkSection(work: store.work)
-            if store.storyStayed { Section { Text("The model on your computer did not write the story. Nothing changed.").font(.footnote).foregroundStyle(.secondary) } }
+            if let unwritten = store.unwritten {
+                Section {
+                    (unwritten == .story ? Text("The model on your computer did not write the story. Nothing changed.")
+                        : Text("The model on your computer did not write the names of the topics. Nothing changed."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
             ClosenessSection(person: person)
             if !person.isMe { forYou(person) }
             if person.said.life.contains(where: { !$0.wrong }) { life(person.said.life.filter { !$0.wrong }) }
             recent(person)
-            if !person.topics.isEmpty { topics(person.topics) }
+            if !person.topics.isEmpty { topics(person.topics, inOtherLanguage: person.said.topicsInOtherLanguage) }
             if !person.facts.isEmpty { facts(person.facts) }
             people(person)
             more(person)
@@ -174,7 +181,7 @@ struct PersonView: View {
 
     // MARK: What is known
 
-    private func topics(_ topics: [Person.Topic]) -> some View {
+    private func topics(_ topics: [Person.Topic], inOtherLanguage: Int) -> some View {
         Section("What you talk about") {
             ForEach(topics.filter { $0.verdict != "errado" }.prefix(6)) { topic in
                 HStack {
@@ -184,6 +191,11 @@ struct PersonView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .verdicts(topic.ref, topic.verdict) { judge(.topic, $0, $1) }
+            }
+            if inOtherLanguage > 0, !store.work.isRunning {
+                Button("Write the names again in this language", systemImage: "character.bubble") {
+                    Task { do { try await store.rewriteTopics() } catch { notices.complain(error) } }
+                }
             }
         }
     }
@@ -235,8 +247,13 @@ struct PersonView: View {
 
     private func more(_ person: Person) -> some View {
         Section {
-            NavigationLink { PersonDetailsView(store: store) } label: {
+            NavigationLink(value: Route.personDetails(store)) {
                 Label("Addresses, groups and networks", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            if person.markedWrong > 0 {
+                NavigationLink(value: Route.markedWrong(store)) {
+                    LabeledContent { Text(person.markedWrong, format: .number) } label: { Label("Marked as wrong by you", systemImage: "hand.thumbsdown") }
+                }
             }
         } footer: {
             if let merge = person.merge, merge.isWeak { Text("These addresses were joined by a guess. Have a look.") }

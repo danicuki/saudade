@@ -166,6 +166,8 @@ final class ScreensTests: FirstScreens {
         shot("14-circle", when: screen("circle"))
         app.swipeUp()
         shot("14-circle-2", when: screen("circle"))
+        guard tapText("Email addresses") else { return }
+        shot("14-circle-emails", when: screen("circle-emails-list"))
     }
 
     /// The map of closeness, touched in its middle.

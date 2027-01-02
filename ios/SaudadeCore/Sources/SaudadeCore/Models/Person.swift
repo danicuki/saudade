@@ -302,6 +302,9 @@ public struct Said: Model {
     public let gender: Gender?
     public let place: Place?
     public let context: Context
+    public let topicsInOtherLanguage: Int
+    /// What the owner marked as wrong and is not among the facts any more.
+    public let wrongFacts: [Person.Fact]
     public let canSplit: Bool
     /// Addresses the owner separated, and people they joined, that show after the next update of the people.
     public let pendingSplits: Int
@@ -324,6 +327,8 @@ public struct Said: Model {
         gender = reader["gender"]
         place = reader["place"]
         context = reader["context"]
+        topicsInOtherLanguage = reader["topics_other_language"]
+        wrongFacts = reader["wrong_facts"]
         canSplit = reader["can_split"]
         pendingSplits = reader["pending_apart"]
         pendingJoins = reader["pending_join"]
@@ -548,6 +553,15 @@ public struct Proof: Model {
     }
 
     public init(_ reader: Reader) { messages = reader["messages"] }
+}
+
+extension Person {
+    /// The computer leaves a fact marked as wrong among the others when the owner typed it.
+    public var wrongFacts: [Fact] { said.wrongFacts + facts.filter { $0.verdict == "errado" } }
+    public var wrongTopics: [Topic] { topics.filter { $0.verdict == "errado" } }
+    public var wrongLife: [LifeFact] { said.life.filter(\.wrong) }
+    /// How many things of the page the owner marked as wrong.
+    public var markedWrong: Int { wrongFacts.count + wrongTopics.count + wrongLife.count }
 }
 
 /// How to take back a join or a separation: what the pairs of addresses were before.

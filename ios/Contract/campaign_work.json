@@ -1,5 +1,5 @@
 {"method": "POST", "calls": [
-  {"path":"/api/campaigns/3/drafts","body":{"uid":"pf18bdbb30"},"answer":{"job":"96c69360b198"}},
-  {"path":"/api/campaigns/3/drafts","body":{},"answer":{"job":"7ca5cca3632e"}},
-  {"path":"/api/campaigns/3/suggest","body":{},"answer":{"job":"7ca69d4b1613"}}
+  {"path":"/api/campaigns/3/drafts","body":{"uid":"pf18bdbb30"},"answer":{"job":"965ea2e5948e"}},
+  {"path":"/api/campaigns/3/drafts","body":{},"answer":{"job":"5c9ab634f27e"}},
+  {"path":"/api/campaigns/3/suggest","body":{},"answer":{"job":"122a20e3e685"}}
 ]}

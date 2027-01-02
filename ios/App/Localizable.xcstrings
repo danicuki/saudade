@@ -4733,6 +4733,16 @@
         }
       }
     },
+    "Email addresses" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mails"
+          }
+        }
+      }
+    },
     "Emails of nobody here" : {
       "localizations" : {
         "pt" : {
@@ -5583,6 +5593,16 @@
         }
       }
     },
+    "It is on the page again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voltou para a ficha"
+          }
+        }
+      }
+    },
     "It is one person" : {
       "localizations" : {
         "pt" : {
@@ -6249,6 +6269,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Marcado como errado"
+          }
+        }
+      }
+    },
+    "Marked as wrong by you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Marcado como errado por você"
           }
         }
       }
@@ -7323,6 +7353,16 @@
         }
       }
     },
+    "Nothing is marked as wrong" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada está marcado como errado"
+          }
+        }
+      }
+    },
     "Nothing is saved here. Pair this iPhone with your computer to use your own map." : {
       "localizations" : {
         "pt" : {
@@ -7469,6 +7509,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No computador, abra o Saudade e vá a **Preferências > iPhone**."
+          }
+        }
+      }
+    },
+    "One on each line" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um em cada linha"
           }
         }
       }
@@ -9676,6 +9726,16 @@
         }
       }
     },
+    "The model on your computer did not write the names of the topics. Nothing changed." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador não escreveu os nomes dos temas. Nada mudou."
+          }
+        }
+      }
+    },
     "The model on your computer did not write the story. Nothing changed." : {
       "localizations" : {
         "pt" : {
@@ -11116,6 +11176,16 @@
         }
       }
     },
+    "Who has no address that works, or is not to be contacted, is not here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem não tem endereço que funcione, ou não é para contatar, não está aqui."
+          }
+        }
+      }
+    },
     "Who have I not talked to for over a year?" : {
       "localizations" : {
         "pt" : {
@@ -11292,6 +11362,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Com proximidade"
+          }
+        }
+      }
+    },
+    "With commas between them" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separados por vírgulas"
           }
         }
       }

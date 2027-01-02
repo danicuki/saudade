@@ -129,10 +129,38 @@ import Testing
     @Test(arguments: [(1, false), (0, true)]) func theStoryIsWrittenOrStays(stories: Int, stayed: Bool) async throws {
         let store = store(Desk(jobs: [#"{"id": "a1", "status": "running"}"#, #"{"id": "a1", "status": "done", "result": {"stories": \#(stories)}}"#]))
         try await store.writeStory()
-        #expect(store.work.isRunning && !store.storyStayed)
+        #expect(store.work.isRunning && store.unwritten == nil)
         try await end(store.work)
         while store.person.value == nil { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(store.storyStayed == stayed && store.work.outcome == (stayed ? .failed("") : .done(nil)))
+        #expect(store.unwritten == (stayed ? .story : nil) && store.work.outcome == (stayed ? .failed("") : .done(nil)))
+    }
+
+    /// The work names all the topics: whether these changed is seen on the page.
+    @Test(arguments: [(0, false), (2, true)]) func theTopicsAreNamedAgainOrStay(left: Int, stayed: Bool) async throws {
+        let count = Count()
+        let store = PersonStore(uid: "p1", api: API(pauses: []) { request in
+            switch request.path {
+            case "/api/topics/rewrite": return json(#"{"job": "a1"}"#)
+            case "/api/jobs/a1": return json(#"{"id": "a1", "status": "done", "result": {}}"#)
+            case "/api/person/p1": return json(#"{"uid": "p1", "web": {"topics_other_language": \#(await count.one(request.path) == 1 ? 2 : left)}}"#)
+            default: return json("{}")
+            }
+        }, pause: .milliseconds(5))
+        await store.load()
+        try await store.rewriteTopics()
+        try await end(store.work)
+        while await count.of("/api/person/p1") < 2 || (stayed && store.unwritten == nil) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(store.unwritten == (stayed ? .topics : nil))
+    }
+
+    @Test func whatWasMarkedWrongIsKeptApart() throws {
+        let person = try read(Person.self, #"""
+        {"uid": "p1", "facts": [{"field": "bio", "value": "typed", "source": "owner", "ref": "f2", "verdict": "errado"}, {"field": "city", "value": "x"}], "topics": [{"label": "boats", "ref": "t1", "verdict": "errado"}, {"label": "tea", "ref": "t2"}],
+         "web": {"wrong_facts": [{"field": "job", "value": "baker", "source": "x", "ref": "f1", "verdict": "errado"}],
+                 "life": [{"key": "l1", "text": "moved", "wrong": true}, {"key": "l2", "text": "stayed"}]}}
+        """#)
+        #expect(person.wrongTopics.map(\.label) == ["boats"] && person.wrongFacts.map(\.value) == ["baker", "typed"] && person.wrongLife.map(\.key) == ["l1"])
+        #expect(person.markedWrong == 4)
     }
 
     @Test func onlyAWorkOfThisPageIsFollowed() async throws {
