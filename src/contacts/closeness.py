@@ -18,7 +18,9 @@ from __future__ import annotations
 import functools
 import hashlib
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import date, datetime, timezone
 
 from . import db, i18n, interactions, mailfacts, settings
@@ -288,6 +290,18 @@ def _weights(by_day: dict[int, list[int]], until: int) -> tuple[list[int], list[
     return ordinals, weights
 
 
+def _weights_by_year(by_day: dict[int, list[int]], ends: list[int]) -> Iterator[tuple[list[int], list[float]]]:
+    """`_weights` at each of `ends` (in order), without weighing every day again for each: what
+    comes after the end only changes the days close enough to it to be answered later."""
+    near = settings.get("closeness_reply_days")
+    ordinals, weights = _weights(by_day, ends[-1])
+    for end in ends:
+        settled, upto = bisect_right(ordinals, end - near), bisect_right(ordinals, end)
+        nearby = {o: by_day[o] for o in ordinals[bisect_left(ordinals, end - 2 * near):upto]}
+        last = dict(zip(*_weights(nearby, end)))
+        yield ordinals[:upto], weights[:settled] + [last[o] for o in ordinals[settled:upto]]
+
+
 def _faded(ordinals: list[int], weights: list[float], at: int) -> float:
     """Every day of contact up to `at`, each faded by its age, and the whole by the silence
     since the last of them (today's score before scaling)."""
@@ -331,9 +345,8 @@ def _recent_balance(by_day: dict[int, list[int]], ordinals: list[int], at: int) 
     return _balance(_share((faded_in, faded_out)))
 
 
-def _today_raw(by_day: dict[int, list[int]], at: int) -> float:
-    """Unscaled closeness as of `at`, using only the contact that existed up to `at`."""
-    ordinals, weights = _weights(by_day, at)
+def _raw(by_day: dict[int, list[int]], ordinals: list[int], weights: list[float], at: int) -> float:
+    """Unscaled closeness as of `at`, from the days of contact up to `at` and their weights."""
     if not ordinals:
         return 0.0
     return _faded(ordinals, weights, at) * _recent_balance(by_day, ordinals, at)
@@ -360,13 +373,11 @@ def yearly(con, person_id: int) -> list[dict]:
     first_ordinals = sorted(o for o in by_day if o <= end.toordinal())
     if not first_ordinals:
         return []
-    out = []
-    for year in range(date.fromordinal(first_ordinals[0]).year, end.year):
-        end_day = date(year, 12, 31).toordinal()
-        out.append({"year": year, "score": _scale(_today_raw(by_day, end_day), reference)})
-    # The last point is computed by the exact same rule as `build` computes today's score.
-    out.append({"year": end.year, "score": _scale(_today_raw(by_day, end.toordinal()), reference)})
-    return out
+    years = range(date.fromordinal(first_ordinals[0]).year, end.year + 1)
+    ends = [date(year, 12, 31).toordinal() for year in years[:-1]] + [end.toordinal()]
+    # Each point is computed by the exact same rule as `build` computes today's score.
+    return [{"year": year, "score": _scale(_raw(by_day, *upto, at), reference)}
+            for year, at, upto in zip(years, ends, _weights_by_year(by_day, ends))]
 
 
 def _has(con, table: str) -> bool:

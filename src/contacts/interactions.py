@@ -12,7 +12,9 @@ reads the same pairs, so the ranking and the dossier agree.
 
 `people.id` changes on every rebuild of people, so the stream is rebuilt in
 full, with set-based SQL, whenever the people or the sources change (a cheap
-fingerprint tells). It takes seconds; nothing here is expensive to redo.
+fingerprint tells). It takes seconds; nothing here is expensive to redo. A page does not wait
+for them: when the people are the same and only messages arrived, it reads the stream as it was
+and the new one is made in the background (`for_a_page`).
 
 Two summaries and one index are derived from the stream and live and die with
 it (`derive`): `interaction_channels` (one row per person and channel),
@@ -22,6 +24,10 @@ so "this date in earlier years" reads a few hundred rows, not the whole stream.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import sqlite3
+import threading
 import time
 
 from . import db, i18n, mailfacts, markers
@@ -29,6 +35,9 @@ from . import db, i18n, mailfacts, markers
 VERSION = "4"            # bump when the rows or what is derived from them change, so the stream is redone
 MIN_TS = 631152000       # 1990-01-01: earlier dates are broken headers
 FUTURE_SLACK = 2 * 86400  # clocks and time zones; anything beyond is a broken date too
+QUICK_SECONDS = 0.3       # a stream made this fast is made again before the page is answered
+QUICK_WAIT_MS = 200       # ... unless another program is writing for longer than this
+REST_SECONDS = 30         # between two rebuilds asked by pages: messages may be arriving for hours
 
 SCHEMA = [
     """CREATE TABLE interactions (
@@ -242,13 +251,17 @@ def derive(con) -> None:
         con.execute(statement)
 
 
-def build(con, quiet: bool = False) -> dict[str, int]:
+def build(con, quiet: bool = False, only_if_old: bool = False) -> dict[str, int]:
     """Rebuild the whole stream in one transaction (readers keep the old one meanwhile).
-    Commits whatever the connection had pending first. Returns the number of rows per channel."""
-    started = time.monotonic()
+    Commits whatever the connection had pending first. Returns the number of rows per channel.
+    `only_if_old`: nothing is done when another program made it while this one waited its turn."""
     con.commit()
     con.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
     try:
+        if only_if_old and is_fresh(con):
+            con.rollback()
+            return {}
         for table in TABLES:
             con.execute(f"DROP TABLE IF EXISTS {table}")
         for statement in SCHEMA:
@@ -262,6 +275,7 @@ def build(con, quiet: bool = False) -> dict[str, int]:
         derive(con)
         db.set_meta(con, "interactions_fingerprint", fingerprint(con))
         db.set_meta(con, "interactions_until", params["max_ts"])
+        db.set_meta(con, "interactions_seconds", round(time.monotonic() - started, 2))
         con.commit()
     except BaseException:
         con.rollback()
@@ -283,11 +297,88 @@ def build(con, quiet: bool = False) -> dict[str, int]:
 
 
 def ensure(con) -> bool:
-    """Rebuild the stream if people or sources changed since it was built. True if rebuilt."""
+    """Rebuild the stream if people or sources changed since it was built. True if rebuilt.
+    For a page (`for_a_page`) the one of a moment ago will do, when it is of the same people."""
     if is_fresh(con):
         return False
-    build(con, quiet=True)
+    if getattr(_page, "on", False) and _same_people(con):
+        return _ensure_for_page(con)
+    build(con, quiet=True, only_if_old=True)
     return True
+
+
+# --- a page does not wait for it ------------------------------------------------------
+
+_page = threading.local()    # of this thread only: a job started by a page is not a page
+_lock = threading.Lock()
+_rebuild: threading.Thread | None = None
+_rested: dict[str, float] = {}   # base -> when a page may ask for another rebuild (monotonic)
+
+
+@contextlib.contextmanager
+def for_a_page():
+    """While it lasts, `ensure` answers this thread at once. Messages that just arrived show up
+    a few seconds later; a click never waits for a job that is writing to the base."""
+    before, _page.on = getattr(_page, "on", False), True
+    try:
+        yield
+    finally:
+        _page.on = before
+
+
+def _same_people(con) -> bool:
+    """Is the stream of this version and of the people of now (their ids change on every build)?"""
+    if not (_has(con, "interactions") and _has(con, "interaction_channels") and _has(con, "interaction_years")):
+        return False
+    return (db.get_meta(con, "interactions_fingerprint") or "").split("|")[:3] == fingerprint(con).split("|")[:3]
+
+
+def _ensure_for_page(con) -> bool:
+    took = db.get_meta(con, "interactions_seconds")
+    path = next((file for _, name, file in con.execute("PRAGMA database_list") if name == "main"), "")
+    if not path or (took is not None and float(took) <= QUICK_SECONDS):
+        wait = con.execute("PRAGMA busy_timeout").fetchone()[0]
+        con.execute(f"PRAGMA busy_timeout = {QUICK_WAIT_MS}")
+        try:
+            build(con, quiet=True, only_if_old=True)
+            return True
+        except sqlite3.OperationalError:   # another program is writing
+            pass
+        finally:
+            con.execute(f"PRAGMA busy_timeout = {wait}")
+    if path:
+        _rebuild_behind(path)
+    return False
+
+
+def _rebuild_behind(path: str) -> None:
+    global _rebuild
+    with _lock:
+        if (_rebuild is not None and _rebuild.is_alive()) or time.monotonic() < _rested.get(path, 0):
+            return
+        _rebuild = threading.Thread(target=_rebuild_now, args=(path,), name="interactions", daemon=True)
+        _rebuild.start()
+
+
+def _rebuild_now(path: str) -> None:
+    if not os.path.exists(path):   # taken away meanwhile: connecting would make an empty one
+        return
+    con = sqlite3.connect(path, timeout=db.WEB_WAIT)
+    try:
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA temp_store=MEMORY")
+        build(con, quiet=True, only_if_old=True)
+    except sqlite3.Error:
+        pass     # the base is busy or went away: the next page asks again
+    finally:
+        con.close()
+        _rested[path] = time.monotonic() + REST_SECONDS
+
+
+def settle(seconds: float = 30) -> None:
+    """Wait for the rebuild a page asked for (the server is closing, or a test looks at the result)."""
+    if (running := _rebuild) is not None:
+        running.join(seconds)
 
 
 # --- command line ------------------------------------------------------------------

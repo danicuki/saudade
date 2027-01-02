@@ -4,7 +4,8 @@ A page looks at small pieces spread over the whole file. Out of memory that take
 the disk, after a restart or a night of other programs, each piece waits its turn and the page
 takes many seconds; the file read from one end to the other takes one or two. So the server reads
 it that way, in the background, when it starts and again at the first request after a while. The
-system keeps what was read for as long as nobody else needs the memory.
+system keeps what was read for as long as nobody else needs the memory. The list of the world's
+cities, which a person's page needs, is made ready the same way.
 """
 
 from __future__ import annotations
@@ -67,6 +68,10 @@ def _read_all() -> None:
             _read(path, memory)
         except OSError:
             continue   # it went away, or someone holds that part of it: the pages read what they need
+    if not _stop.is_set():
+        from .. import places
+
+        places.get_ready()
 
 
 def _read(path: Path, memory: int | None) -> None:

@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .. import db, demo_mode, i18n, settings, surface
+from .. import db, demo_mode, i18n, interactions, settings, surface
 from ..i18n import t
 from . import actions, data, warm
 
@@ -1347,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, fn) -> None:
         warm.touch()
-        with settings.held(), surface.screen(), i18n.using(self._negotiate()):
+        with settings.held(), surface.screen(), i18n.using(self._negotiate()), interactions.for_a_page():
             fn()
 
     def do_HEAD(self) -> None:
@@ -1571,7 +1571,8 @@ class Server(ThreadingHTTPServer):
         from . import memo
 
         super().server_close()
-        warm.stop()    # both let go of the database file (Windows cannot replace an open one)
+        warm.stop()    # all three let go of the database file (Windows cannot replace an open one)
+        interactions.settle(5)
         memo.clear()
 
     def address(self) -> str:
