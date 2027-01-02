@@ -675,7 +675,12 @@ def test_the_code_names_nobody():
 # --- reading it in loops, and a file with a mistake in it -----------------------------------
 
 def _write(**values):
+    """As another program does: each time at another moment. The clock of Windows moves every 15 ms
+    or so, and two writes of this test, of the same size, could fall in one."""
+    before = paths.CONFIG.stat().st_mtime_ns if paths.CONFIG.exists() else 0
     paths.CONFIG.write_text(json.dumps(values), encoding="utf-8")
+    now = max(paths.CONFIG.stat().st_mtime_ns, before + 10**7)
+    os.utime(paths.CONFIG, ns=(now, now))
 
 
 def test_work_that_asks_in_loops_looks_at_the_file_once(monkeypatch):
@@ -733,7 +738,8 @@ def test_a_file_with_a_typing_mistake_is_kept_when_preferences_are_saved():
     assert json.loads(paths.CONFIG.read_text())["max_groups"] == 1
     kept = list(paths.CONFIG.parent.glob("config.unreadable-*.json"))
     assert [k.read_text(encoding="utf-8") for k in kept] == [broken]
-    assert kept[0].stat().st_mode & 0o077 == 0
+    if os.name != "nt":   # permission bits are a Unix notion
+        assert kept[0].stat().st_mode & 0o077 == 0
     settings.save({"max_groups": 2})              # a good file leaves no more copies
     assert len(list(paths.CONFIG.parent.glob("config.unreadable-*.json"))) == 1
 
