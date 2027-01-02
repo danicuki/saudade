@@ -21,6 +21,8 @@ public struct Home: Model {
     public let uncertainRoles: Int
     public let withoutRole: WithoutRole
     public let sources: [Source]
+    /// The ones that go on.
+    public let campaigns: [CampaignsPage.Item]
 
     public struct Counts: Model {
         public let total: Int
@@ -67,6 +69,11 @@ public struct Home: Model {
         }
     }
 
+    private struct Campaigns: Model {
+        let items: [CampaignsPage.Item]
+        init(_ reader: Reader) { items = reader["items"] }
+    }
+
     public struct Source: Model {
         public let key: String
         public init(_ reader: Reader) { key = reader["key"] }
@@ -78,6 +85,7 @@ public struct Home: Model {
         uncertainRoles = reader["roles_uncertain"]
         withoutRole = reader["roles_missing"]
         sources = reader["sources"]
+        campaigns = ((reader["campaigns"] as Campaigns?)?.items ?? []).filter { !$0.isOver }
     }
 
     /// Nothing was brought in yet: there is nobody to show.

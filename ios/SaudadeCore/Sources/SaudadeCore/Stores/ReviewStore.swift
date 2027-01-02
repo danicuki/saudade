@@ -174,6 +174,10 @@ public final class MapWork {
     public private(set) var job: MapJob?
     /// What the last one said at its end, or why it failed.
     public private(set) var outcome: Outcome?
+    /// The last one that ended well, to ask for more about it.
+    public private(set) var ended: String?
+    /// What to do when one ends, whatever screen is open then.
+    @ObservationIgnored var atEnd: (@MainActor () async -> Void)?
     private let api: API
     private let pause: Duration
     @ObservationIgnored private var following: Task<Void, Never>?
@@ -194,6 +198,11 @@ public final class MapWork {
         follow(found.id)
     }
 
+    /// Follows a work that runs already, when it is known which.
+    public func watch(_ id: String) {
+        if following == nil { follow(id) }
+    }
+
     public func start(_ begin: (API) async throws -> Started) async throws {
         outcome = nil
         follow(try await begin(api).job)
@@ -204,6 +213,7 @@ public final class MapWork {
         following = Task { [api, pause] in
             do {
                 try await api.follow(id, every: pause) { job = $0 } away: { _ in }
+                ended = job?.status == "done" ? id : nil
                 outcome = job?.status == "done" ? .done(job?.result?.message) : .failed(job?.error ?? "")
             } catch {
                 guard !Task.isCancelled else { return }
@@ -211,6 +221,7 @@ public final class MapWork {
             }
             job = nil
             following = nil
+            await atEnd?()
         }
     }
 }

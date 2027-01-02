@@ -38,6 +38,13 @@ struct HomeView: View {
             reconnect
             thisDay
             waiting(home)
+            if !home.campaigns.isEmpty {
+                Section("Campaigns") {
+                    ForEach(home.campaigns.prefix(3)) { item in
+                        NavigationLink(value: Route.campaign(item.id)) { CampaignRow(item: item) }
+                    }
+                }
+            }
             closeness(home.people)
         }
         .onPaper()

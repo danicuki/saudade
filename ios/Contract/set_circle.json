@@ -1,6 +1,6 @@
 {"method": "POST", "calls": [
-  {"path":"/api/circles/c6a046844","body":{"name":"Another name"},"answer":{"key":"c6a046844","name":"Another name","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":true,"hidden":false}},
-  {"path":"/api/circles/c6a046844","body":{"name":null},"answer":{"key":"c6a046844","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":false}},
-  {"path":"/api/circles/c6a046844","body":{"hidden":true},"answer":{"key":"c6a046844","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":true}},
-  {"path":"/api/circles/c6a046844","body":{"hidden":false},"answer":{"key":"c6a046844","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":false}}
+  {"path":"/api/circles/c1f53290a","body":{"name":"Another name"},"answer":{"key":"c1f53290a","name":"Another name","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":true,"hidden":false}},
+  {"path":"/api/circles/c1f53290a","body":{"name":null},"answer":{"key":"c1f53290a","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":false}},
+  {"path":"/api/circles/c1f53290a","body":{"hidden":true},"answer":{"key":"c1f53290a","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":true}},
+  {"path":"/api/circles/c1f53290a","body":{"hidden":false},"answer":{"key":"c1f53290a","name":"Open Source Community","auto_name":"Open Source Community","model_name":null,"model_lang":null,"other_language":false,"renamed":false,"hidden":false}}
 ]}

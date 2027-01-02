@@ -70,6 +70,9 @@ NOT_IN_DEMO: dict[str, set[str]] = {
     "answer": {"result.needs_index", "result.planned_by"},
     "index_job": {"meta.eta_seconds"},
     "memory": {"eta_seconds", "vector_model_installed", "job.detail", "job.error", "job.meta.eta_seconds", "job.meta.passages_total"},
+    "newsletter": {"skipped[]", "skipped[].name", "skipped[].reason", "skipped[].uid"},     # everybody has an email address
+    "campaign_job": {"result.coverage"},       # there are no vectors to compare the piece with
+    "campaign_person": {"groups", "groups[]", "groups[].app", "groups[].status", "groups[].title"},        # only in the whole campaign
     "act": {"updated[].roles[].reason", "updated[].shut_reason"},
     "people": {"rows[].shut_reason"},
     "person": {"facts[].url", "identities[].handle", "story.low_support", "story.notice", "story.unsupported[]", "web.shut_reason"},
@@ -239,6 +242,58 @@ def _sentences(value):
 
 # ---------------------------------------------------------------- what the app asks
 
+def _campaign(site: Site, got, did, out: dict) -> dict[str, list]:
+    """What the owner does with a campaign: from its link to who said yes to the newsletter."""
+    from contacts import article
+
+    link, other = "https://pier.example/wood", "https://pier.example/madeira"
+    page = "<html lang='en'><head><title>Wood and salt</title></head><body><article><p>" + "How a pier is kept: wood, salt and patience. " * 8 + "</p></article></body></html>"
+    read, article._public = article.read, lambda url: None      # an invented site, without the network
+    article.read = lambda con, url: read(con, url, fetch=lambda _: (200, page.encode(), "utf-8"))
+    calls = {"read_link": [did("/api/campaigns/read-link", {"url": link})], "campaign_work": [], "campaign_person": [], "campaign_group": []}
+    # Somebody another campaign wrote to, and who is in a group of it.
+    groups = next(call for call in out["campaign"] if call["answer"]["groups"])
+    mine, key = next((one["uid"], one["groups"][0]["key"]) for one in groups["answer"]["people"]
+                     if one["groups"] and one["status"] == "sugerido")
+    site.post(f"{groups['path']}/people/{mine}", {"status": "enviado"})
+    calls["create_campaign"] = [did("/api/campaigns", {
+        "title": "Wood and salt", "kind": "substack", "url": link, "body": "How a pier is kept: wood, salt and patience.",
+        "language": "en", "other_language": "pt", "other_title": "Madeira e sal", "other_url": other})]
+    here = f"/api/campaigns/{calls['create_campaign'][0]['answer']['id']}"
+    jobs = [calls["create_campaign"][0]["answer"]["job"]]
+    site.work(jobs[0])
+    people = site.get(here)["people"]
+    yes, shut, *_ = (one["uid"] for one in people if one["uid"] != mine and one["channel"] == "email")
+    move = lambda uid, body: calls["campaign_person"].append(did(f"{here}/people/{uid}", body))  # noqa: E731
+    move(yes, {"draft": "An example message.", "subject": "An example"})
+    move(yes, {"status": "enviado"})
+    move(yes, {"status": "aceitou", "subscribe_email": "reader@mail.example"})
+    calls["campaign_person"].append(did(f"{here}/people", {"uid": mine}))
+    move(mine, {"status": "pulado", "note": "An example reason"})
+    move(shut, {"draft": "An example message."})
+    site.post("/api/people/batch", {"uids": [shut, mine], "action": "dnc", "value": True})
+    move(shut, {"draft": "Another example."})
+    out["campaign"].append({**got(groups["path"]), "check_only": True})
+    calls["campaign_group"].append(did(f"{groups['path']}/groups", {"key": key, "draft": "An example."}))
+    site.post("/api/people/batch", {"uids": [shut, mine], "action": "dnc", "value": False})
+    # The group: sent, which settles its members' own messages, and taken back.
+    for body in ({"draft": "An example for everybody."}, {"status": "enviado"}):
+        calls["campaign_group"].append(did(f"{groups['path']}/groups", {"key": key, **body}))
+    out["campaign"].append({**got(groups["path"]), "check_only": True})
+    for body in ({"status": "sugerido"}, {"status": "pulado", "note": "An example reason"}):
+        calls["campaign_group"].append(did(f"{groups['path']}/groups", {"key": key, **body}))
+    out["campaign"].append({**got(groups["path"]), "check_only": True})
+    for path, body in (("drafts", {"uid": mine}), ("drafts", {}), ("suggest", {})):
+        calls["campaign_work"].append(did(f"{here}/{path}", body))
+        out["campaign"].append({**got(here), "check_only": True})       # while it runs
+        jobs.append(calls["campaign_work"][-1]["answer"]["job"])
+        site.work(jobs[-1])
+    out["campaign_job"] = [{**got(f"/api/jobs/{job}"), "check_only": True} for job in jobs]
+    out["campaign"].append({**got(here), "check_only": True})
+    out["newsletter"] = [{**got(f"{here}/substack"), "check_only": True}, {**got("/api/campaigns/substack"), "check_only": True}]
+    return calls
+
+
 def ask(site: Site) -> dict[str, dict]:
     """Each question of the app with its answers: name -> {"method", "calls": [{"path", "query"?, "answer"}]}."""
     def got(path: str, query: dict | None = None) -> dict:
@@ -271,6 +326,7 @@ def ask(site: Site) -> dict[str, dict]:
         "relations": [got("/api/review/relations", {"limit": "30"})],
         "places_page": [got("/api/places"), {**got("/api/places", {"circle": "proximos", "role": "amigo"}), "check_only": True}],
         "world": [got("/api/places/world")],
+        "campaigns": [got("/api/campaigns")],
         "closeness_map": [got("/api/map")],
         "conversations": [conversations, {**got("/api/messages/threads", {"size": "8", "voice": "1"}), "check_only": True}],
         "conversation": [*(got("/api/messages/thread", {"id": thread, "limit": str(MESSAGES)}) for thread in threads),
@@ -296,6 +352,7 @@ def ask(site: Site) -> dict[str, dict]:
     out["ties"] += [got("/api/ties", {"n": "100", "circle": one["key"]}) for one in out["circles"][0]["answer"]["circles"][:3]]
     tied = [node["uid"] for node in out["ties"][0]["answer"]["nodes"][:20]]
     out["person_ties"] = [got(f"/api/ties/person/{one}") for one in tied]
+    out["campaign"] = [got(f"/api/campaigns/{one['id']}") for one in out["campaigns"][0]["answer"]["items"]]
     out["tie_path"] = [got("/api/ties/path", {"a": tied[0], "b": other}) for other in tied[1:]]
     for call in out["relations"]:
         call["answer"]["items"] = call["answer"]["items"][:10]
@@ -414,6 +471,7 @@ def ask(site: Site) -> dict[str, dict]:
 
     demo_mode.active = lambda: False        # the demo refuses addresses, and these are invented too
     imported = [did(f"{mine}/addresses", {"text": "zoe@mail.example, max@mail.example", "mode": mode}) for mode in ("add", "replace")]
+    campaign = _campaign(site, got, did, out)
     pair, star, joined = pairs[0], out["who_is"][0]["answer"]["items"][0], out["joined"][0]["answer"]["items"][0]
     idents = [pair["a"]["identity_id"], pair["b"]["identity_id"]]
     decided = [did(f"/api/review/matches/{pair['id']}", {"same": True, "idents": idents}),
@@ -427,6 +485,7 @@ def ask(site: Site) -> dict[str, dict]:
     writes = {
         "decide": decided,
         "ask": asked,
+        **campaign,
         "judge_answer": judged,
         "index": index,
         "act": act,

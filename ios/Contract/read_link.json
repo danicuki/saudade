@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/campaigns/read-link","body":{"url":"https://pier.example/wood"},"answer":{"title":"Wood and salt","text":"How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience. How a pier is kept: wood, salt and patience.","language":"en","site":"pier.example"}}
+]}

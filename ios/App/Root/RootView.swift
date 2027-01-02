@@ -154,6 +154,11 @@ enum Route: Hashable {
     case list(id: Int, name: String)
     case listSuggestions(Int)
     case listAddresses(Int)
+    case campaigns
+    case campaign(Int)
+    case recipient(CampaignStore, String)
+    case groupDraft(CampaignStore, String)
+    case campaignLeftOut(CampaignStore)
 }
 
 extension View {
@@ -190,6 +195,11 @@ extension View {
             case .list(let id, let name): ListView(id: id, name: name, api: api)
             case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)
             case .listAddresses(let id): ListAddressesView(api: api, list: id)
+            case .campaigns: CampaignsView(api: api)
+            case .campaign(let id): CampaignView(id: id, api: api)
+            case .recipient(let store, let uid): RecipientView(store: store, uid: uid)
+            case .groupDraft(let store, let key): GroupDraftView(store: store, key: key)
+            case .campaignLeftOut(let store): CampaignLeftOutView(store: store)
             }
         }
     }

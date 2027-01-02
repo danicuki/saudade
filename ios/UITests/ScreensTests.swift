@@ -221,6 +221,34 @@ final class ScreensTests: FirstScreens {
         visit("Emails of nobody here", "13-list-addresses", when: screen("aside"))
     }
 
+    /// The campaigns, the people of one, a message, and the form of a new one.
+    @MainActor func testCampaigns() {
+        open(tab: 4)
+        guard tapText("Campaigns") else { return }
+        shot("18-campaigns", when: screen("campaign-row"))
+        guard tapText("writing letters") else { return }
+        shot("18-campaign", when: screen("group-row"))
+        screen("group-row").tap()
+        shot("18-campaign-group", when: screen("draft"))
+        back()
+        app.swipeUp()
+        shot("18-campaign-2", when: screen("recipient-row"))
+        screen("recipient-row").tap()
+        shot("18-campaign-message", when: screen("open-message"))
+        app.swipeUp()
+        screen("skip").tap()
+        shot("18-campaign-skip", when: app.buttons["No reason"])
+    }
+
+    @MainActor func testNewCampaign() {
+        open(tab: 4)
+        guard tapText("Campaigns") else { return }
+        XCTAssertTrue(screen("campaign-row").waitForExistence(timeout: 20))
+        app.buttons["new-campaign"].tap()
+        app.buttons["Show something I made"].tap()
+        shot("18-new-campaign", when: app.textFields["campaign-title"])
+    }
+
     /// The filters of the messages, an email conversation, and words found in a chat.
     @MainActor func testFindingMessages() {
         open(tab: 3)

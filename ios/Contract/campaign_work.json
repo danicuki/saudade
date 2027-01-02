@@ -1,0 +1,5 @@
+{"method": "POST", "calls": [
+  {"path":"/api/campaigns/3/drafts","body":{"uid":"pf18bdbb30"},"answer":{"job":"7fb517a7f0e8"}},
+  {"path":"/api/campaigns/3/drafts","body":{},"answer":{"job":"a4b150e0983a"}},
+  {"path":"/api/campaigns/3/suggest","body":{},"answer":{"job":"5ee5c58f11d0"}}
+]}

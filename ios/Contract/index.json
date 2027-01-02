@@ -1,4 +1,4 @@
 {"method": "POST", "calls": [
-  {"path":"/api/memory/index","body":{"vectors":false},"answer":{"job":"d37c07163ede"}},
-  {"path":"/api/memory/index","body":{"vectors":true},"answer":{"job":"78f87f0c21bd"}}
+  {"path":"/api/memory/index","body":{"vectors":false},"answer":{"job":"2c4709c1e1c7"}},
+  {"path":"/api/memory/index","body":{"vectors":true},"answer":{"job":"44dfacc40c68"}}
 ]}

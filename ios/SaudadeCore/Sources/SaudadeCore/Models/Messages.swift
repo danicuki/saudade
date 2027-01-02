@@ -135,10 +135,12 @@ public struct MessagesQuery: Search {
     public func ask(_ api: API, page: Int) async throws -> ConversationsPage { try await api.conversations(self, page: page) }
 
     func items(page: Int, size: Int) -> [(String, String)] {
-        [("q", String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))), ("source", channels.sorted().joined(separator: ",")),
-         ("person", person ?? ""), ("dir", way.rawValue), ("groups", groups.rawValue), ("voice", voice.rawValue),
-         ("from", month ?? from.map(String.init) ?? ""), ("to", month ?? to.map(String.init) ?? ""),
-         ("page", String(page)), ("size", String(size))].filter { !$0.1.isEmpty }
+        let (words, sources) = (words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200), channels.sorted().joined(separator: ","))
+        let (first, last) = (month ?? from.map { String($0) } ?? "", month ?? to.map { String($0) } ?? "")
+        let all: [(String, String)] = [
+            ("q", String(words)), ("source", sources), ("person", person ?? ""), ("dir", way.rawValue), ("groups", groups.rawValue),
+            ("voice", voice.rawValue), ("from", first), ("to", last), ("page", String(page)), ("size", String(size))]
+        return all.filter { !$0.1.isEmpty }
     }
 }
 

@@ -21,6 +21,7 @@ struct MoreView: View {
                     NavigationLink(value: Route.companies) { Label("Companies", systemImage: "building.2") }
                     NavigationLink(value: Route.ties) { Label("Ties", systemImage: "point.3.filled.connected.trianglepath.dotted") }
                     NavigationLink(value: Route.lists) { Label("Lists", systemImage: "list.bullet.rectangle") }
+                    NavigationLink(value: Route.campaigns) { Label("Campaigns", systemImage: "paperplane") }
                 }
                 if session.phase == .examples { examples } else { computer }
                 protection

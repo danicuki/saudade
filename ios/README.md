@@ -10,7 +10,12 @@ It needs iOS 17 or newer, and Saudade running on your computer.
 
 Pairing, Home, People, a person's page, Ask, Messages (the conversations of every channel, with
 search, filters and voice messages) and, in More: Review (the questions only you can answer, one at a
-time, with how two people are related), Circles, both maps, Companies, Ties and Lists. The other screens of More come next; until then they are on the web page.
+time, with how two people are related), Circles, both maps, Companies, Ties, Lists and Campaigns. The
+other screens of More come next; until then they are on the web page.
+
+A message of a campaign opens in its own app, with the words already in it where that app lets them
+in; the others get them by copy and paste. You send it yourself, and on the way back the app asks
+whether you did.
 
 A question is answered by your computer, so you can leave the app while it works: coming back, the
 app asks for the answer. iOS lets no app wait in the background for minutes, so the phone does not

@@ -290,8 +290,16 @@ public struct Meta: Model {
     public let languages: [String]
     public let asksGender: Bool
     public let bands: Bands
+    /// The computer shows invented or disguised people: nothing may be sent to them.
+    public let isShow: Bool
+
+    private struct Show: Model {
+        let kind: String
+        init(_ reader: Reader) { kind = reader["kind"] }
+    }
 
     public init(_ reader: Reader) {
+        isShow = (reader["demo"] as Show?) != nil
         channels = reader["channels"]
         languages = reader["person_langs"]
         asksGender = reader["gender_enabled"]

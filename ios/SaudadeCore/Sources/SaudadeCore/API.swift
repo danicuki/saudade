@@ -392,6 +392,42 @@ public struct API: Sendable {
         return current.job
     }
 
+    // MARK: Campaigns
+
+    public func campaigns() async throws -> CampaignsPage { try await ask(Request(get: "/api/campaigns")) }
+    public func campaign(_ id: Int) async throws -> CampaignPage { try await ask(Request(get: "/api/campaigns/\(id)")) }
+
+    /// The computer opens the link of the owner's piece and reads it. It can take a while.
+    public func readLink(_ url: String) async throws -> LinkContent {
+        try await ask(Request(post: "/api/campaigns/read-link", .object(["url": .text(url)])))
+    }
+
+    public func create(_ campaign: NewCampaign) async throws -> CreatedCampaign { try await ask(Request(post: "/api/campaigns", campaign.body)) }
+    public func choosePeople(for id: Int) async throws -> Started { try await ask(Request(post: "/api/campaigns/\(id)/suggest", .object([:]))) }
+    public func writeDrafts(_ what: Drafts, for id: Int) async throws -> Started {
+        try await ask(Request(post: "/api/campaigns/\(id)/drafts", .object(what.body)))
+    }
+    public func campaignOutcome(_ job: String) async throws -> CampaignOutcome? {
+        let ended: CampaignJob = try await ask(Request(get: "/api/jobs/\(job)"))
+        return ended.result
+    }
+
+    @discardableResult
+    public func include(_ uid: String, in id: Int) async throws -> Recipient {
+        try await ask(Request(post: "/api/campaigns/\(id)/people", .object(["uid": .text(uid)])))
+    }
+    public func change(_ uid: String, in id: Int, _ change: RecipientChange) async throws -> Recipient {
+        try await ask(Request(post: "/api/campaigns/\(id)/people/\(uid)", .object(change.body)))
+    }
+    public func changeGroup(_ key: String, in id: Int, _ change: GroupMove) async throws -> GroupChange {
+        try await ask(Request(post: "/api/campaigns/\(id)/groups", .object(change.body.merging(["key": .text(key)]) { $1 })))
+    }
+
+    /// Who said yes to the newsletter: in one campaign, or in all of them.
+    public func newsletterFile(_ id: Int?) async throws -> NewsletterFile {
+        try await ask(Request(get: id.map { "/api/campaigns/\($0)/substack" } ?? "/api/campaigns/substack"))
+    }
+
     // MARK: The phone itself
 
     public func catalog(_ language: String) async throws -> Catalog {
@@ -496,6 +532,15 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "campaigns": fields(of: CampaignsPage.self),
+         "campaign": fields(of: CampaignPage.self),
+         "read_link": fields(of: LinkContent.self),
+         "create_campaign": fields(of: CreatedCampaign.self),
+         "campaign_work": fields(of: Started.self),
+         "campaign_job": fields(of: CampaignJob.self),
+         "campaign_person": fields(of: Recipient.self),
+         "campaign_group": fields(of: GroupChange.self),
+         "newsletter": fields(of: NewsletterFile.self),
          "closeness_map": fields(of: ClosenessMap.self),
          "conversations": fields(of: ConversationsPage.self),
          "conversation": fields(of: Conversation.self),
