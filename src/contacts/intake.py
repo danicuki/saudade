@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import (
@@ -355,6 +356,23 @@ def _move_private(src: Path, dst: Path) -> Path:
     return dst
 
 
+def _replace_private(src: Path, dst: Path, olds) -> Path:
+    """Put `src` in place as `dst`, instead of the files `olds`. The new file is brought into the
+    folder first: a disk that fills up, or a move that fails, leaves the old files where they were."""
+    olds = list(olds)
+    staged = _move_private(src, dst.with_name(f".{dst.name}.{secrets.token_hex(4)}.tmp"))
+    try:
+        for old in olds:
+            if old != dst:
+                old.unlink(missing_ok=True)
+        os.replace(staged, dst)
+    except OSError:
+        with contextlib.suppress(OSError):
+            shutil.move(str(staged), str(src))
+        raise
+    return dst
+
+
 def cleanup_staging() -> int:
     """Delete orphaned `.part` uploads in `data/intake/` on server startup."""
     if not _can_read_disk():
@@ -441,7 +459,7 @@ def _verify_legacy_instagram_json(z: zipfile.ZipFile, legacy_infos: dict[str, zi
         try:
             with z.open(info) as fp:
                 obj = json.loads(fp.read().decode("utf-8-sig"))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except voice.UNREADABLE:
             continue
         if cpath == "profile.json" and isinstance(obj, dict):
             if isinstance(obj.get("username"), str) and (
@@ -485,12 +503,15 @@ def _is_macos_junk(member_name: str) -> bool:
     return norm.startswith("__MACOSX/") or Path(norm).name.startswith("._")
 
 
-def _looks_like_telegram_json(raw: bytes) -> dict | None:
-    """Inspect JSON bytes (up to 64 MB whole, else header prefix) for Telegram Desktop's `result.json`."""
+WHOLE_JSON = 64 * 1024 * 1024   # a JSON file up to this size is read whole to recognize it
+
+
+def _looks_like_telegram_json(raw: bytes, whole: bool = True) -> dict | None:
+    """Inspect JSON bytes for Telegram Desktop's `result.json`: the file, or (not `whole`) its start."""
     stripped = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
     if not stripped.startswith(b"{"):
         return None
-    if len(raw) <= 64 * 1024 * 1024:
+    if whole:
         try:
             obj = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, ValueError):
@@ -508,6 +529,8 @@ def _looks_like_telegram_json(raw: bytes) -> dict | None:
             return {"chats": n_chats}
         return None
     sample = stripped[:262_144].decode("utf-8", "ignore")
+    if '"personal_information"' in sample and '"user_id"' in sample:   # the chats come after the whole address book
+        return {"chats": None}
     if '"chats"' in sample and ('"personal_chat"' in sample or '"date_unixtime"' in sample or '"personal_information"' in sample):
         return {"chats": None}
     return None
@@ -573,7 +596,7 @@ def _count_vcards(path: Path, limit_bytes: int = 64 * 1024 * 1024) -> int | None
         while chunk := f.read(1024 * 1024):
             buf = (carry + chunk).upper()
             total += buf.count(needle)
-            carry = chunk[-16:]
+            carry = chunk[-(len(needle) - 1):]   # a card cut between two reads, never a whole one twice
     return total
 
 
@@ -765,8 +788,8 @@ def _recognize_zip(path: Path, size: int, display_name: str) -> dict:
         tg_candidates = [i for norm, i in norm_map.items() if norm.endswith("result.json")]
         for tg_info in tg_candidates:
             with z.open(tg_info) as fp:
-                sample = fp.read(min(tg_info.file_size, 64 * 1024 * 1024 + 1))
-            tg_detail = _looks_like_telegram_json(sample)
+                sample = fp.read(WHOLE_JSON + 1)
+            tg_detail = _looks_like_telegram_json(sample, whole=len(sample) <= WHOLE_JSON)
             if tg_detail is not None:
                 return {
                     "ok": True,
@@ -914,9 +937,10 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
         return _recognize_sqlite(file, size)
 
     # 2. vCard address book (.vcf starting with BEGIN:VCARD).
-    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    wide = head[:2] in (b"\xff\xfe", b"\xfe\xff")   # UTF-16, from an old address book
+    stripped = (head.decode("utf-16", "ignore").encode() if wide else head).lstrip(b"\xef\xbb\xbf \t\r\n")
     if stripped[:11].upper() == b"BEGIN:VCARD":
-        cards = _count_vcards(file)
+        cards = None if wide else _count_vcards(file)
         return {
             "ok": True,
             "kind": "contacts",
@@ -928,12 +952,9 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
 
     # 3. Standalone JSON (Telegram Desktop result.json).
     if stripped.startswith(b"{"):
-        if size <= 64 * 1024 * 1024:
-            raw = file.read_bytes()
-        else:
-            with open(file, "rb") as f:
-                raw = f.read(262_144)
-        tg_detail = _looks_like_telegram_json(raw)
+        with open(file, "rb") as f:
+            raw = f.read(size if size <= WHOLE_JSON else 262_144)
+        tg_detail = _looks_like_telegram_json(raw, whole=size <= WHOLE_JSON)
         if tg_detail is not None:
             return {
                 "ok": True,
@@ -953,7 +974,9 @@ def recognize(path: Path | str, *, name: str | None = None) -> dict:
     # 5. Zip archive (tested by content, regardless of extension such as `.part`).
     try:
         return _recognize_zip(file, size, display_name)
-    except (zipfile.BadZipFile, OSError):
+    except RuntimeError:   # protected by a password, or a compression this Python does not read
+        return {"ok": False, "kind": None, "reason": "unknown", "size": size, "files": None, "detail": {}}
+    except (zipfile.BadZipFile, OSError, EOFError, zlib.error):
         if display_name.lower().endswith(".zip") or head.startswith(b"PK"):
             return {
                 "ok": False,
@@ -1389,10 +1412,7 @@ def place(
     if kind == "contacts":
         folder = sources / "contacts"
         folder.mkdir(parents=True, exist_ok=True)
-        for old in list(folder.glob("*.vcf")):
-            if old.resolve() != src.resolve():
-                old.unlink(missing_ok=True)
-        dest = _move_private(src, folder / "contacts.vcf")
+        dest = _replace_private(src, folder / "contacts.vcf", folder.glob("*.vcf"))
         return {"kind": kind, "path": dest.name}
 
     if kind == "whatsapp":
@@ -1407,6 +1427,7 @@ def place(
             live_names = {p.name for p in whatsapp_export.export_files(exports_dir)}
             index = {k: v for k, v in index.items() if k in live_names}
             tkey = whatsapp_export.wa_key(title) if title else ""
+            replaced = []
             if tkey:
                 for old_file in whatsapp_export.export_files(exports_dir):
                     if old_file.resolve() == src.resolve():
@@ -1417,32 +1438,27 @@ def place(
                         with contextlib.suppress(OSError, zipfile.BadZipFile, ValueError):
                             old_title = whatsapp_export.parse(old_file)["title"]
                     if old_title and whatsapp_export.wa_key(old_title) == tkey:
-                        old_file.unlink(missing_ok=True)
+                        replaced.append(old_file)
                         index.pop(old_file.name, None)
             is_zip = zipfile.is_zipfile(src)
             ext = ".zip" if is_zip else ".txt"
             safe = sanitize_filename(name or src.name, default_stem=f"whatsapp-chat-{stamp}", suffix=ext)
-            dest = _move_private(src, _unique_dest(exports_dir, safe))
+            same_name = next((p for p in replaced if p.name == safe), None)
+            dest = _replace_private(src, same_name or _unique_dest(exports_dir, safe), replaced)
             index[dest.name] = {"title": title}
             whatsapp_export.save_exports_index(exports_dir, index)
             return {"kind": kind, "path": f"exports/{dest.name}", "role": "export", "title": title}
 
         target_name = "ChatStorage.sqlite" if role == "chats" else "ContactsV2.sqlite"
         target = folder / target_name
-        for sidecar in (target, folder / f"{target_name}-wal", folder / f"{target_name}-shm"):
-            if sidecar.exists() and sidecar.resolve() != src.resolve():
-                sidecar.unlink(missing_ok=True)
-        dest = _move_private(src, target)
+        dest = _replace_private(src, target, (folder / f"{target_name}-wal", folder / f"{target_name}-shm"))
         return {"kind": kind, "path": dest.name, "role": role}
 
     if kind == "linkedin":
         folder = sources / "linkedin"
         folder.mkdir(parents=True, exist_ok=True)
-        for old in list(folder.glob("*.zip")):
-            if old.resolve() != src.resolve():
-                old.unlink(missing_ok=True)
         safe = sanitize_filename(name or src.name, default_stem=f"linkedin-{stamp}", suffix=".zip")
-        dest = _move_private(src, folder / safe)
+        dest = _replace_private(src, folder / safe, folder.glob("*.zip"))
         return {"kind": kind, "path": dest.name}
 
     if kind in ("facebook", "instagram", "twitter", "icq"):
@@ -1502,17 +1518,13 @@ def place(
         unzipped = info["detail"].get("format") == "mbox"   # the mailbox itself: nothing to extract
         if chosen == "primary":
             takeout.mkdir(parents=True, exist_ok=True)
-            for old_zip in list(takeout.glob("*.zip")):
-                if old_zip.resolve() != src.resolve():
-                    old_zip.unlink(missing_ok=True)
-            # Mark primary mailbox for fresh extraction by removing the old extracted .mbox.
-            if mbox.is_file():
-                mbox.unlink(missing_ok=True)
+            # The old extracted .mbox goes too: the new zip is then extracted afresh.
+            olds = [*takeout.glob("*.zip"), mbox]
             if unzipped:
-                dest = _move_private(src, mbox)
+                dest = _replace_private(src, mbox, olds)
                 return {"kind": kind, "account": "primary", "path": dest.name}
             safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
-            dest = _move_private(src, takeout / safe)
+            dest = _replace_private(src, takeout / safe, olds)
             return {"kind": kind, "account": "primary", "path": dest.name}
 
         if chosen == "new":
@@ -1524,17 +1536,13 @@ def place(
 
         folder = sources / acct_name
         folder.mkdir(parents=True, exist_ok=True)
-        for old_zip in list(folder.glob("*.zip")):
-            if old_zip.resolve() != src.resolve():
-                old_zip.unlink(missing_ok=True)
         extra_mbox = takeout / f"{acct_name}.mbox"
-        if extra_mbox.is_file():
-            extra_mbox.unlink(missing_ok=True)
+        olds = [*folder.glob("*.zip"), extra_mbox]
         if unzipped:
-            dest = _move_private(src, extra_mbox)
+            dest = _replace_private(src, extra_mbox, olds)
             return {"kind": kind, "account": acct_name, "path": dest.name}
         safe = sanitize_filename(name or src.name, default_stem=f"takeout-{stamp}", suffix=".zip")
-        dest = _move_private(src, folder / safe)
+        dest = _replace_private(src, folder / safe, olds)
         return {"kind": kind, "account": acct_name, "path": f"{acct_name}/{dest.name}"}
 
     raise IntakeError(t("fonte desconhecida: {kind}", kind=kind), code="unknown_kind")
@@ -1616,6 +1624,27 @@ def _instagram_media_only(folder: Path) -> bool:
         return _IG_MEDIA_ONLY[key]
     except (zipfile.BadZipFile, OSError, ValueError):
         return False
+
+
+_export_people: tuple | None = None  # (the files as they were, what was found in them)
+
+
+def _whatsapp_export_people(exports_dir: Path, files: list[Path]) -> tuple[list[dict], bool]:
+    """Title and senders of each exported chat, and whether one could not be read. The screen asks
+    at every visit: the chats are read again only when a file changed."""
+    global _export_people
+    if not files:
+        return [], False
+    marks = [str(exports_dir), settings.get("default_region")]
+    for path in [*files, exports_dir / whatsapp_export.EXPORTS_INDEX]:
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            marks.append((path.name, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    kept = _export_people
+    if kept is None or kept[0] != marks:
+        parsed, any_corrupt = whatsapp_export.read_exports_dir(exports_dir)
+        kept = _export_people = (marks, ([{"title": c.get("title"), "senders": c["senders"]} for _, c in parsed], any_corrupt))
+    return kept[1]
 
 
 def _inspect_source_disk(key: str) -> dict:
@@ -1716,7 +1745,7 @@ def _inspect_source_disk(key: str) -> dict:
         has_contacts = contacts_db.is_file()
         exports_dir = folder / "exports"
         exp_files = whatsapp_export.export_files(exports_dir)
-        parsed_exports, any_corrupt_exports = whatsapp_export.read_exports_dir(exports_dir) if exp_files else ([], False)
+        parsed_exports, any_corrupt_exports = _whatsapp_export_people(exports_dir, exp_files)
         files = [p for p in (chats, contacts_db) if p.is_file()] + exp_files
         candidates: list[str] = []
         problem = None
@@ -1725,7 +1754,7 @@ def _inspect_source_disk(key: str) -> dict:
         elif has_contacts and not has_chats and not parsed_exports:
             problem = "whatsapp_needs_chats"
         elif parsed_exports:
-            owner_keys, candidates = whatsapp_export.resolve_owner([c for _, c in parsed_exports])
+            owner_keys, candidates = whatsapp_export.resolve_owner(parsed_exports)
             if owner_keys is None:
                 problem = "whatsapp_who_is_me"
         return {

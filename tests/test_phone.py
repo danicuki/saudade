@@ -233,6 +233,16 @@ def test_a_phone_can_give_its_key_back(base, door):
     assert app.ask("/api/home")[0] == 401 and call(base, "/api/phone")[1]["phones"] == []
 
 
+def test_switching_off_leaves_the_computers_pages_as_they_were(base, door):
+    from contacts.web import memo
+
+    opened(base)
+    call(base, "/api/home")
+    kept = len(memo._kept)
+    call(base, "/api/phone", {"on": False})
+    assert kept and len(memo._kept) == kept
+
+
 def test_switching_off_closes_the_door_and_keeps_the_phones(base, door):
     app = App(opened(base)["link"])
     app.pair()

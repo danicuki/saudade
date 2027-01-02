@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from email.header import decode_header
 from email.utils import getaddresses, parsedate_to_datetime
 
-from .text import clean_text, html_to_text, smart_decode, strip_quotes
+from .text import clean_text, html_to_text, mend_halves, smart_decode, strip_quotes
 
 MAX_PART_BYTES = 2_000_000  # per text part, before decoding
 MAX_BODY_CHARS = 200_000
@@ -17,6 +17,7 @@ MAX_BODY_CHARS = 200_000
 # Takeout separators look like: "From 1638457295838578593@xxx Thu Dec 02 15:01:35 +0000 2021"
 GMAIL_FROM = re.compile(rb"From (\d+)@xxx ([^\r\n]*)")
 _FOLD = re.compile(r"\r?\n[ \t]*")
+_CUT_LETTER = re.compile(rb"[\xc2-\xf4][\x80-\xbf]*\Z")
 _MSGID = re.compile(r"<([^<>\s]+)>")
 MIN_TS = int(datetime(1990, 1, 1, tzinfo=timezone.utc).timestamp())
 MAX_TS = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp())
@@ -68,7 +69,7 @@ def decode_words(s: str) -> str:
             out.append(data.decode("raw-unicode-escape", "replace"))
         else:
             out.append(smart_decode(data, charset))
-    return "".join(out)
+    return mend_halves("".join(out))
 
 
 def _clean_name(name: str, addr: str) -> str:
@@ -134,7 +135,11 @@ def _part_text(part) -> str:
         charset = part.get_content_charset()
     except Exception:
         charset = None
-    return smart_decode(data[:MAX_PART_BYTES], charset)
+    if len(data) > MAX_PART_BYTES:
+        data = data[:MAX_PART_BYTES]
+        if (charset or "utf-8") in ("utf-8", "utf8", "us-ascii"):   # never end in half a letter: none would decode
+            data = data[:-3] + _CUT_LETTER.sub(b"", data[-3:])
+    return mend_halves(smart_decode(data, charset))
 
 
 def _part_size(part) -> int:

@@ -322,6 +322,8 @@ def test_side_context_reads_each_side_from_its_own_entry_even_after_a_merge(tmp_
 
     records = [{"id": 1, "ident_a": min(email, linkedin), "ident_b": max(email, linkedin)},
                {"id": 2, "ident_a": min(email, other), "ident_b": max(email, other)}]
+    # An archive has more identities in its pairs than SQLite takes values in one question.
+    con.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 3)
     ctx = resolve_calib._side_context(con, records)
     named = {k: dict(zip(resolve_calib._SIDE_NAMES, v)) for k, v in ctx.items()}
     # e-mail with LinkedIn: one side writes, the other is silent; the LinkedIn side is seen.

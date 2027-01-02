@@ -651,6 +651,24 @@ def test_refresh_follows_the_base_after_an_update_and_never_fails_it(tmp_path, c
     con.close()
 
 
+def test_two_index_updates_at_once_do_not_trip_over_each_other(tmp_path):
+    """The update and the screen's job may both index: the second decides from what the first left."""
+    con, where = build(tmp_path / "contacts.db"), tmp_path / "memoria.db"
+    first = memoria.connect(where)
+
+    class Second(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("BEGIN IMMEDIATE") and not first.execute("SELECT 1 FROM passages").fetchone():
+                memoria.index(con, first, quiet=True)       # the other update ends just before this one starts
+            return super().execute(sql, *args)
+
+    second = sqlite3.connect(where, factory=Second)
+    out = memoria.index(con, second, quiet=True)
+    assert out["passages"] > 0 and out["new"] == 0 and out["gone"] == 0
+    for c in (first, second, con):
+        c.close()
+
+
 # --- evaluation ----------------------------------------------------------------------------------
 
 
@@ -673,6 +691,27 @@ def test_the_evaluation_prints_aggregates_only(archive, tmp_path, monkeypatch, c
     assert {"pergunta", "id"} <= set(items[0])
     owner = memoria.evaluate_owner(m, with_model=False, out=lines.append)
     assert owner["rodadas"] == 2 and owner["sem_modelo_pulada"] == 1
+    assert m.mem.execute("SELECT COUNT(*) FROM owner_eval").fetchone()[0] == 2
+
+
+def test_the_owners_questions_hold_no_write_lock_while_the_model_answers(archive, tmp_path, monkeypatch):
+    """Each answer is kept as it comes: nothing else waits to write, and a stopped run loses nothing."""
+    m, _ = archive
+    monkeypatch.setattr(db, "DB", tmp_path / "contacts.db")
+    memoria.questions_path().write_text(json.dumps({"perguntas": [
+        {"id": str(n), "pergunta": f"o que foi dito sobre o retiro {n}?"} for n in range(3)]}))
+    asked, real = [], memoria.ask
+
+    def ask(question, **kwargs):
+        assert not m.mem.in_transaction
+        if len(asked) == 2:
+            raise KeyboardInterrupt
+        asked.append(question)
+        return {**real("Quando conheci Ana Souza?", **kwargs)}
+
+    monkeypatch.setattr(memoria, "ask", ask)
+    with pytest.raises(KeyboardInterrupt):
+        memoria.evaluate_owner(m, with_model=True, chat=boom, out=lambda s: None)
     assert m.mem.execute("SELECT COUNT(*) FROM owner_eval").fetchone()[0] == 2
 
 
@@ -2387,3 +2426,24 @@ def test_job_meta_born_with_all_keys_for_concurrent_reads(tmp_path_factory, monk
         assert not reader_errors, reader_errors
     finally:
         db.DB, paths.DB = keep
+
+
+def test_counts_of_the_index_are_still_known_after_the_program_closes(tmp_path):
+    file = tmp_path / "memoria.db"
+    mem = memoria.connect(file)
+    mem.execute("INSERT INTO passages (key, kind, channel, ts, ts_end, part, n_parts, people, n_messages, n_mine,"
+                " header, body, text_hash, meta_hash) VALUES ('e:1:1', 'email', 'email', 1, 1, 1, 1, '[]', 1, 0, '', 'um texto', 'h', 'h')")
+    mem.execute("INSERT INTO meta VALUES ('indexed_at', '1700000000')")
+    mem.commit()
+    writer = memoria.connect(file)
+    writer.execute("BEGIN IMMEDIATE")       # another job writing: answers at once, and keeps nothing
+    assert memoria.status(mem)["passages"] == 1
+    assert mem.execute("SELECT COUNT(*) FROM meta WHERE key = 'status_counts'").fetchone()[0] == 0
+    writer.rollback()
+    first = memoria.status(mem)
+    mem.close()
+    traced: list[str] = []
+    writer.set_trace_callback(traced.append)
+    assert memoria.status(writer) == first
+    assert not any("COUNT(*)" in sql for sql in traced)
+    writer.close()

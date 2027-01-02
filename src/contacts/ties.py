@@ -66,17 +66,16 @@ def _place_unit(kind: str, n: int, factor: float = 1.0) -> float:
 
 
 def _spread(acc: dict, people: list[int], unit: float, seed: str, count: dict | None = None) -> None:
-    """Add unit/(n-1) to every pair of `people` (a sample of pairs above MAX_CLIQUE)."""
+    """Add unit/(n-1) to every pair of `people`, which is sorted (a sample of pairs above MAX_CLIQUE)."""
     n = len(people)
     if n < 2:
         return
     if n <= MAX_CLIQUE:
         each = unit / (n - 1)
-        for a, b in itertools.combinations(people, 2):
-            key = (a, b) if a < b else (b, a)
-            acc[key] += each
+        for pair in itertools.combinations(people, 2):
+            acc[pair] += each
             if count is not None:
-                count[key] += 1
+                count[pair] += 1
         return
     rng = random.Random(zlib.crc32(seed.encode()))
     each = unit / SAMPLE / 2     # every member picks SAMPLE others and is picked about as often
@@ -89,11 +88,12 @@ def _spread(acc: dict, people: list[int], unit: float, seed: str, count: dict | 
                     count[key] += 1
 
 
-def compute(con) -> tuple[dict[tuple[int, int], float], dict, dict, dict]:
-    """-> (strength, places, threads, relation) per pair (a < b), every pair, before pruning."""
+def compute(con, collected=None) -> tuple[dict[tuple[int, int], float], dict, dict, dict]:
+    """-> (strength, places, threads, relation) per pair (a < b), every pair, before pruning.
+    `collected` is what `circles.collect` gave, when the caller already has it."""
     from . import circles
 
-    groups, threads = circles.collect(con)
+    groups, threads = collected or circles.collect(con)
     circles.weigh(groups, threads, circles.THREAD_WEIGHT)
     raw: defaultdict[tuple[int, int], float] = defaultdict(float)
     places: defaultdict[tuple[int, int], int] = defaultdict(int)
@@ -147,10 +147,11 @@ def prune(strength: dict[tuple[int, int], float]) -> dict[tuple[int, int], float
     return {k: strength[k] for k in keep}
 
 
-def build(con) -> dict:
-    """Recompute the ties and write the strongest (`ties`). -> counts."""
+def build(con, computed=None) -> dict:
+    """Recompute the ties and write the strongest (`ties`). -> counts. `computed` is what
+    `compute` gave, when the caller already has it."""
     started = time.monotonic()
-    strength, places, threads, relation = compute(con)
+    strength, places, threads, relation = computed or compute(con)
     kept = prune(strength)
     db.reset(con, ("ties",), SCHEMA)
     con.executemany("INSERT INTO ties VALUES (?, ?, ?, ?, ?, ?)",
@@ -203,7 +204,7 @@ def _near(today, peak) -> float:
 # that is compared, and he is the tie everyone in his archive has, so he is measured against
 # the best of each, never against the many weak ones.
 
-_SCALE: dict = {}
+_SCALE: tuple | None = None   # (what it was made from, the rulers), replaced whole: several screens read it at once
 
 
 def _scale(con) -> dict:
@@ -211,12 +212,13 @@ def _scale(con) -> dict:
     the closeness to the owner of everyone with a tie (sorted); `best`, each one's strongest
     tie (sorted); `all`, every tie (sorted); `weights`, each person's ties strongest first;
     `partner`, who holds each one's strongest tie; `close`, each one's closeness."""
+    global _SCALE
     path = con.execute("PRAGMA database_list").fetchone()[2]
     stamp = con.execute("SELECT COUNT(*), TOTAL(today), TOTAL(peak) FROM closeness").fetchone() \
         if _has(con, "closeness") else None
     key = (path, db.get_meta(con, "ties_built_at"), con.execute("SELECT COUNT(*), TOTAL(w) FROM ties").fetchone(), stamp)
-    if _SCALE.get("key") == key:
-        return _SCALE["value"]
+    if (kept := _SCALE) and kept[0] == key:
+        return kept[1]
     by: defaultdict[int, list] = defaultdict(list)
     for a, b, w in con.execute("SELECT a, b, w FROM ties"):
         by[a].append((w, b))
@@ -230,8 +232,7 @@ def _scale(con) -> dict:
              "all": sorted(r[0] for r in con.execute("SELECT w FROM ties")),
              "near": sorted(close.get(p, 0.0) for p in by),
              "close": close}
-    _SCALE.clear()
-    _SCALE.update(key=key, value=value)
+    _SCALE = (key, value)
     return value
 
 

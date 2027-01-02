@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS units (
 );
 CREATE INDEX IF NOT EXISTS idx_units_message ON units(message_id);
 CREATE INDEX IF NOT EXISTS idx_units_thread ON units(thread_id);
+-- How many wait for a vector, without walking over all the vectors.
+CREATE INDEX IF NOT EXISTS idx_units_waiting ON units(id) WHERE vector IS NULL;
 """
 
 
@@ -138,8 +140,7 @@ UPSERT = (
 
 
 def embed(limit: int | None = None) -> None:
-    if "cloud" in MODEL.lower():
-        raise SystemExit(i18n.t("Modelo '{model}' roda fora desta máquina; recusado.", model=MODEL))
+    ollama.check_local(MODEL)
     con = db.connect()
     con.executescript(SCHEMA)
     ensure_space(con)

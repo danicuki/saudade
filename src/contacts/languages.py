@@ -59,9 +59,9 @@ import time
 from collections import Counter, defaultdict
 from itertools import repeat
 
-from . import db, i18n, interactions, lexicon
+from . import db, i18n, interactions, lexicon, mailfacts
 
-VERSION = "4"            # bump when the rows change meaning, so the table is redone
+VERSION = "4"            # bump when the rows change meaning or a text is read otherwise, so the table is redone
 LANGS = ("pt", "en", "it", "es", "fr", "de")    # the codes people_query.LANGUAGES accepts
 MIN_HITS = 2             # words of a language a day needs to vote for it...
 CLEAR = 2.0              # ...and how many times the runner-up's
@@ -195,31 +195,32 @@ def _mail_paragraphs(body: str) -> list[list[str]]:
     return out
 
 
-def mail_marks(body: str, seen: Counter | None = None, *,
-               boilerplate: set[int] | frozenset[int] | None = None) -> tuple[int, list[int]]:
-    """`marks` of an e-mail's new text without its legal notices, meeting invitations, mail
-    client footers and boilerplate. The first paragraph with words is what the sender came to
-    say, so it is read even when repeated (a habitual phrase, a note sent to several people
-    one by one); a paragraph after it that is boilerplate (either in the precomputed two-pass
-    `boilerplate` set, or met in more than BOILER_SEEN earlier e-mails via `seen`) is skipped,
-    however short the note above it."""
-    paras = _mail_paragraphs(body)
-    total, hits = 0, [0] * len(LANGS)
-    last_idx = len(paras) - 1
+def read_mail(subject: str | None, body: str) -> list[list[int]] | None:
+    """What is read of an e-mail's new text, without its legal notices, meeting invitations and
+    mail client footers: [words, hits per language] of the paragraphs that always count, then
+    [key, words, hits...] of each that is left out when it is boilerplate. The first paragraph
+    with words is what the sender came to say, so it counts even when repeated (a habitual
+    phrase, a note sent to several people one by one): its key comes with no words. The last
+    one has a key however short it is. None for a mail a program wrote."""
+    if MACHINE_SUBJECT.search(subject or "") or not (paras := _mail_paragraphs(body)):
+        return None
+    out = [[0] * (1 + len(LANGS))]
     for idx, words in enumerate(paras):
-        if boilerplate is not None:
-            if idx > 0 and (len(words) >= BOILER_WORDS or idx == last_idx) and _key(words) in boilerplate:
-                continue
-        elif seen is not None:
-            if idx > 0 and (len(words) >= BOILER_WORDS or idx == last_idx):
-                key = _key(words)
-                seen[key] += 1
-                if seen[key] > BOILER_SEEN:
-                    continue
-            elif len(words) >= BOILER_WORDS:
-                seen[_key(words)] += 1
-        total += len(words)
-        _count(words, hits)
+        found = [0] * len(LANGS)
+        _count(words, found)
+        found.insert(0, len(words))
+        keyed = len(words) >= BOILER_WORDS or 0 < idx == len(paras) - 1
+        if keyed:
+            out.append([_key(words), *(found if idx else [0] * len(found))])
+        if idx == 0 or not keyed:
+            out[0] = [a + b for a, b in zip(out[0], found)]
+    return out
+
+
+def mail_marks(read: list[list[int]], boilerplate: set[int] | frozenset[int]) -> tuple[int, list[int]]:
+    """`marks` of a mail read by `read_mail`, without the paragraphs in `boilerplate`."""
+    always, *keyed = read
+    total, *hits = map(sum, zip(always, *(found for key, *found in keyed if key not in boilerplate)))
     return total, hits
 
 
@@ -280,15 +281,6 @@ MACHINE_SUBJECT = re.compile(
     r"|^\s*(?:automatic reply|auto-reply|autoreply|resposta automática|respuesta automática|risposta automatica"
     r"|réponse automatique|out of office|fora do escritório|abwesenheitsnotiz)\b",
     re.IGNORECASE)
-
-# Personal e-mail with each person (interactions' pairs), with its new text.
-MAIL_SQL = f"""
-SELECT h.person_id, m.id, m.ts, m.subject, substr(m.body_new, 1, {MAIL_CHARS})
-FROM ({interactions.EMAIL_HITS}) h
-JOIN messages m ON m.id = h.message_id
-WHERE m.ts BETWEEN :min_ts AND :max_ts AND m.body_new IS NOT NULL AND m.body_new != ''
-ORDER BY m.id
-"""
 
 CHAT_SQL = f"""
 SELECT pr.person_id, m.ts, substr(m.text, 1, {CHAT_CHARS})
@@ -366,27 +358,31 @@ def _person_signatures(con) -> dict[int, str]:
 def _find_boilerplate(con, params: dict) -> set[int]:
     """Pass 1 over personal e-mails: paragraph keys seen in more than BOILER_SEEN e-mails,
     so repeated footers and taglines never vote, not even on their first two appearances."""
-    if not all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
-        return set()
     seen: Counter[int] = Counter()
     last_id = None
-    for _, message_id, _, subject, body in con.execute(MAIL_SQL, params):
-        if message_id == last_id:
-            continue
-        last_id = message_id
-        if MACHINE_SUBJECT.search(subject or ""):
-            continue
-        paras = _mail_paragraphs(body)
-        if not paras:
-            continue
-        last_idx = len(paras) - 1
-        per_mail: set[int] = set()
-        for idx, words in enumerate(paras):
-            if len(words) >= BOILER_WORDS or (idx > 0 and idx == last_idx):
-                per_mail.add(_key(words))
-        for k in per_mail:
-            seen[k] += 1
+    for _, message_id, _, (_always, *keyed) in _mails(con, params, keep=True):
+        if message_id != last_id:
+            last_id = message_id
+            seen.update({key for key, *_ in keyed})
     return {k for k, n in seen.items() if n > BOILER_SEEN}
+
+
+def _mails(con, params: dict, *, only: set[int] | None = None, keep: bool = False):
+    """(person, message, ts, `read_mail`) of the personal e-mail with each person
+    (interactions' pairs), by message; each text is read once (mailfacts.told)."""
+    from .text import footer
+
+    if not all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
+        return iter(())
+    rule = (VERSION, BOILER_WORDS, sorted(MARKS.items()), NOTICE_CUES, NOTICE_STEMS, MEETING_CUES, MEETING_STEMS,
+            MACHINE_SUBJECT.pattern, footer().pattern)
+    return mailfacts.told(
+        con, mailfacts.LANGUAGES, read_mail, cols="h.person_id, m.id, m.ts", text=f"substr(m.body_new, 1, {MAIL_CHARS})",
+        worth="m.body_new IS NOT NULL AND m.body_new != ''", rule=repr(rule), keep=keep,
+        of=f"({interactions.EMAIL_HITS}) h JOIN {mailfacts.lines(con)} m ON m.id = h.message_id",
+        where="m.ts BETWEEN :min_ts AND :max_ts"
+              + ("" if only is None else " AND h.person_id IN (SELECT value FROM json_each(:only))"),
+        args=params if only is None else {**params, "only": json.dumps(sorted(only))})
 
 
 def _add(units: dict, key: tuple, ts: int, words: int, hits: list[int]) -> None:
@@ -400,31 +396,19 @@ def _add(units: dict, key: tuple, ts: int, words: int, hits: list[int]) -> None:
         unit[i] += n
 
 
-def _units(con, params: dict, *, boilerplate: set[int] | frozenset[int] | None = None,
+def _units(con, params: dict, *, boilerplate: set[int] | frozenset[int],
            only: set[int] | None = None) -> dict[tuple, list]:
     """(person, channel, day) -> [last ts, words, hits per language], streaming the text once.
-    An e-mail to two of the owner's people is read once and counts for each (the rows come
-    by message, so only the current one is kept); a short chat line said again ("ok", "bom
-    dia", "kkkk") is looked up, not read again. With `boilerplate` (two-pass mode), repeated
-    footers are skipped on every appearance; with `only`, only those person_ids are read."""
+    An e-mail to two of the owner's people counts for each; a short chat line said again
+    ("ok", "bom dia", "kkkk") is looked up, not read again. Paragraphs in `boilerplate`
+    (repeated footers) are skipped on every appearance; with `only`, only those person_ids
+    are read."""
     units: dict[tuple, list] = {}
     qparams = {**params, "only": json.dumps(sorted(only))} if only is not None else params
-    if all(_has(con, t) for t in ("messages", "message_addresses", "addresses", "message_flags")):
-        seen: Counter | None = None if boilerplate is not None else Counter()
-        nothing = (0, [0] * len(LANGS))
-        last_id, found = None, nothing
-        mail_sql = MAIL_SQL
-        if only is not None:
-            mail_sql = mail_sql.replace(
-                "ORDER BY m.id",
-                "AND h.person_id IN (SELECT value FROM json_each(:only))\nORDER BY m.id",
-            )
-        for person_id, message_id, ts, subject, body in con.execute(mail_sql, qparams):
-            if message_id != last_id:
-                last_id = message_id
-                found = nothing if MACHINE_SUBJECT.search(subject or "") else mail_marks(body, seen, boilerplate=boilerplate)
-            if found[0]:
-                _add(units, (person_id, 0, ts // DAY), ts, *found)
+    for person_id, _message_id, ts, read in _mails(con, params, only=only):
+        found = mail_marks(read, boilerplate)
+        if found[0]:
+            _add(units, (person_id, 0, ts // DAY), ts, *found)
     lines: dict[str, tuple[int, list[int]]] = {}
     chat_sql = CHAT_SQL.format(pairs=interactions.chat_pairs(con))
     if only is not None:

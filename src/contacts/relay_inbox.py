@@ -218,16 +218,6 @@ def receive(run_chain=None) -> int:
         handle.close()
 
 
-def _fast_chain() -> None:
-    """Sources, people, matches, e-mails and circles, as the screen's 'Atualizar' does: the
-    owner's decisions are copied every time, the whole database once a day."""
-    from . import backup, db, pipeline
-
-    if Path(db.DB).exists():
-        backup.backup(keep_today=True)
-    pipeline.run_all(gpu=False, backup=False)
-
-
 def status() -> None:
     from . import db
 

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import email
+import json
 import re
 import subprocess
 import time
@@ -716,6 +717,7 @@ def verdict(*, last_in: int | None, last_out: int | None, bounces: list[tuple], 
 
 
 def ensure_schema(con) -> None:
+    mine = not con.in_transaction   # else the caller commits this with its own work, or nothing at all
     if db.get_meta(con, "deliverability_version") != VERSION:
         con.execute("DROP TABLE IF EXISTS email_status")
         con.execute("DROP TABLE IF EXISTS email_bounces")
@@ -723,7 +725,9 @@ def ensure_schema(con) -> None:
         if columns and "null_mx" not in columns:
             con.execute("DROP TABLE domain_dns")
         db.set_meta(con, "deliverability_version", VERSION)
-    con.executescript(SCHEMA)
+    db.ddl(con, SCHEMA)
+    if mine:
+        con.commit()
 
 
 def _has(con, table: str) -> bool:
@@ -936,9 +940,9 @@ def best_emails(con, person_ids) -> dict[int, tuple[str, str] | None]:
     """best_email for many people at once."""
     wanted = set(person_ids)
     by_person: dict[int, list] = defaultdict(list)
-    for person_id, *option in con.execute(_options_sql(con, "1")):
-        if person_id in wanted:
-            by_person[person_id].append(tuple(option))
+    for person_id, *option in con.execute(_options_sql(con, "pi.person_id IN (SELECT value FROM json_each(?))"),
+                                          (json.dumps(sorted(wanted)),)):
+        by_person[person_id].append(tuple(option))
     return {p: _best(by_person.get(p, [])) for p in wanted}
 
 

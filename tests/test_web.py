@@ -2,6 +2,7 @@
 actions, the campaign flow with the model replaced by a stub, and the safety checks
 (127.0.0.1 only, Origin and JSON on POST, nothing loaded from outside)."""
 
+import contextlib
 import json
 import re
 import threading
@@ -407,6 +408,47 @@ def test_role_review_asks_until_the_owner_names_roles(base):
     assert uid not in {i["uid"] for i in get(base, "/api/review/roles?limit=200")["items"]}
 
 
+def test_percent_and_underscore_are_searched_as_written():
+    import sqlite3
+
+    from contacts.web import data
+
+    con = sqlite3.connect(":memory:")
+    data.register_plain(con)
+    con.executescript("""
+        CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT, value TEXT);
+        CREATE TABLE person_identities (person_id INTEGER, identity_id INTEGER);
+        INSERT INTO people VALUES (1, 'Bia Um'), (2, 'Davi 100% Exemplo');
+        INSERT INTO identities VALUES (1, 'email', 'bia_um@exemplo.example'), (2, 'email', 'biaxum@exemplo.example');
+        INSERT INTO person_identities VALUES (1, 1), (2, 2);""")
+
+    def found(term):
+        where, args = data.search_clause(term)
+        return [pid for (pid,) in con.execute(f"SELECT p.id FROM people p WHERE {where} ORDER BY p.id", args)]
+
+    assert found("bia_um") == [1]
+    assert found("100%") == [2] and found("%") == [2]
+    assert found("BIA") == [1, 2] and found("exemplo.example") == [1, 2]
+    con.close()
+
+
+def test_finished_jobs_are_forgotten_after_a_while(tmp_path, monkeypatch):
+    from contacts import db
+    from contacts.web import server
+
+    monkeypatch.setattr(db, "DB", tmp_path / "jobs.db")
+    monkeypatch.setattr(server, "FINISHED_KEPT", 2)
+    jobs, started = server.Jobs(), []
+    for n in range(5):
+        started.append(jobs.start(str(n), lambda con, progress: None)["id"])
+        for _ in range(200):
+            if jobs.running() is None:
+                break
+            time.sleep(0.01)
+    assert list(jobs.items) == started[-3:]   # the last one and the two finished before it
+
+
 def test_phone_search_accepts_formatted_numbers(base):
     from urllib.parse import quote
 
@@ -447,6 +489,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
     """The dossier can undo a weak merge (resolve.split), instead of sending the owner to a screen
     that never shows the pair."""
     from contacts import db, resolve
+    from contacts.web import memo
 
     con = db.connect()
     uid = con.execute(
@@ -479,6 +522,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
 
     monkeypatch.delattr(resolve, "split")
     assert call(base, f"/api/person/{uid}/split", {"identities": [one]})[2] == {"available": False}
+    memo.clear()   # only a test changes the program itself between two requests
     assert get(base, f"/api/person/{uid}")["web"]["can_split"] is False
     js = (STATIC / "views" / "person.js").read_text()
     assert "/split" in js and "#/review/duplicates" not in js   # no more pointing at a screen that cannot split
@@ -486,6 +530,7 @@ def test_split_identities_from_the_dossier(base, monkeypatch):
 
 def test_weak_merges_listed_for_review(base, monkeypatch):
     from contacts import resolve
+    from contacts.web import memo
 
     monkeypatch.delattr(resolve, "merged_pairs_for_review", raising=False)
     monkeypatch.delattr(resolve, "merged_pairs_count", raising=False)
@@ -500,6 +545,7 @@ def test_weak_merges_listed_for_review(base, monkeypatch):
          "ident_b": 9, "closeness": 3.0, "a": side(7, "email", "a@demo.example", "Pessoa Inventada"),
          "b": side(9, "phone", "+5511900000000", "Pessoa I."), "candidate": None}], raising=False)
     monkeypatch.setattr(resolve, "merged_pairs_count", lambda con, evidence=None: 1234, raising=False)
+    memo.clear()
     r = get(base, "/api/review/merged")
     assert r["available"] and r["items"][0]["uid"] == uid and "person_id" not in json.dumps(r)
     assert r["items"][0]["a"]["identities"][0]["value"] == "a@demo.example" and r["items"][0]["b"]["names"] == ["Pessoa I."]
@@ -1853,6 +1899,7 @@ def test_the_quick_steps_bring_the_ask_index_in_line(monkeypatch):
     monkeypatch.setattr(text_index, "sync", lambda *a, **k: seen.append("messages index"))
     monkeypatch.setattr(memoria, "refresh", lambda **k: seen.append(("ask index", k)))
     monkeypatch.setattr(updates_api, "_main_base", lambda: True)
+    monkeypatch.setattr(updates_api, "_marking_imported", lambda con: contextlib.nullcontext())
     monkeypatch.setattr(updates_api, "_run_identify", lambda con: seen.append("identify"))
     monkeypatch.setattr(updates_api.data, "tables", lambda con: set())
     monkeypatch.setattr(updates_api.data, "optional", lambda name: object())
@@ -2065,8 +2112,8 @@ def test_updates_and_data_endpoints_speak_english(base, monkeypatch):
     status, _, home_en = call(base, "/api/home", lang="en")
     assert status == 200 and home_en["layers"][0]["label"] == "people you talked with"
     with i18n.using("en"):
-        assert data.estimate_view({"socio": (0.85, "hoje", "")})[0]["label"] == "business partner"
-        assert data.estimate_view({"desconhecido": (0.8, "hoje", "")})[0]["label"] == "none of these roles"
+        assert data.estimate_view({"socio": (0.85, "hoje", "", None)})[0]["label"] == "business partner"
+        assert data.estimate_view({"desconhecido": (0.8, "hoje", "", None)})[0]["label"] == "none of these roles"
 
 
 def test_hosts_the_owner_listed_are_let_in_and_only_them(base, monkeypatch):

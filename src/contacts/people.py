@@ -29,13 +29,14 @@ acted on (campaigns, contact log), else the bigger side's; the other uid is reco
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import time
 from collections import Counter, defaultdict
 from itertools import combinations
 
-from . import db, i18n, lexicon, surface
+from . import db, i18n, lexicon, mailfacts, surface
 from .identity import MINE, norm_name
 
 # A full name on more addresses than this is a generic sender ("Atendimento Loja"),
@@ -501,25 +502,12 @@ def email_lists(con) -> dict[int, str]:
     - mail "from" it carries other people's names "X via <list>" (Google Groups rewriting);
     - nobody ever got a mail from it, yet LIST_MIN_SENDERS different people wrote to it;
     - a list-like local part (professores@, todos@, equipe@...) and 5 or more senders."""
-    emails = dict(con.execute("SELECT email, id FROM addresses"))
-    out: dict[int, str] = {}
-    for (lid,) in con.execute("SELECT DISTINCT list_id FROM messages WHERE list_id IS NOT NULL"):
-        m = re.search(r"<([^>]+)>", lid or "")
-        parts = (m.group(1) if m else (lid or "")).strip().lower().split(".")
-        for i in range(1, len(parts)):
-            if (aid := emails.get(".".join(parts[:i]) + "@" + ".".join(parts[i:]))) is not None:
-                out[aid] = "List-Id"
-    for aid, n in con.execute(
-            "SELECT address_id, COUNT(DISTINCT name) FROM message_addresses WHERE role = 'from'"
-            " AND name LIKE '% via %' GROUP BY 1"):
-        if n >= 2:
-            out.setdefault(aid, "via")
-    senders = dict(con.execute(
-        "SELECT t.address_id, COUNT(DISTINCT f.address_id) FROM message_addresses t"
-        " JOIN message_addresses f ON f.message_id = t.message_id AND f.role = 'from'"
-        " JOIN message_flags fl ON fl.message_id = t.message_id"
-        " WHERE t.role IN ('to', 'cc') AND fl.from_me = 0 GROUP BY 1 HAVING COUNT(DISTINCT f.address_id) >= 5"))
-    sent = {r[0] for r in con.execute("SELECT DISTINCT address_id FROM message_addresses WHERE role = 'from'")}
+    out: dict[int, str] = {aid: "List-Id" for aid in _list_id_addresses(
+        con, dict(con.execute("SELECT email, id FROM addresses")))}
+    for aid in _via_addresses(con):
+        out.setdefault(aid, "via")
+    senders = dict(mailfacts.rows(con, "mail_senders"))
+    sent = {r[0] for r in mailfacts.rows(con, "mail_writers")}
     local = dict(con.execute("SELECT id, substr(email, 1, instr(email, '@') - 1) FROM addresses"))
     list_words = lexicon.compile(LIST_WORDS, lexicon.langs("archive"))
     # An address someone's own contact card lists is theirs (often an old work address they
@@ -538,10 +526,7 @@ def email_lists(con) -> dict[int, str]:
             out.setdefault(aid, "nome de lista")
     # Mail that carries a List-Id header was sent through a list: an address that only ever
     # receives such mail (and never writes one) is the list itself, whatever its List-Id says.
-    listed = dict(con.execute(
-        "SELECT ma.address_id, COUNT(DISTINCT ma.message_id) FROM message_addresses ma JOIN messages m ON m.id = ma.message_id"
-        " WHERE ma.role IN ('to', 'cc') AND m.list_id IS NOT NULL GROUP BY 1 HAVING COUNT(DISTINCT ma.message_id) >= 5"))
-    for aid, n in listed.items():
+    for aid, _n in mailfacts.rows(con, "mail_listed"):
         if aid not in sent and aid not in carded:
             out.setdefault(aid, "recebe mensagens de lista e nunca escreveu")
     for aid, email, domain in con.execute("SELECT id, email, domain FROM addresses"):
@@ -564,6 +549,23 @@ _VIA_SPLIT = re.compile(r"\s+via\s+", re.I)
 def _list_key(raw: str) -> str:
     m = _LIST_ID_ANGLE.search(raw)
     return (m.group(1) if m else raw).strip().lower()
+
+
+def _list_id_addresses(con, addr_by_email: dict[str, int]) -> set[int]:
+    """Addresses a List-Id header names (Mailman, Google Groups: "name.domain")."""
+    out: set[int] = set()
+    for (lid,) in con.execute(f"SELECT DISTINCT list_id FROM {mailfacts.lines(con)} WHERE list_id IS NOT NULL"):
+        parts = _list_key(lid).split(".")
+        for idx in range(1, len(parts)):
+            if (aid := addr_by_email.get(".".join(parts[:idx]) + "@" + ".".join(parts[idx:]))) is not None:
+                out.add(aid)
+    return out
+
+
+def _via_addresses(con) -> set[int]:
+    """Addresses whose mail carries two or more other names, "X via <list>" (Google Groups rewriting)."""
+    names = Counter(aid for aid, *_ in mailfacts.rows(con, "mail_names", "WHERE n_from > 0 AND name LIKE '% via %'"))
+    return {aid for aid, n in names.items() if n >= 2}
 
 
 def _owner_identity_verdicts(con) -> tuple[set[int], set[int]]:
@@ -610,29 +612,13 @@ def via_reply_names(
             else set(email_lists(con))
         )
         if "messages" in tables:
-            addr_by_email = {e: a for a, e in email_of.items()}
-            for (lid,) in con.execute("SELECT DISTINCT list_id FROM messages WHERE list_id IS NOT NULL AND list_id != ''"):
-                parts = _list_key(lid).split(".")
-                for idx in range(1, len(parts)):
-                    if (aid := addr_by_email.get(".".join(parts[:idx]) + "@" + ".".join(parts[idx:]))) is not None:
-                        list_addrs.add(aid)
+            list_addrs |= _list_id_addresses(con, {e: a for a, e in email_of.items()})
     not_person_iids, yes_person_iids = _owner_identity_verdicts(con)
     email_iid = dict(con.execute("SELECT value, id FROM identities WHERE kind = 'email'")) if "identities" in tables else {}
-    extra_biz = orgs._extra("org_name_words")
-    biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
-
-    def is_org_name(n: str) -> bool:
-        return bool(biz_re.search(n) or (extra_biz and extra_biz.search(n)) or orgs.domain_name(n))
+    is_org_name = orgs.org_like_test()
 
     via_rows: defaultdict[int, list[tuple[str, int, str | None]]] = defaultdict(list)
-    for mid, f_aid, f_name, r_aid, r_name in con.execute(
-        "SELECT f_a.message_id, f_a.address_id, f_a.name, r_a.address_id, r_a.name"
-        " FROM message_addresses f_a"
-        " JOIN message_addresses r_a ON r_a.message_id = f_a.message_id AND r_a.role = 'reply_to'"
-        " JOIN message_flags fl ON fl.message_id = f_a.message_id"
-        " WHERE f_a.role = 'from' AND f_a.name LIKE '% via %'"
-        "   AND fl.is_spam = 0 AND COALESCE(fl.is_draft, 0) = 0"
-    ):
+    for mid, f_aid, f_name, r_aid, r_name in mailfacts.rows(con, "mail_via"):
         if f_aid in list_addrs and f_name and _VIA_SPLIT.search(f_name):
             via_rows[mid].append((f_name, r_aid, r_name))
 
@@ -669,13 +655,21 @@ def via_reply_names(
     return via_best, dict(blocked)
 
 
+def _shown_names(con, only: set[int] | None = None) -> dict[int, tuple[str, int, int]]:
+    """The name each address is shown with most -> (name, times as sender, times in all)."""
+    out: dict[int, tuple[str, int, int]] = {}
+    for aid, name, n_from, n in mailfacts.rows(con, "mail_names"):
+        if (only is None or aid in only) and (aid not in out or (n_from, n) > out[aid][1:]) and (pn := person_name(name)):
+            out[aid] = (pn, n_from, n)
+    return out
+
+
 def email_communities(
     con,
     *,
     lists: set[int] | dict | None = None,
     me: set[int] | None = None,
     raw_names: dict[int, tuple[str, int, int]] | None = None,
-    max_parties: int = 8,
     with_names: bool = True,
 ) -> tuple[list[set[int]], list[set[int]], dict[int, str], dict[int, tuple[str, int]]]:
     """Email communities built from addresses (shared by `people.py` and `resolve.communities`):
@@ -683,7 +677,7 @@ def email_communities(
     Excludes mailing-list addresses, machine and desk addresses, organisations, and the owner;
     rewritten 'X via Group' list headers map to the message's Reply-To when it is a person."""
     from . import orgs
-    from .identity import _HEXISH, _PLUS_TOKEN, _list_domains, _relay_domains, machine_local
+    from .identity import machine_test
 
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if not {"messages", "message_addresses", "addresses", "message_flags"} <= tables:
@@ -722,28 +716,14 @@ def email_communities(
             if "email_lists" in tables
             else set(email_lists(con))
         )
-        for (lid,) in con.execute("SELECT DISTINCT list_id FROM messages WHERE list_id IS NOT NULL AND list_id != ''"):
-            parts = _list_key(lid).split(".")
-            for idx in range(1, len(parts)):
-                if (aid := addr_by_email.get(".".join(parts[:idx]) + "@" + ".".join(parts[idx:]))) is not None:
-                    list_addrs.add(aid)
-        for aid, n in con.execute(
-            "SELECT address_id, COUNT(DISTINCT name) FROM message_addresses WHERE role = 'from'"
-            " AND name LIKE '% via %' GROUP BY 1"
-        ):
-            if n >= 2:
-                list_addrs.add(aid)
+        list_addrs |= _list_id_addresses(con, addr_by_email) | _via_addresses(con)
         for aid, email in email_of.items():
             domain = email.partition("@")[2].lower()
             if (domain and LIST_DOMAINS.search(domain)) or re.search(r"[a-z0-9]-l@", email):
                 list_addrs.add(aid)
         list_addrs -= me_addrs
 
-    mach_re = machine_local()
-    relay_doms = _relay_domains()
-    list_doms = _list_domains()
-    desk_re = orgs._builtin(orgs.GENERIC_LOCAL)
-    extra_desk = orgs._extra("org_desk_addresses")
+    machine, desk = machine_test(), orgs.desk_test()
     stat_mach = (
         {aid for (aid,) in con.execute("SELECT address_id FROM address_stats WHERE is_machine = 1")}
         if "address_stats" in tables else set()
@@ -765,107 +745,25 @@ def email_communities(
         if iid not in yes_person_iids:
             if iid in org_iids or aid in stat_mach:
                 continue
-            local, _, domain = email.partition("@")
-            if (
-                desk_re.search(local)
-                or (extra_desk and extra_desk.match(local))
-                or any(domain == d or domain.endswith("." + d) for d in relay_doms)
-                or mach_re.search(local)
-                or "=" in local
-                or _HEXISH.search(local)
-                or _PLUS_TOKEN.search(local.lower())
-                or len(local) > 48
-                or domain.endswith(list_doms)
-                or domain.startswith(("lists.", "listas.", "liste.", "list.", "bounce.", "bounces."))
-            ):
+            if desk(email.partition("@")[0]) or machine(email):
                 continue
         allowed.add(aid)
 
     via_best, blocked_via = via_reply_names(con, list_addrs=list_addrs, allowed=allowed, email_of=email_of)
-    blocked_json = json.dumps(sorted(blocked_via)) if blocked_via else None
+
+    def counts(via_id, aid, role) -> bool:
+        """In a message rewritten as "X via List", the Reply-To that speaks for nobody is left out."""
+        return aid in allowed and not (role == "reply_to" and aid in blocked_via.get(via_id, ()))
 
     by_list: defaultdict[str, set[int]] = defaultdict(set)
-    key_cache: dict[str, str] = {}
-
-    def add_list_hit(lid: str, aid: int) -> None:
-        if aid not in allowed:
-            return
-        k = key_cache.get(lid)
-        if k is None:
-            k = _list_key(lid)
-            key_cache[lid] = k
-        if k:
-            by_list[k].add(aid)
-
-    if not blocked_via:
-        for lid, aid in con.execute(
-            "SELECT DISTINCT m.list_id, a.address_id FROM messages m"
-            " JOIN message_flags f ON f.message_id = m.id"
-            " JOIN message_addresses a ON a.message_id = m.id"
-            " WHERE m.list_id IS NOT NULL AND m.list_id != ''"
-            "   AND f.is_spam = 0 AND COALESCE(f.is_draft, 0) = 0"
-            "   AND a.role IN ('from', 'to', 'cc', 'reply_to')"
-        ):
-            add_list_hit(lid, aid)
-    else:
-        for lid, aid in con.execute(
-            "SELECT DISTINCT m.list_id, a.address_id FROM messages m"
-            " JOIN message_flags f ON f.message_id = m.id"
-            " JOIN message_addresses a ON a.message_id = m.id"
-            " WHERE m.list_id IS NOT NULL AND m.list_id != ''"
-            "   AND f.is_spam = 0 AND COALESCE(f.is_draft, 0) = 0"
-            "   AND a.role IN ('from', 'to', 'cc', 'reply_to')"
-            "   AND m.id NOT IN (SELECT value FROM json_each(?))",
-            (blocked_json,),
-        ):
-            add_list_hit(lid, aid)
-        for mid, lid, aid, role in con.execute(
-            "SELECT m.id, m.list_id, a.address_id, a.role FROM messages m"
-            " JOIN message_flags f ON f.message_id = m.id"
-            " JOIN message_addresses a ON a.message_id = m.id"
-            " WHERE m.id IN (SELECT value FROM json_each(?))"
-            "   AND m.list_id IS NOT NULL AND m.list_id != ''"
-            "   AND f.is_spam = 0 AND COALESCE(f.is_draft, 0) = 0"
-            "   AND a.role IN ('from', 'to', 'cc', 'reply_to')",
-            (blocked_json,),
-        ):
-            if role == "reply_to" and aid in blocked_via.get(mid, ()):
-                continue
-            add_list_hit(lid, aid)
-
+    key_of = functools.lru_cache(maxsize=None)(_list_key)
+    for lid, aid, via_id, role in mailfacts.rows(con, "mail_list_people"):
+        if counts(via_id, aid, role) and (key := key_of(lid)):
+            by_list[key].add(aid)
     by_thread: defaultdict[str, set[int]] = defaultdict(set)
-    thread_sql = """
-        WITH multi_thrid AS (
-            SELECT gm_thrid FROM messages
-            WHERE gm_thrid IS NOT NULL AND gm_thrid != ''
-            GROUP BY gm_thrid HAVING COUNT(*) > 1
-        )
-        SELECT {cols}
-        FROM messages m
-        JOIN message_flags f ON f.message_id = m.id
-        JOIN message_addresses a ON a.message_id = m.id
-        WHERE (m.list_id IS NULL OR m.list_id = '')
-          AND f.is_spam = 0 AND COALESCE(f.is_draft, 0) = 0
-          AND a.role IN ('from', 'to', 'cc', 'reply_to')
-          AND (COALESCE(f.n_rcpt, 0) >= ?
-               OR m.gm_thrid IN (SELECT gm_thrid FROM multi_thrid)
-               OR (SELECT COUNT(*) FROM message_addresses x WHERE x.message_id = m.id) > ?)
-    """
-    if not blocked_via:
-        for tk, aid in con.execute(
-            thread_sql.format(cols="COALESCE(NULLIF(m.gm_thrid, ''), 'm' || m.id), a.address_id"),
-            (max_parties, max_parties),
-        ):
-            if aid in allowed:
-                by_thread[tk].add(aid)
-    else:
-        for mid, tk, aid, role in con.execute(
-            thread_sql.format(cols="m.id, COALESCE(NULLIF(m.gm_thrid, ''), 'm' || m.id), a.address_id, a.role"),
-            (max_parties, max_parties),
-        ):
-            if aid not in allowed or (role == "reply_to" and aid in blocked_via.get(mid, ())):
-                continue
-            by_thread[tk].add(aid)
+    for thread, aid, via_id, role in mailfacts.rows(con, "mail_thread_people"):
+        if counts(via_id, aid, role):
+            by_thread[thread].add(aid)
 
     addr_names: dict[int, str] = {}
     if with_names or raw_names is not None:
@@ -874,20 +772,12 @@ def email_communities(
             if len(s) >= 2:
                 all_comm_addrs |= s
         for s in by_thread.values():
-            if len(s) > max_parties:
+            if len(s) > mailfacts.BIG_THREAD:
                 all_comm_addrs |= s
         if all_comm_addrs:
             if raw_names is None:
-                raw_names = {}
-                for aid, name, n_from, n in con.execute(
-                    "SELECT address_id, name, SUM(role = 'from'), COUNT(*) FROM message_addresses"
-                    " WHERE name IS NOT NULL GROUP BY address_id, name"
-                ):
-                    if aid in all_comm_addrs and (pn := person_name(name)):
-                        if aid not in raw_names or (n_from, n) > raw_names[aid][1:]:
-                            raw_names[aid] = (pn, n_from, n)
-            extra_biz = orgs._extra("org_name_words")
-            biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
+                raw_names = _shown_names(con, all_comm_addrs)
+            is_org_name = orgs.org_like_test()
             org_addrs: set[int] = set()
             for aid in all_comm_addrs:
                 direct = raw_names.get(aid)
@@ -902,9 +792,7 @@ def email_communities(
                     chosen = ""
                 if chosen:
                     iid = email_iid.get(email_of.get(aid, ""))
-                    if iid not in yes_person_iids and (
-                        biz_re.search(chosen) or (extra_biz and extra_biz.search(chosen)) or orgs.domain_name(chosen)
-                    ):
+                    if iid not in yes_person_iids and is_org_name(chosen):
                         org_addrs.add(aid)
                         continue
                     addr_names[aid] = chosen
@@ -915,7 +803,7 @@ def email_communities(
                     s -= org_addrs
 
     list_comms = [s for s in by_list.values() if len(s) >= 2]
-    thread_comms = [s for s in by_thread.values() if len(s) > max_parties]
+    thread_comms = [s for s in by_thread.values() if len(s) > mailfacts.BIG_THREAD]
     return list_comms, thread_comms, addr_names, via_best
 
 
@@ -1059,11 +947,7 @@ def _admit_community_addresses(
         {r[0] for r in con.execute("SELECT anchor FROM person_org WHERE p >= ?", (orgs.THRESHOLD,))}
         if "person_org" in tables else set()
     )
-    extra_biz = orgs._extra("org_name_words")
-    biz_re = orgs._builtin(orgs.BUSINESS_WORDS)
-
-    def is_org_name(n: str) -> bool:
-        return bool(biz_re.search(n) or (extra_biz and extra_biz.search(n)) or orgs.domain_name(n))
+    is_org_name = orgs.org_like_test()
 
     comp_nodes: defaultdict = defaultdict(list)
     for node in pre_groups.parent:
@@ -1278,6 +1162,8 @@ def build_people() -> None:
         con.close()
         raise SystemExit(stale_mail_message())
     has_cards = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cards'").fetchone())
+    mailfacts.refresh(con)   # what the mail says, read again only when the mail changed
+    con.commit()
     # Before the reset: a cache rebuilt here lands with the people, or neither does.
     written = signature_phones(con) if has_cards else {}
     db.reset(con, db.PEOPLE_TABLES, db.PEOPLE_SCHEMA)
@@ -1312,30 +1198,16 @@ def build_people() -> None:
     # Only addresses a single sender points to: a list or a shared desk gathers many.
     reply_senders: defaultdict[int, set] = defaultdict(set)
     relayed: set[int] = set()
-    for from_id, reply_id in con.execute(
-        "SELECT DISTINCT f.address_id, r.address_id FROM message_addresses f"
-        " JOIN message_addresses r ON r.message_id = f.message_id AND r.role = 'reply_to'"
-        " JOIN message_flags fl ON fl.message_id = f.message_id"
-        " WHERE f.role = 'from' AND r.address_id != f.address_id"
-        "   AND fl.from_me = 0 AND fl.is_bulk = 0 AND fl.is_spam = 0"
-    ):
+    for from_id, reply_id, _n in mailfacts.rows(con, "mail_replies"):
         if from_id in universe:
             reply_senders[reply_id].add(from_id)
         elif (stats.get(from_id) or (0,) * 7)[6]:
             relayed.add(reply_id)  # "Name (via Google Docs)", Calendly...: the Reply-To is the person
 
-    raw_names: dict[int, tuple[str, int, int]] = {}
-    for aid, name, n_from, n in con.execute(
-        "SELECT address_id, name, SUM(role = 'from'), COUNT(*) FROM message_addresses"
-        " WHERE name IS NOT NULL GROUP BY address_id, name"
-    ):
-        if (pn := person_name(name)) and (aid not in raw_names or (n_from, n) > raw_names[aid][1:]):
-            raw_names[aid] = (pn, n_from, n)
+    raw_names = _shown_names(con)
     best_name: dict[int, tuple] = {aid: raw for aid in universe if (raw := raw_names.get(aid)) is not None}
 
-    reply_names = {aid: pn for aid, name in con.execute(
-        "SELECT address_id, name FROM message_addresses WHERE role = 'reply_to' AND name IS NOT NULL")
-        if (pn := person_name(name))}
+    reply_names = {aid: pn for aid, name in mailfacts.rows(con, "mail_reply_names") if (pn := person_name(name))}
     reply_to_all: dict[int, set] = {}
     # A sender whose Reply-To changes from mail to mail (a mailing tool that answers to each
     # recipient, a forwarder) speaks for many: only senders with one or two Reply-To count.
@@ -1360,11 +1232,7 @@ def build_people() -> None:
     # A person who wrote only through a relay (comments in Google Docs, invitations) is known by
     # the Reply-To alone: it becomes a person of its own, named from the relay's "Name (via X)".
     relayed = {a for a in relayed - universe - me - set(lists) if not (stats.get(a) or (0,) * 7)[6]}
-    for aid, name, n in con.execute(
-        "SELECT f_r.address_id, f.name, COUNT(*) FROM message_addresses f_r"
-        " JOIN message_addresses f ON f.message_id = f_r.message_id AND f.role = 'from'"
-        " WHERE f_r.role = 'reply_to' AND f.name LIKE '% (via %' GROUP BY 1, 2"
-    ):
+    for aid, name, n in mailfacts.rows(con, "mail_relayed"):
         if aid in relayed and (pn := person_name(name.split(" (via ")[0])) and (aid not in best_name or n > best_name[aid][2]):
             best_name[aid] = (pn, 0, n)
     universe |= {a for a in relayed if a in best_name}
@@ -1372,10 +1240,9 @@ def build_people() -> None:
     # relay address, an old social network's "<your name> commented"): an address whose own
     # sender name is the owner's full name (>= 2 words) is never another person. Unless the
     # owner confirmed it as his (then it is one of his addresses, through `me`).
-    owner_names = {key for (n,) in con.execute(
-        "SELECT DISTINCT a.name FROM message_addresses a JOIN addresses ad ON ad.id = a.address_id"
-        f" JOIN me ON me.email = ad.email WHERE a.role = 'from' AND a.name IS NOT NULL AND {MINE}")
-        if (key := name_key(n))}
+    owner_names = {key for aid, name, n_from, _n in mailfacts.rows(
+        con, "mail_names", "WHERE n_from > 0 AND address_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(me)),))
+        if (key := name_key(name))}
     # Addresses `contacts identify` put up for the owner's review (a possible namesake) or that he
     # said are not his stay people: only the ones nobody listed are systems.
     reviewed = {aid for (aid,) in con.execute("SELECT ad.id FROM addresses ad JOIN me ON me.email = ad.email")}
@@ -1425,7 +1292,7 @@ def build_people() -> None:
     admitted: set[int] = set()
     if settings.get("community_list_people"):
         list_comms, thread_comms, comm_addr_names, via_best = email_communities(
-            con, lists=lists, me=me, raw_names=raw_names, max_parties=resolve.MAX_PARTIES
+            con, lists=lists, me=me, raw_names=raw_names
         )
         valid_mail_comms = (
             [s for s in list_comms if 2 <= len(s) <= resolve.MAX_COMMUNITY]
@@ -1741,7 +1608,9 @@ def build_people() -> None:
     # A company's name ("Atendimento Exemplo.com.br") joins only addresses on one domain:
     # someone else writing under it (an impersonator, a reseller) is not the company, and a
     # contact saved under a company's name is not its mailbox.
-    from .orgs import org_like_name
+    from .orgs import org_like_test
+
+    is_org_name = org_like_test()
     from .whatsapp_export import wa_key
 
     # A WhatsApp phone chat export without ContactsV2.sqlite writes the sender's name straight
@@ -1754,11 +1623,11 @@ def build_people() -> None:
     if agenda:
         agenda_by_wa_key: defaultdict[str, list[int]] = defaultdict(list)
         for cid in agenda:
-            if cid not in owner_cards and cards.get(cid) and not org_like_name(cards[cid]):
+            if cid not in owner_cards and cards.get(cid) and not is_org_name(cards[cid]):
                 if wk := wa_key(cards[cid]):
                     agenda_by_wa_key[wk].append(cid)
         for cid, name in cards.items():
-            if cid in agenda or cid in owner_cards or not name or org_like_name(name):
+            if cid in agenda or cid in owner_cards or not name or is_org_name(name):
                 continue
             c_iids = node_idents(("c", cid))
             if not any(ident.get(i, ("", ""))[0] == "whatsapp" and ident[i][1].startswith("name:") for i in c_iids):
@@ -1779,11 +1648,11 @@ def build_people() -> None:
     by_name: defaultdict[str, list] = defaultdict(list)
     for aid, (name, *_rest) in best_name.items():
         if key := name_key(name):
-            if org_like_name(name):
+            if is_org_name(name):
                 key += "\0" + email_of[aid].rsplit("@", 1)[-1]
             by_name[key].append(("a", aid))
     for cid, name in cards.items():
-        if cid not in ambiguous_wa_cids and (key := name_key(name)) and not org_like_name(name):
+        if cid not in ambiguous_wa_cids and (key := name_key(name)) and not is_org_name(name):
             by_name[key].append(("c", cid))
     named: defaultdict = defaultdict(set)  # root -> its full names, as resolve tokenises them
     name_tokens = {key: resolve.tokens(key.split("\0")[0])[0] for key in by_name}
@@ -1841,7 +1710,7 @@ def build_people() -> None:
             kinds[root].add("me")
             continue
         if ((key := name_key(raw)) and len(key.split()[0]) > 1 and len(key.split()[-1]) > 1  # "Ana S." says too little
-                and not org_like_name(raw)):   # a company's name bridges no phone to anyone's e-mail
+                and not is_org_name(raw)):   # a company's name bridges no phone to anyone's e-mail
             names[root].add(frozenset(key.split()))
             names[root].add(("ends", key.split()[0], key.split()[-1]))
     by_ends: defaultdict = defaultdict(list)
@@ -1985,7 +1854,8 @@ def build_people() -> None:
     )
     db.ddl(con, APPLIED_SCHEMA)
     con.executemany("INSERT OR REPLACE INTO applied_decisions VALUES (?, ?, ?)", applied)
-    db.analyze(con)   # people and person_identities are new: statistics before the big joins
+    # The tables made here are new: statistics before the big joins.
+    db.analyze(con, (*db.PEOPLE_TABLES, "person_merges", "email_lists", "applied_decisions", "identities"))
     con.commit()
     from . import closeness, gender, interactions, kinds, languages, orgs, places
 
@@ -1994,8 +1864,8 @@ def build_people() -> None:
     # ranking stores and uses.
     orgs.name_rules(con)
     orgs.person_name_guard(con)
-    closeness.build(con)
     interactions.build(con)
+    closeness.build(con)   # from the stream just built
     languages.build(con)   # the language of each exchange, for "Perguntar" and the dossier
     gender.build(con)      # each person's gender (names, messages, greetings, cards, kinship)
     places.build(con)      # each person's country and city (cards, enrichments, phone prefixes)

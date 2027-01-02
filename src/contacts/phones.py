@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 
 import phonenumbers
@@ -22,6 +23,7 @@ def _resolve(text: str, region: str | None):
     return number if phonenumbers.is_valid_number(number) else None
 
 
+@functools.lru_cache(maxsize=65536)  # the same numbers come back from every source and signature
 def normalize_phone(raw: str, default_region: str = "BR") -> str | None:
     """Raw phone text -> canonical E.164, or None when it is not a full number.
 

@@ -169,20 +169,27 @@ def test_words_and_letters_tell_the_languages_apart():
     assert languages.marks("see https://exemplo.com.br and www.exemplo.com, write to ana@exemplo.com")[1][PT] == 0
 
 
+def mail_marks(body: str, seen: Counter) -> tuple[int, list[int]]:
+    """The marks of one more mail, with the paragraphs seen in more than BOILER_SEEN mails left out."""
+    read = languages.read_mail(None, body) or [[0] * 7]
+    seen.update({key for key, *_ in read[1:]})
+    return languages.mail_marks(read, {key for key, n in seen.items() if n > languages.BOILER_SEEN})
+
+
 def test_a_legal_notice_and_a_repeated_footer_are_not_read():
     seen = Counter()
-    words, hits = languages.mail_marks("Oi, tudo bem? Segue o arquivo.\n\n" + NOTICE, seen)
+    words, hits = mail_marks("Oi, tudo bem? Segue o arquivo.\n\n" + NOTICE, seen)
     assert hits[EN] == 0 and hits[PT] >= 2 and words < 10
     footer = "We are a small team that works with you and for you, all the time, here and there."
     body = "Oi, tudo bem? Segue o arquivo de novo.\n\n" + footer
-    first = languages.mail_marks(body, seen)
-    languages.mail_marks(body, seen)
-    third = languages.mail_marks(body, seen)
+    first = mail_marks(body, seen)
+    mail_marks(body, seen)
+    third = mail_marks(body, seen)
     assert first[1][EN] > first[1][PT]                 # the first times, it is read
     assert third[1][EN] == 0 and third[1][PT] == first[1][PT]   # then it is a footer
     # The first paragraph is what the sender came to say: repeated, it is still read.
     for _ in range(4):
-        _, hits = languages.mail_marks("Oi, tudo bem com você? Segue o arquivo de novo, obrigado.", seen)
+        _, hits = mail_marks("Oi, tudo bem com você? Segue o arquivo de novo, obrigado.", seen)
     assert hits[PT] >= 4
 
 
@@ -201,7 +208,7 @@ def test_a_repeated_footer_under_a_short_note_is_boilerplate_too():
     for footer in (DISCLAIMER, TAGLINE):
         seen, votes = Counter(), []
         for note in SHORT_PT:
-            votes.append(languages.vote(languages.mail_marks(f"{note}\n\nAbs,\nLeo\n\n{footer}", seen)[1]))
+            votes.append(languages.vote(mail_marks(f"{note}\n\nAbs,\nLeo\n\n{footer}", seen)[1]))
         assert votes[BOILER_SEEN:].count(EN) == 0, (footer[:20], votes)         # once seen, never read again
         assert votes.count(PT) > votes.count(EN), (footer[:20], votes)
 
@@ -212,14 +219,14 @@ BOILER_SEEN = languages.BOILER_SEEN
 def test_meeting_invitations_and_client_footers_are_the_programs_not_the_person():
     seen = Counter()
     for n in range(4):     # a new passcode each time: never the same paragraph, still the program's
-        _, hits = languages.mail_marks("Oi pessoal, segue o convite.\n\n" + TEAMS.format(id=f"{n}23 456", code=f"x{n}k9q"),
+        _, hits = mail_marks("Oi pessoal, segue o convite.\n\n" + TEAMS.format(id=f"{n}23 456", code=f"x{n}k9q"),
                                        seen)
         assert hits[EN] == 0 and hits[PT] >= 2
-    _, hits = languages.mail_marks("Lia Teste is inviting you to a scheduled Zoom meeting.\n\nJoin Zoom Meeting\n"
+    _, hits = mail_marks("Lia Teste is inviting you to a scheduled Zoom meeting.\n\nJoin Zoom Meeting\n"
                                    "https://zoom.us/j/123\n\nMeeting ID: 123 456\nPasscode: 9x8y", Counter())
     assert hits[EN] == 0
     for footer in ("Sent from Mail for Windows", "Sent from Outlook", "Enviado do Email para Windows"):
-        _, hits = languages.mail_marks("Ok, obrigado!\n\n" + footer, Counter())
+        _, hits = mail_marks("Ok, obrigado!\n\n" + footer, Counter())
         assert hits[EN] == 0, footer
         assert languages.detect(text.strip_quotes("Ok, obrigado!\n\n" + footer)) is None, footer
     machine = languages.MACHINE_SUBJECT.search

@@ -279,6 +279,11 @@ def test_signal_backup_and_desktop_together_count_each_message_once(relay, tmp_p
     assert sorted(t for (t,) in con.execute("SELECT text FROM chat_messages ORDER BY ts DESC LIMIT 3")) == ["a", "b", "oi, Dani"]
     assert con.execute("SELECT COUNT(*) FROM cards WHERE name = 'Dani'").fetchone()[0] == 1
     assert con.execute("SELECT COUNT(*) FROM cards WHERE name = 'Ana Souza'").fetchone()[0] == 1
+    # A newer backup still copying: the same, and what Signal Desktop brings is not kept waiting.
+    (tmp_path / "signal" / "key.txt").write_text(recovery)
+    (tmp_path / "signal" / "signal-backup-2026-02-01-00-00-00.zip").write_bytes(b"PK\x03\x04 still copying")
+    assert sources.import_signal(con) is True
+    assert con.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0] == 11
     # Without any Desktop file either, nothing changes.
     (tmp_path / "relay" / "signal" / "signal-desktop.sqlite").unlink()
     assert sources.import_signal(con) is None
@@ -2108,6 +2113,42 @@ def test_gmail_errors_name_googles_reason_and_rate_limit_403_is_retried(relay, m
         with pytest.raises(relay.Problem) as err:
             relay._http_json(base + "/labels")
         assert str(err.value).endswith("(HTTP 403 labels).")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_gmail_asks_again_when_the_connection_is_cut_while_answering(relay, monkeypatch):
+    """One cut in up to 2,000 messages threw the whole batch away."""
+    import http.server
+    import threading
+
+    cuts = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            cut = cuts.pop(0) if cuts else ""
+            if cut == "before":      # not even a status line
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            self.wfile.write(b'{"ok"' if cut else b'{"ok": 1}')
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/gmail/v1/users/me/messages/123?format=raw"
+    monkeypatch.setattr(relay, "GMAIL_BACKOFF", 0)
+    try:
+        cuts[:] = ["before", "halfway"]
+        assert relay._http_json(url) == {"ok": 1}
+        cuts[:] = ["halfway"] * (relay.GMAIL_RETRIES + 1)
+        with pytest.raises(relay.Problem) as err:
+            relay._http_json(url)
+        assert "IncompleteRead" in str(err.value)
     finally:
         srv.shutdown()
         srv.server_close()

@@ -226,6 +226,8 @@ async function route({ keepScroll = false, keep = null } = {}) {
   cleanup = null;
   // Each screen gets a fresh element, so listeners of the previous one go away with it.
   const root = document.createElement("div");
+  let inUse = false;   // a field pressed or typed in while the rest still loads: it keeps the focus
+  for (const type of ["pointerdown", "keydown", "input"]) root.addEventListener(type, () => { inUse = true; }, { once: true, capture: true });
   view.replaceChildren(root);
   for (const [pattern, module, section] of ROUTES) {
     const m = path.match(pattern);
@@ -251,7 +253,7 @@ async function route({ keepScroll = false, keep = null } = {}) {
       mount(root, html`<div class="empty error-box">${icon("alert")}<p>${t("Algo falhou ao montar esta tela.")}</p><p class="muted">${err.message}</p></div>`);
       report(err.message, `render ${path}`);
     }
-    view.focus({ preventScroll: true });
+    if (!inUse || !root.contains(document.activeElement)) view.focus({ preventScroll: true });
     if (typed) restoreTyped(root, typed);
     pendingTyped = null;
     return;

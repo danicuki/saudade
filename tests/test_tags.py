@@ -436,3 +436,25 @@ def test_role_labels_translate_dynamically(world):
         assert tags.effective_roles(con, 1)[0]["label"] == "família"
     finally:
         con.close()
+
+
+def test_the_terminal_review_writes_on_an_identity_only_that_person_holds(tmp_path, monkeypatch):
+    from contacts import closeness, review
+
+    monkeypatch.setattr(db, "DB", tmp_path / "review.db")
+    con = db.connect()
+    con.executescript(db.PEOPLE_SCHEMA + closeness.SCHEMA + """
+        INSERT INTO people(id, uid, name, is_me) VALUES (1, 'plia', 'Lia Prado', 0), (2, 'pteo', 'Téo Prado', 0);
+        INSERT INTO identities(id, kind, value) VALUES (1, 'phone', '+5511900000001'), (2, 'email', 'lia@exemplo.example'),
+            (3, 'email', 'teo@exemplo.example');
+        INSERT INTO person_identities VALUES (1, 1), (1, 2), (2, 1), (2, 3);   -- one landline, two people
+        INSERT INTO closeness VALUES (1, 90, 90, '2020-01', '2021-01', '2020-01-01', '2026-01-01', 9),
+                                     (2, 50, 50, '2020-01', '2021-01', '2020-01-01', '2026-01-01', 9);
+    """)
+    con.commit()
+    answers = iter(["f", "q"])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+    monkeypatch.setattr(closeness, "build", lambda _con: None)
+    review.review()
+    assert tags.owner_said(con, 1)["roles"] and tags.owner_said(con, 2) is None
+    con.close()

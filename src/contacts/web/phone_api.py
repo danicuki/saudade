@@ -22,6 +22,7 @@ import sys
 import threading
 import traceback
 from http import HTTPStatus
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .. import db, demo_mode, phone
@@ -176,6 +177,9 @@ class PhoneServer(Server):
         self.tls.load_cert_chain(pem)
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         super().__init__(("", port), PhoneHandler)
+
+    def server_close(self) -> None:
+        ThreadingHTTPServer.server_close(self)   # what is kept in memory belongs to the computer's pages
 
     def verify_request(self, request, client_address) -> bool:
         return phone.private(client_address[0])

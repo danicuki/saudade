@@ -1,7 +1,11 @@
 // Companies: organisations, apart from the people. A list (search, order, pages) and one
 // organisation's page: its addresses, the messages each way, your people who work there, and
 // two actions: "é uma pessoa" (back to the people, your word, kept) and "não contatar".
-import { $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, mount, N_, num, pagerHtml, pageTitle, setHashQuery, t, tn, toast, vocab } from "../lib.js";
+import {
+  $, ApiError, ago, api, bindPager, BRAND, date, debounce, empty, hashQuery, html, icon, latestOnly, mount, mountSorted, N_, num, pagerHtml, pageTitle,
+  remount, setHashQuery, sortClick, sortDir, sortHead, t, tn, toast, vocab,
+} from "../lib.js";
+import { nameHead } from "./person.js";
 
 const SIZE = 50;
 const COLUMNS = [["name", N_("Empresa ou serviço"), "asc"], ["volume", N_("Mensagens"), "desc"], ["last", N_("Último contato"), "desc"]];
@@ -50,28 +54,22 @@ async function list(el) {
     <section class="card flush"><div class="table-wrap" id="table"></div><div class="pager" id="pager"></div></section>
   </div>`);
 
-  let seq = 0;
+  const newest = latestOnly(el);
   let total = 0;
   async function load() {
-    const mine = ++seq;
+    if (!el.isConnected) return;   // typed just before leaving: the address is another screen's now
     setHashQuery("/companies", { ...state, page: state.page > 1 ? state.page : "", sort: state.sort === "volume" ? "" : state.sort });
-    const dir = state.dir || (state.sort === "name" ? "asc" : "desc");
-    const d = await api.get("/api/companies", { ...state, dir, size: SIZE });
-    if (mine !== seq || !el.isConnected) return;
+    const d = await newest(api.get("/api/companies", { ...state, dir: sortDir(state), size: SIZE }));
+    if (!d) return;
     total = d.total;
     const base = tn(d.all, "{n} empresa ou serviço, {msgs} com mensagens trocadas", "{n} empresas e serviços, {msgs} com mensagens trocadas", {
       msgs: num(d.with_messages),
     });
     const listsPart = d.lists ? `; ${tn(d.lists, "{n} lista de e-mail fica à parte", "{n} listas de e-mail ficam à parte")}` : "";
     const foundPart = state.q ? ` · ${tn(d.total, "{n} encontrada", "{n} encontradas")}` : "";
-    $("#count").textContent = base + listsPart + foundPart;
-    const head = COLUMNS.map(([key, label]) => {
-      const on = state.sort === key;
-      const arrow = on ? ((state.dir || (key === "name" ? "asc" : "desc")) === "asc" ? "▲" : "▼") : "";
-      return html`<th class="${on ? "sorted" : ""}"><button data-sort="${key}">${t(label)} <span class="arrow">${arrow}</span></button></th>`;
-    });
-    mount($("#table"), d.rows.length ? html`<table class="data orgs">
-      <thead><tr>${head}<th>${t("Suas pessoas lá")}</th><th>${t("Por quê")}</th></tr></thead>
+    $("#count", el).textContent = base + listsPart + foundPart;
+    mountSorted($("#table", el), d.rows.length ? html`<table class="data orgs">
+      <thead><tr>${sortHead(COLUMNS, state)}<th>${t("Suas pessoas lá")}</th><th>${t("Por quê")}</th></tr></thead>
       <tbody>${d.rows.map(row)}</tbody></table>`
       : empty(
         state.q ? t("Nada com essa busca.") : t("Nenhuma empresa separada das pessoas."),
@@ -79,27 +77,20 @@ async function list(el) {
           ? t("Tente outro nome ou domínio.")
           : t("Abra a tela Fontes e clique em Atualizar tudo (ou na etapa Empresas, com o modelo local) para separar as empresas."),
       ));
-    mount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
+    remount($("#pager", el), pagerHtml({ page: d.page, size: d.size, total: d.total, count: d.rows.length }));
   }
 
-  const reload = () => { state.page = 1; load(); };
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
+  const reload = () => { state.page = 1; refresh(); };
   $("#q", el).addEventListener("input", debounce((e) => { state.q = e.target.value; reload(); }, 220));
   bindPager(el, {
     getPage: () => state.page,
     getTotal: () => total,
     size: SIZE,
-    onPage: (p) => { state.page = p; window.scrollTo(0, 0); load(); },
+    onPage: (p) => { state.page = p; window.scrollTo(0, 0); refresh(); },
   });
   el.addEventListener("click", (e) => {
-    const sort = e.target.closest("[data-sort]");
-    if (sort) {
-      const key = sort.dataset.sort;
-      const natural = key === "name" ? "asc" : "desc";
-      if (state.sort === key) state.dir = (state.dir || natural) === "asc" ? "desc" : "asc";
-      else { state.sort = key; state.dir = ""; }
-      if (state.dir === natural) state.dir = "";
-      return reload();
-    }
+    if (sortClick(e, state)) return reload();
     const tr = e.target.closest("tr[data-uid]");
     if (tr) location.hash = `#/companies/${tr.dataset.uid}`;
   });
@@ -123,37 +114,16 @@ async function one(el, uid) {
   }
   let nameEdit = null;
   function drawOne() {
+    if (!el.isConnected) return;   // left meanwhile: the title is another screen's now
     document.title = pageTitle(o.name || t("Empresas"));
     const isOrg = o.kind !== "pessoa";
     const other = o.kind === "outro";
     const dncExplicit = o.dnc_explicit ?? Boolean(o.dnc);
     const dncFlag = o.shut ? t("não contatar · {reason}", { reason: o.shut_reason }) : o.dnc ? t("não contatar") : "";
-    const nInfo = o.name_info || {};
-    const ownerNamed = Boolean(nInfo.owner_said);
-    const origName = nInfo.name_auto ?? "";
     mount(el, html`<div class="page">
       <a class="back" href="#/companies">${icon("arrowLeft")}${t("Empresas")}</a>
       <div class="page-head"><div>
-        ${nameEdit
-          ? html`<form class="name-edit-form" id="name-edit-form" novalidate>
-              <div class="name-edit-row">
-                <input type="text" id="name-edit-input" name="name" maxlength="200" autocomplete="off"
-                  placeholder="${origName || t("Nome")}" aria-label="${t("Nome")}"
-                  value="${nameEdit.value ?? ""}" ${nameEdit.saving ? "disabled" : ""}>
-                <button type="submit" class="btn primary sm" id="name-edit-save" ${nameEdit.saving ? "disabled" : ""}>${t("Salvar")}</button>
-                <button type="button" class="btn ghost sm" id="name-edit-cancel" ${nameEdit.saving ? "disabled" : ""}>${t("Cancelar")}</button>
-              </div>
-              ${nameEdit.error ? html`<div class="place-edit-error" role="alert">${icon("alert")}<span>${nameEdit.error}</span></div>` : ""}
-            </form>`
-          : html`<div class="person-title-row">
-              <h1>${o.name || t("(sem nome)")}</h1>
-              <button type="button" class="btn ghost sm name-edit-btn" id="name-edit-open"
-                title="${t("renomear")}" aria-label="${t("Renomear")}">${icon("edit")}</button>
-            </div>`}
-        ${ownerNamed ? html`<p class="owner-name-note small muted" data-owner-name-note>
-          <span>${t("Nome dado por você · original: {name}", { name: origName || t("(sem nome)") })}</span>
-          <button type="button" class="rel-opt rel-quiet" id="name-reset-orig">${t("voltar ao original")}</button>
-        </p>` : ""}
+        ${nameHead(o.name, o.name_info, nameEdit)}
         <p class="sub">${other ? t("Nem pessoa nem empresa (robô, agente, serviço automático) · {why}", { why: o.why })
           : isOrg ? t("Empresa ou serviço · {why}", { why: o.why }) : t("Agora conta como pessoa")}
           ${dncFlag ? html` · <span class="flag bad">${icon("ban")}${dncFlag}</span>` : ""}</p></div>

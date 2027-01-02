@@ -2,22 +2,14 @@
 // and GeoNames cities — zero network requests, country choropleth shading, area-proportional
 // city circles, zoom/pan + region shortcuts, and direct links into #/people with matching scope.
 import {
-  $, api, debounce, esc, hashQuery, html, icon, link, mount, N_, num, NX_, raw, ROLE_LABEL, ROLES, setHashQuery, t, tn,
+  $, api, debounce, esc, hashQuery, html, icon, latestOnly, link, mount, N_, num, raw, remount, ROLE_LABEL, ROLES, setHashQuery, t, tn, toast,
 } from "../lib.js";
+import { circleChips, options, scopeNote } from "./people.js";
 
 const MAP_W = 960;
 const MAP_H = 500;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 10;
-
-const CIRCLES = [
-  ["ranking", N_("Com proximidade")],
-  ["proximos", NX_("círculo", "Próximos")],
-  ["presentes", NX_("círculo", "Presentes")],
-  ["passado", NX_("círculo", "Passado")],
-  ["distantes", NX_("círculo", "Distantes")],
-  ["fora", N_("Sem proximidade")],
-];
 
 const REGIONS = [
   ["world", N_("Mundo"), 0, 0, 1],
@@ -40,15 +32,15 @@ const B2 = -0.044475;
 const B3 = 0.028874;
 const B4 = -0.005916;
 
-function project(latDeg, lonDeg) {
+export function project(latDeg, lonDeg) {
   const lat = Math.max(-89.5, Math.min(89.5, Number(latDeg) || 0));
   const lon = Math.max(-180, Math.min(180, Number(lonDeg) || 0));
   const phi = (lat * Math.PI) / 180;
   const lam = (lon * Math.PI) / 180;
   const phi2 = phi * phi;
   const phi4 = phi2 * phi2;
-  const x = lam * (A0 + phi2 * (A1 + phi2 * (A2 + phi4 * (A3 + phi2 * A4))));
-  const y = phi * (B0 + phi2 * (B1 + phi2 * (B2 + phi4 * (B3 + phi2 * B4))));
+  const x = lam * (A0 + phi2 * (A1 + phi2 * (A2 + phi4 * (A3 * phi2 + A4 * phi4))));
+  const y = phi * (B0 + phi2 * (B1 + phi4 * (B2 + phi2 * (B3 + phi2 * B4))));
   return [
     MAP_W * 0.5 + (x / 2.7354) * (MAP_W * 0.475),
     MAP_H * 0.52 - (y / 1.425) * (MAP_H * 0.455),
@@ -115,10 +107,6 @@ function shadeTier(count, maxCount) {
   return 1;
 }
 
-function options(list, selected) {
-  return list.map(([v, lbl]) => html`<option value="${v}" ${v === selected ? "selected" : ""}>${lbl}</option>`);
-}
-
 function readState(q) {
   return {
     scope: q.get("scope") === "all" ? "all" : "",
@@ -146,7 +134,7 @@ export async function render(el, _params, ctx) {
   let listFilter = "";
   let worldData = null;
   let placesData = null;
-  let seq = 0;
+  const newest = latestOnly(el);
 
   function peopleHref(extra = {}) {
     return link("/people", {
@@ -246,17 +234,13 @@ export async function render(el, _params, ctx) {
   }
 
   function drawControls() {
-    mount($("#places-circle-chips", el), html`<span class="filter-group-label">${t("Proximidade")}</span>${CIRCLES.map(([k, lbl]) => {
-      const hasDot = k !== "ranking";
-      const tempCls = hasDot ? ` temp-pill temp-${k}` : "";
-      return html`<button type="button" class="filter-chip${tempCls} ${state.circle === k ? "on" : ""}" data-circle="${k}" aria-pressed="${state.circle === k}">${hasDot ? html`<i class="dot temp-dot temp-${k}"></i>` : ""}${t(lbl)}</button>`;
-    })}`);
+    remount($("#places-circle-chips", el), circleChips(state.circle));
     const roleSel = $("#places-role", el);
     if (roleSel) roleSel.value = state.role;
     const clr = $("#places-clear", el);
     if (clr) clr.hidden = !(state.circle || state.role || state.scope === "all");
 
-    mount($("#places-regions", el), REGIONS.map(([key, lbl]) => html`<button type="button"
+    remount($("#places-regions", el), REGIONS.map(([key, lbl]) => html`<button type="button"
       class="filter-chip ${activeRegion === key ? "on" : ""}" data-region="${key}" aria-pressed="${activeRegion === key}">${t(lbl)}</button>`));
   }
 
@@ -272,26 +256,9 @@ export async function render(el, _params, ctx) {
 
     const note = $("#places-scope-note", el);
     if (note) {
-      if (d.everyone_pref) {
-        note.hidden = true;
-        mount(note, "");
-      } else if (state.scope === "all") {
-        note.hidden = false;
-        const lead = d.stored_in > 0
-          ? tn(d.stored_in, "Incluindo {n} pessoa guardada sem conversa:", "Incluindo {n} pessoas guardadas sem conversa:")
-          : t("Mostrando todas as pessoas da base:");
-        mount(note, html`${lead} <button type="button" class="link-btn" data-set-scope="">${t("mostrar só quem trocou mensagem")}</button>`);
-      } else if (d.stored_out > 0) {
-        note.hidden = false;
-        mount(note, html`${tn(
-          d.stored_out,
-          "Mostrando quem já trocou mensagem direta com você. Outra {n} pessoa está guardada sem conversa:",
-          "Mostrando quem já trocou mensagem direta com você. Outras {n} pessoas estão guardadas sem conversa:",
-        )} <button type="button" class="link-btn" data-set-scope="all">${t("mostrar todas")}</button>`);
-      } else {
-        note.hidden = true;
-        mount(note, "");
-      }
+      const text = d.everyone_pref ? "" : scopeNote({ all: state.scope === "all", storedIn: d.stored_in, storedOut: d.stored_out });
+      note.hidden = !text;
+      mount(note, html`${text}`);
     }
 
     $("#places-summary", el).dataset.loadedScope = d.scope || (state.scope === "all" ? "all" : "known");
@@ -400,27 +367,26 @@ export async function render(el, _params, ctx) {
   }
 
   async function load() {
-    const mine = ++seq;
     drawControls();
     if (placesData) drawScopeAndSummary();
     setHashQuery("/places", stateParams(state));
-    const [w, p] = await Promise.all([
+    const got = await newest(Promise.all([
       loadWorldPaths(),
       api.get("/api/places", {
         scope: state.scope === "all" ? "all" : "known",
         circle: state.circle,
         role: state.role,
       }),
-    ]);
-    if (mine !== seq || !el.isConnected) return;
-    worldData = w;
-    placesData = p;
-    if (ctx.meta) ctx.meta.people_list_everyone = Boolean(p.everyone_pref);
+    ]));
+    if (!got) return;
+    [worldData, placesData] = got;
+    if (ctx.meta) ctx.meta.people_list_everyone = Boolean(placesData.everyone_pref);
     drawControls();
     drawScopeAndSummary();
     drawMap();
     drawLists();
   }
+  const refresh = () => load().catch((err) => toast(err.message, "bad"));
 
   // Interactive zoom, pan, hover tooltip, and keyboard navigation on the SVG stage
   const stage = $("#places-stage", el);
@@ -532,7 +498,7 @@ export async function render(el, _params, ctx) {
 
   $("#places-role", el).addEventListener("change", (e) => {
     state.role = e.target.value;
-    load();
+    refresh();
   });
 
   el.addEventListener("click", (e) => {
@@ -587,18 +553,18 @@ export async function render(el, _params, ctx) {
     if (circleBtn) {
       const c = circleBtn.dataset.circle;
       state.circle = state.circle === c ? "" : c;
-      load();
+      refresh();
       return;
     }
     const scopeBtn = e.target.closest("[data-set-scope]");
     if (scopeBtn) {
       state.scope = scopeBtn.dataset.setScope === "all" ? "all" : "";
-      load();
+      refresh();
       return;
     }
     if (e.target.closest("#places-clear")) {
       Object.assign(state, { scope: "", circle: "", role: "" });
-      load();
+      refresh();
     }
   });
 
@@ -608,7 +574,7 @@ export async function render(el, _params, ctx) {
     const next = readState(hashQuery());
     if (JSON.stringify(next) === JSON.stringify(state)) return;
     Object.assign(state, next);
-    load();
+    refresh();
   };
   window.addEventListener("hashchange", onHashChange);
 

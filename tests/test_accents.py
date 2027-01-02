@@ -78,6 +78,35 @@ def test_the_archive_is_repaired_once_and_the_search_finds_it(con):
         assert text_index.email_ready(con)
 
 
+def test_names_come_back_and_the_others_stay(con):
+    con.executemany("INSERT INTO message_addresses(message_id, address_id, role, name) VALUES (?, 1, 'to', ?)", [
+        (1, "João Exemplo"), (2, "João Exemplo"), (3, lose("João Exemplo")), (4, lose("João Exemplo")), (5, None), (6, f"Zor{LOST}bio")])
+    con.execute("INSERT INTO messages(id, ts, subject, body, body_new) VALUES (1, 1, 'oi', 'João João João', 'João João João')")
+    con.commit()
+    assert accents.run(con)["names"] == 1
+    assert [n for (n,) in con.execute("SELECT name FROM message_addresses ORDER BY message_id")] == [
+        *["João Exemplo"] * 4, None, f"Zor{LOST}bio"]
+
+
+def test_mail_is_searched_for_marks_again_only_after_more_mail_came(con):
+    read = []
+    con.set_trace_callback(lambda sql: read.append(sql) if "instr(" in sql else None)
+
+    def searched() -> bool:
+        read.clear()
+        accents.run(con)
+        return bool(read)
+
+    con.execute("INSERT INTO messages(id, ts, subject, body, body_new) VALUES (1, 1, 'oi', 'tudo bem', 'tudo bem')")
+    assert searched() and searched()                 # mail of unknown date: always looked at
+    accents.db.set_meta(con, "ingested_at", 100)
+    assert searched() and not searched()
+    con.execute("INSERT INTO messages(id, ts, subject, body, body_new) VALUES (2, 2, 'oi', ?, '')", (f"voc{LOST}",))
+    accents.db.set_meta(con, "ingested_at", 101)
+    assert searched() and not searched()
+    assert accents.run(con, force=True)["lost"] == 1
+
+
 def test_the_model_may_fill_a_mark_and_nothing_else():
     assert accents_ai.fits(f"l{LOST}", "lá") and accents_ai.fits(LOST, "–")
     for answer in ("la", "ela", "lás", "Lá", "", "?", f"l{LOST}", "l–x"):

@@ -1,7 +1,7 @@
 // Outreach: campaigns. The system suggests who should get something and drafts a personal
 // note; the owner edits, opens it in their own mail or messenger, and marks it. Nothing is sent from here.
 import {
-  $, api, ApiError, CHANNEL_LABEL, copyText, debounce, empty, hashQuery, html, icon, mount, N_, num, NX_, renderMsg,
+  $, api, ApiError, CHANNEL_LABEL, copyText, debounce, empty, hashQuery, html, icon, latestOnly, mount, N_, num, NX_, renderMsg,
   saveFile, statusBadge, t, tHtml, timestamp, tn, toast, tx, unavailable, vocab, waitJob, webUrl,
 } from "../lib.js";
 import { avatar } from "./people.js";
@@ -313,6 +313,7 @@ async function detail(el, cid) {
     if (err instanceof ApiError && err.status === 404) return mount(el, empty(t("Campanha não encontrada.")));
     throw err;
   }
+  if (!el.isConnected) return;   // left meanwhile
   if (data.available === false) return mount(el, html`<div class="page"><h1>${t("Divulgar")}</h1>${unavailable(t("A divulgação"))}</div>`);
   const state = {
     filter: "pendentes", opened: new Set(), asked: new Set(), job: hashQuery().get("job") || data.job, notice: null,
@@ -520,7 +521,8 @@ async function detail(el, cid) {
     following = id;
     const bar = () => $("#job", el);
     const job = await waitJob(id, (j) => {
-      if (!alive || !bar()) return;
+      if (!alive) return false;   // the job goes on, but nobody is looking: stop asking about it
+      if (!bar()) return;
       const frac = j.total ? j.done / j.total : null;
       mount(bar(), html`<div class="jobbar">${j.status === "running" ? html`<span class="spin"></span>` : icon("check")}
         <span>${j.total ? t("{label} · {done} de {total}", { label: renderMsg(j.label), done: num(j.done), total: num(j.total) }) : renderMsg(j.label)}</span>
@@ -534,7 +536,7 @@ async function detail(el, cid) {
     state.notice = noticeFor(job);
     history.replaceState(null, "", `#/outreach/${cid}`);
     await saveAll();
-    await reload();
+    await reload().catch((err) => toast(err.message, "bad"));
   }
 
   async function startJob(body, url = `/api/campaigns/${cid}/drafts`) {
@@ -562,17 +564,21 @@ async function detail(el, cid) {
     return data.people[i];
   }
 
-  const search = debounce(async (q) => {
+  const newestFound = latestOnly(el);
+  const search = debounce(async () => {
+    const q = state.includeQ.trim();
     try {
-      state.found = q.trim().length < 2 ? null : (await api.get("/api/people", { q: q.trim(), size: 8 })).rows || [];
+      const got = await newestFound(q.length < 2 ? {} : api.get("/api/people", { q, size: 8 }));
+      if (!got) return;
+      state.found = q.length < 2 ? null : got.rows || [];
     } catch (err) { state.found = null; toast(err.message, "bad"); }
     const box = $("#include-found", el);
-    if (box && alive) mount(box, foundList());
+    if (box) mount(box, foundList());
   }, 300);
   el.addEventListener("input", (ev) => {
     if (ev.target.id !== "include-q") return;
     state.includeQ = ev.target.value;
-    search(state.includeQ);
+    search();
   });
   // "toggle" does not bubble: listen while it goes down, to keep the open lists open across redraws.
   el.addEventListener("toggle", (ev) => {
@@ -590,15 +596,16 @@ async function detail(el, cid) {
       if (groupCardEl) return await groupClick(ev, groupCardEl);
       if (f) { await settle(); state.filter = f.dataset.filter; return draw(); }
       if (ev.target.closest("[data-notice-off]")) { await settle(); state.notice = null; return draw(); }
-      if (ev.target.closest("[data-export]")) return exportSubstack();
+      if (ev.target.closest("[data-export]")) return await exportSubstack();
       const include = ev.target.closest("[data-include]");
       if (include) {
         await settle();
         await api.post(`/api/campaigns/${cid}/people`, { uid: include.dataset.include });
         state.found = null;
         state.includeQ = "";
+        search();   // what was still being looked for is no longer wanted
         toast(t("Incluída por você: já aprovada, a escolha automática não a tira"));
-        return reload();
+        return await reload();
       }
       if (ev.target.closest("[data-suggest]")) {
         await settle();
@@ -699,7 +706,7 @@ async function detail(el, cid) {
         await settle();
         await api.post(`/api/person/${uid}/dnc`, { value: true });
         toast(t("Não será mais sugerida"));
-        return reload();
+        return await reload();
       }
     } catch (err) { toast(err.message, "bad"); }
   });

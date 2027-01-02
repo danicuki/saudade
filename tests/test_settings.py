@@ -670,3 +670,102 @@ def test_the_code_names_nobody():
                                            for t in _tokens((ROOT / file).read_text(errors="ignore"))):
             found.append(file)
     assert not found, "termos que identificam uma pessoa real: " + ", ".join(found)
+
+
+# --- reading it in loops, and a file with a mistake in it -----------------------------------
+
+def _write(**values):
+    paths.CONFIG.write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_work_that_asks_in_loops_looks_at_the_file_once(monkeypatch):
+    _write(max_groups=2)
+    looks = []
+    path = settings.path
+    monkeypatch.setattr(settings, "path", lambda: looks.append(1) or path())
+    with settings.held():
+        assert [settings.get("max_groups") for _ in range(500)] == [2] * 500
+        assert len(looks) == 1
+        settings.save({"max_groups": 3})          # saved by this program: seen at once
+        assert settings.get("max_groups") == 3
+    _write(max_groups=4)                          # by another program: the next request sees it
+    with settings.held():
+        assert settings.get("max_groups") == 4
+        _write(max_groups=5)
+        with settings.held():                     # and a long job, within a second
+            monkeypatch.setattr(settings, "HELD_SECONDS", 0.0)
+            settings._held.seen = None
+            assert settings.get("max_groups") == 5
+            _write(max_groups=6)
+            assert settings.get("max_groups") == 6
+    _write(max_groups=7)
+    assert settings.get("max_groups") == 7        # outside, every call looks
+
+
+def test_a_change_saved_by_another_thread_shows_inside_held():
+    import threading
+
+    _write(max_groups=2)
+    with settings.held():
+        assert settings.get("max_groups") == 2
+        other = threading.Thread(target=settings.save, args=({"max_groups": 9},))
+        other.start()
+        other.join()
+        assert settings.get("max_groups") == 9
+
+
+def test_another_base_opened_inside_held_brings_its_own_preferences(tmp_path, monkeypatch):
+    _write(max_groups=2)
+    other = tmp_path / "other.json"
+    other.write_text('{"max_groups": 8}', encoding="utf-8")
+    with settings.held():
+        assert settings.get("max_groups") == 2
+        monkeypatch.setattr(paths, "CONFIG", other)
+        assert settings.get("max_groups") == 8
+
+
+def test_a_file_with_a_typing_mistake_is_kept_when_preferences_are_saved():
+    """One comma lost by hand must not cost the addresses and keys written in the file."""
+    broken = '{"me": ["dono@mail.example"] "online": {"some_key": "abc"}}'
+    paths.CONFIG.write_text(broken, encoding="utf-8")
+    assert settings.get("me") == []
+    settings.save({"max_groups": 1})
+    assert json.loads(paths.CONFIG.read_text())["max_groups"] == 1
+    kept = list(paths.CONFIG.parent.glob("config.unreadable-*.json"))
+    assert [k.read_text(encoding="utf-8") for k in kept] == [broken]
+    assert kept[0].stat().st_mode & 0o077 == 0
+    settings.save({"max_groups": 2})              # a good file leaves no more copies
+    assert len(list(paths.CONFIG.parent.glob("config.unreadable-*.json"))) == 1
+
+
+def test_a_file_saved_by_notepad_is_read():
+    """Notepad may put a byte order mark first; older versions wrote the system's encoding."""
+    paths.CONFIG.write_bytes(b"\xef\xbb\xbf" + '{"me": ["dono@mail.example"]}'.encode())
+    assert settings.get("me") == ["dono@mail.example"]
+
+
+def test_preferences_with_any_letter_are_saved_where_the_system_is_not_utf8(tmp_path):
+    import subprocess
+    import sys
+
+    cfg = tmp_path / "sub" / "config.json"
+    code = ("from contacts import settings; settings.save({'org_name_words': ['кооператив', 'armazém']}); "
+            "settings.reset_cache(); print(ascii(settings.get('org_name_words')))")
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "CONTACTS_CONFIG": str(cfg)}
+    code = code.encode("ascii", "backslashreplace").decode()
+    out = subprocess.run([sys.executable, "-c", code], env=env, text=True, capture_output=True)
+    assert out.returncode == 0, out.stderr[-400:]
+    assert out.stdout.strip() == ascii(["кооператив", "armazém"])
+
+
+def test_the_check_of_disguised_data_reads_a_file_saved_by_notepad(tmp_path):
+    """The same rule reads the preferences everywhere: the check that nothing private is in the
+    disguised data looks for the owner's addresses and keys however the file was saved."""
+    from contacts import shape
+
+    file = tmp_path / "config.json"
+    wanted = {"language": "en", "default_region": "GB", "my_emails": ["nina@owner.example"]}
+    for encoding in ("utf-8", "utf-8-sig"):
+        file.write_text(json.dumps(wanted), encoding=encoding)
+        assert ("my_emails", "nina@owner.example") in list(shape._iter_config_secrets(file)), encoding
+        assert shape._read_owner_codes(file, None, None) == ("en", "GB"), encoding
