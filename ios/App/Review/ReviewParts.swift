@@ -10,6 +10,7 @@ struct QueueScreen<Item: Identifiable & Sendable, Content: View, Answers: View>:
 
     var body: some View {
         screen
+            .background(Color.paper)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("Undo", systemImage: "arrow.uturn.backward") {

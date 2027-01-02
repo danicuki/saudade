@@ -14,6 +14,7 @@ struct CompaniesView: View {
     var body: some View {
         @Bindable var store = store
         content
+            .background(Color.paper)
             .navigationTitle("Companies")
             .searchable(text: $store.query.words, prompt: Text("Name, email, or domain"))
             .autocorrectionDisabled()

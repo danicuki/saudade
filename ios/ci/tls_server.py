@@ -5,6 +5,8 @@ signed, recognised only by its fingerprint. Standard library and openssl only.
 
 It listens on every address, on free ports, and writes <folder>/server.json once it answers:
 {"port": <the computer>, "stranger": <another certificate>, "fingerprint": "<43 characters>"}.
+It prints when each connection comes, is secured, asks and is answered: a test that waited in vain can
+be held against it, to know on which side the time went.
 """
 
 from __future__ import annotations
@@ -17,14 +19,30 @@ import ssl
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TOKEN = "test-token"
 
 
+def _say(caller: tuple, what: str) -> None:
+    print(f"{datetime.now(UTC):%H:%M:%S.%f} {caller[1]} {what}", flush=True)
+
+
 class Computer(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        self.request.do_handshake()
+        _say(self.client_address, "secured")
+        super().setup()
+
+    def parse_request(self) -> bool:
+        good = super().parse_request()
+        if good:
+            _say(self.client_address, f"asks {self.command} {self.path} of {self.headers.get('Host')}")
+        return good
 
     def _answer(self, status: int, body: dict, **headers: str) -> None:
         data = json.dumps(body).encode()
@@ -33,6 +51,7 @@ class Computer(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
+        _say(self.client_address, f"answered {status}")
 
     def _hello(self) -> dict:
         address = "%s:%d" % self.connection.getsockname()[:2]
@@ -68,6 +87,14 @@ class Server(ThreadingHTTPServer):
         # of the workflow that alone takes longer than the tests are willing to wait.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = "computer", self.server_address[1]
+
+    def process_request(self, request, client_address) -> None:
+        _say(client_address, f"comes to {self.server_port}")
+        super().process_request(request, client_address)
+
+    def handle_error(self, request, client_address) -> None:
+        # Refusing a stranger's certificate, or an answer no longer wanted, ends a connection halfway.
+        _say(client_address, f"ended: {sys.exc_info()[1]!r}")
 
 
 def _serve(folder: Path, name: str) -> tuple[int, str]:

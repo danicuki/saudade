@@ -25,6 +25,7 @@ struct PeoplePicker: View {
         @Bindable var store = store
         NavigationStack {
             content
+                .background(Color.paper)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $store.query.words, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Name, email, or phone"))

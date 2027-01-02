@@ -20,7 +20,7 @@ concurrency:
 jobs:
   app:
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 110
     defaults:
       run:
         shell: bash -eo pipefail {0}
@@ -81,6 +81,19 @@ jobs:
           large=$(make large 'Pro-Max')
           [ -n "$small" ] && [ -n "$large" ]
           { echo "SMALL=$small"; echo "LARGE=$large"; } >> "$GITHUB_ENV"
+          # A phone that starts for the first time keeps the Mac busy for a while, and an app that
+          # starts then waits seconds for everything. This starts one and waits until it is quiet.
+          cat > "$RUNNER_TEMP/ready" <<'SH'
+          #!/bin/bash
+          xcrun simctl bootstatus "$1" -b > /dev/null
+          for _ in $(seq 36); do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            [ "$load" -lt "$(sysctl -n hw.ncpu)" ] && break
+            sleep 5
+          done
+          echo "ready at $(date -u +%T), load $(sysctl -n vm.loadavg), $(sysctl -n hw.ncpu) processors"
+          SH
+          chmod +x "$RUNNER_TEMP/ready"
 
       - name: Build for the simulator
         id: build
@@ -93,22 +106,25 @@ jobs:
       - name: Tests and pictures, small phone
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          "$RUNNER_TEMP/ready" "$SMALL"
           xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
-            -skip-testing:SaudadeUITests/ScreensTests/testDark \
             -destination "id=$SMALL" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/small.xcresult" \
             2>&1 | tee "$OUT/log/small.txt" | grep -E "error:|Test [Cc]ase|Test run|✘|known issue|AUDIT|\*\*"
 
       - name: Pictures, large phone
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          "$RUNNER_TEMP/ready" "$LARGE"
           xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
-            -only-testing:SaudadeUITests/ScreensTests/testLight \
+            -only-testing:SaudadeUITests/ScreensTests \
             -destination "id=$LARGE" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/large.xcresult" \
             2>&1 | tee "$OUT/log/large.txt" | grep -E "error:|Test [Cc]ase|✘|\*\*"
 
       # The phones are made dark from outside: asked by the test itself, the simulator stays light.
       - name: Dark pictures, both phones
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TEST_RUNNER_SAUDADE_LOOK: dark
         run: |
           status=0
           for phone in small large; do
@@ -116,7 +132,7 @@ jobs:
             xcrun simctl bootstatus "$id" -b > /dev/null
             xcrun simctl ui "$id" appearance dark
             xcodebuild test-without-building -project ios/Saudade.xcodeproj -scheme Saudade \
-              -only-testing:SaudadeUITests/ScreensTests/testDark \
+              -only-testing:SaudadeUITests/ScreensTests \
               -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/build" -resultBundlePath "$RUNNER_TEMP/$phone-dark.xcresult" \
               2>&1 | tee "$OUT/log/$phone-dark.txt" | grep -E "error:|Test [Cc]ase|✘|\*\*" || status=1
           done

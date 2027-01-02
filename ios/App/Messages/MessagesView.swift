@@ -30,6 +30,7 @@ struct MessagesList: View {
     var body: some View {
         @Bindable var store = store
         content
+            .background(Color.paper)
             .navigationTitle(Text(verbatim: title))
             .searchable(text: $store.query.words, prompt: Text("Words in any message"))
             .autocorrectionDisabled()

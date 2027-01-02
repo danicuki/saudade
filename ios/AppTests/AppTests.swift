@@ -69,6 +69,8 @@ struct ConnectionInsideTests {
     }
 
     private func pair(_ host: String, _ server: ServerFile) async {
+        let start = ContinuousClock.now
+        defer { print("CONNECT \(host): \(ContinuousClock.now - start), ended at \(Date())") }
         do {
             let link = try PairingLink("saudade://pair?v=1&a=\(host):\(server.port)&f=\(server.fingerprint)&c=good")
             let transport = PinnedTransport(fingerprint: link.fingerprint)

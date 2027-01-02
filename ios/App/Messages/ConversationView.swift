@@ -61,8 +61,10 @@ struct ConversationView: View {
 
     private func messages(_ about: Conversation) -> some View {
         @Bindable var store = store
+        // Not a lazy stack: that one guesses the heights of the lines it did not draw yet, and while
+        // the list is held at a message the two can go on correcting each other without end.
         return ScrollView {
-            LazyVStack(spacing: about.source == "email" ? 14 : 5) {
+            VStack(spacing: 0) {
                 ForEach(lines) { line in
                     VStack(spacing: 8) {
                         if line.startsDay { DayMark(day: line.day) }
@@ -72,13 +74,17 @@ struct ConversationView: View {
                             Bubble(message: line.message, showsSender: about.isGroup && line.startsSender, words: store.words, isFound: store.found == line.id)
                         }
                     }
+                    // The space is inside the lines: whatever is in the middle of the screen, it is one of them.
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, about.source == "email" ? 7 : 2.5)
                 }
             }
             .scrollTargetLayout()
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
         }
+        .defaultScrollAnchor(store.startsAtEnd ? .bottom : nil)
         .scrollPosition(id: $store.visible, anchor: .center)
+        .id(store.turn)
         .scrollDismissesKeyboard(.immediately)
         .overlay(alignment: .top) { if store.isLoadingEarlier || store.isLoading { waiting } }
         .overlay(alignment: .bottom) { if store.isLoadingLater { waiting } }

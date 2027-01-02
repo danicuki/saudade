@@ -35,17 +35,50 @@ import Testing
     @Test func itOpensAtTheEndAndGrowsBothWays() async throws {
         let store = ConversationStore(id: "chat:1", api: computer())
         await store.openIfNeeded()
-        #expect(store.messages.map(\.id) == [9, 10, 11, 12] && store.visible == 12)
+        #expect(store.messages.map(\.id) == [9, 10, 11, 12] && store.startsAtEnd && store.visible == nil)
+        store.visible = 11      // the person scrolls
         #expect(store.hasEarlier && !store.hasLater && !store.isSeeking)
         store.loadEarlier()
         #expect(store.isLoadingEarlier)
         try await settled(store)
-        #expect(store.messages.map(\.id) == Array(5...12) && store.visible == 12, "the place on the screen stays")
+        #expect(store.messages.map(\.id) == Array(5...12) && store.visible == 11 && store.turn == 1, "the place on the screen stays")
         store.loadEarlier()
         try await settled(store)
         #expect(store.messages.count == 12 && !store.hasEarlier)
         store.loadEarlier()
         #expect(!store.isLoadingEarlier)
+    }
+
+    /// The screen draws every message it has, so the far end is let go, and it is there on the way back.
+    @Test func itKeepsOnlyWhatIsAroundThePerson() async throws {
+        let store = ConversationStore(id: "chat:1", api: computer(), most: 6)
+        await store.open()
+        store.loadEarlier()
+        try await settled(store)
+        #expect(store.messages.map(\.id) == Array(5...10) && store.hasEarlier && store.hasLater)
+        store.loadEarlier()
+        try await settled(store)
+        #expect(store.messages.map(\.id) == Array(1...6) && !store.hasEarlier && store.hasLater)
+        store.loadLater()
+        try await settled(store)
+        #expect(store.messages.map(\.id) == Array(5...10) && store.hasEarlier && store.hasLater)
+        store.loadLater()
+        try await settled(store)
+        #expect(store.messages.map(\.id) == Array(7...12) && store.hasEarlier && !store.hasLater)
+    }
+
+    /// Nothing in the middle of the screen asks for nothing: it is how a conversation opens.
+    @Test func onlyAMessageOnTheScreenAsksForMore() async throws {
+        let desk = Desk()
+        let store = ConversationStore(id: "chat:1", api: computer(desk))
+        await store.open()
+        store.visible = nil
+        #expect(await desk.asked.count == 1)
+        store.visible = 9
+        try await settled(store)
+        store.visible = nil
+        try await settled(store)
+        #expect(await desk.asked.count == 2 && store.messages.count == 8)
     }
 
     @Test func stepsThroughWhatWasFound() async throws {
@@ -73,7 +106,7 @@ import Testing
     @Test func itOpensAtAMoment() async throws {
         let store = ConversationStore(id: "chat:1", api: computer(), at: 290)   // a little before the fifth
         await store.open()
-        #expect(store.visible == 5)
+        #expect(store.visible == 5 && !store.startsAtEnd)
         store.loadLater()
         try await settled(store)
         #expect(store.messages.map(\.id) == Array(3...10) && store.hasLater)

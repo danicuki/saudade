@@ -27,7 +27,9 @@ public struct ConversationPart: Sendable, Equatable {
     }
 }
 
-/// One conversation being read: the messages that came so far, and the ones found in it.
+/// One conversation being read: the messages around the person, and the ones found in it. The screen
+/// draws all of them at once, so there are never more than `most`: going on one way, the other end
+/// is let go and asked for again when needed.
 @MainActor @Observable
 public final class ConversationStore {
     public let id: String
@@ -38,6 +40,10 @@ public final class ConversationStore {
     public private(set) var hitCount = 0
     /// The place of the message shown among the ones found.
     public private(set) var hit = 0
+    /// Another part of the conversation came to the screen: it starts again at `visible`.
+    public private(set) var turn = 0
+    /// It starts at its last message, not at a message in the middle of the screen.
+    public private(set) var startsAtEnd = true
     /// The message in the middle of the screen. The store sets it to bring one into view, and the
     /// screen as the person scrolls: near an end, more messages are asked for.
     public var visible: Int? {
@@ -61,6 +67,7 @@ public final class ConversationStore {
     private let person: String?
     private let voice: MessagesQuery.Voice
     private let typingRest: Duration
+    private let most: Int
     /// The moment to open at, in seconds since 1970.
     private let opening: Int?
     @ObservationIgnored private var earlier: String?
@@ -68,13 +75,14 @@ public final class ConversationStore {
     @ObservationIgnored private var asking: Task<Void, Never>?
 
     public init(id: String, api: API, words: String = "", person: String? = nil, voice: MessagesQuery.Voice = .all, at: Int? = nil,
-                typingRest: Duration = .milliseconds(300)) {
+                typingRest: Duration = .milliseconds(300), most: Int = 180) {
         self.id = id
         self.api = api
         self.words = words
         self.person = person
         self.voice = voice
         self.typingRest = typingRest
+        self.most = most
         opening = at
     }
 
@@ -150,6 +158,7 @@ public final class ConversationStore {
 
     private func take(_ answer: Conversation, _ place: ConversationPart.Place) {
         about = answer
+        turn += 1
         messages = answer.messages
         earlier = answer.earlier
         later = answer.later
@@ -165,8 +174,9 @@ public final class ConversationStore {
         } else if case .month = place {
             visible = answer.focus ?? answer.messages.first?.id
         } else {
-            visible = answer.messages.last?.id
+            visible = nil
         }
+        startsAtEnd = visible == nil
     }
 
     public func loadEarlier() {
@@ -194,9 +204,17 @@ public final class ConversationStore {
                 if case .before = place {
                     messages = fresh + messages
                     earlier = fresh.isEmpty ? nil : answer.earlier
+                    if messages.count > most {
+                        messages.removeLast(messages.count - most)
+                        later = messages.last.map(Self.cursor)
+                    }
                 } else {
                     messages += fresh
                     later = fresh.isEmpty ? nil : answer.later
+                    if messages.count > most {
+                        messages.removeFirst(messages.count - most)
+                        earlier = messages.first.map(Self.cursor)
+                    }
                 }
                 finish(nil)
             } catch {
@@ -204,6 +222,9 @@ public final class ConversationStore {
             }
         }
     }
+
+    /// The place of a message, as the computer writes it.
+    private static func cursor(_ message: Message) -> String { "\(message.time):\(message.id)" }
 
     private func finish(_ error: (any Error)?) {
         guard !Task.isCancelled else { return }

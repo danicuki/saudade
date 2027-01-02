@@ -108,13 +108,16 @@ struct Loaded<Value: Sendable, Content: View>: View {
     @ViewBuilder let content: (Value) -> Content
 
     var body: some View {
-        if let value = loader.value {
-            content(value)
-        } else if let failure = loader.failure {
-            TroubleView(failure: failure, retry: retry)
-        } else {
-            ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if let value = loader.value {
+                content(value)
+            } else if let failure = loader.failure {
+                TroubleView(failure: failure, retry: retry)
+            } else {
+                ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
+        .background(Color.paper)
     }
 }
 
