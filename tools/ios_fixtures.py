@@ -327,6 +327,7 @@ def ask(site: Site) -> dict[str, dict]:
         "places_page": [got("/api/places"), {**got("/api/places", {"circle": "proximos", "role": "amigo"}), "check_only": True}],
         "world": [got("/api/places/world")],
         "campaigns": [got("/api/campaigns")],
+        "news": [got("/api/news", {"period": period, "limit": "50"}) for period in ("visita", "7d", "30d", "90d")],
         "closeness_map": [got("/api/map")],
         "conversations": [conversations, {**got("/api/messages/threads", {"size": "8", "voice": "1"}), "check_only": True}],
         "conversation": [*(got("/api/messages/thread", {"id": thread, "limit": str(MESSAGES)}) for thread in threads),
@@ -454,6 +455,7 @@ def ask(site: Site) -> dict[str, dict]:
     deductions.append({**got("/api/relations/deductions", {"limit": "40"}), "check_only": True})
     related += [did("/api/relations", {"a": a, "b": b, "relation": None}) for a, b in ((kin[0], kin[1]), (kin[0], kin[2]), (kin[2], kin[1]))]
     related += [did(f"/api/person/{one}/parentesco", {"kind": None}) for one in (kin[3], kin[0])]
+    seen_news = [did("/api/news/seen", {"at": out["news"][0]["answer"]["now"]}), did("/api/news/seen", {"restore": None})]
     circle, member = out["circle"][0]["path"], out["circle"][0]["answer"]["members"][0]["uid"]
     circled = [did(circle, {"name": "Another name"}), did(circle, {"name": None}), did(circle, {"hidden": True}), did(circle, {"hidden": False})]
     circle_member = [did(f"{circle}/member", {"uid": member, "member": False})]
@@ -485,6 +487,7 @@ def ask(site: Site) -> dict[str, dict]:
     writes = {
         "decide": decided,
         "ask": asked,
+        "seen": seen_news,
         **campaign,
         "judge_answer": judged,
         "index": index,

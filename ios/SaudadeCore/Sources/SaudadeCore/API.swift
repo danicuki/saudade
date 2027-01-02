@@ -392,6 +392,29 @@ public struct API: Sendable {
         return current.job
     }
 
+    // MARK: What is new
+
+    /// `part` and `from`: the next ones of one list.
+    public func news(_ period: NewsPeriod, _ part: NewsStore.Part? = nil, from: Int = 0) async throws -> News {
+        var items = [("period", period.rawValue), ("limit", "50")]
+        switch part {
+        case .people: items.append(("people_offset", String(from)))
+        case .conversations: items.append(("conv_offset", String(from)))
+        case .groups: items.append(("groups_offset", String(from)))
+        case nil: break
+        }
+        return try await ask(Request(get: "/api/news", items))
+    }
+
+    @discardableResult
+    public func markSeen(until now: Int?) async throws -> SeenChange {
+        try await ask(Request(post: "/api/news/seen", .object(now.map { ["at": .whole($0)] } ?? [:])))
+    }
+
+    public func restoreSeen(_ before: Int?) async throws {
+        try await tell(Request(post: "/api/news/seen", .object(["restore": before.map(JSONValue.whole) ?? .null])))
+    }
+
     // MARK: Campaigns
 
     public func campaigns() async throws -> CampaignsPage { try await ask(Request(get: "/api/campaigns")) }
@@ -532,6 +555,8 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "news": fields(of: News.self),
+         "seen": fields(of: SeenChange.self),
          "campaigns": fields(of: CampaignsPage.self),
          "campaign": fields(of: CampaignPage.self),
          "read_link": fields(of: LinkContent.self),

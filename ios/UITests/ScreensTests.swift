@@ -221,6 +221,16 @@ final class ScreensTests: FirstScreens {
         visit("Emails of nobody here", "13-list-addresses", when: screen("aside"))
     }
 
+    /// What is new since the last visit, and in a longer time.
+    @MainActor func testNews() {
+        open()
+        app.buttons["whats-new"].tap()
+        shot("19-news", when: screen("new-person"))
+        app.buttons["90 days"].tap()
+        app.swipeUp()
+        shot("19-news-2", when: element(saying: "messages"))
+    }
+
     /// The campaigns, the people of one, a message, and the form of a new one.
     @MainActor func testCampaigns() {
         open(tab: 4)

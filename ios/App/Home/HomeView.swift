@@ -24,6 +24,11 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("Home")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Route.news) { Label("What's new", systemImage: "sparkles") }.accessibilityIdentifier("whats-new")
+                }
+            }
             .routes(api)
         }
         .task { await store.loadIfNeeded() }

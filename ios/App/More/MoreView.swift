@@ -14,6 +14,7 @@ struct MoreView: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink(value: Route.news) { Label("What's new", systemImage: "sparkles") }
                     NavigationLink(value: Route.review) { Label("Review", systemImage: "checklist") }
                     NavigationLink(value: Route.circles) { Label("Circles", systemImage: "circle.hexagongrid") }
                     NavigationLink(value: Route.closenessMap) { Label("Map", systemImage: "scope") }

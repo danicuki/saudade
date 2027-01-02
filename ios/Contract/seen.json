@@ -1,0 +1,4 @@
+{"method": "POST", "calls": [
+  {"path":"/api/news/seen","body":{"at":1798894026},"answer":{"previous_seen":null}},
+  {"path":"/api/news/seen","body":{"restore":null},"answer":{"previous_seen":1798894026}}
+]}

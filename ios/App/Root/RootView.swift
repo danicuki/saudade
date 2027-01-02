@@ -154,6 +154,7 @@ enum Route: Hashable {
     case list(id: Int, name: String)
     case listSuggestions(Int)
     case listAddresses(Int)
+    case news
     case campaigns
     case campaign(Int)
     case recipient(CampaignStore, String)
@@ -195,6 +196,7 @@ extension View {
             case .list(let id, let name): ListView(id: id, name: name, api: api)
             case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)
             case .listAddresses(let id): ListAddressesView(api: api, list: id)
+            case .news: NewsView(api: api)
             case .campaigns: CampaignsView(api: api)
             case .campaign(let id): CampaignView(id: id, api: api)
             case .recipient(let store, let uid): RecipientView(store: store, uid: uid)
