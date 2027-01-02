@@ -11,11 +11,11 @@ public final class NewsStore {
     public var period = NewsPeriod.lastVisit {
         didSet { if period != oldValue { Task { await load() } } }
     }
-    public private(set) var isLoadingMore = false
     private let api: API
     /// What was seen before the owner left the screen: put back when they return to it.
     @ObservationIgnored private var left: SeenChange?
     @ObservationIgnored private var saidSeen = false
+    @ObservationIgnored private var growing: Set<Part> = []
     @ObservationIgnored private var last: Task<Void, Never>?
 
     public init(api: API) { self.api = api }
@@ -27,15 +27,15 @@ public final class NewsStore {
 
     /// The next ones of a list. The others stay as they are.
     public func more(_ part: Part) async {
-        guard !isLoadingMore, let shown = page.value else { return }
+        guard !growing.contains(part), let shown = page.value else { return }
         let (from, hasMore) = switch part {
         case .people: (shown.people.items.count, shown.people.hasMore)
         case .conversations: (shown.conversations.items.count, shown.conversations.hasMore)
         case .groups: (shown.groups.items.count, shown.groups.hasMore)
         }
         guard hasMore else { return }
-        isLoadingMore = true
-        defer { isLoadingMore = false }
+        growing.insert(part)
+        defer { growing.remove(part) }
         let asked = period
         guard let found = try? await api.news(asked, part, from: from), asked == period, var now = page.value, now.now == shown.now else { return }
         switch part {

@@ -30,6 +30,11 @@ import Testing
         await store.more(.people)
         let people = try #require(store.page.value).people
         #expect(people.items.map(\.id) == ["p1", "p2", "p3", "p4", "p5"] && !people.hasMore)
+        await store.load()
+        async let first: Void = store.more(.people)
+        async let second: Void = store.more(.people)
+        _ = await (first, second)
+        #expect(store.page.value?.people.items.count == 5, "asked twice at once, added once")
     }
 
     /// Looking at somebody and coming back must not empty the list; leaving for good must.
