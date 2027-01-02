@@ -1,3 +1,3 @@
 {"method": "GET", "calls": [
-  {"path":"/api/memory/status","answer":{"indexed":true,"passages":51161,"vector_model":"embeddinggemma:300m","vectors_ready":0,"eta_seconds":null,"indexed_at":"2027-01-01","job":null,"ollama_running":false,"vector_model_installed":null}}
+  {"path":"/api/memory/status","answer":{"indexed":true,"passages":51161,"vector_model":"embeddinggemma:300m","vectors_ready":0,"eta_seconds":null,"indexed_at":"2027-01-02","job":null,"ollama_running":false,"vector_model_installed":null}}
 ]}

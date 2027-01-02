@@ -1,5 +1,5 @@
 {"method": "POST", "calls": [
-  {"path":"/api/circles/cc26de964/member","body":{"uid":"pf18bdbb30","member":false},"answer":{"key":"cc26de964","uid":"pf18bdbb30","member":false}},
-  {"path":"/api/circles/cc26de964/member","body":{"uid":"pf18bdbb30","member":true},"answer":{"key":"cc26de964","uid":"pf18bdbb30","member":true}},
-  {"path":"/api/circles/cc26de964/member","body":{"uid":"pf18bdbb30","member":null},"answer":{"key":"cc26de964","uid":"pf18bdbb30","member":null}}
+  {"path":"/api/circles/c6a046844/member","body":{"uid":"pf18bdbb30","member":false},"answer":{"key":"c6a046844","uid":"pf18bdbb30","member":false}},
+  {"path":"/api/circles/c6a046844/member","body":{"uid":"pf18bdbb30","member":true},"answer":{"key":"c6a046844","uid":"pf18bdbb30","member":true}},
+  {"path":"/api/circles/c6a046844/member","body":{"uid":"pf18bdbb30","member":null},"answer":{"key":"c6a046844","uid":"pf18bdbb30","member":null}}
 ]}

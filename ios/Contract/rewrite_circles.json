@@ -1,3 +1,3 @@
 {"method": "POST", "calls": [
-  {"path":"/api/circles/rewrite","body":{},"answer":{"job":"21479a64f2a3"}}
+  {"path":"/api/circles/rewrite","body":{},"answer":{"job":"d1aa4c3dcd93"}}
 ]}

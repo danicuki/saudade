@@ -15,6 +15,17 @@ import Testing
         #expect(WorldMap.project(latitude: -30, longitude: -60).y > 0.5)
     }
 
+    /// The same places as on the web page: the numbers are the ones of `project` in views/places.js,
+    /// from the middle of the map, where 1 is its edge.
+    @Test func theWebPageDrawsTheSameMap() {
+        for (latitude, longitude, x, y) in [(30.0, -60.0, -0.319085, 0.371332), (45, 180, 0.900778, 0.556527), (60, 25, 0.113736, 0.733032),
+                                            (75, -40, -0.159264, 0.891814), (83, -30, -0.107965, 0.962768), (-55, -70, -0.330099, -0.675802)] {
+            let spot = WorldMap.project(latitude: latitude, longitude: longitude)
+            // The page rounds the height of the globe to 1.425; here it is 1.4224.
+            #expect(abs((spot.x - 0.5) * 2 - x) < 1e-5 && abs((0.5 - spot.y) * 2 * 1.4224 / 1.425 - y) < 1e-5, "\(latitude)")
+        }
+    }
+
     @Test func aCountryCutByTheEdgeHasTwoLines() throws {
         let ring = "[[179, 70], [180, 68], [-180, 68], [-179, 66], [-178, 67], [179, 71], [178, 70], [177, 69]]"
         let shapes = try JSONDecoder().decode(WorldShapes.self, from: Data(#"{"countries": [{"id": "XX", "p": [[\#(ring)]]}]}"#.utf8))
