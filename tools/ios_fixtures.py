@@ -573,6 +573,16 @@ def ask(site: Site) -> dict[str, dict]:
     out["current_job"].append({**got("/api/jobs/current"), "check_only": True})
     site.work(writes["write_story"][0]["answer"]["job"])
     out["map_job"].append({**got(f"/api/jobs/{writes['write_story'][0]['answer']['job']}"), "check_only": True})
+    # What the owner wrote about the screens, and how often the answers were right.
+    for screen, kind, about, words in (("places", "ideia", None, "An example: show the places of one year only."),
+                                       ("person", "dado errado", uid, "An example: this job ended years ago."),
+                                       ("messages", "erro", None, "An example: this voice message does not play.")):
+        written = site.post("/api/feedback/comment", {"screen": screen, "uid": about, "kind": kind, "text": words})["id"]
+    site.post(f"/api/feedback/comment/{written}", {"status": "resolvido"})
+    for right, item in enumerate(t for call in out["person"] if not call.get("check_only") for t in call["answer"]["topics"][:2] if t.get("ref")):
+        site.post(f"{person}/feedback", {"area": "topic", "ref": item["ref"], "verdict": "ok" if right % 4 else "errado"})
+    out["comments"], out["quality"] = [got("/api/feedback/comments")], [got("/api/feedback/stats")]
+    writes["erase_comment"] = [did(f"/api/feedback/comment/{written}", {"delete": True})]
     writes["this_is_me"] = [did(f"/api/person/{member}/this-is-me", {})]
     site.work(site.post("/api/people/rebuild", {"uids": [member], "identify": True})["job"])
     # A preference that touches the results, and the owner's addresses. There is no need to keep the answers.

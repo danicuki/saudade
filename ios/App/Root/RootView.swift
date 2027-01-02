@@ -159,6 +159,8 @@ enum Route: Hashable {
     case listSuggestions(Int)
     case listAddresses(Int)
     case news
+    case comments
+    case quality
     case sources
     case source(SourcesPage.Source)
     case preferences
@@ -209,6 +211,8 @@ extension View {
             case .listSuggestions(let id): ListSuggestionsView(api: api, list: id)
             case .listAddresses(let id): ListAddressesView(api: api, list: id)
             case .news: NewsView(api: api)
+            case .comments: CommentsView(api: api)
+            case .quality: QualityView(api: api)
             case .sources: SourcesView(api: api)
             case .source(let source): SourceView(source: source)
             case .preferences: PreferencesView(api: api)

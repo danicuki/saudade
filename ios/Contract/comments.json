@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/feedback/comments","answer":{"items":[{"id":3,"ts":1798897403,"screen":"messages","uid":null,"kind":"erro","text":"An example: this voice message does not play.","status":"resolvido"},{"id":2,"ts":1798897403,"screen":"person","uid":"p294634710","kind":"dado errado","text":"An example: this job ended years ago.","status":"novo"},{"id":1,"ts":1798897403,"screen":"places","uid":null,"kind":"ideia","text":"An example: show the places of one year only.","status":"novo"}]}}
+]}

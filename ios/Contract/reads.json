@@ -422,6 +422,17 @@
     "points[]": "list",
     "points[][]": "any?"
   },
+  "comments": {
+    "items": "list",
+    "items[]": "object",
+    "items[].id": "number",
+    "items[].kind": "string",
+    "items[].screen": "string?",
+    "items[].status": "string",
+    "items[].text": "string",
+    "items[].ts": "number",
+    "items[].uid": "string?"
+  },
   "companies": {
     "page": "number",
     "rows": "list",
@@ -714,6 +725,9 @@
     "items[].suggest[].label": "string",
     "items[].suggest[].relation": "string",
     "total": "number"
+  },
+  "erase_comment": {
+    "removed": "any?"
   },
   "hello": {
     "addresses": "list",
@@ -1714,6 +1728,26 @@
     "items[].subject": "string?",
     "items[].text": "string?",
     "total": "number"
+  },
+  "quality": {
+    "decisions": "object",
+    "decisions.merges_confirmed": "number",
+    "decisions.merges_rejected": "number",
+    "decisions.roles_changed": "number",
+    "decisions.roles_confirmed": "number",
+    "items": "object",
+    "items.fact": "object",
+    "items.fact.errado": "number",
+    "items.fact.ok": "number",
+    "items.story": "object",
+    "items.story.errado": "number",
+    "items.story.ok": "number",
+    "items.suggestion": "object",
+    "items.suggestion.errado": "number",
+    "items.suggestion.ok": "number",
+    "items.topic": "object",
+    "items.topic.errado": "number",
+    "items.topic.ok": "number"
   },
   "read_link": {
     "language": "string?",

@@ -2911,6 +2911,16 @@
         }
       }
     },
+    "A person's page" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A ficha de uma pessoa"
+          }
+        }
+      }
+    },
     "A question you asked before" : {
       "localizations" : {
         "pt" : {
@@ -2927,6 +2937,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sobre"
+          }
+        }
+      }
+    },
+    "About %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sobre %@"
           }
         }
       }
@@ -3217,6 +3237,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Uma ficha de agenda ou rede as agrupou."
+          }
+        }
+      }
+    },
+    "An idea" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma ideia"
           }
         }
       }
@@ -4062,6 +4092,46 @@
         }
       }
     },
+    "Comment" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentário"
+          }
+        }
+      }
+    },
+    "Comment erased" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentário apagado"
+          }
+        }
+      }
+    },
+    "Comment saved on your computer" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentário gravado no seu computador"
+          }
+        }
+      }
+    },
+    "Comments" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comentários"
+          }
+        }
+      }
+    },
     "Companies" : {
       "localizations" : {
         "pt" : {
@@ -4238,6 +4308,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Copy all" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copiar todos"
           }
         }
       }
@@ -4713,6 +4793,16 @@
         }
       }
     },
+    "Erase" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apagar"
+          }
+        }
+      }
+    },
     "Event" : {
       "localizations" : {
         "pt" : {
@@ -5163,6 +5253,16 @@
         }
       }
     },
+    "How often it was right" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quantas vezes acertou"
+          }
+        }
+      }
+    },
     "How this is counted" : {
       "localizations" : {
         "pt" : {
@@ -5573,6 +5673,16 @@
         }
       }
     },
+    "It is too long. The most is %lld letters." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Está longo demais. O máximo é de %lld letras."
+          }
+        }
+      }
+    },
     "It keeps no names and no messages: everything comes from your computer and is gone when the app closes." : {
       "localizations" : {
         "pt" : {
@@ -5599,6 +5709,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ele aponta para a internet pública, onde o Saudade nunca está. Não confie nele."
+          }
+        }
+      }
+    },
+    "It stays on your computer, and nobody receives it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fica no seu computador, e ninguém recebe."
           }
         }
       }
@@ -6713,6 +6833,16 @@
         }
       }
     },
+    "No comments yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum comentário ainda"
+          }
+        }
+      }
+    },
     "No companies here" : {
       "localizations" : {
         "pt" : {
@@ -6913,6 +7043,16 @@
         }
       }
     },
+    "Nobody receives these comments. To send one to somebody, copy it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguém recebe estes comentários. Para mandar um a alguém, copie."
+          }
+        }
+      }
+    },
     "Nobody that your computer knows of." : {
       "localizations" : {
         "pt" : {
@@ -6979,6 +7119,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ninguém ainda: responda as sugestões ou adicione alguém pelo nome."
+          }
+        }
+      }
+    },
+    "None in particular" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhuma em especial"
           }
         }
       }
@@ -7193,6 +7343,16 @@
         }
       }
     },
+    "Nothing marked yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada marcado ainda"
+          }
+        }
+      }
+    },
     "Nothing new" : {
       "localizations" : {
         "pt" : {
@@ -7289,6 +7449,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mais antigos"
+          }
+        }
+      }
+    },
+    "On a person's page, swipe a fact or a topic to say if it is right. The marks measure the answers." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na ficha de uma pessoa, deslize um fato ou um tema para dizer se está certo. As marcas medem as respostas."
           }
         }
       }
@@ -7439,6 +7609,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Abrir Ajustes"
+          }
+        }
+      }
+    },
+    "Open again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reabrir"
           }
         }
       }
@@ -7613,6 +7793,26 @@
         }
       }
     },
+    "Pairs of addresses: different people" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pares de endereços: pessoas diferentes"
+          }
+        }
+      }
+    },
+    "Pairs of addresses: the same person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pares de endereços: a mesma pessoa"
+          }
+        }
+      }
+    },
     "Part A" : {
       "localizations" : {
         "pt" : {
@@ -7764,12 +7964,42 @@
         }
       }
     },
+    "People suggested for campaigns" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas sugeridas para campanhas"
+          }
+        }
+      }
+    },
     "People who were close once, without former partners and those you do not want to contact." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quem já foi próximo, sem ex-parceiros nem quem você não quer contatar."
+          }
+        }
+      }
+    },
+    "People whose roles you changed" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas de quem você mudou os papéis"
+          }
+        }
+      }
+    },
+    "People whose roles you confirmed" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas de quem você confirmou os papéis"
           }
         }
       }
@@ -7810,6 +8040,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Período entendido na pergunta: %@."
+          }
+        }
+      }
+    },
+    "Person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoa"
           }
         }
       }
@@ -8506,6 +8746,16 @@
         }
       }
     },
+    "Screen" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tela"
+          }
+        }
+      }
+    },
     "Search" : {
       "localizations" : {
         "pt" : {
@@ -8682,6 +8932,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Separar estes endereços?"
+          }
+        }
+      }
+    },
+    "Settled" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resolvido"
           }
         }
       }
@@ -8946,12 +9206,42 @@
         }
       }
     },
+    "Something did not work" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algo não funcionou"
+          }
+        }
+      }
+    },
+    "Something else" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outra coisa"
+          }
+        }
+      }
+    },
     "Something else answered at its address, so nothing was sent. If you set Saudade up again, pair this iPhone again." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Outra coisa respondeu no endereço dele, e nada foi enviado. Se você instalou o Saudade de novo, conecte este iPhone de novo."
+          }
+        }
+      }
+    },
+    "Something is wrong here" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma informação está errada"
           }
         }
       }
@@ -9022,6 +9312,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parando…"
+          }
+        }
+      }
+    },
+    "Stories" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Histórias"
           }
         }
       }
@@ -10246,6 +10546,16 @@
         }
       }
     },
+    "Topics" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Temas"
+          }
+        }
+      }
+    },
     "Touch a day to see how many people it had" : {
       "localizations" : {
         "pt" : {
@@ -10686,6 +10996,36 @@
         }
       }
     },
+    "What you decided" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que você decidiu"
+          }
+        }
+      }
+    },
+    "What you marked" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que você marcou"
+          }
+        }
+      }
+    },
+    "What you saw, or what you want" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O que você viu, ou o que quer"
+          }
+        }
+      }
+    },
     "What you talk about" : {
       "localizations" : {
         "pt" : {
@@ -11066,6 +11406,16 @@
         }
       }
     },
+    "Write a comment" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrever um comentário"
+          }
+        }
+      }
+    },
     "Write again so soon?" : {
       "localizations" : {
         "pt" : {
@@ -11182,6 +11532,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escrever para %1$@ por %2$@"
+          }
+        }
+      }
+    },
+    "Write what went wrong, or an idea. It stays on your computer, and nobody receives it." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escreva o que deu errado, ou uma ideia. Fica no seu computador, e ninguém recebe."
           }
         }
       }
@@ -11573,6 +11933,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O seu arquivo mostra as suas próprias conversas, mas só os lugares em comum entre duas outras pessoas. Por isso a ordem diz mais do que os números."
+          }
+        }
+      }
+    },
+    "Your comments" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seus comentários"
           }
         }
       }
@@ -12941,6 +13311,16 @@
         }
       }
     },
+    "right: %lld, wrong: %lld" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "certos: %lld, errados: %lld"
+          }
+        }
+      }
+    },
     "same name" : {
       "localizations" : {
         "pt" : {
@@ -12977,6 +13357,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "prestador de serviço"
+          }
+        }
+      }
+    },
+    "settled" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "resolvido"
           }
         }
       }

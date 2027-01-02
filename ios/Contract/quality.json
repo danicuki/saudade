@@ -1,0 +1,3 @@
+{"method": "GET", "calls": [
+  {"path":"/api/feedback/stats","answer":{"items":{"fact":{"ok":7,"errado":0},"topic":{"ok":9,"errado":3},"story":{"ok":1,"errado":0},"suggestion":{"ok":0,"errado":0}},"decisions":{"merges_confirmed":0,"merges_rejected":0,"roles_confirmed":11,"roles_changed":33}}}
+]}

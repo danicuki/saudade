@@ -291,6 +291,17 @@ final class ScreensTests: FirstScreens {
         shot("23-add-email", when: app.textFields["new-email"])
     }
 
+    /// How often it was right, what was written about the screens, and the form of a new comment.
+    @MainActor func testQualityAndComments() {
+        open(tab: 4)
+        guard tapText("Review"), tapText("How often it was right") else { return }
+        shot("24-quality", when: element(saying: "What you marked"))
+        guard tapText("Your comments") else { return }
+        shot("24-comments", when: screen("comment"))
+        app.buttons["write-comment"].tap()
+        shot("24-comment", when: screen("comment-text"))
+    }
+
     /// The archives, one of them, and what an update would do. It is not started.
     @MainActor func testSources() {
         open(tab: 4)

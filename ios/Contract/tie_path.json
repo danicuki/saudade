@@ -16,6 +16,6 @@
   {"path":"/api/ties/path","query":{"a":"p294634710","b":"pc52232ec5"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
   {"path":"/api/ties/path","query":{"a":"p294634710","b":"pdb67b2fa6"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
   {"path":"/api/ties/path","query":{"a":"p294634710","b":"p5e0ea1559"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
-  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pdd424d1ad"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
-  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p82418468b"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}}
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"p82418468b"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}},
+  {"path":"/api/ties/path","query":{"a":"p294634710","b":"pdd424d1ad"},"answer":{"found":false,"direct":null,"chain":[],"links":[],"built":true}}
 ]}

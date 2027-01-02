@@ -9,6 +9,7 @@ struct PersonView: View {
     @State private var store: PersonStore
     @State private var isEditing = false
     @State private var isListing = false
+    @State private var isCommenting = false
     @State private var proving: LifeFact?
     @Environment(Notices.self) private var notices
 
@@ -28,6 +29,9 @@ struct PersonView: View {
             }
             .sheet(isPresented: $isListing) {
                 if let person = store.person.value { listSheet(person) }
+            }
+            .sheet(isPresented: $isCommenting) {
+                CommentForm(api: api, about: NewComment(screen: .person, person: PersonLink(uid: store.uid, name: store.person.value?.name ?? name)))
             }
             .sheet(item: $proving) { ProofSheet(uid: store.uid, fact: $0, api: api) }
             .task { if store.person.value == nil { await store.load() } }
@@ -270,6 +274,7 @@ struct PersonView: View {
                             }
                         }
                     }
+                    Button("Write a comment", systemImage: "exclamationmark.bubble") { isCommenting = true }
                 } label: {
                     Label("More actions", systemImage: "ellipsis.circle")
                 }

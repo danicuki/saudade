@@ -1,3 +1,3 @@
 {"method": "GET", "calls": [
-  {"path":"/api/campaigns","answer":{"items":[{"id":2,"created_at":1798897045,"title":"End-of-year reunions","kind":"reconectar","status":"ativa","n":8,"by_status":{"sugerido":8},"n_drafts":0},{"id":1,"created_at":1798897045,"title":"Why I went back to writing letters","kind":"artigo","status":"ativa","n":34,"by_status":{"aprovado":3,"enviado":2,"pulado":1,"respondeu":1,"sugerido":27},"n_drafts":29}],"pace":{"today":0,"goal":[30,50],"hint":40},"accepted":0}}
+  {"path":"/api/campaigns","answer":{"items":[{"id":2,"created_at":1798897366,"title":"End-of-year reunions","kind":"reconectar","status":"ativa","n":8,"by_status":{"sugerido":8},"n_drafts":0},{"id":1,"created_at":1798897366,"title":"Why I went back to writing letters","kind":"artigo","status":"ativa","n":34,"by_status":{"aprovado":3,"enviado":2,"pulado":1,"respondeu":1,"sugerido":27},"n_drafts":29}],"pace":{"today":0,"goal":[30,50],"hint":40},"accepted":0}}
 ]}

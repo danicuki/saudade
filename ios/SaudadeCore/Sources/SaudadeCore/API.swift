@@ -423,6 +423,22 @@ public struct API: Sendable {
     /// Makes the map follow the decisions. It takes about a minute, on the computer.
     public func applyDecisions() async throws -> Started { try await rebuild([]) }
 
+    // MARK: What the owner thinks of it
+
+    public func quality() async throws -> Quality { try await ask(Request(get: "/api/feedback/stats")) }
+    public func comments() async throws -> CommentsPage { try await ask(Request(get: "/api/feedback/comments")) }
+    public func write(_ comment: NewComment) async throws { try await tell(Request(post: "/api/feedback/comment", comment.body)) }
+
+    public func settle(_ comment: Comment, _ isSettled: Bool) async throws {
+        try await tell(Request(post: "/api/feedback/comment/\(comment.id)", .object(["status": .text(isSettled ? "resolvido" : "novo")])))
+    }
+
+    public func erase(_ comment: Comment) async throws -> ErasedComment {
+        try await ask(Request(post: "/api/feedback/comment/\(comment.id)", .object(["delete": .bool(true)])))
+    }
+
+    public func putBack(_ removed: JSONValue) async throws { try await tell(Request(post: "/api/feedback/comment/restore", removed)) }
+
     public func currentJob() async throws -> MapJob? {
         let current: CurrentJob = try await ask(Request(get: "/api/jobs/current"))
         return current.job
@@ -632,6 +648,9 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "quality": fields(of: Quality.self),
+         "comments": fields(of: CommentsPage.self),
+         "erase_comment": fields(of: ErasedComment.self),
          "join": fields(of: WayBack.self),
          "separate": fields(of: WayBack.self),
          "this_is_me": fields(of: BecameMe.self),

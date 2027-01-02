@@ -27,6 +27,7 @@ struct ReviewView: View {
                 if let total = relations.value?.total, total > 0 {
                     Section("Who they are to each other") { row("How are they related?", "person.line.dotted.person", total, .relations) }
                 }
+                Section { NavigationLink(value: Route.quality) { Label("How often it was right", systemImage: "checkmark.seal") } }
             }
             .onPaper()
             .pullToRefresh { await load() }
