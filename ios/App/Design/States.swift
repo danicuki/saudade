@@ -53,7 +53,7 @@ struct Trouble: Equatable {
             title = String(localized: "Not here any more")
             detail = String(localized: "It may have been joined with another person, or left the map.")
             symbol = "questionmark.circle"
-        case .refused(let text, _):
+        case .refused(let text, _), .onAnotherPage(let text, _):
             title = String(localized: "It did not work")
             detail = text.isEmpty ? String(localized: "Your computer could not answer this.") : text
             symbol = "exclamationmark.triangle"

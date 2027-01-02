@@ -186,6 +186,44 @@ public struct API: Sendable {
         try await ask(Request(post: "/api/lists/\(list)/link", .object(["address": .text(address), "uid": .text(uid)])))
     }
 
+    // MARK: Who is who
+
+    public func addEmail(_ email: String, to uid: String) async throws {
+        try await tell(Request(post: "/api/person/\(uid)/add-email", .object(["email": .text(email)])))
+    }
+
+    /// The address is theirs and works, it does not work any more, or nil to take the word back.
+    public func say(email: String, of uid: String, works: Bool?) async throws {
+        try await tell(Request(post: "/api/person/\(uid)/email", .object([
+            "email": .text(email), "verdict": works.map { .text($0 ? "ok" : "morto") } ?? .null,
+        ])))
+    }
+
+    /// Two pages are one person. It shows after the people are put together again.
+    public func join(_ uid: String, with other: String) async throws -> WayBack {
+        try await ask(Request(post: "/api/person/\(uid)/join", .object(["other": .text(other)])))
+    }
+
+    /// Some of the addresses are somebody else's. It shows after the people are put together again.
+    public func separate(_ identities: [Person.Identity], from uid: String) async throws -> WayBack {
+        try await ask(Request(post: "/api/person/\(uid)/split", .object(["identities": .list(identities.map {
+            .object(["kind": .text($0.kindCode), "value": .text($0.value)])
+        })])))
+    }
+
+    public func thisIsMe(_ uid: String) async throws -> BecameMe {
+        try await ask(Request(post: "/api/person/\(uid)/this-is-me", .object([:])))
+    }
+
+    /// Puts the people together again after the owner's decisions, and then the story and the roles of these.
+    public func rebuild(_ uids: [String], readsOwnerAgain: Bool = false) async throws -> Started {
+        var body: [String: JSONValue] = ["uids": .list(uids.map(JSONValue.text))]
+        if readsOwnerAgain { body["identify"] = .bool(true) }
+        return try await ask(Request(post: "/api/people/rebuild", .object(body)))
+    }
+
+    public func writeStory(_ uid: String) async throws -> Started { try await ask(Request(post: "/api/person/\(uid)/story", .object([:]))) }
+
     public func removeEmail(_ email: String, from uid: String) async throws {
         try await tell(Request(post: "/api/person/\(uid)/remove-email", .object(["email": .text(email)])))
     }
@@ -383,9 +421,7 @@ public struct API: Sendable {
     }
 
     /// Makes the map follow the decisions. It takes about a minute, on the computer.
-    public func applyDecisions() async throws -> Started {
-        try await ask(Request(post: "/api/people/rebuild", .object(["uids": .list([])])))
-    }
+    public func applyDecisions() async throws -> Started { try await rebuild([]) }
 
     public func currentJob() async throws -> MapJob? {
         let current: CurrentJob = try await ask(Request(get: "/api/jobs/current"))
@@ -411,9 +447,7 @@ public struct API: Sendable {
         try await ask(Request(post: "/api/preferences/me", .object(["action": .text(isMine ? "mine" : "not_mine"), "email": .text(email)])))
     }
     /// Reads the messages again with the owner's addresses as they are now, and the people after them.
-    public func applyOwnAddresses() async throws -> Started {
-        try await ask(Request(post: "/api/people/rebuild", .object(["uids": .list([]), "identify": .bool(true)])))
-    }
+    public func applyOwnAddresses() async throws -> Started { try await rebuild([], readsOwnerAgain: true) }
 
     // MARK: Rewind
 
@@ -598,6 +632,10 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "join": fields(of: WayBack.self),
+         "separate": fields(of: WayBack.self),
+         "this_is_me": fields(of: BecameMe.self),
+         "write_story": fields(of: Started.self),
          "preferences": fields(of: Preferences.self),
          "save_preferences": fields(of: SavedPreferences.self),
          "apply_preferences": fields(of: Started.self),

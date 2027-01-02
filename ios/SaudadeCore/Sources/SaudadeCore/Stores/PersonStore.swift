@@ -8,21 +8,33 @@ public final class PersonStore {
     public private(set) var uid: String
     public let person = Loader<Person>()
     public let preview = Loader<Recent>()
-    private let api: API
+    /// What the computer does about this person and takes a while: putting the people together, the story.
+    public let work: MapWork
+    /// The last time the story was asked for, the model did not write it.
+    public private(set) var storyStayed = false
+    public let api: API
+    /// What was joined and separated here and not applied yet: for each, what takes it back.
+    private var decisions: [[JSONValue]] = []
 
-    public init(uid: String, api: API) {
+    public init(uid: String, api: API, pause: Duration = .seconds(1)) {
         self.uid = uid
         self.api = api
+        work = MapWork(api: api, pause: pause)
     }
 
     public func load() async {
         await loadPerson()
         await preview.load { [api, uid] in try await api.preview(uid) }
+        await findWork()
     }
+
+    public var canTakeBack: Bool { !decisions.isEmpty }
 
     private func loadPerson() async {
         await person.load { [api, uid] in try await api.person(uid) }
-        if let found = person.value, !found.uid.isEmpty { uid = found.uid }
+        guard let found = person.value else { return }
+        if !found.uid.isEmpty { uid = found.uid }
+        if !found.said.isPending { decisions = [] }
     }
 
     /// Does something to the person and shows the page as the computer has it now.
@@ -43,6 +55,76 @@ public final class PersonStore {
         await loadPerson()
     }
 
+    // MARK: Who is who
+
+    /// Two pages are one person. Both pages stay as they are until the people are put together again.
+    public func join(with other: String) async throws {
+        decisions.append(try await api.join(uid, with: other).undo)
+        await loadPerson()
+    }
+
+    public func separate(_ identities: [Person.Identity]) async throws {
+        decisions.append(try await api.separate(identities, from: uid).undo)
+        await loadPerson()
+    }
+
+    /// Takes back the last join or separation made here, while it is not applied.
+    public func takeBack() async throws {
+        guard let last = decisions.last else { return }
+        try await api.undoDecisions(last)
+        decisions.removeLast()
+        await loadPerson()
+    }
+
+    /// Puts the people together again with what was joined and separated here.
+    public func applyPending() async throws {
+        let uids = [uid] + (person.value?.said.pendingJoins ?? []).map(\.uid)
+        work.atEnd = { [weak self] in await self?.load() }
+        try await work.start { try await $0.rebuild(uids) }
+        decisions = []
+    }
+
+    /// The addresses become the owner's, and the page goes away when the people are put together again.
+    public func becomeMe() async throws {
+        let became = try await api.thisIsMe(uid)
+        let uid = uid
+        work.atEnd = { [weak self] in await self?.load() }
+        try await work.start { try await $0.rebuild([uid], readsOwnerAgain: became.emails > 0) }
+        decisions = []
+    }
+
+    // MARK: The story
+
+    /// Asks the local model for the story, in the language of the computer's answers.
+    public func writeStory() async throws {
+        let uid = uid
+        storyStayed = false
+        work.atEnd = { [weak self] in await self?.storyEnded() }
+        try await work.start { try await $0.writeStory(uid) }
+    }
+
+    private func storyEnded() async {
+        if case .done = work.outcome, work.result?.stories == 0 {
+            storyStayed = true
+            work.outcome = .failed("")
+        }
+        await loadPerson()
+    }
+
+    /// Goes on with a work about this page that was started before, here or on the computer.
+    private func findWork() async {
+        guard !work.isRunning else { return }
+        let isPending = person.value?.said.isPending == true
+        await work.look { [weak self, uid] job in
+            switch job.about?.kind {
+            case "story" where job.about?.uid == uid: self?.work.atEnd = { [weak self] in await self?.storyEnded() }
+            case "rebuild" where isPending: self?.work.atEnd = { [weak self] in await self?.load() }
+            default: return false
+            }
+            return true
+        }
+    }
+
     /// Saves only what the person changed in the form, one thing at a time. When one fails the ones
     /// before it stay saved, and the page shows them.
     public func save(_ edit: PersonEdit) async throws {
@@ -55,6 +137,21 @@ public final class PersonStore {
         }
         if !steps.isEmpty { await loadPerson() }
     }
+}
+
+/// Which addresses of a page are somebody else's. At least one stays.
+public struct Separation: Sendable, Equatable {
+    public let identities: [Person.Identity]
+    public private(set) var picked: Set<String> = []
+
+    public init(_ identities: [Person.Identity]) { self.identities = identities }
+
+    public mutating func toggle(_ identity: Person.Identity) {
+        if picked.remove(identity.id) == nil { picked.insert(identity.id) }
+    }
+
+    public var leaving: [Person.Identity] { identities.filter { picked.contains($0.id) } }
+    public var isReady: Bool { !leaving.isEmpty && leaving.count < identities.count }
 }
 
 /// The form where the owner has the last word about a person: name, place, gender, roles and note.

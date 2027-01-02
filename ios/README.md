@@ -14,10 +14,9 @@ the last visit), Rewind (your life in people, year by year), Review (the questio
 one at a time, with how two people are related), Circles, both maps, Companies, Ties, Lists, Campaigns,
 Sources (the archives, and bringing everything worked out from them up to date) and Preferences.
 
-Not here yet, and on the web page: on a person's page, adding an address, saying that one works or not,
-"this is me", joining or separating two people and writing the story again; the comments on the screens
-and the page that counts how often the answers were right; the list of email addresses of a circle,
-writing the names of the topics again, and the graph of how people are related.
+Not here yet, and on the web page: the comments on the screens and the page that counts how often the
+answers were right; the list of email addresses of a circle, writing the names of the topics again, and
+the graph of how people are related.
 
 Four things stay on the computer: bringing new archives in, downloading the model that hears voice
 messages, the demonstration mode, and the list of connected phones.

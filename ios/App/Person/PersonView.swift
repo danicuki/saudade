@@ -37,7 +37,14 @@ struct PersonView: View {
         List {
             if let failure = store.person.failure { StaleRow(failure: failure, retry: { await store.load() }) }
             PersonHeader(person: person)
-            if let story = person.story { StorySection(story: story, judge: judge) }
+            PendingSection(store: store, said: person.said)
+            if let story = person.story, !story.text.isEmpty {
+                StorySection(story: story, judge: judge, write: person.isMe || store.work.isRunning ? nil : writeStory)
+            } else if !person.isMe, person.isPerson {
+                noStory
+            }
+            WorkSection(work: store.work)
+            if store.storyStayed { Section { Text("The model on your computer did not write the story. Nothing changed.").font(.footnote).foregroundStyle(.secondary) } }
             ClosenessSection(person: person)
             if !person.isMe { forYou(person) }
             if person.said.life.contains(where: { !$0.wrong }) { life(person.said.life.filter { !$0.wrong }) }
@@ -50,6 +57,20 @@ struct PersonView: View {
         .onPaper()
         .pullToRefresh { await store.load() }
         .accessibilityIdentifier("person")
+    }
+
+    private var noStory: some View {
+        Section {
+            Button("Write the story", systemImage: "text.book.closed", action: writeStory).disabled(store.work.isRunning).accessibilityIdentifier("write-story")
+        } header: {
+            Text("Your story")
+        } footer: {
+            Text("The model on your computer reads your conversations and tells the story in a few sentences.")
+        }
+    }
+
+    private func writeStory() {
+        Task { do { try await store.writeStory() } catch { notices.complain(error) } }
     }
 
     // MARK: Who they are for the owner

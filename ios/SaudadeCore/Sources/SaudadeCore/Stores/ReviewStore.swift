@@ -173,7 +173,9 @@ public final class LikelyStore {
 public final class MapWork {
     public private(set) var job: MapJob?
     /// What the last one said at its end, or why it failed.
-    public private(set) var outcome: Outcome?
+    public internal(set) var outcome: Outcome?
+    /// What the last one that ended well left.
+    private(set) var result: MapJob.Result?
     /// The last one that ended well, to ask for more about it.
     public private(set) var ended: String?
     /// What to do when one ends, whatever screen is open then.
@@ -191,9 +193,9 @@ public final class MapWork {
 
     public var isRunning: Bool { following != nil }
 
-    /// Finds a work that runs already, whoever started it.
-    public func look() async {
-        guard following == nil, let found = try? await api.currentJob(), found.isRunning, following == nil else { return }
+    /// Finds a work that runs already, whoever started it. `isWanted`: only such a one.
+    public func look(where isWanted: @MainActor (MapJob) -> Bool = { _ in true }) async {
+        guard following == nil, let found = try? await api.currentJob(), found.isRunning, following == nil, isWanted(found) else { return }
         job = found
         follow(found.id)
     }
@@ -214,6 +216,7 @@ public final class MapWork {
             do {
                 try await api.follow(id, every: pause) { job = $0 } away: { _ in }
                 ended = job?.status == "done" ? id : nil
+                result = ended == nil ? nil : job?.result
                 outcome = job?.status == "done" ? .done(job?.result?.message) : .failed(job?.error ?? "")
             } catch {
                 guard !Task.isCancelled else { return }

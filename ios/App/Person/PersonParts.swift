@@ -81,8 +81,11 @@ struct PersonDetailsView: View {
     var body: some View {
         Loaded(loader: store.person, retry: { await store.load() }) { person in
             List {
+                PendingSection(store: store, said: person.said)
+                WorkSection(work: store.work)
                 joined(person)
                 addresses(person)
+                if !person.isMe { WhoIsWhoSection(store: store, person: person) }
                 if !person.said.circles.isEmpty {
                     Section("Circles") {
                         ForEach(person.said.circles) { circle in
@@ -142,21 +145,72 @@ struct PersonDetailsView: View {
         Section("Addresses and accounts") {
             ForEach(person.identities) { identity in
                 VStack(alignment: .leading, spacing: 3) {
-                    Label { Text(verbatim: Words.account(identity.kindCode, identity.value, handle: identity.handle)).textSelection(.enabled) } icon: {
-                        Image(systemName: Words.channelSymbol(identity.kindCode)).accessibilityLabel(Text(verbatim: Words.channel(identity.kindCode)))
-                    }
-                    Text(verbatim: line(identity)).font(.footnote).foregroundStyle(.secondary)
+                    IdentityLabel(identity: identity)
+                    let words = line(identity)
+                    if !words.isEmpty { Text(verbatim: words).font(.footnote).foregroundStyle(.secondary) }
                 }
                 .accessibilityElement(children: .combine)
+                .swipeActions(edge: .leading) { if canJudge(identity, person) { works(identity) } }
+                .swipeActions(edge: .trailing) { if canJudge(identity, person) { fails(identity) } }
                 .contextMenu {
                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(identity.handle ?? identity.value) }
+                    if canJudge(identity, person) {
+                        works(identity)
+                        fails(identity)
+                    }
                 }
             }
         }
     }
 
+    private func canJudge(_ identity: Person.Identity, _ person: Person) -> Bool { identity.kindCode == "email" && !person.isMe }
+
+    /// "It works", or the word already given taken back.
+    @ViewBuilder private func works(_ identity: Person.Identity) -> some View {
+        if identity.saidByOwner {
+            Button("Take back my word", systemImage: "arrow.uturn.backward") { say(identity, works: nil, String(localized: "The messages decide again")) }.tint(.gray)
+        } else {
+            Button("It works", systemImage: "checkmark") { say(identity, works: true, String(localized: "Saved: the address works")) }.tint(.green)
+        }
+    }
+
+    @ViewBuilder private func fails(_ identity: Person.Identity) -> some View {
+        if !identity.saidByOwner {
+            Button("It does not work", systemImage: "xmark") { say(identity, works: false, String(localized: "Saved: the address does not work")) }.tint(.orange)
+        }
+        if identity.addedByOwner {
+            Button("Remove", systemImage: "trash", role: .destructive) {
+                change(String(localized: "Address removed"), undo: { try await $0.addEmail(identity.value, to: $1) }) {
+                    try await $0.removeEmail(identity.value, from: $1)
+                }
+            }
+        }
+    }
+
+    private func say(_ identity: Person.Identity, works: Bool?, _ done: String) {
+        let back: Change = { try await $0.say(email: identity.value, of: $1, works: nil) }
+        change(done, undo: works == nil ? nil : back) { try await $0.say(email: identity.value, of: $1, works: works) }
+    }
+
+    private typealias Change = @Sendable (API, String) async throws -> Void
+
+    private func change(_ done: String, undo: Change?, _ work: @escaping Change) {
+        Task {
+            do {
+                try await store.change(work)
+                guard let undo else { return notices.say(done) }
+                notices.say(done) {
+                    do { try await store.change(undo) } catch { notices.complain(error) }
+                }
+            } catch {
+                notices.complain(error)
+            }
+        }
+    }
+
     private func line(_ identity: Person.Identity) -> String {
-        var parts = [Words.status(identity.status ?? "")]
+        var parts = identity.kindCode == "email" ? [Words.status(identity.status ?? "")] : []
+        if identity.addedByOwner { parts.append(String(localized: "added by you")) } else if identity.saidByOwner { parts.append(String(localized: "you said so")) }
         if let first = identity.first?.prefix(4), let last = identity.last?.prefix(4) { parts.append(first == last ? String(first) : "\(first)–\(last)") }
         if identity.received + identity.sent > 0 { parts.append(String(localized: "received: \(identity.received), sent: \(identity.sent)")) }
         return parts.joined(separator: " · ")

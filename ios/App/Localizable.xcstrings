@@ -171,6 +171,16 @@
         }
       }
     },
+    "%@ will be somebody else, with a page of their own. Your word stays, whatever the next updates find." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ passa a ser de outra pessoa, com ficha própria. Sua palavra fica, seja o que for que as próximas atualizações encontrem."
+          }
+        }
+      }
+    },
     "%@ will not be suggested any more" : {
       "localizations" : {
         "pt" : {
@@ -2951,6 +2961,16 @@
         }
       }
     },
+    "Add an email address" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adicionar um e-mail"
+          }
+        }
+      }
+    },
     "Add by email" : {
       "localizations" : {
         "pt" : {
@@ -3007,6 +3027,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Endereço em uso"
+          }
+        }
+      }
+    },
+    "Address removed" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereço removido"
           }
         }
       }
@@ -3351,12 +3381,32 @@
         }
       }
     },
+    "Apply now" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplicar agora"
+          }
+        }
+      }
+    },
     "Archives" : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Arquivos trazidos"
+          }
+        }
+      }
+    },
+    "Are these addresses yours?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estes endereços são seus?"
           }
         }
       }
@@ -3447,6 +3497,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pergunta de novo."
+          }
+        }
+      }
+    },
+    "At least one stays on this page." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ao menos um fica nesta ficha."
           }
         }
       }
@@ -4583,6 +4643,16 @@
         }
       }
     },
+    "Email address" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "E-mail"
+          }
+        }
+      }
+    },
     "Emails of nobody here" : {
       "localizations" : {
         "pt" : {
@@ -5293,6 +5363,16 @@
         }
       }
     },
+    "It does not work" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não funciona"
+          }
+        }
+      }
+    },
     "It goes on if you leave." : {
       "localizations" : {
         "pt" : {
@@ -5573,6 +5653,16 @@
         }
       }
     },
+    "It works" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funciona"
+          }
+        }
+      }
+    },
     "Its language" : {
       "localizations" : {
         "pt" : {
@@ -5599,6 +5689,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cargo"
+          }
+        }
+      }
+    },
+    "Join with %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Juntar com %@"
+          }
+        }
+      }
+    },
+    "Join with another page" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Juntar com outra ficha"
           }
         }
       }
@@ -7193,6 +7303,16 @@
         }
       }
     },
+    "One person?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma pessoa só?"
+          }
+        }
+      }
+    },
     "Only groups" : {
       "localizations" : {
         "pt" : {
@@ -8276,6 +8396,36 @@
         }
       }
     },
+    "Saved, not applied yet" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravado, ainda não aplicado"
+          }
+        }
+      }
+    },
+    "Saved: the address does not work" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravado: o endereço não funciona"
+          }
+        }
+      }
+    },
+    "Saved: the address works" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravado: o endereço funciona"
+          }
+        }
+      }
+    },
     "Saved: this address is not yours" : {
       "localizations" : {
         "pt" : {
@@ -8506,6 +8656,36 @@
         }
       }
     },
+    "Separate" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separar"
+          }
+        }
+      }
+    },
+    "Separate addresses" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separar endereços"
+          }
+        }
+      }
+    },
+    "Separate these addresses?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separar estes endereços?"
+          }
+        }
+      }
+    },
     "Share the file" : {
       "localizations" : {
         "pt" : {
@@ -8726,6 +8906,16 @@
         }
       }
     },
+    "Some addresses are somebody else's" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alguns endereços são de outra pessoa"
+          }
+        }
+      }
+    },
     "Some sentences were taken out because the messages did not prove them." : {
       "localizations" : {
         "pt" : {
@@ -8852,6 +9042,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assunto"
+          }
+        }
+      }
+    },
+    "Take back my word" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retirar minha palavra"
           }
         }
       }
@@ -9046,6 +9246,16 @@
         }
       }
     },
+    "The email addresses, phone numbers and accounts of this page become yours, and the page goes away. You cannot undo it here." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os e-mails, telefones e contas desta ficha passam a ser seus, e a ficha deixa de existir. Não dá para desfazer por aqui."
+          }
+        }
+      }
+    },
     "The email becomes theirs, and they go into the list." : {
       "localizations" : {
         "pt" : {
@@ -9146,12 +9356,32 @@
         }
       }
     },
+    "The messages decide again" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As mensagens voltam a decidir"
+          }
+        }
+      }
+    },
     "The model on your computer compared them." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "O modelo do seu computador as comparou."
+          }
+        }
+      }
+    },
+    "The model on your computer did not write the story. Nothing changed." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador não escreveu a história. Nada mudou."
           }
         }
       }
@@ -9172,6 +9402,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "O modelo do seu computador leu a pergunta, e o arquivo foi contado, em %@."
+          }
+        }
+      }
+    },
+    "The model on your computer reads your conversations and tells the story in a few sentences." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O modelo do seu computador lê as conversas de vocês e conta a história em poucas frases."
           }
         }
       }
@@ -9286,6 +9526,16 @@
         }
       }
     },
+    "The same person as %@" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mesma pessoa que %@"
+          }
+        }
+      }
+    },
     "The same person?" : {
       "localizations" : {
         "pt" : {
@@ -9372,6 +9622,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Os laços ainda não foram calculados."
+          }
+        }
+      }
+    },
+    "The two pages become one, with the messages and the addresses of both. Your word stays, whatever the next updates find." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As duas fichas viram uma só, com as mensagens e os endereços das duas. Sua palavra fica, seja o que for que as próximas atualizações encontrem."
           }
         }
       }
@@ -9516,12 +9776,32 @@
         }
       }
     },
+    "They are mine" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "São meus"
+          }
+        }
+      }
+    },
     "They are saved. To show in the map, your computer puts the people together again, in about a minute." : {
       "localizations" : {
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Elas estão salvas. Para aparecerem no mapa, seu computador reconstrói as pessoas, em cerca de um minuto."
+          }
+        }
+      }
+    },
+    "They are the same person" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "São a mesma pessoa"
           }
         }
       }
@@ -9752,6 +10032,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Esta é"
+          }
+        }
+      }
+    },
+    "This is me" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isto sou eu"
           }
         }
       }
@@ -10456,6 +10746,16 @@
         }
       }
     },
+    "Which are not of %@?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quais não são de %@?"
+          }
+        }
+      }
+    },
     "Who did I talk to the most in 2020?" : {
       "localizations" : {
         "pt" : {
@@ -10482,6 +10782,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Com quem não falo há mais de 1 ano?"
+          }
+        }
+      }
+    },
+    "Who is the same person?" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quem é a mesma pessoa?"
           }
         }
       }
@@ -10776,6 +11086,16 @@
         }
       }
     },
+    "Write it again in your language" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrever de novo na sua língua"
+          }
+        }
+      }
+    },
     "Write out %lld messages" : {
       "localizations" : {
         "en" : {
@@ -10842,6 +11162,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reescrever os nomes nesta língua"
+          }
+        }
+      }
+    },
+    "Write the story" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escrever a história"
           }
         }
       }
@@ -11377,6 +11707,16 @@
         }
       }
     },
+    "Your computer puts the people together again. It takes about a minute. Or leave it for the next update." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O seu computador reconstrói as pessoas, em cerca de um minuto. Ou deixe para a próxima atualização."
+          }
+        }
+      }
+    },
     "Your computer reads your messages. It may take some minutes in a large archive, and uses no model." : {
       "localizations" : {
         "pt" : {
@@ -11547,6 +11887,16 @@
         }
       }
     },
+    "Your word stays, whatever the next updates find." : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sua palavra fica, seja o que for que as próximas atualizações encontrem."
+          }
+        }
+      }
+    },
     "Yours" : {
       "localizations" : {
         "pt" : {
@@ -11613,6 +11963,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ativo"
+          }
+        }
+      }
+    },
+    "added by you" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "adicionado por você"
           }
         }
       }
@@ -12928,6 +13288,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "você disse que está certo"
+          }
+        }
+      }
+    },
+    "you said so" : {
+      "localizations" : {
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "foi você quem disse"
           }
         }
       }

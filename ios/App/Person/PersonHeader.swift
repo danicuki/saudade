@@ -101,6 +101,8 @@ enum Clipboard {
 struct StorySection: View {
     let story: Person.Story
     let judge: @MainActor (API.Area, String, Bool?) -> Void
+    /// Writes it again. Only a story in another language needs it: the others are up to date.
+    let write: (@MainActor () -> Void)?
 
     @State private var isOpen = false
     @State private var showsUnproven = false
@@ -123,6 +125,9 @@ struct StorySection: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
                 Button("Read it anyway") { withAnimation { showsUnproven = true } }
+            }
+            if story.isInOtherLanguage, let write {
+                Button("Write it again in your language", systemImage: "arrow.triangle.2.circlepath", action: write).accessibilityIdentifier("write-story")
             }
             if let ref = story.ref { verdict(ref) }
         } header: {

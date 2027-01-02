@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/pf18bdbb30/this-is-me","body":{},"answer":{"emails":1}}
+]}

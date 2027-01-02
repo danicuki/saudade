@@ -36,10 +36,13 @@ public struct PairAnswer: Model {
 struct Refusal: Model {
     let error: String
     let code: String
+    /// Who has already what was asked for.
+    let other: PersonLink?
 
     init(_ reader: Reader) {
         error = reader["error"]
         code = reader["code"]
+        other = reader["other"]
     }
 }
 

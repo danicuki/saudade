@@ -1,4 +1,4 @@
 {"method": "POST", "calls": [
-  {"path":"/api/sources/run","body":{"step":"lacos","confirm":true},"answer":{"job":"a6866bfce56e"}},
-  {"path":"/api/sources/run","body":{"step":"tudo_rapido","confirm":true},"answer":{"job":"d8b5ae22da2d"}}
+  {"path":"/api/sources/run","body":{"step":"lacos","confirm":true},"answer":{"job":"4737113113b2"}},
+  {"path":"/api/sources/run","body":{"step":"tudo_rapido","confirm":true},"answer":{"job":"de169c9f4d1b"}}
 ]}

@@ -573,8 +573,12 @@
     "job.error": "string?",
     "job.id": "string",
     "job.label": "string",
+    "job.meta": "object?",
+    "job.meta.kind": "string?",
+    "job.meta.uid": "string?",
     "job.result": "object?",
     "job.result.message": "text?",
+    "job.result.stories": "number?",
     "job.status": "string",
     "job.total": "number?"
   },
@@ -767,6 +771,10 @@
     "meta.vectors": "bool?",
     "meta.vectors_ready": "number?",
     "status": "string"
+  },
+  "join": {
+    "undo": "list",
+    "undo[]": "any"
   },
   "joined": {
     "bands": "dictionary",
@@ -1183,8 +1191,12 @@
     "error": "string?",
     "id": "string",
     "label": "string",
+    "meta": "object?",
+    "meta.kind": "string?",
+    "meta.uid": "string?",
     "result": "object?",
     "result.message": "text?",
+    "result.stories": "number?",
     "status": "string",
     "total": "number?"
   },
@@ -1471,6 +1483,7 @@
     "identities[].n_in": "number",
     "identities[].n_out": "number",
     "identities[].status": "string?",
+    "identities[].status_by_owner": "bool",
     "identities[].status_reason": "text?",
     "identities[].value": "string",
     "is_me": "bool",
@@ -1523,6 +1536,7 @@
     "story.low_support": "bool?",
     "story.model": "string?",
     "story.notice": "text?",
+    "story.other_language": "bool?",
     "story.ref": "string?",
     "story.text": "string",
     "story.unsupported": "list",
@@ -1540,6 +1554,7 @@
     "topics[].verdict": "string?",
     "uid": "string",
     "web": "object",
+    "web.can_split": "bool",
     "web.circle": "string?",
     "web.circles": "list",
     "web.circles[]": "object",
@@ -1582,6 +1597,11 @@
     "web.owner_said.note": "string",
     "web.owner_said.roles": "dictionary",
     "web.owner_said.roles{}": "string",
+    "web.pending_apart": "number",
+    "web.pending_join": "list",
+    "web.pending_join[]": "object",
+    "web.pending_join[].name": "string",
+    "web.pending_join[].uid": "string",
     "web.place": "object?",
     "web.place.has_auto": "bool",
     "web.place.label": "string?",
@@ -1656,8 +1676,12 @@
     "running_job.error": "string?",
     "running_job.id": "string",
     "running_job.label": "string",
+    "running_job.meta": "object?",
+    "running_job.meta.kind": "string?",
+    "running_job.meta.uid": "string?",
     "running_job.result": "object?",
     "running_job.result.message": "text?",
+    "running_job.result.stories": "number?",
     "running_job.status": "string",
     "running_job.total": "number?",
     "settings": "list",
@@ -1814,8 +1838,12 @@
     "running_job.error": "string?",
     "running_job.id": "string",
     "running_job.label": "string",
+    "running_job.meta": "object?",
+    "running_job.meta.kind": "string?",
+    "running_job.meta.uid": "string?",
     "running_job.result": "object?",
     "running_job.result.message": "text?",
+    "running_job.result.stories": "number?",
     "running_job.status": "string",
     "running_job.total": "number?",
     "settings": "list",
@@ -1850,6 +1878,10 @@
   "seen": {
     "previous_seen": "number?"
   },
+  "separate": {
+    "undo": "list",
+    "undo[]": "any"
+  },
   "sources": {
     "fast_chain": "list",
     "fast_chain[]": "object",
@@ -1866,8 +1898,12 @@
     "running_job.error": "string?",
     "running_job.id": "string",
     "running_job.label": "string",
+    "running_job.meta": "object?",
+    "running_job.meta.kind": "string?",
+    "running_job.meta.uid": "string?",
     "running_job.result": "object?",
     "running_job.result.message": "text?",
+    "running_job.result.stories": "number?",
     "running_job.status": "string",
     "running_job.total": "number?",
     "sources": "list",
@@ -1930,6 +1966,9 @@
     "years[].people[].words.text": "string",
     "years[].year": "number",
     "years[].years_ago": "number"
+  },
+  "this_is_me": {
+    "emails": "number"
   },
   "tie_path": {
     "built": "bool",
@@ -2076,5 +2115,8 @@
     "countries[].p[][]": "list",
     "countries[].p[][][]": "list",
     "countries[].p[][][][]": "number"
+  },
+  "write_story": {
+    "job": "string"
   }
 }

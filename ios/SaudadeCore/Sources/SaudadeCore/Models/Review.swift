@@ -290,10 +290,28 @@ public struct MapJob: Work {
     public let total: Int?
     public let error: String?
     public let result: Result?
+    public let about: About?
 
     public struct Result: Model {
         public let message: ServerText?
-        public init(_ reader: Reader) { message = reader["message"] }
+        /// How many of the people asked for have a story now.
+        public let stories: Int?
+
+        public init(_ reader: Reader) {
+            message = reader["message"]
+            stories = reader["stories"]
+        }
+    }
+
+    /// What the work is: "story", with its person, "rebuild" and others.
+    public struct About: Model {
+        public let kind: String?
+        public let uid: String?
+
+        public init(_ reader: Reader) {
+            kind = reader["kind"]
+            uid = reader["uid"]
+        }
     }
 
     public init(_ reader: Reader) {
@@ -305,6 +323,7 @@ public struct MapJob: Work {
         total = reader["total"]
         error = reader["error"]
         result = reader["result"]
+        about = reader["meta"]
     }
 
     public var progress: Double? {

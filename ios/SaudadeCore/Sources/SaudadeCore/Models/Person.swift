@@ -61,6 +61,8 @@ public struct Person: Model, Identifiable {
         public let sent: Int
         public let status: String?
         public let statusReason: ServerText?
+        /// The state is the owner's word, not a guess.
+        public let saidByOwner: Bool
         public let addedByOwner: Bool
         public var id: String { "\(kindCode) \(value)" }
 
@@ -74,6 +76,7 @@ public struct Person: Model, Identifiable {
             sent = reader["n_out"]
             status = reader["status"]
             statusReason = reader["status_reason"]
+            saidByOwner = reader["status_by_owner"]
             addedByOwner = reader["added_by_owner"]
         }
     }
@@ -234,6 +237,7 @@ public struct Person: Model, Identifiable {
         /// Many sentences were taken out for lack of proof: what is left deserves care.
         public let isThin: Bool
         public let notice: ServerText?
+        public let isInOtherLanguage: Bool
         public let ref: String?
         public let verdict: String?
 
@@ -244,6 +248,7 @@ public struct Person: Model, Identifiable {
             unproven = reader["unsupported"]
             isThin = reader["low_support"] ?? false
             notice = reader["notice"]
+            isInOtherLanguage = reader["other_language"] ?? false
             ref = reader["ref"]
             verdict = reader["verdict"]
         }
@@ -297,7 +302,12 @@ public struct Said: Model {
     public let gender: Gender?
     public let place: Place?
     public let context: Context
+    public let canSplit: Bool
+    /// Addresses the owner separated, and people they joined, that show after the next update of the people.
+    public let pendingSplits: Int
+    public let pendingJoins: [Joining]
 
+    public var isPending: Bool { pendingSplits > 0 || !pendingJoins.isEmpty }
     public var keptOut: Bool { keptOutByOwner || keptOutByRule }
 
     public init(_ reader: Reader) {
@@ -314,6 +324,20 @@ public struct Said: Model {
         gender = reader["gender"]
         place = reader["place"]
         context = reader["context"]
+        canSplit = reader["can_split"]
+        pendingSplits = reader["pending_apart"]
+        pendingJoins = reader["pending_join"]
+    }
+
+    public struct Joining: Model, Identifiable {
+        public let uid: String
+        public let name: String
+        public var id: String { uid }
+
+        public init(_ reader: Reader) {
+            uid = reader["uid"]
+            name = reader["name"]
+        }
     }
 
     /// The owner's own roles ("atual" now, "passado" before) and note.
@@ -524,4 +548,16 @@ public struct Proof: Model {
     }
 
     public init(_ reader: Reader) { messages = reader["messages"] }
+}
+
+/// How to take back a join or a separation: what the pairs of addresses were before.
+public struct WayBack: Model {
+    public let undo: [JSONValue]
+    public init(_ reader: Reader) { undo = reader["undo"] }
+}
+
+/// The addresses of a person became the owner's.
+public struct BecameMe: Model {
+    public let emails: Int
+    public init(_ reader: Reader) { emails = reader["emails"] }
 }

@@ -57,6 +57,7 @@ struct PeoplePicker: View {
                     .buttonStyle(.plain)
                     .disabled(picked.contains(person.uid) || saving != nil)
                     .accessibilityAddTraits(picked.contains(person.uid) ? .isSelected : [])
+                    .accessibilityIdentifier("pick")
                     .onAppear { if person.uid == store.rows.last?.uid { store.loadMore() } }
                 }
             }

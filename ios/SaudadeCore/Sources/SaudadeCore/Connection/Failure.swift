@@ -18,6 +18,8 @@ public enum Failure: Error, Equatable, Sendable {
     case unavailable
     /// The computer said no, with its own text.
     case refused(text: String, code: String)
+    /// An address asked for one person is on the page of another.
+    case onAnotherPage(text: String, PersonLink)
     /// An answer that is not what was expected.
     case unreadable
 
@@ -37,7 +39,7 @@ public enum Failure: Error, Equatable, Sendable {
         switch (response.status, refusal.code) {
         case (401, _), (_, "key"): self = .removed
         case (503, _): self = .busy
-        default: self = .refused(text: refusal.error, code: refusal.code)
+        default: self = refusal.other.map { .onAnotherPage(text: refusal.error, $0) } ?? .refused(text: refusal.error, code: refusal.code)
         }
     }
 }

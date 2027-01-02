@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/story","body":{},"answer":{"job":"e7a06124133b"}}
+]}

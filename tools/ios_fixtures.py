@@ -66,13 +66,13 @@ NOT_IN_DEMO: dict[str, set[str]] = {
         "items[].conflict", "conflicts[].a.has_photo", "conflicts[].b.has_photo", "conflicts[].ask_kin"},
     "company": {"shut_reason"},      # a company kept out by a list of blocked accounts
     "relations": {"items[].a.me", "items[].b.me", "items[].conflict"},
-    "sources": {"running_job.detail", "running_job.error", "running_job.result", "running_job.result.message", "running_job.total"},
+    "sources": {"running_job.detail", "running_job.error", "running_job.result", "running_job.result.message", "running_job.result.stories", "running_job.meta.uid", "running_job.total"},
     # Nothing runs while a preference is saved, and no value of the file is wrong.
-    "preferences": {"running_job.error", "running_job.result", "running_job.result.message", "settings[].problem"},
-    "save_preferences": {"settings[].problem", "running_job", "running_job.result.message"} | {
-        f"running_job.{field}" for field in ("detail", "done", "error", "id", "label", "result", "status", "total")},
+    "preferences": {"running_job.error", "running_job.result", "running_job.result.message", "running_job.result.stories", "running_job.meta.uid", "settings[].problem"},
+    "save_preferences": {"settings[].problem", "running_job", "running_job.result.message", "running_job.result.stories", "running_job.meta.kind", "running_job.meta.uid"} | {
+        f"running_job.{field}" for field in ("detail", "done", "error", "id", "label", "meta", "result", "status", "total")},
     "voice_status": {"engine.active_model", "job", "job.done", "job.kind", "job.status", "job.total"},      # there is no model that hears
-    "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.total"},
+    "current_job": {"job.detail", "job.error", "job.result", "job.result.message", "job.result.stories", "job.total"},
     "answer": {"result.needs_index", "result.planned_by"},
     "index_job": {"meta.eta_seconds"},
     "memory": {"eta_seconds", "vector_model_installed", "job.detail", "job.error", "job.meta.eta_seconds", "job.meta.passages_total"},
@@ -449,6 +449,20 @@ def ask(site: Site) -> dict[str, dict]:
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "organizacao"}),
            did("/api/people/batch", {"uids": [uid], "action": "kind", "value": "pessoa"}),
            did("/api/people/batch", {"uids": [uid], "action": "list", "value": out["lists"][0]["answer"]["lists"][0]["id"]})]
+    # Who is who: an address by hand, one person who is another, and an address that is somebody else's.
+    site.post(f"{person}/add-email", {"email": "another@mail.example"})
+    for verdict in ("ok", "morto", None):
+        site.post(f"{person}/email", {"email": "another@mail.example", "verdict": verdict})
+    out["person"].append({**got(person), "check_only": True})
+    site.post(f"{person}/remove-email", {"email": "another@mail.example"})
+    other = next(row["uid"] for row in rows if row["uid"] != uid)
+    first = out["person"][0]["answer"]["identities"][0]
+    made_one = [did(f"{person}/join", {"other": other})]
+    out["person"].append({**got(person), "check_only": True})
+    site.post("/api/review/undo", {"pairs": made_one[0]["answer"]["undo"]})
+    made_two = [did(f"{person}/split", {"identities": [{"kind": first["kind"], "value": first["value"]}]})]
+    out["person"].append({**got(person), "check_only": True})
+    site.post("/api/review/undo", {"pairs": made_two[0]["answer"]["undo"]})
     # A company that is a person after all, and one not to contact.
     for action, value in (("kind", "pessoa"), ("dnc", True)):
         firm = firms[0]["uid"]
@@ -501,6 +515,8 @@ def ask(site: Site) -> dict[str, dict]:
         "decide": decided,
         "ask": asked,
         "seen": seen_news,
+        "join": made_one,
+        "separate": made_two,
         **campaign,
         "judge_answer": judged,
         "index": index,
@@ -553,6 +569,12 @@ def ask(site: Site) -> dict[str, dict]:
     site.work(writes["apply"][0]["answer"]["job"])
     out["map_job"] = [{**got(f"/api/jobs/{writes['apply'][0]['answer']['job']}"), "check_only": True}]
     out["current_job"].append(got("/api/jobs/current"))
+    writes["write_story"] = [did(f"{person}/story", {})]        # no model answers: the story stays
+    out["current_job"].append({**got("/api/jobs/current"), "check_only": True})
+    site.work(writes["write_story"][0]["answer"]["job"])
+    out["map_job"].append({**got(f"/api/jobs/{writes['write_story'][0]['answer']['job']}"), "check_only": True})
+    writes["this_is_me"] = [did(f"/api/person/{member}/this-is-me", {})]
+    site.work(site.post("/api/people/rebuild", {"uids": [member], "identify": True})["job"])
     # A preference that touches the results, and the owner's addresses. There is no need to keep the answers.
     before = next(s["value"] for s in out["preferences"][0]["answer"]["settings"] if s["key"] == "circle_min_members")
     writes["save_preferences"] = [{**did("/api/preferences", {"values": {"circle_min_members": value}}), "check_only": True} for value in (before + 1, before)]

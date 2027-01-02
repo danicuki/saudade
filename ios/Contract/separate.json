@@ -1,0 +1,3 @@
+{"method": "POST", "calls": [
+  {"path":"/api/person/p294634710/split","body":{"identities":[{"kind":"email","value":"jessica.elliott@mail.example"}]},"answer":{"undo":[[1,308,null,null],[2,308,null,null]]}}
+]}

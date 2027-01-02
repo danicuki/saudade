@@ -262,6 +262,35 @@ final class ScreensTests: FirstScreens {
         shot("22-preference-online", when: app.buttons["Turn on"])
     }
 
+    /// What can be said about who a page is. The questions are opened and left, and nothing is saved.
+    @MainActor func testWhoIsWho() {
+        open(tab: 1)
+        XCTAssertTrue(screen("person-row").waitForExistence(timeout: 20))
+        screen("person-row").tap()
+        guard tapText("Addresses, groups and networks") else { return }
+        shot("23-details", when: screen("details"))
+        guard tapText("Join with another page") else { return }
+        XCTAssertTrue(screen("people-picker").waitForExistence(timeout: 20))
+        app.descendants(matching: .any).matching(identifier: "pick").element(boundBy: 1).tap()
+        shot("23-join", when: app.buttons["join-them"])
+        app.buttons["Cancel"].tap()
+        app.buttons["Done"].tap()
+        guard tapText("Separate addresses") else { return }
+        screen("separate-address").tap()
+        shot("23-separate", when: app.buttons["separate-them"])
+        app.buttons["separate-them"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        shot("23-separate-question")
+        app.alerts.buttons["Cancel"].tap()
+        app.navigationBars.buttons["Cancel"].tap()
+        guard tapText("This is me") else { return }
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        shot("23-this-is-me")
+        app.alerts.buttons["Cancel"].tap()
+        guard tapText("Add an email address") else { return }
+        shot("23-add-email", when: app.textFields["new-email"])
+    }
+
     /// The archives, one of them, and what an update would do. It is not started.
     @MainActor func testSources() {
         open(tab: 4)
