@@ -1158,14 +1158,14 @@ def owner_kin(con) -> dict[int, tuple[str, str | None]]:
     from . import kinds
 
     vocabulary = owner_vocabulary()
-    not_people = kinds.organisations(con) if _has(con, "people") else set()   # a shop is nobody's brother
     if _has(con, "cards") and _has(con, "person_cards"):
         for pid, name, nick in con.execute("SELECT pc.person_id, k.name, k.nickname FROM person_cards pc"
                                            " JOIN cards k ON k.id = pc.card_id WHERE k.origin = 'agenda'"):
-            found = (_kin_word(name, vocabulary=vocabulary) or _kin_word(nick, vocabulary=vocabulary)) \
-                if pid not in not_people else None
+            found = _kin_word(name, vocabulary=vocabulary) or _kin_word(nick, vocabulary=vocabulary)
             if found:
                 out.setdefault(pid, found)
+        for pid in kinds.organisations(con, list(out)) if out else ():   # a shop is nobody's brother
+            del out[pid]
     if _has(con, "profile_overrides"):
         for pid, note in con.execute("SELECT pi.person_id, o.note FROM profile_overrides o JOIN person_identities pi"
                                      " ON pi.identity_id = o.anchor WHERE o.note IS NOT NULL AND o.note != ''"):

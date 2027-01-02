@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from contacts import db, intake, memoria
+from contacts import db, intake, memoria, places
 from contacts.web import warm
 
 
@@ -49,6 +49,12 @@ def test_reads_the_whole_base_once_and_again_only_after_a_while(base, monkeypatc
     assert _read(monkeypatch) == []
     monkeypatch.setattr(warm, "_last", warm._last - warm.AGAIN_SECONDS)
     assert sum(_read(monkeypatch)) >= file.stat().st_size
+
+
+def test_the_list_of_cities_is_ready_before_a_page_asks(base, monkeypatch):
+    monkeypatch.setattr(places, "_INDEX", None)
+    _read(monkeypatch)
+    assert places._INDEX is not None
 
 
 def test_a_base_too_big_for_the_memory_is_left_on_the_disk(base, monkeypatch):

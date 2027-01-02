@@ -3586,3 +3586,40 @@ def test_intake_build_creates_search_index_and_continues_when_indexing_fails(tmp
         srv.server_close()
         settings.reset_cache()
         db.invalidate_init_cache()
+
+
+def test_no_page_waits_for_a_job_that_is_writing(base, monkeypatch):
+    """An import or an update may hold the base for minutes, just after new messages came in."""
+    import sqlite3
+
+    from contacts import db, interactions
+    from contacts.web import memo, server
+
+    uid = get(base, "/api/people")["rows"][0]["uid"]
+    fixed = [p.pattern.strip("^$") for verb, p, _ in server.ROUTES if verb == "GET" and "(" not in p.pattern]
+    pages = [p for p in fixed if p not in ("/api/messages/thread", "/api/ties/path")]
+    pages += [f"/api/person/{uid}", f"/api/person/{uid}/preview", "/api/people?q=ana"]
+    for page in pages:              # as they are on any day: everything made, the program in use
+        call(base, page)
+    monkeypatch.setattr(db, "WEB_WAIT", 12)      # a page that waits is told apart sooner
+    job = sqlite3.connect(db.DB)
+    old = job.execute("SELECT value FROM meta WHERE key = 'interactions_fingerprint'").fetchone()[0]
+    job.execute("UPDATE meta SET value = ? WHERE key = 'interactions_fingerprint'", (old + "0",))
+    job.commit()
+    memo.clear()
+    job.execute("BEGIN IMMEDIATE")
+    slow = []
+    try:
+        for page in pages:
+            started = time.monotonic()
+            status = call(base, page)[0]
+            if status not in (200, 400, 404) or time.monotonic() - started > 10:
+                slow.append((page, status))
+    finally:
+        job.rollback()
+        job.close()
+    assert slow == []
+    interactions.settle()
+    with sqlite3.connect(db.DB) as con:
+        assert interactions.is_fresh(con)
+    con.close()

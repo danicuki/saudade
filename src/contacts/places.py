@@ -31,6 +31,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import threading
 import time
 from typing import NamedTuple
 
@@ -403,14 +404,22 @@ class _PlaceIndex:
 
 
 _INDEX: _PlaceIndex | None = None
+_INDEX_LOCK = threading.Lock()
 _WORLD_CACHE: dict | None = None
 
 
 def _index() -> _PlaceIndex:
     global _INDEX
     if _INDEX is None:
-        _INDEX = _PlaceIndex()
+        with _INDEX_LOCK:          # two pages at once would each read the whole list of cities
+            if _INDEX is None:
+                _INDEX = _PlaceIndex()
     return _INDEX
+
+
+def get_ready() -> None:
+    """Read the list of cities now (a second or two), so the first page that names one does not wait."""
+    _index()
 
 
 def world_shapes() -> dict:

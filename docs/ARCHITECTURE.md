@@ -819,6 +819,13 @@ end in the background (`web/warm.py`), which takes a second or two. It never clo
 program lives: closing a file drops every SQLite lock the program has on it. A question about
 dates and senders goes to the short rows of the mail (`mailfacts.lines`), not to the texts.
 
+A page never waits for a job that is writing. When messages arrived since the contact stream was
+made, a request reads the stream of a moment ago and the new one is made in the background
+(`interactions.for_a_page`, set by the server for every request); the answer is made again as soon
+as it is there. Only when the people were rebuilt does the page wait, because their numbers changed
+and the old stream would show one person's messages on another's page. Jobs and commands always
+get the whole stream first.
+
 Screens: **Welcome** (`#/welcome`, `#/sources/add`), **Home**, **What's new**, **People**, **Messages**, **Profile**, **Map**, **Places**, **Rewind**, **Circles**, **Ties**,
 **Companies**, **Review**, **Outreach**, **Ask**, **Lists**, **Sources**, **Preferences**.
 

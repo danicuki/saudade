@@ -5,10 +5,13 @@ here is made up.
 """
 
 import sqlite3
+import threading
+import time
 from collections import defaultdict
 from datetime import date, datetime, timezone
 
 import numpy as np
+import pytest
 
 from contacts import classify, closeness, db, identity, interactions, orgs, tags
 from contacts.text import strip_quotes
@@ -525,3 +528,125 @@ def test_transcribed_voice_messages_count_spoken_chars_once_without_duplicating(
     day_rows2 = sorted(con.execute(closeness.days_sql(con)), key=lambda r: r[1])
     assert len(day_rows2) == 2
     assert [r[2] for r in day_rows2] == [420 + closeness.MEDIA_CHARS, closeness.MEDIA_CHARS]
+
+
+# --- a page does not wait for the stream --------------------------------------------------
+
+@pytest.fixture
+def base(tmp_path):
+    """The invented archive in a file, its stream made, as if it had taken long to make."""
+    file = tmp_path / "contacts.db"
+    con = sqlite3.connect(file)
+    with synthetic_db() as memory:
+        memory.backup(con)
+    memory.close()
+    con.execute("PRAGMA journal_mode=WAL")
+    interactions.ensure(con)
+    _took(con, 5)
+    interactions._rested.clear()
+    yield file, con
+    interactions.settle()
+    con.close()
+
+
+def _took(con, seconds):
+    db.set_meta(con, "interactions_seconds", seconds)
+    con.commit()
+
+
+def _whatsapp(con) -> int:
+    return _count(con, "SELECT COUNT(*) FROM interactions WHERE channel = 'whatsapp'")
+
+
+def _arrives(con):
+    _chat(con, 1, NOW, 0, "nova")
+    con.commit()
+
+
+def test_a_page_reads_the_stream_of_a_moment_ago_and_the_new_one_is_made_behind(base):
+    _, con = base
+    before = _whatsapp(con)
+    _arrives(con)
+    with interactions.for_a_page():
+        assert interactions.ensure(con) is False
+    interactions.settle()
+    assert interactions.is_fresh(con) and _whatsapp(con) == before + 1
+
+
+def test_a_page_never_waits_for_a_job_that_is_writing(base):
+    file, con = base
+    before = _whatsapp(con)
+    for took in (5, 0.01):          # a big archive and a small one
+        _arrives(con)
+        _took(con, took)
+        job = sqlite3.connect(file)
+        job.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        with interactions.for_a_page():
+            assert interactions.ensure(con) is False
+        assert time.monotonic() - started < 3 and _whatsapp(con) == before
+        job.rollback()
+        job.close()
+        interactions.settle()
+        before += 1
+        assert interactions.is_fresh(con) and _whatsapp(con) == before
+        interactions._rested.clear()
+
+
+def test_a_small_stream_is_made_before_the_page_is_answered(base):
+    _, con = base
+    before = _whatsapp(con)
+    _arrives(con)
+    _took(con, 0.01)
+    with interactions.for_a_page():
+        assert interactions.ensure(con) is True
+    assert _whatsapp(con) == before + 1
+
+
+def test_a_page_waits_when_the_people_are_others(base):
+    """Their numbers changed: the old stream would show one person's messages on another's page."""
+    _, con = base
+    con.executescript("""
+        UPDATE people SET id = 99 WHERE id = 3; UPDATE people SET id = 3 WHERE id = 4; UPDATE people SET id = 4 WHERE id = 99;
+        UPDATE person_identities SET person_id = 99 WHERE person_id = 3;
+        UPDATE person_identities SET person_id = 3 WHERE person_id = 4;
+        UPDATE person_identities SET person_id = 4 WHERE person_id = 99;
+    """)
+    with interactions.for_a_page():
+        assert interactions.ensure(con) is True
+    assert _count(con, "SELECT COUNT(*) FROM interactions WHERE person_id = 4 AND channel = 'telegram'") == 2
+
+
+def test_pages_do_not_ask_for_one_rebuild_after_another(base, monkeypatch):
+    _, con = base
+    asked = []
+    real = interactions.build
+    monkeypatch.setattr(interactions, "build", lambda *a, **k: asked.append(1) or real(*a, **k))
+    for _ in range(3):              # messages arriving one by one, a page opened at each
+        _arrives(con)
+        _took(con, 5)
+        with interactions.for_a_page():
+            interactions.ensure(con)
+        interactions.settle()
+    assert len(asked) == 1
+    assert interactions.ensure(con) is True      # a job always has all of them
+
+
+def test_only_the_thread_of_the_page_is_a_page(base):
+    _, con = base
+    _arrives(con)
+    seen = []
+    with interactions.for_a_page():
+        job = threading.Thread(target=lambda: seen.append(getattr(interactions._page, "on", False)))
+        job.start()
+        job.join()
+    assert seen == [False] and interactions.ensure(con) is True
+
+
+def test_the_stream_is_not_made_twice_when_two_programs_wanted_it(base):
+    _, con = base
+    _arrives(con)
+    interactions.build(con, quiet=True)
+    _took(con, 77)
+    assert interactions.build(con, quiet=True, only_if_old=True) == {}
+    assert db.get_meta(con, "interactions_seconds") in (77, "77") and not con.in_transaction
