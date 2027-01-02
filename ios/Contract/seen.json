@@ -1,4 +1,4 @@
 {"method": "POST", "calls": [
-  {"path":"/api/news/seen","body":{"at":1798894634},"answer":{"previous_seen":null}},
-  {"path":"/api/news/seen","body":{"restore":null},"answer":{"previous_seen":1798894634}}
+  {"path":"/api/news/seen","body":{"at":1798895416},"answer":{"previous_seen":null}},
+  {"path":"/api/news/seen","body":{"restore":null},"answer":{"previous_seen":1798895416}}
 ]}

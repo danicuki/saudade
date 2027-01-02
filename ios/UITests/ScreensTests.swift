@@ -231,6 +231,20 @@ final class ScreensTests: FirstScreens {
         shot("19-news-2", when: element(saying: "messages"))
     }
 
+    /// The whole life, and one year of it with its days.
+    @MainActor func testRewind() {
+        open(tab: 4)
+        guard tapText("Rewind") else { return }
+        shot("21-rewind", when: element(saying: "Who marked each time"))
+        guard tapText("Year by year") else { return }
+        screen("life-year").tap()
+        shot("21-rewind-this-year", when: screen("year-before"))
+        screen("year-before").tap()
+        shot("21-rewind-year", when: element(saying: "Day by day"))
+        app.swipeUp()
+        shot("21-rewind-people")
+    }
+
     /// The archives, one of them, and what an update would do. It is not started.
     @MainActor func testSources() {
         open(tab: 4)

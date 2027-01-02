@@ -1,3 +1,3 @@
 {"method": "POST", "calls": [
-  {"path":"/api/campaigns","body":{"title":"Wood and salt","kind":"substack","url":"https://pier.example/wood","body":"How a pier is kept: wood, salt and patience.","language":"en","other_language":"pt","other_title":"Madeira e sal","other_url":"https://pier.example/madeira"},"answer":{"id":3,"job":"37818186a7c3"}}
+  {"path":"/api/campaigns","body":{"title":"Wood and salt","kind":"substack","url":"https://pier.example/wood","body":"How a pier is kept: wood, salt and patience.","language":"en","other_language":"pt","other_title":"Madeira e sal","other_url":"https://pier.example/madeira"},"answer":{"id":3,"job":"30853fcf25f6"}}
 ]}

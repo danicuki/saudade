@@ -329,6 +329,7 @@ def ask(site: Site) -> dict[str, dict]:
         "places_page": [got("/api/places"), {**got("/api/places", {"circle": "proximos", "role": "amigo"}), "check_only": True}],
         "world": [got("/api/places/world")],
         "campaigns": [got("/api/campaigns")],
+        "life": [got("/api/rewind/life")],
         "sources": [got("/api/sources")],
         "voice_status": [got("/api/voice/status")],
         "news": [got("/api/news", {"period": period, "limit": "50"}) for period in ("visita", "7d", "30d", "90d")],
@@ -460,6 +461,8 @@ def ask(site: Site) -> dict[str, dict]:
     related += [did("/api/relations", {"a": a, "b": b, "relation": None}) for a, b in ((kin[0], kin[1]), (kin[0], kin[2]), (kin[2], kin[1]))]
     related += [did(f"/api/person/{one}/parentesco", {"kind": None}) for one in (kin[3], kin[0])]
     seen_news = [did("/api/news/seen", {"at": out["news"][0]["answer"]["now"]}), did("/api/news/seen", {"restore": None})]
+    last = out["life"][0]["answer"]["span"]["last"]
+    out["life_year"] = [got("/api/rewind/year", {"year": str(year)}) for year in range(last - 9, last + 1)]
     circle, member = out["circle"][0]["path"], out["circle"][0]["answer"]["members"][0]["uid"]
     circled = [did(circle, {"name": "Another name"}), did(circle, {"name": None}), did(circle, {"hidden": True}), did(circle, {"hidden": False})]
     circle_member = [did(f"{circle}/member", {"uid": member, "member": False})]
@@ -544,7 +547,7 @@ def ask(site: Site) -> dict[str, dict]:
     site.work(writes["apply"][0]["answer"]["job"])
     out["map_job"] = [{**got(f"/api/jobs/{writes['apply'][0]['answer']['job']}"), "check_only": True}]
     out["current_job"].append(got("/api/jobs/current"))
-    # Every step of the computer's Sources screen, and then all the quick ones together.
+    # One step of the computer's Sources screen, and then all the quick ones together.
     writes["update"] = []
     for step in ("lacos", "tudo_rapido"):
         writes["update"].append(did("/api/sources/run", {"step": step, "confirm": True}))

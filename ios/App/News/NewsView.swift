@@ -6,6 +6,7 @@ struct NewsView: View {
     private let api: API
     @State private var store: NewsStore
     @State private var showsGroups = false
+    @State private var aside: MessagesAside?
     @Environment(Notices.self) private var notices
 
     init(api: API) {
@@ -27,6 +28,7 @@ struct NewsView: View {
             .pullToRefresh(store.load)
         }
         .navigationTitle("What's new")
+        .opens($aside, api)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Mark all as seen", systemImage: "checkmark.circle", action: markSeen).disabled(store.page.value?.isEmpty != false)
@@ -92,8 +94,7 @@ struct NewsView: View {
             Section {
                 ForEach(part.items) { one in
                     NavigationLink(value: Route.person(uid: one.person.uid, name: one.person.name)) { MovedRow(one: one) }
-                        .swipeActions { messages(one.person) }
-                        .contextMenu { messages(one.person) }
+                        .offers(MessagesAside(one.person), in: $aside)
                         .onAppear { if one.id == part.items.last?.id { more(.conversations) } }
                 }
                 if part.hasMore { MoreRow() }
@@ -103,11 +104,6 @@ struct NewsView: View {
                 Text("The closest first.")
             }
         }
-    }
-
-    private func messages(_ person: Someone) -> some View {
-        NavigationLink(value: Route.messages(MessagesQuery(person: person.uid), title: Words.name(person.name))) { Label("Messages", systemImage: "bubble.left.and.bubble.right") }
-            .tint(.accentColor)
     }
 
     @ViewBuilder private func groups(_ part: News.Part<MovedGroup>) -> some View {

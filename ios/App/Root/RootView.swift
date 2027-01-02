@@ -132,6 +132,8 @@ enum Route: Hashable {
     case markedAnswers
     case searchIndex
     case thisDay
+    case rewind
+    case rewindYear(Int)
     case uncertainRoles
     case review
     case pairs
@@ -176,6 +178,8 @@ extension View {
             case .markedAnswers: MarkedAnswersView(api: api)
             case .searchIndex: SearchIndexView(api: api)
             case .thisDay: ThisDayView(api: api)
+            case .rewind: RewindView(api: api)
+            case .rewindYear(let year): RewindYearView(api: api, year: year)
             case .uncertainRoles: UncertainRolesView(api: api)
             case .review: ReviewView(api: api)
             case .pairs: PairsView(api: api)

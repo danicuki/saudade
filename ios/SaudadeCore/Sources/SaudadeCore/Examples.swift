@@ -60,8 +60,8 @@ public struct Examples: Sendable {
         guard request.method == .get else { throw Failure.refused(text: "", code: Self.readOnly) }
         if let file = files[request.path] { return Response(status: 200, data: file) }
         let asked = Dictionary(request.items.map { ($0.name, $0.value) }) { $1 }
-        // An answer about another conversation is no answer.
-        let known = (calls[request.path] ?? []).filter { $0.items["id"] == nil || $0.items["id"] == asked["id"] }
+        // An answer about another conversation, or another year, is no answer.
+        let known = (calls[request.path] ?? []).filter { call in ["id", "year"].allSatisfy { call.items[$0] == nil || call.items[$0] == asked[$0] } }
         // The call with the most of this question's values; the first one when none has any.
         func likeness(_ call: Call) -> Int { call.items.filter { asked[$0.key] == $0.value }.count }
         let best = known.enumerated().max { (likeness($0.element), -$0.offset) < (likeness($1.element), -$1.offset) }

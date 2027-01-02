@@ -392,6 +392,11 @@ public struct API: Sendable {
         return current.job
     }
 
+    // MARK: Rewind
+
+    public func life() async throws -> Life { try await ask(Request(get: "/api/rewind/life")) }
+    public func lifeYear(_ year: Int) async throws -> LifeYear { try await ask(Request(get: "/api/rewind/year", [("year", String(year))])) }
+
     // MARK: Sources and updates
 
     public func sources() async throws -> SourcesPage { try await ask(Request(get: "/api/sources")) }
@@ -570,6 +575,8 @@ extension Contract {
          "deductions": fields(of: Deductions.self),
          "places_page": fields(of: PlacesPage.self),
          "world": fields(of: WorldShapes.self),
+         "life": fields(of: Life.self),
+         "life_year": fields(of: LifeYear.self),
          "sources": fields(of: SourcesPage.self),
          "update": fields(of: Started.self),
          "voice_status": fields(of: VoiceStatus.self),

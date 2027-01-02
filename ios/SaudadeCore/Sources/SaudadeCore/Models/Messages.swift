@@ -108,7 +108,7 @@ public struct MessagesQuery: Search {
     public var from: Int?
     public var to: Int?
     /// One month instead of the years: "2026-03".
-    var month: String?
+    public var month: String?
 
     public enum Way: String, Sendable, CaseIterable, Identifiable {
         case both = "", sent = "enviadas", received = "recebidas"
